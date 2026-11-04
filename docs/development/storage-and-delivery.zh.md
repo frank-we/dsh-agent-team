@@ -46,7 +46,9 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 
 同一 timely 旅程也在真实工具内持住——由于 team-member preset 只暴露非阻塞的 Team 工具，持住工具跑在普通公开 AgentLoop agent 上：工具 signal 不被中断、工具完成、探针到达下一 pre-step；工具持有期间 `keepInbox` 取消会中断工具但保留 carried 次序（P06 工具）。等待相互独立，卸载组装会释放未落定的 maintenance 等待，卸载后旧释放不投递任何东西（P07）。
 
-这些检查只证明公开 Agent Interface 能表达的部分：系统本身并未实现普通通知抑制；P05 表明 `turn/end` 分类对门控策略公开可观测，而非 loop 会抑制候选。默认 `cancel` 清空的、仅处于 pending 的用户消息没有公开持久来源可在无外部 oracle 下恢复，故不声称其被保留；只有已接纳的 carried 输入得以存活，且工具旅程运行在普通 AgentLoop agent 而非 Team preset Member 上。
+这些检查只证明公开 Agent Interface 能表达的部分：系统本身并未实现普通通知抑制；P05 表明 `turn/end` 分类对门控策略公开可观测，而非 loop 会抑制候选。只有已接纳的 carried 输入得以存活。工具旅程运行在普通 AgentLoop agent 上，检验同一公开 driver Interface 的工具能力——并非已证实的生产 timely lane 或 Member preset 行为。
+
+默认 `cancel` 不会自动恢复尚未接纳的 pending 用户输入，故不声称其被保留。原 Inbox insertion 仍是 Session `agent/inbox/spliced` 历史，`clear` 只清空当前 inbox projection——projection 为空并不证明历史正文或持久来源从不存在。通知方不得凭该旧 insertion 自行重放已取消的 pending 输入，对实际投递的持久可信度仍取决于 N02 的实际 flush 与前缀证据。
 
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
