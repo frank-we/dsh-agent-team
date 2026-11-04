@@ -98,7 +98,9 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 这个 seam 是**版本限定的低层适配**，不是声明过的委托接口：它依赖 Cordis 的 service-member 关联读取，绕过 Context 读取的调用（直接拿原始对象、或直接调用原型方法）不被拦截。认证按此对待（见 [DSH 发布兼容](../dsh-release-compatibility.zh.md)）。
 - 逐次判定的规则：Host 能明确判定在 Team 之外的 Session，用本次调用自己的 receiver 执行捕获的原方法，其校验、规范化、推理等级、错误身份与 Host 默认保存都保持原样。绑定到当前启用 Member 的 Session 绝不执行原方法，因此不会出现默认保存，也不会出现与 Member 目标竞争的 Session 选择。
 - 绑定成立的条件是：活 Agent 正好持有该 Session、该 Session 正是账本记录的这一代、且 Member 处于 enabled。handle 恰好同名、旧一代、仅运行 Team preset、账本尚未打开、以及账本有记录但无活 Agent 的情况，一律拒绝，不猜成普通。
-- 保护在任何 Team Session 操作被准入之前安装，并且挂在 Context 上而不是 Host service 实例上，因此能跨 Host 重载存活；已被移除的适配器不可能再打开。保护未开放期间，提交被拒绝，而不是回落到原方法。
+- 保护在任何 Team Session 操作被准入之前安装，归属于承载 Session Controller 的那个 Context，而不是某个被捕获的 service 值；已被移除的适配器不可能再打开。保护未开放期间，提交被拒绝，而不是回落到原方法。
+
+  当前已验证的是**启动**：适配器在 Host 准入 Team 操作之前完成安装与开放，落在这个窗口内的提交会被拒绝。保护是否能跨越运行中的 Host 重载，属于后续验证的范围，尚不构成已成立的行为；在该验证落地之前，本节只声明启动保护。
 - 授权是分层的：Gateway 的 RemoteAccess 策略在任何方法被读取之前就拒绝非 owner Peer，适配器再重复一次 principal 校验，所以绕过 Gateway 的裸 Context 读取也不是缺口。
 
 ## 私有记忆、归档与身份效应
