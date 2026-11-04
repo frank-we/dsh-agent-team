@@ -18,10 +18,12 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import {
   bootMemberHarness,
   ScriptedAdapter,
+  GatedAdapter,
   textResponse,
   requestId,
   waitFor,
 } from './helpers/member-boot.ts'
+import { startHoldableMaintenance } from './helpers/n03-admission.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
@@ -105,5 +107,56 @@ describe('N04 L01 — exact same-id generation across a real unload + reopen', (
     await new Promise(resolve => setTimeout(resolve, 10))
     expect(JSON.stringify(adapter2.requests)).not.toContain('L01 stale old ref')
     expect(JSON.stringify(newAgent.session.ownEvents())).not.toContain('L01 stale old ref')
+  })
+})
+
+describe('N04 L03 — full unload releases unsettled waits and settles an admitted effect', () => {
+  it('aborts a held maintenance wait on a real unload, releases it, and delivers nothing after the old barrier is removed', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    const { agent } = await addIdleMember(boot, 'l03-wait')
+
+    const wait = startHoldableMaintenance(agent)
+    await wait.started
+    expect(wait.signal?.aborted).toBe(false)
+    // Maintenance holds the TRUE idle phase (status stays idle), so new work waits.
+    expect(agent.status).toBe('idle')
+
+    // Real unload begins: NO new admission is accepted, and the unsettled
+    // maintenance wait is released by the abort rather than pinning dispose.
+    await boot.ctx.fiber.dispose()
+    const settled = await wait.settled
+    expect(wait.wasAborted()).toBe(true)
+    expect(settled.ok).toBe(false)
+
+    // A post-unload candidate is rejected (inert handle), and releasing the old
+    // barrier afterwards produces zero new Adapter input.
+    try { agent.followup(userMessage('l03 post-unload candidate')) } catch { /* disposed: rejection is the contract */ }
+    wait.release()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(adapter.requests.length).toBe(0)
+  })
+
+  it('settles an admitted in-flight model request on a real unload, and a later gate release delivers nothing', async () => {
+    const adapter = new GatedAdapter(1)
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    const { agent } = await addIdleMember(boot, 'l03-effect')
+
+    // A real turn whose model request the gate holds: this effect is ADMITTED
+    // (the Adapter was entered), not merely queued.
+    adapter.enqueue(textResponse('late effect done'))
+    agent.followup(userMessage('l03 admitted effect'))
+    await adapter.started.promise
+    expect(agent.status).toBe('running')
+    expect(adapter.requests.length).toBe(1)
+
+    // Real unload while the effect is held: dispose must complete, so the held
+    // request settles (the adapter honours the abort) instead of hanging.
+    await boot.ctx.fiber.dispose()
+    // The old barrier releases afterwards; the already-settled request produces
+    // no additional Adapter input.
+    adapter.release.resolve()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(adapter.requests.length).toBe(1)
   })
 })
