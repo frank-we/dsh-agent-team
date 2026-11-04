@@ -20,7 +20,7 @@ export const requestId = (value: string): AgentTeamRequestId => value as AgentTe
 
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve, basename, sep } from 'node:path'
+import { join, resolve, basename, sep, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { vi } from 'vitest'
 
@@ -46,6 +46,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam, { AGENT_TEAM_HUMAN_MEMBER_ID, teamPresetScopeMismatchMessage } from '../../src/index.ts'
+import { SqliteStorageBackend } from '../../src/vendor/storage-sqlite/index.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../../src/context-source.ts'
 import { isAcceptanceNotice } from '../../src/context-projection.ts'
 import { ACCEPTANCE_COMPACT_TOKENS } from '../../src/acceptance-context.ts'
@@ -194,6 +195,7 @@ export async function realHarness(
   persistenceBackend: PersistenceBackend = 'jsonl',
   reopen?: { readonly root: string },
   realCompaction = false,
+  storageBackend: 'memory' | 'sqlite' = 'memory',
 ): Promise<{
   readonly ctx: Context
   readonly workspaceId: WorkspaceId
@@ -209,6 +211,10 @@ export async function realHarness(
   readonly pressureState: { usageTokens: number; bySession: Map<string, number>; failFor: Set<string> }
   /** Writable fake owned-jobs list; tests drive the rollover guard through it. */
   readonly jobsState: { jobs: Array<{ id: string; label: string; status: string; reported: boolean }> }
+  /** The Team storage domain the composition consumes; a durable SQLite one when `storageBackend === 'sqlite'`. */
+  readonly storageDomain: DomainFacility
+  /** Absolute path of the SQLite ledger artifact when `storageBackend === 'sqlite'`, else `undefined`. */
+  readonly ledgerSqlitePath: string | undefined
 }> {
   const root = reopen?.root ?? await mkdtemp(join(tmpdir(), 'dsh-agent-team-member-'))
   const checkout = join(root, 'checkout')
@@ -273,8 +279,18 @@ export async function realHarness(
   await ctx.plugin(TestablePresets, { default: 'team-member' })
   await ctx.plugin(AgentPresetPlugin, { id: 'team-member', plugins: teamMemberPlugins })
   await ctx.plugin(Storage)
-  ctx.storage.backend.register('memory', new MemoryStorageBackend())
-  const facility = new DomainFacility(ctx, { backend: 'memory', routes: {} })
+  // A test-owned storageDomain seam: the programmatic Team mount consumes this
+  // public facility, so a durable SQLite backend can replace the in-memory one
+  // without touching Host routing or Harness internals. Only the ledger medium
+  // changes; every other plugin is identical.
+  const ledgerSqlitePath = storageBackend === 'sqlite' ? join(root, 'dsh-home', 'storages', 'agent_team.sqlite') : undefined
+  if (ledgerSqlitePath === undefined) {
+    ctx.storage.backend.register('memory', new MemoryStorageBackend())
+  } else {
+    await mkdir(dirname(ledgerSqlitePath), { recursive: true })
+    ctx.storage.backend.register('sqlite', new SqliteStorageBackend({ path: ledgerSqlitePath, journalMode: 'wal' }))
+  }
+  const facility = new DomainFacility(ctx, ledgerSqlitePath === undefined ? { backend: 'memory', routes: {} } : { backend: 'sqlite', routes: {} })
   ctx.storage.mount('domain', facility)
   ctx.provide('storageDomain', facility)
   const workspaceId = WorkspaceId('workspace:member-test')
@@ -296,7 +312,7 @@ export async function realHarness(
   })
   const teamFiber = await ctx.plugin(AgentTeam)
   cleanups.push(async () => { await ctx.fiber.dispose(); await facility.closeAll(); await rm(root, { recursive: true, force: true }) })
-  return { ctx, workspaceId, root, checkout, workspaces, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState }
+  return { ctx, workspaceId, root, checkout, workspaces, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, storageDomain: facility, ledgerSqlitePath }
 }
 
 export async function waitFor<T>(probe: () => T | undefined, timeoutMs = 60_000): Promise<T> {
