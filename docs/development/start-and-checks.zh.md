@@ -104,3 +104,13 @@ npm run test:browser
 `test:browser` 不覆盖这两条 preview 通道。改动 scaffold composition 或 profile resolution 之后，必须手工启动它们各一次。
 
 `test:browser` 固定使用 keyless、确定性的 Host/Client 驱动，不读取真实 provider 凭据。代表性链路从已有 Thread 开始。Human 两次确认邀请未关注 Agent。随后验证 Agent Inbox 读取/回复、Human Project 与 Thread、页面 reload 后的 Host 持久事实。退出 Team mode 后验证普通 DSH surface 恢复。
+
+### 公开 turn 边界可行性验证
+
+`packages/agent-team/tests/public-turn-boundary.spec.ts` 是对通知调度必须依赖的公开 turn 边界的可复现隔离检查。它在临时 DSH home 上启动真实 Cordis Loader、Agent registry、AgentLoop、Session store 与 `team-member` preset，再用确定性内存适配器驱动一个 Member——无需外部凭据。
+
+- 单独运行：`npx vitest run packages/agent-team/tests/public-turn-boundary.spec.ts`；它也在 `npm test` 内运行，并锁定到仓库认证的 DSH 基线（见 [DSH 发布兼容性](../dsh-release-compatibility.zh.md)）。
+- 记录真实 `session/event` 流（`turn/start`、`step/end`、含 `reason.kind` 的 `turn/end`）以及适配器请求计数。
+- 断言普通候选只在真实 `reason.kind=completed` 的 `turn/end` 之后出现：工具返回、`step/end`、以及会 steer 出额外一步的 serial `agent/turn-stopping` 都不产生候选。
+- 断言混合 Inbox claim 在同一步领走整批 next-step 加一条 next-turn，且 `followup`、`inject`、`send(next-turn,false)` 都会被排空而非缓冲。
+- 限制：本检查只是公开合同的可行性证据——不实现也不验证生产调度器，不对外部模型或实装安装作任何声明；单独通过也不开放控制域（四道首门检查须各自独立通过）。

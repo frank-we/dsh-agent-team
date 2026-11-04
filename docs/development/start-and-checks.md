@@ -99,3 +99,13 @@ A command-line overlay is not an equivalent mount. The Host row's Human-profile 
 `test:browser` does not cover the two preview lanes, so boot them by hand after any change to scaffold composition or profile resolution.
 
 The browser journey uses a deterministic keyless Host/Client driver. It covers Agent Inbox reading/replying, Human Project and Thread navigation, persistence after reload, and restoration of the ordinary DSH surface after leaving Team mode.
+
+### Public turn-boundary feasibility verification
+
+`packages/agent-team/tests/public-turn-boundary.spec.ts` is a reproducible isolated check of the public turn boundary a notification scheduler must rely on. It boots the real Cordis Loader, Agent registry, AgentLoop, Session store, and `team-member` preset over a throwaway home, then drives a Member with a deterministic in-memory adapter — no external credentials.
+
+- Run it alone with `npx vitest run packages/agent-team/tests/public-turn-boundary.spec.ts`; it also runs under `npm test` and is pinned to the repository's certified DSH baseline (see [DSH release compatibility](../dsh-release-compatibility.md)).
+- It records the real `session/event` stream (`turn/start`, `step/end`, `turn/end` with `reason.kind`) plus the adapter request count.
+- It asserts an ordinary candidate exists only after a real `reason.kind=completed` `turn/end`: tool returns, `step/end`, and a serial `agent/turn-stopping` that steers an extra step produce none.
+- It asserts a mixed Inbox claim takes a whole next-step batch plus one next-turn item in one step, and that `followup`, `inject`, and `send(next-turn,false)` drain rather than buffer.
+- Limits: this is feasibility evidence for the public contract only — it does not implement or verify a production scheduler, makes no external-model or live-install claim, and passing it alone does not open the control domain (each of the four first-gate checks must pass independently).
