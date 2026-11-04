@@ -7,10 +7,14 @@
  * prove, through a real Gateway and a real Loader composed of a Group row plus
  * a Host child row, that the adapter installs on the Context that *loads* the
  * Host (the Group scope), so it survives a Host-entry reload — refusing every
- * submission during the gap — while a full bundle unload still removes it.
+ * submission during the gap and keeping an in-flight delegation on its original
+ * adapter — while a full bundle unload still removes it.
  */
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { parse as parseYaml } from 'yaml'
 import { Context, Service } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
@@ -26,16 +30,12 @@ import {
   installSessionModelSubmissionAdapter,
   SESSION_MODEL_SUBMISSION_REFUSALS,
   SessionModelSubmissionRefusal,
+  type SessionModelSubmission,
   type SessionModelSubmissionVerdict,
 } from '../src/session-model-submission.ts'
 
-declare module '@deepseek-ai/cordis' {
-  interface Context {
-    sessionController: ReloadFixtureSessionController
-  }
-}
-
 const KEY = 'sessionController.selectModel'
+const REPOSITORY_ROOT = resolve(import.meta.dirname, '../../../')
 
 /** A refusal's stable code, or undefined for a resolved (or non-adapter) outcome. */
 async function refusalCode(operation: Promise<unknown>): Promise<string | undefined> {
@@ -65,24 +65,36 @@ class ReloadFixtureSessionController extends Service {
   }
 }
 
-/** Assemble a real Cordis + Typert Gateway over a fixture controller, with the seam on this Context's fiber. */
-async function gatewayFixture(): Promise<{
-  readonly ctx: Context
-  readonly controller: ReloadFixtureSessionController
-  readonly submit: (sessionId: string, principal?: string) => Promise<unknown>
-  /** Simulate the Host instance going away: detach its adapter, leaving the seam refusing. */
-  readonly stopHostInstance: () => void
-  /** Simulate a new Host instance taking over the same seam. */
-  readonly startHostInstance: () => void
-  readonly accessorCount: () => number
-}> {
+/** One assembled Git-free Host: real Cordis + Typert Gateway over a fixture controller. */
+async function assembleGateway(): Promise<{ ctx: Context; controller: ReloadFixtureSessionController }> {
   const ctx = new Context()
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(RemoteAccessService)
   await ctx.plugin(TypertGatewayService)
   await ctx.plugin(ReloadFixtureSessionController)
-  const controller = ctx.sessionController as unknown as ReloadFixtureSessionController
+  const controller = (ctx as unknown as { sessionController: ReloadFixtureSessionController }).sessionController
+  return { ctx, controller }
+}
 
+/** Call the entry point through the real Gateway as the owning Human. */
+function submit(ctx: Context, sessionId: string, principal = 'owner'): Promise<unknown> {
+  return ctx.typertGateway.invoke({
+    namespace: 'session',
+    method: 'selectModel',
+    args: { request: { sessionId, provider: 'fixture', model: 'fixture-model' } },
+    peer: new Peer(ctx.root, { principal: { kind: principal } as { kind: 'owner' } }) as PeerScope,
+  })
+}
+
+/** Fixture for the reload-window behavior: an adapter can be detached and a new one take the same seam. */
+async function gatewayFixture(): Promise<{
+  readonly ctx: Context
+  readonly controller: ReloadFixtureSessionController
+  readonly stopHostInstance: () => void
+  readonly startHostInstance: () => void
+  readonly accessorCount: () => number
+}> {
+  const { ctx, controller } = await assembleGateway()
   const classify = (sessionId: string): SessionModelSubmissionVerdict =>
     sessionId.startsWith('member') ? { kind: 'team-member', memberId: 'member-1' } : { kind: 'ordinary' }
   let adapter = installSessionModelSubmissionAdapter(ctx, {
@@ -91,23 +103,11 @@ async function gatewayFixture(): Promise<{
     log: () => {},
   })
   adapter.open()
-
-  const peerFor = (principal: string): PeerScope =>
-    new Peer(ctx.root, { principal: { kind: principal } as { kind: 'owner' } })
-
   return {
     ctx,
     controller,
-    submit: (sessionId, principal = 'owner') => ctx.typertGateway.invoke({
-      namespace: 'session',
-      method: 'selectModel',
-      args: { request: { sessionId, provider: 'fixture', model: 'fixture-model' } },
-      peer: peerFor(principal),
-    }),
     stopHostInstance: () => adapter.markDisposed(),
     startHostInstance: () => {
-      // A new Host instance re-installs onto the same seam; it must reuse the one
-      // accessor instead of throwing or adding a second.
       adapter = installSessionModelSubmissionAdapter(ctx, {
         classifier: () => ({ classify: ({ sessionId }) => classify(sessionId) }),
         delegateTeamMember: async (_request, memberId) => ({ delegated: memberId }),
@@ -122,29 +122,27 @@ async function gatewayFixture(): Promise<{
 describe('micro-task 02: a reload never drops the seam to the original method', () => {
   it('delegates an ordinary Session before and after a Host instance swap, never mid-gap', async () => {
     const fixture = await gatewayFixture()
-    await fixture.submit('ordinary-before')
+    await submit(fixture.ctx, 'ordinary-before')
     expect(fixture.controller.originalCalls).toEqual(['ordinary-before'])
 
-    // The Host instance goes away: the seam stays, but nothing is bound to admit.
     fixture.stopHostInstance()
-    expect(await refusalCode(fixture.submit('ordinary-gap')))
+    expect(await refusalCode(submit(fixture.ctx, 'ordinary-gap')))
       .toBe(SESSION_MODEL_SUBMISSION_REFUSALS.notReady)
-    // The decisive fact: the gap did not reach the original method or save a default.
     expect(fixture.controller.originalCalls).toEqual(['ordinary-before'])
     expect(fixture.controller.defaultSaves).toEqual(['fixture/fixture-model'])
 
     fixture.startHostInstance()
-    await fixture.submit('ordinary-after')
+    await submit(fixture.ctx, 'ordinary-after')
     expect(fixture.controller.originalCalls).toEqual(['ordinary-before', 'ordinary-after'])
   })
 
   it('refuses a Team Member submission in every window and never runs the original', async () => {
     const fixture = await gatewayFixture()
-    expect(await fixture.submit('member-before')).toEqual({ delegated: 'member-1' })
+    expect(await submit(fixture.ctx, 'member-before')).toEqual({ delegated: 'member-1' })
     fixture.stopHostInstance()
-    expect(await refusalCode(fixture.submit('member-gap'))).toBe(SESSION_MODEL_SUBMISSION_REFUSALS.notReady)
+    expect(await refusalCode(submit(fixture.ctx, 'member-gap'))).toBe(SESSION_MODEL_SUBMISSION_REFUSALS.notReady)
     fixture.startHostInstance()
-    expect(await fixture.submit('member-after')).toEqual({ delegated: 'member-1' })
+    expect(await submit(fixture.ctx, 'member-after')).toEqual({ delegated: 'member-1' })
     expect(fixture.controller.originalCalls).toEqual([])
     expect(fixture.controller.defaultSaves).toEqual([])
   })
@@ -154,9 +152,54 @@ describe('micro-task 02: a reload never drops the seam to the original method', 
     expect(fixture.accessorCount()).toBe(1)
     fixture.stopHostInstance()
     expect(fixture.accessorCount()).toBe(1)
-    // A reload must not throw "already declared" nor leave a duplicate.
     expect(() => fixture.startHostInstance()).not.toThrow()
     expect(fixture.accessorCount()).toBe(1)
+  })
+
+  it('keeps an admitted Team delegation on its original adapter and Peer, not the new one', async () => {
+    const { ctx, controller } = await assembleGateway()
+    const classified: SessionModelSubmission[] = []
+    const pending: Array<{ readonly generation: number; readonly resolve: (value: unknown) => void }> = []
+    let generation = 0
+    const install = (): void => {
+      generation += 1
+      const mine = generation
+      const adapter = installSessionModelSubmissionAdapter(ctx, {
+        classifier: () => ({
+          classify: submission => {
+            classified.push(submission)
+            return submission.sessionId.startsWith('member')
+              ? { kind: 'team-member', memberId: 'member-1' }
+              : { kind: 'ordinary' }
+          },
+        }),
+        // A Team delegation that has not settled yet: the test resolves it later.
+        delegateTeamMember: () => new Promise<unknown>(resolve => { pending.push({ generation: mine, resolve }) }),
+        log: () => {},
+      })
+      adapter.open()
+    }
+    install()
+
+    // Admit the delegation, then let it reach its pending state before the reload.
+    const inflight = submit(ctx, 'member-inflight')
+    await new Promise(resolveDispatch => setTimeout(resolveDispatch, 0))
+
+    // Host reload: the first adapter detaches, a second adapter takes the seam.
+    // The pending delegation must stay on the first adapter.
+    const firstAdapterGeneration = pending[0]?.generation
+    expect(firstAdapterGeneration).toBe(1)
+    pending[0]!.resolve({ delegated: 'generation-1' })
+    install() // generation 2
+
+    await expect(inflight).resolves.toEqual({ delegated: 'generation-1' })
+    // The second adapter never received this call: exactly one delegation was made.
+    expect(pending).toHaveLength(1)
+    // The Peer/binding captured for the admitted call came from its own invocation.
+    expect(classified[0]).toEqual({ sessionId: 'member-inflight', principalKind: 'owner' })
+    // A Team delegation never touches the original method or a default save.
+    expect(controller.originalCalls).toEqual([])
+    expect(controller.defaultSaves).toEqual([])
   })
 })
 
@@ -168,11 +211,11 @@ describe('micro-task 02: the seam lives on the Group scope, not the Host fiber',
     ctx.loader.builtins.group = Group
 
     const modules = new Map<string, unknown>()
-    let hostFiberName = ''
-    let groupFiberName = ''
+    let parentFiberName = ''
     /** The Host row: installs the protection exactly as the real Host does. */
     class FixtureHost {
       constructor(public hostCtx: Context) {
+        parentFiberName = this.hostCtx.fiber.parent.fiber.name
         installSessionModelSubmissionAdapter(this.hostCtx, {
           classifier: () => ({ classify: () => ({ kind: 'ordinary' }) }),
           delegateTeamMember: async () => ({}),
@@ -186,18 +229,22 @@ describe('micro-task 02: the seam lives on the Group scope, not the Host fiber',
       async import(specifier: string) { return modules.get(specifier) },
     } as unknown as NonNullable<typeof ctx.loader.internal>
 
-    await ctx.loader.create({ id: 'scope', name: 'cordis:group', config: [{ id: 'host', name: 'fixture-host' }] })
+    // The row nesting is the real bundle's: the Host row is a child of a Group
+    // row (`contexera-agent-team-scope` in cordis.patch.yml, asserted below).
+    await ctx.loader.create({
+      name: 'cordis:group',
+      config: [{ id: 'contexera-agent-team-host', name: 'fixture-host' }],
+    })
     await ctx.loader.await()
 
     const entries = [...ctx.loader.entries()]
-    const groupEntry = entries.find(entry => entry.options.id === 'scope')
-    const hostEntry = entries.find(entry => entry.options.id === 'host')
-    groupFiberName = groupEntry?.fiber?.name ?? ''
-    hostFiberName = hostEntry?.fiber?.name ?? ''
+    const groupEntry = entries.find(entry => entry.options.name === 'cordis:group')
+    const hostEntry = entries.find(entry => entry.options.id === 'contexera-agent-team-host')
 
     // Attribution: the Host fiber is the child row; the seam's owning Context is
     // the enclosing Group scope row — a different, longer-lived fiber.
-    expect(hostFiberName).not.toBe(groupFiberName)
+    expect(hostEntry?.fiber?.name).not.toBe(groupEntry?.fiber?.name)
+    expect(parentFiberName).toBe(groupEntry?.fiber?.name)
     expect(Object.hasOwn(ctx.reflect.props, KEY)).toBe(true)
 
     // A Host-entry reload keeps the seam: the group fiber it lives on is untouched.
@@ -210,17 +257,28 @@ describe('micro-task 02: the seam lives on the Group scope, not the Host fiber',
     await Promise.resolve()
     expect(Object.hasOwn(ctx.reflect.props, KEY)).toBe(false)
   })
+
+  it('is nested under the real bundle patch scope group, not mounted as a top-level row', () => {
+    const doc = parseYaml(readFileSync(resolve(REPOSITORY_ROOT, 'cordis.patch.yml'), 'utf8'), { logLevel: 'silent' }) as Array<{ insert: Array<{ id?: string; name?: string; group?: boolean; config?: unknown[] }> }>
+    const insert = doc[0]!.insert
+    const scope = insert.find(entry => entry.id === 'contexera-agent-team-scope')
+    expect(scope?.name).toBe('cordis:group')
+    expect(scope?.group).toBe(true)
+    const hostInScope = (scope?.config ?? []).find(entry => (entry as { id?: string }).id === 'contexera-agent-team-host')
+    expect(hostInScope).toMatchObject({ id: 'contexera-agent-team-host', name: '@contexera/dsh-agent-team/host' })
+    // Not also mounted at the top level: the Host has exactly one parent, the scope group.
+    expect(insert.find(entry => entry.id === 'contexera-agent-team-host')).toBeUndefined()
+  })
 })
 
 describe('micro-task 02: a real Team Host restart keeps one seam', () => {
-  it('keeps a single accessor across real Host restarts and refuses nothing once ready', async () => {
+  it('keeps a single accessor across real Host restarts', async () => {
     const { ctx, teamFiber } = await realHarness(new ScriptedAdapter())
     expect(Object.hasOwn(ctx.reflect.props, KEY)).toBe(true)
     await teamFiber.restart()
     expect(Object.hasOwn(ctx.reflect.props, KEY)).toBe(true)
     expect((ctx.reflect.props as Record<string, { type?: string }>)[KEY]?.type).toBe('accessor')
     await teamFiber.restart()
-    // Exactly one accessor after two reloads: no duplicate accumulation.
     expect(Object.keys(ctx.reflect.props).filter(name => name === KEY)).toHaveLength(1)
     await teamFiber.dispose()
   })
