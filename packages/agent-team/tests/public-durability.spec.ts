@@ -11,7 +11,7 @@
  *   - an `agent/inbox/spliced` record is a durable *queue*, not a model admission;
  *   - a message claimed from that queue but rejected at `agent/pre-step` leaves no
  *     `user/message` and no model request — claimed is not admitted;
- *   - only a `user/message` (plus the request checkpoint) is admission to model
+ *   - only a `user/message` (plus the request input record) is admission to model
  *     input, and admission still proves nothing about remote processing, execution
  *     or Team read;
  *   - `ctx.sessions.flush` returns a boolean that is true only after at least one
@@ -207,8 +207,9 @@ describe('02 public durability — queue, claim and admission are three distinct
     expect(adapter.requests).toHaveLength(1)
     expect(JSON.stringify(adapter.requests[0]!.messages)).toContain('admitted body marker')
 
-    // The request checkpoint (request/header + request/context) is separate evidence
-    // from the user/message admission.
+    // The request metadata events (request/header + request/context) are separate
+    // evidence from the user/message admission — request metadata, not the public
+    // checkpoint policy's save barrier; the flush below is the durability gate.
     const ownTypes = own.map(event => event.type)
     expect(ownTypes).toContain('request/header')
     expect(ownTypes).toContain('request/context')
