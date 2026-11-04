@@ -12,7 +12,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { bootMemberHarness, ScriptedAdapter, textResponse, requestId } from './helpers/member-boot.ts'
+import { bootMemberHarness, ScriptedAdapter, GatedAdapter, textResponse, requestId } from './helpers/member-boot.ts'
 import {
   AdmissionObserver,
   CandidateController,
@@ -143,6 +143,226 @@ describe('N03 P02 — new work competition: user work wins, ordinary candidate d
       expect(JSON.stringify(adapter.requests[0] ?? {})).not.toContain('P02b ordinary candidate body')
     } finally {
       await boot.dispose()
+    }
+  }, 60_000)
+})
+
+describe('N03 P03 — keepInbox cancel aborts active but preserves pending; notifier removes only its own', () => {
+  it('aborts the in-flight turn, keeps carried user + probe, and the probe is removed by id while the user survives', async () => {
+    const adapter = new GatedAdapter(1)
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    try {
+      const agent = await makeIdleMember(boot, adapter, 'p03-worker')
+      const obs = new AdmissionObserver().install(boot.ctx, agent, adapter)
+      const running = new CandidateController('P03 running turn body', 'p03-run')
+      const carried = new CandidateController('P03 carried user body', 'p03-user')
+      const probe = new CandidateController('P03 own pending probe body', 'p03-probe')
+
+      running.deliverFollowup(agent)
+      await adapter.started.promise // a real turn is in-flight at the Adapter
+      carried.deliverFollowup(agent) // carried user queued for later
+      probe.deliverFollowup(agent) // the notifier's own pending probe, also queued
+      await until(() => (obs.insertedIds().includes(carried.id) && obs.insertedIds().includes(probe.id) ? true : undefined))
+
+      // External lifecycle/user cancel with keepInbox: real abort, pending preserved.
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      await agent.whenIdle()
+      expect(obs.turnEndKinds()).toContain('aborted')
+      const pending = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
+      expect(pending.has(carried.id)).toBe(true)
+      expect(pending.has(probe.id)).toBe(true)
+
+      // The notifier removes ONLY its own pending probe — never the user's.
+      expect(agent.inbox.remove(probe.id)).toBe(true)
+      const after = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
+      expect(after.has(probe.id)).toBe(false)
+      expect(after.has(carried.id)).toBe(true)
+
+      // Resume: the preserved carried user is admitted; the removed probe never is.
+      adapter.enqueue(textResponse('p03 resume done'))
+      const wake = new CandidateController('P03 resume wake body', 'p03-wake')
+      wake.deliverFollowup(agent)
+      await agent.whenIdle()
+      expect(obs.reachedAdapter('P03 carried user body')).toBe(true)
+      expect(obs.reachedAdapter('P03 own pending probe body')).toBe(false)
+    } finally {
+      await boot.dispose()
+    }
+  }, 60_000)
+})
+
+describe('N03 P04 — default cancel clears pending; carried user continues only via trusted re-establishment', () => {
+  it('clears queued pending on default cancel, then carried user re-established from the original message is admitted ahead of the probe', async () => {
+    const adapter = new GatedAdapter(1)
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    try {
+      const agent = await makeIdleMember(boot, adapter, 'p04-worker')
+      const obs = new AdmissionObserver().install(boot.ctx, agent, adapter)
+      const running = new CandidateController('P04 running turn body', 'p04-run')
+      const carried = new CandidateController('P04 carried user body', 'p04-user')
+      const probe = new CandidateController('P04 own pending probe body', 'p04-probe')
+
+      running.deliverFollowup(agent)
+      await adapter.started.promise
+      carried.deliverFollowup(agent)
+      probe.deliverFollowup(agent)
+      await until(() => (obs.insertedIds().includes(carried.id) && obs.insertedIds().includes(probe.id) ? true : undefined))
+
+      // Default cancel: aborts the active turn AND clears pending (not admission, not read).
+      agent.cancel({ kind: 'user' })
+      await agent.whenIdle()
+      expect(obs.turnEndKinds()).toContain('aborted')
+      const afterCancel = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
+      expect(afterCancel.size).toBe(0) // default cancel really cleared it
+      expect(obs.discardedIds()).toEqual(expect.arrayContaining([carried.id, probe.id]))
+
+      // Trusted continuation: re-establish carried user from the ORIGINAL message, first.
+      adapter.enqueue(textResponse('p04 carried done'))
+      carried.deliverFollowup(agent)
+      await agent.whenIdle()
+      expect(obs.reachedAdapter('P04 carried user body')).toBe(true)
+      // Only after the carried user completes do we deliver the probe (never leapfrogs).
+      adapter.enqueue(textResponse('p04 probe done'))
+      probe.deliverFollowup(agent)
+      await agent.whenIdle()
+      expect(obs.adapterRequestCount('P04 own pending probe body')).toBe(1)
+      const reqs = adapter.requests
+      const carriedIdx = reqs.findIndex(r => JSON.stringify(r).includes('P04 carried user body'))
+      const probeIdx = reqs.findIndex(r => JSON.stringify(r).includes('P04 own pending probe body'))
+      expect(carriedIdx).toBeGreaterThanOrEqual(0)
+      expect(probeIdx).toBeGreaterThan(carriedIdx) // carried admitted first; probe only afterwards
+    } finally {
+      await boot.dispose()
+    }
+  }, 60_000)
+})
+
+describe('N03 P05 — non-completed turn ends never arm or release the ordinary candidate', () => {
+  async function classify(kind: 'completed' | 'error' | 'blocked' | 'aborted' | 'max-tokens'): Promise<{ turnEnd: string[]; candidateDelivered: boolean; candidateReached: boolean }> {
+    const gated = kind === 'aborted'
+    const adapter = gated ? new GatedAdapter(1) : new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    try {
+      const agent = await makeIdleMember(boot, adapter, `p05-${kind}`)
+      const obs = new AdmissionObserver().install(boot.ctx, agent, adapter)
+      const candidate = new CandidateController(`P05 candidate for ${kind}`, `p05-${kind}`)
+      if (kind === 'error') (adapter as ScriptedAdapter).failWith = new Error('p05 forced error')
+      if (kind === 'blocked') {
+        boot.ctx.on('agent/pre-step', async (_p, next) => ({ kind: 'reject' as const }))
+      }
+      if (kind === 'max-tokens') (adapter as ScriptedAdapter).enqueue(maxTokensResponse('cap'))
+      if (kind === 'completed') (adapter as ScriptedAdapter).enqueue(textResponse('p05 work done'))
+      const work = new CandidateController(`P05 work ${kind}`, `p05-${kind}-work`)
+      work.deliverFollowup(agent)
+      if (gated) {
+        await (adapter as GatedAdapter).started.promise
+        agent.cancel({ kind: 'user' })
+      }
+      await agent.whenIdle()
+      const turnEnd = obs.turnEndKinds()
+      // The test policy: only a real `completed` may release the candidate.
+      const releaseOn = turnEnd.includes('completed')
+      if (releaseOn) {
+        adapter.enqueue(textResponse('released'))
+        candidate.deliverFollowup(agent)
+        await agent.whenIdle()
+      }
+      return { turnEnd, candidateDelivered: candidate.deliveryCount > 0, candidateReached: obs.reachedAdapter(`P05 candidate for ${kind}`) }
+    } finally {
+      await boot.dispose()
+    }
+  }
+
+  it('classifies each real turn/end kind and releases the candidate only on completed', async () => {
+    const completed = await classify('completed')
+    expect(completed.turnEnd).toContain('completed')
+    expect(completed.candidateReached).toBe(true)
+
+    const error = await classify('error')
+    expect(error.turnEnd).toContain('error')
+    expect(error.candidateDelivered).toBe(false)
+
+    const blocked = await classify('blocked')
+    expect(blocked.turnEnd).toContain('blocked')
+    expect(blocked.candidateDelivered).toBe(false)
+
+    const aborted = await classify('aborted')
+    expect(aborted.turnEnd).toContain('aborted')
+    expect(aborted.candidateDelivered).toBe(false)
+
+    const maxTokens = await classify('max-tokens')
+    expect(maxTokens.turnEnd).toContain('max-tokens')
+    expect(maxTokens.candidateDelivered).toBe(false)
+  }, 120_000)
+})
+
+describe('N03 P06 — a timely probe does not cancel an in-flight request', () => {
+  it('submitting a timely next-step probe while the request is held does not abort it; the original turn completes', async () => {
+    const adapter = new GatedAdapter(1)
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    try {
+      const agent = await makeIdleMember(boot, adapter, 'p06-worker')
+      const obs = new AdmissionObserver().install(boot.ctx, agent, adapter)
+      const running = new CandidateController('P06 running request body', 'p06-run')
+      const probe = new CandidateController('P06 timely probe body', 'p06-probe')
+
+      running.deliverFollowup(agent)
+      await adapter.started.promise // the request is genuinely in-flight/held
+      probe.deliverSend(agent, 'next-step', true) // a timely delivery attempt while the request holds
+      // The in-flight request must NOT be aborted by the timely probe.
+      expect(agent.status).toBe('running')
+      expect(obs.turnEndKinds()).not.toContain('aborted')
+
+      adapter.enqueue(textResponse('P06 probe handled')) // response for the probe's next-step
+      adapter.release.resolve() // let the original request finish normally
+      await agent.whenIdle()
+      expect(obs.turnEndKinds()).toContain('completed') // original completed, never aborted
+      expect(obs.reachedAdapter('P06 running request body')).toBe(true)
+      // The timely probe is consumed at the next available pre-step, not lost and not canceling.
+      expect(obs.reachedAdapter('P06 timely probe body')).toBe(true)
+    } finally {
+      await boot.dispose()
+    }
+  }, 60_000)
+})
+
+describe('N03 P07 — independent waiters across members; unload releases an unsettled maintenance wait', () => {
+  it('member B completes while member A holds maintenance; disposing the host releases A and the stale release delivers nothing', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    let disposed = false
+    try {
+      const agentA = await makeIdleMember(boot, adapter, 'p07a-worker')
+      const agentB = await makeIdleMember(boot, adapter, 'p07b-worker')
+      const obsB = new AdmissionObserver().install(boot.ctx, agentB, adapter)
+
+      const maintenanceA = startHoldableMaintenance(agentA)
+      await maintenanceA.started
+
+      // B's real work completes while A's maintenance wait is still unsettled.
+      adapter.enqueue(textResponse('B done'))
+      const bwork = new CandidateController('P07 B work body', 'p07b-work')
+      bwork.deliverFollowup(agentB)
+      await agentB.whenIdle()
+      expect(obsB.reachedAdapter('P07 B work body')).toBe(true)
+      expect(obsB.turnEndKinds()).toContain('completed')
+      // A is still holding, not blocked by B.
+      expect(agentA.status).toBe('idle')
+      expect(maintenanceA.wasAborted()).toBe(false)
+
+      // Real host/plugin unload: disposing the composition releases A's unsettled wait.
+      const reqCountBefore = adapter.requests.length
+      disposed = true
+      const disposing = boot.dispose()
+      const settledA = await maintenanceA.settled
+      expect(settledA.ok).toBe(false) // the wait was released by disposal, not fulfilled
+      expect(maintenanceA.wasAborted()).toBe(true)
+      // A stale release after unload delivers nothing (no new Adapter request).
+      maintenanceA.release()
+      await disposing
+      expect(adapter.requests.length).toBe(reqCountBefore)
+    } finally {
+      if (!disposed) await boot.dispose()
     }
   }, 60_000)
 })

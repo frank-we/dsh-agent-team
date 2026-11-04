@@ -135,7 +135,7 @@ export class CandidateController {
   }
 
   get deliveryCount(): number { return this.deliveries }
-  get id(): string { return this.message.id }
+  get id() { return this.message.id }
 
   /** Deliver once via a real public path (only after re-verification). */
   deliverFollowup(agent: Agent): void {
