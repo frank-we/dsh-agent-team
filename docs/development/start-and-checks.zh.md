@@ -124,3 +124,12 @@ npm run test:browser
 - 断言 `ctx.sessions.flush` 仅在持久化 listener 参与且全部成功时返回 `true`，无 listener 的 store 返回 `false`，抛错的 listener 会让它拒绝——`false` 与拒绝都不是可信的持久覆盖。
 - 通过同进程内另一后端实例读取同一 store 根的存储前缀（同进程冷读，非进程级硬重启），断言缓冲的 append / `turn/end` 在成功 flush 前只留在内存，因此不得推定 append 已保存。
 - 限制：仅可行性，且只是同进程内窄切片。程序化挂载的 harness 把 Team ledger 放在内存，本检查从同进程内第二个后端实例读取 Session 前缀；不证明针对持久（落盘）ledger 的进程级硬重启——该旅程由 02 各子票交付。无 provider 凭据：接纳只证进程内请求输入，不证远端处理/执行/Team 已读。单独通过不开放控制域。
+
+### 公开持久 ledger 重载可行性验证
+
+`packages/agent-team/tests/public-durability-persistent-reload.spec.ts` 是 02 第一张子票的正常保存与重载检查。它通过测试自有的 `ctx.storageDomain` seam 给真实公开组装一个持久介质：Team ledger 用 vendored SQLite（WAL），Session 保持真实 JSONL persistence，不改 Host、Harness 或 loop。
+
+- 单独运行：`npx vitest run packages/agent-team/tests/public-durability-persistent-reload.spec.ts`；也在 `npm test` 内运行，锁定仓库认证 DSH 基线（见 [DSH 发布兼容性](../dsh-release-compatibility.zh.md)）。
+- 把三个 Member 分别驱动到 inbox splice（排队、无 `user/message`）、claimed 后被 `agent/pre-step` 拒绝（turn `blocked`、无接纳、无请求）、以及 `user/message` 进入请求输入；随后在有真实持久 listener 参与下 flush 每个 Session，再正常 dispose。
+- 先由同进程第二个存储实例在 producer 仍存活时读取已提交的 SQLite operations 与各 Session 前缀；正常 dispose 后再由第二个新实例 replay ledger（校验并解析 Member）与 Session 前缀。二者与退出前已提交事实一致；replay 的是真实 domain，不是旁路文件。
+- 限制：这是正常 dispose/flush 重载。干净关机会取消仍未接纳的排队输入（尾部 clear splice），如实报告不隐藏；它不是进程级硬退出——那由 02b–02e 子票覆盖。无 provider 凭据，请求输入仅进程内。单独通过不验收父 02 票、不开放 03。
