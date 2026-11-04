@@ -18,10 +18,12 @@ export const observerPath = resolve(here, '../fixtures/n02-observer.ts')
 export interface ProducerReport { ok: boolean; [key: string]: unknown }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_resolve, reject) => { setTimeout(() => reject(new Error(`bounded wait exceeded (${label}, ${ms}ms)`)), ms) }),
-  ])
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<T>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`bounded wait exceeded (${label}, ${ms}ms)`)), ms)
+  })
+  // Clear the deadline once the race settles so no dangling timer keeps the loop alive.
+  return Promise.race([promise, timeout]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
 }
 
 /** Bounded wait for any phase-barrier promise; rejects (not hangs) past the deadline. */

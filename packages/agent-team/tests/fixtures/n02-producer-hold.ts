@@ -40,7 +40,7 @@ async function main(): Promise<void> {
     const finish = () => { if (settled) return; settled = true; resolve() }
     process.stdin.on('data', (buffer: Buffer) => { if (buffer.toString().includes('cleanup')) finish() })
     process.stdin.on('end', finish)
-    setTimeout(finish, 30_000)
+    setTimeout(finish, 120_000)
   })
   await boot.dispose()
   process.stdout.write('CLEANED\n')

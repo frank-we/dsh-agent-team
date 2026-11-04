@@ -10,13 +10,15 @@
  *   - M03  real SIGKILL after a claimed pre-step rejection: durable dequeue+reject.
  *   - M04  real request checkpoint + controlled delayed flush listener: the
  *          Adapter is blocked until release, then starts; prefix durable before kill.
- *   - M05  evidence ceiling: the shipped backend auto-drains a live tail within
- *          its 200ms batch window, so a plain no-flush hard exit cannot hold a
- *          durable gap — a recorded limitation, not a pass.
+ *   - M05  unproven / not pass: the shipped backend auto-drains a live tail within
+ *          its 200ms batch window, so a plain no-flush hard exit does not hold a
+ *          durable gap here; whether a public test seam can express a deterministic
+ *          one is pending the architect's ruling, not concluded by this test.
  *   - M06  ctx.sessions.flush contract: false / delayed / first-failure-rejects.
  *   - M07  real request checkpoint flush FAILURE blocks the Adapter; actual prefix.
  *   - M08  a live observer process reads the originals while the producer holds.
- *   - M09  real SQLite missing-medium / corrupt-file bounded failures.
+ *   - M09  real SQLite missing-medium / corrupt-file bounded failures, plus a
+ *          source-mismatch negative (a wrong target ref must not fabricate a match).
  *
  * Every hard-exit journey uses a fresh isolated root, a real SIGKILL confirmed
  * via `exit.signal === 'SIGKILL'`, and a fresh recovery process that reads only
@@ -278,9 +280,9 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
 
       // The backend's live-write batch timer (LIVE_WRITE_BATCH_MAX_DELAY_MS=200)
       // drains the tail WITHOUT any flush: after the window the "unsaved" tail is
-      // on disk too. A deterministic hard-exit gap therefore needs a persistence
-      // live-routing seam the public surface does not expose — a recorded
-      // limitation, NOT an M05 pass.
+      // on disk too. This only records that observation — it does NOT conclude the
+      // public surface lacks a seam. M05 stays unproven until the architect rules
+      // whether a public test seam can hold a deterministic unsaved tail.
       await new Promise(resolve => { setTimeout(resolve, 450) })
       const drained = await readSession(join(boot.root, 'sessions'), sessionId as never)
       const drainedCount = drained.events.length
@@ -310,6 +312,18 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
       // Read cutoff equals the producer's pre-read high-water mark (no new writes leaked in).
       expect(observer.operationCount).toBe(barrier.liveOperationCount)
       expect(observer.eventCount).toBe(barrier.liveEventCount)
+
+      // Source-mismatch negative: a wrong target ref must not fabricate a match —
+      // the observer reports the medium's actual identity, never the caller's claim.
+      const mismatched = await runObserver({
+        N02_ROOT: String(barrier.root),
+        N02_LEDGER: String(barrier.ledgerSqlitePath),
+        N02_SESSION: String(barrier.sessionId),
+        N02_REF: 'message:00000000-0000-0000-0000-000000000000',
+        N02_NOTICE: String(barrier.noticeId),
+      })
+      expect(mismatched.messageRefMatches).toBe(false)
+      expect(mismatched.coldNoticeId).toBeUndefined()
     } finally {
       await releaseAndAwait(held)
     }
@@ -319,6 +333,8 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
     const root = await mkdtemp(join(tmpdir(), 'n02-m09a-'))
     try {
       const missing = join(root, 'dsh-home', 'storages', 'agent_team.sqlite')
+      // Covers both "medium absent" and "empty history": a reader must fail loudly
+      // instead of silently creating an empty ledger and fabricating a recovery.
       await expect(readLedger(missing)).rejects.toThrow(/does not exist/)
       await expect(access(missing)).rejects.toBeDefined() // must not have been created
     } finally {
