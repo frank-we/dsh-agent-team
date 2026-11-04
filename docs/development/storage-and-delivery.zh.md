@@ -22,6 +22,13 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 
 定向执行：`npm run test:browser -- -t "four same-origin"`。传输改动验收前仍需运行完整套件。这些检查不代表跨页草稿、导航存储、私有未读同步或隐藏页自动已读已通过验证；它们需要单独评估。
 
+## 通知持久性回归
+`packages/agent-team/tests/public-durability-n02.spec.ts` 以进程故障矩阵驱动真实公开组装——Loader、AgentLoop、Session、Team preset、确定性 Adapter、SQLite WAL ledger 与 JSONL writer（已投递／claimed 被拒／已接纳的通知、真实 writer flush、真实 request checkpoint、父进程 `SIGKILL`，随后全新进程冷读两处原介质）——而非 mock。
+
+它钉住：排队通知可持久但未接纳；pre-step 拒绝后出队且不产生 `user/message`；保存屏障是真实 writer 参与的 `ctx.sessions.flush`，其 `false`／拒绝不可信；request checkpoint 在 flush 完成前阻止下游 Adapter 构造。这些检查所验证的行为见 [Memory、上下文压力与通知](../team-collaboration/memory-and-context.zh.md#agent-notification-boundary)。
+
+> TODO: 未 flush 的 live 尾巴尚不能证明是持久缺口——JSONL backend 以有界批处理定时器 drain live 事件，公开测试 seam 能否稳定持住未保存尾巴仍在核；结论确定后补记。
+
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
 - package README、manifest、导出和可见行为保持一致。

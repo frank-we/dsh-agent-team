@@ -22,6 +22,13 @@ JSON's whole-file rewrite cost grows with history — about 2.7× from 1k to 10k
 
 For a focused run: `npm run test:browser -- -t "four same-origin"`. Run the complete suite before accepting a transport change. These checks do not certify cross-page drafts, navigation storage, private unread synchronization, or hidden-page automatic reading; assess those separately.
 
+## Notification durability regression
+`packages/agent-team/tests/public-durability-n02.spec.ts` drives the real public composition — Loader, AgentLoop, Session, Team preset, a deterministic adapter, the SQLite WAL ledger, and the JSONL writer — through a process-fault matrix (delivered vs claimed-rejected vs admitted notice, a real-writer flush, the real request checkpoint, a parent `SIGKILL`, then a fresh cold read of both original mediums), never a mock.
+
+It pins that a queued notice is durable yet unadmitted, that a pre-step rejection dequeues it without a `user/message`, that the save barrier is a real-writer `ctx.sessions.flush` whose `false`/rejection are untrusted, and that the request checkpoint withholds the adapter until the flush completes. The behavior these checks exercise is documented in [Memory, context pressure, and notifications](../team-collaboration/memory-and-context.md#agent-notification-boundary).
+
+> TODO: an unflushed live tail is not yet proven to be a durable gap — the JSONL backend drains live events on a bounded batch timer, and whether a public test seam can hold a deterministic un-saved tail is under review; record the conclusion when resolved.
+
 ## Delivery checklist
 - No shipped DSH defaults were changed accidentally.
 - Package README, manifest, exports, and visible behavior agree.
