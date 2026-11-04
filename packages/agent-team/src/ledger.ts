@@ -596,6 +596,7 @@ function isEmptyInboxDelta(delta: AgentTeamInboxDelta): boolean {
     && delta.activityMarkers.added.length === 0 && delta.activityMarkers.removed.length === 0
     && (delta.reminderMarkers === undefined || (delta.reminderMarkers.added.length === 0 && delta.reminderMarkers.removed.length === 0))
     && (delta.mainMarkers === undefined || (delta.mainMarkers.added.length === 0 && delta.mainMarkers.removed.length === 0))
+    && (delta.control === undefined || (delta.control.added.length === 0 && delta.control.removed.length === 0))
 }
 
 function reminderMarkerKey(marker: AgentTeamReminderMarker): string {
@@ -2035,9 +2036,20 @@ export class AgentTeamLedger {
       ? this.recentInboxItems(authorized.memberId, workspaceIds[0]!, unreadThreads, taskNumbers)
       : Object.freeze([] as AgentTeamInboxItem[])
     const main = this.mainInboxItems(authorized.memberId, workspaceIds)
+    // Control receipts. A receipt whose Activity this reader can be shown is
+    // already one of that Thread's unread facts, so it is counted exactly once —
+    // never once as ordinary unread and again as a receipt. Only a receipt with
+    // no presentable Activity at all is added, because nothing else carries it;
+    // the isolated control listing, not this page, is where a receipt in a source
+    // this reader can no longer reach is discovered.
+    const controlFacts = authorized.kind === 'member'
+      ? [...this.state.controlFacts.values()].filter(fact => fact.memberId === authorized.memberId && workspaceIds.includes(fact.workspaceId))
+      : []
+    const unpresentableControlCount = controlFacts.filter(fact => fact.activityRef === undefined).length
     return Object.freeze({ humanMemberId: this.initialization().data.humanMemberId,
       items: Object.freeze(selected), hasMore: candidates.length > selected.length, main, recent,
-      totalUnreadCount: [...candidates, ...main].reduce((sum, item) => sum + item.unreadCount, 0),
+      controlCount: controlFacts.length,
+      totalUnreadCount: [...candidates, ...main].reduce((sum, item) => sum + item.unreadCount, 0) + unpresentableControlCount,
       totalDirectCount: [...candidates, ...main].reduce((sum, item) => sum + item.directCount, 0) })
   }
 
@@ -2207,7 +2219,7 @@ export class AgentTeamLedger {
    */
   private inboxCandidateThreads(memberId: AgentTeamMemberId): Iterable<AgentTeamThreadRef> {
     const refs = new Set<AgentTeamThreadRef>()
-    for (const source of [this.state.attentionThreadsByMember.get(memberId), this.state.directMarkersByMember.get(memberId), this.state.activityMarkersByMember.get(memberId), this.state.reminderMarkersByMember.get(memberId)]) {
+    for (const source of [this.state.attentionThreadsByMember.get(memberId), this.state.directMarkersByMember.get(memberId), this.state.activityMarkersByMember.get(memberId), this.state.reminderMarkersByMember.get(memberId), this.state.controlFactsByMember.get(memberId)]) {
       for (const threadRef of source?.keys() ?? []) refs.add(threadRef)
     }
     return refs
@@ -4515,12 +4527,19 @@ export class AgentTeamLedger {
       .filter(marker => consumedDirectMarkers.has(this.directMarkerKey(marker)))
     const activityMarkers = this.activityMarkersForFrom(projection, memberId, thread.threadRef)
       .filter(marker => batch.some(item => item.fact.kind === 'activity' && item.fact.activity.activityRef === marker.activityRef))
+    // A receipt is consumed by the same rule that consumes its Activity marker:
+    // only when this read actually presented that Activity. A receipt whose fact
+    // this read never reached — a truncated batch, another Thread, a Main read of
+    // an unrelated Thread — stays unread.
+    const consumedControlFacts = this.controlFactsForFrom(projection, memberId, thread.threadRef)
+      .filter(fact => fact.activityRef !== undefined
+        && batch.some(item => item.fact.kind === 'activity' && item.fact.activity.activityRef === fact.activityRef))
     // A selection that confirms no fact must not spend a Task reminder it never
     // reached. An unread-free read still confirms reminders as before, and a
     // selection that reaches at least one fact confirms them normally.
     const withholdsMarkers = selectedThroughSequence !== undefined && batch.length === 0 && unread.length > 0
     const reminderMarkers = withholdsMarkers ? [] : this.reminderMarkersForFrom(projection, memberId, thread.threadRef)
-    const inbox = this.inboxDelta(nextAttention, [], [], consumed, [], activityMarkers, [], [], [], reminderMarkers)
+    const inbox = this.inboxDelta(nextAttention, [], [], consumed, [], activityMarkers, [], [], [], reminderMarkers, [], [], [], consumedControlFacts)
     return Object.freeze({ ...(task === undefined ? {} : { task }), thread, unread, batch,
       ...(selectedThroughSequence === undefined ? {} : { selectedThroughSequence }),
       reminders: this.remindersFor(memberId, thread.threadRef),
@@ -4591,13 +4610,20 @@ export class AgentTeamLedger {
     const attention = this.attentionForFrom(projection, memberId, threadRef)
     const directKeys = new Set(this.frozenMarkerSnapshot(projection, memberId, threadRef).map(marker => this.directMarkerKey(marker)))
     const activityKeys = new Set(this.activityMarkersForFrom(projection, memberId, threadRef).map(marker => this.activityMarkerKey(marker)))
+    const controlKeys = new Set(this.controlFactsForFrom(projection, memberId, threadRef).flatMap(fact => fact.activityRef === undefined ? [] : [fact.activityRef]))
     const result: AgentTeamThreadReadFact[] = []
     for (const fact of this.threadFactsFrom(projection, threadRef)) {
-      if (this.isUnreadFact(fact, memberId, threadRef, attention, directKeys, activityKeys)) {
+      if (this.isUnreadFact(fact, memberId, threadRef, attention, directKeys, activityKeys, controlKeys)) {
         result.push(this.readFactFrom(projection, memberId, fact, true))
       }
     }
     return Object.freeze(result)
+  }
+
+  /** This reader's live control receipts in one Thread, in sequence order. */
+  private controlFactsForFrom(projection: Projection, memberId: AgentTeamMemberId, threadRef: AgentTeamThreadRef): readonly AgentTeamControlFact[] {
+    const facts = projection.controlFactsByMember.get(memberId)?.get(threadRef)
+    return facts === undefined ? [] : Object.freeze([...facts])
   }
 
   /**
@@ -4614,14 +4640,21 @@ export class AgentTeamLedger {
     attention: AgentTeamThreadAttention | undefined,
     directKeys: ReadonlySet<string>,
     activityKeys: ReadonlySet<string>,
+    controlKeys: ReadonlySet<string> = new Set<string>(),
   ): boolean {
     const marker = fact.kind === 'message' && directKeys.has(this.directMarkerKey({ memberId, threadRef,
       messageRef: fact.message.messageRef, sequence: fact.sequence }))
     const activityMarker = fact.kind === 'activity' && activityKeys.has(this.activityMarkerKey({ memberId, threadRef,
       activityRef: fact.activity.activityRef, sequence: fact.sequence }))
+    // A control receipt is its own claim on the fact: the Member owed this
+    // Activity even when it does not follow the Thread, and even when it caused
+    // it. It never invents a second fact — one Activity is one unread fact
+    // however many ways its reader is owed it, so a receipt that overlaps an
+    // Activity marker is not counted twice.
+    const control = fact.kind === 'activity' && controlKeys.has(fact.activity.activityRef)
     const ordinary = attention !== undefined && fact.sequence >= attention.startSequence
       && fact.sequence > attention.readThroughSequence && this.visibleToFollower(fact, memberId)
-    return marker || activityMarker || ordinary
+    return marker || activityMarker || control || ordinary
   }
 
   /**
@@ -4641,13 +4674,16 @@ export class AgentTeamLedger {
     const activityKeys = new Set(this.activityMarkersForFrom(projection, memberId, threadRef).map(marker => this.activityMarkerKey(marker)))
     for (const marker of receipt.inbox.activityMarkers.removed) activityKeys.delete(this.activityMarkerKey(marker))
     for (const marker of receipt.inbox.activityMarkers.added) activityKeys.add(this.activityMarkerKey(marker))
+    const controlKeys = new Set(this.controlFactsForFrom(projection, memberId, threadRef).flatMap(fact => fact.activityRef === undefined ? [] : [fact.activityRef]))
+    for (const fact of receipt.inbox.control?.removed ?? []) if (fact.activityRef !== undefined) controlKeys.delete(fact.activityRef)
+    for (const fact of receipt.inbox.control?.added ?? []) if (fact.activityRef !== undefined) controlKeys.add(fact.activityRef)
     let count = this.liveReminderMarkersFrom(projection, memberId, threadRef)
       .filter(marker => !receipt.inbox.reminderMarkers?.removed.some(removed => reminderMarkerKey(removed) === reminderMarkerKey(marker))).length
     for (const marker of receipt.inbox.reminderMarkers?.added ?? []) {
       if (!this.reminderMarkersForFrom(projection, memberId, threadRef).some(current => reminderMarkerKey(current) === reminderMarkerKey(marker))) count += 1
     }
     for (const fact of this.threadFactsFrom(projection, threadRef)) {
-      if (this.isUnreadFact(fact, memberId, threadRef, receipt.attention, directKeys, activityKeys)) count += 1
+      if (this.isUnreadFact(fact, memberId, threadRef, receipt.attention, directKeys, activityKeys, controlKeys)) count += 1
     }
     return count
   }

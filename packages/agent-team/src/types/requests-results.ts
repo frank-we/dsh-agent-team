@@ -824,6 +824,8 @@ export interface AgentTeamInbox {
   readonly humanMemberId: AgentTeamMemberId
   readonly items: readonly AgentTeamInboxItem[]
   readonly hasMore: boolean
+  /** Every live control receipt this reader holds in the requested Workspaces. A receipt is counted once however many roles named the reader, and it is never a second unread fact when its Activity is already in the ordinary queue. */
+  readonly controlCount: number
   /** Every Project whose Main stream holds unread for the reader, direct first, then newest first; never paged. */
   readonly main: readonly AgentTeamMainInboxItem[]
   /** Human readers only: the 「最近活跃」 slice, Threads this reader took part in, newest activity first, at most ten, excluding Threads the unread queue carries. Agent readers get an empty slice, so the model-facing Inbox stays exactly the unread queue. */

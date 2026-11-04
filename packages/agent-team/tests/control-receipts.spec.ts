@@ -71,11 +71,10 @@ function poolOf(records: readonly [string, unknown][]): MemoryMediaPool {
 }
 
 /**
- * Two Project owners, one Task, and the Task handed Human → A → B. The second
- * handover is deliberately A's own act, so the previous accountable is also the
- * actor.
+ * Two Project owners and one open Task accountable to nobody yet: the shape both
+ * handover journeys below start from.
  */
-async function seedTwoTransfers(rulesVersion = AGENT_TEAM_RULES_VERSION) {
+async function seedOwners(rulesVersion = AGENT_TEAM_RULES_VERSION) {
   const pool = new MemoryMediaPool()
   const ledger = await ledgerAt(pool, rulesVersion)
   const created = await ledger.createProject({ requestId: requestId('control-project'), actor: agentTeamHumanActor(),
@@ -89,13 +88,23 @@ async function seedTwoTransfers(rulesVersion = AGENT_TEAM_RULES_VERSION) {
     actor: agentTeamHumanActor(), workspaceId: alpha, projectRef, body: 'Hand this over' })).value))
   const toA = committed((await ledger.transferTask({ requestId: requestId('control-to-a'), actor: agentTeamHumanActor(),
     workspaceId: alpha, taskRef: started.task.taskRef, target: a.member.memberId, baseRevision: started.thread.revision })).value)
+  return { pool, ledger, projectRef, a, b, started, toA }
+}
+
+/**
+ * The same arrangement with the Task then handed A → B. The second handover is
+ * deliberately A's own act, so the previous accountable is also the actor.
+ */
+async function seedTwoTransfers(rulesVersion = AGENT_TEAM_RULES_VERSION) {
+  const seed = await seedOwners(rulesVersion)
+  const { ledger, a, b, started, toA } = seed
   // A is now accountable and has not read the transfer that appointed it, so its
   // own write is fenced behind the ordinary unread gate until it reads.
   const aRead = await ledger.readThread({ requestId: requestId('control-a-read'), actor: a.actor,
     workspaceId: alpha, taskRef: started.task.taskRef })
   const toB = committed((await ledger.transferTask({ requestId: requestId('control-to-b'), actor: a.actor,
     workspaceId: alpha, taskRef: started.task.taskRef, target: b.member.memberId, baseRevision: aRead.value.thread.revision })).value)
-  return { pool, ledger, projectRef, a, b, started, toA, toB }
+  return { ...seed, toB }
 }
 
 describe('AgentTeam control receipts', () => {
@@ -163,6 +172,62 @@ describe('AgentTeam control receipts', () => {
       return operation
     })
     await expect(harness(poolOf(reAddressed))).rejects.toThrow(/invalid Task transfer control receipts/)
+  })
+
+  it('makes a receipt discoverable without Attention, counts it once beside an Activity marker, and lets a read consume exactly it', async () => {
+    const { pool, ledger, projectRef, a, b, started } = await seedOwners()
+
+    // Seeding wrote membership and ownership notices into the Main stream, which
+    // are unrelated unread facts; both readers drain that page first so the
+    // counts below speak only about the Thread and its receipts.
+    await ledger.readMainStream({ requestId: requestId('control-a-main'), actor: a.actor, workspaceId: alpha, projectRef })
+    await ledger.readMainStream({ requestId: requestId('control-b-main'), actor: b.actor, workspaceId: alpha, projectRef })
+
+    // The handover that appointed A is itself a receipt A has not confirmed, so
+    // reading it is what drains A — receipts are read through the ordinary route.
+    const drained = await ledger.readThread({ requestId: requestId('control-a-drain'), actor: a.actor, workspaceId: alpha,
+      taskRef: started.task.taskRef })
+    expect(ledger.memberInbox(a.actor, {})).toMatchObject({ controlCount: 0, totalUnreadCount: 0, totalDirectCount: 0 })
+
+    // A then stops following, so the only reason its own handover is unread for A
+    // is A's own receipt on the far side: no Attention, no marker.
+    await ledger.changeAttention({ requestId: requestId('control-a-unfollow'), actor: a.actor, workspaceId: alpha,
+      taskRef: started.task.taskRef, action: 'unfollow' })
+    const handover = committed((await ledger.transferTask({ requestId: requestId('control-a-to-b'), actor: a.actor, workspaceId: alpha,
+      taskRef: started.task.taskRef, target: b.member.memberId, baseRevision: drained.value.thread.revision })).value)
+    const activityRef = handover.activity.activityRef
+
+    // A is not following and A caused the fact; the receipt still puts the
+    // Activity in A's own unread picture, once.
+    const aInbox = ledger.memberInbox(a.actor, {})
+    expect(aInbox).toMatchObject({ controlCount: 1, totalUnreadCount: 1 })
+    expect(aInbox.items.map(item => [item.thread.threadRef, item.unreadCount, item.directCount]))
+      .toEqual([[started.task.threadRef, 1, 0]])
+
+    // B follows as the new accountable AND holds a receipt for the same fact: the
+    // Activity is one unread fact, not two.
+    const bInbox = ledger.memberInbox(b.actor, {})
+    expect(bInbox).toMatchObject({ controlCount: 1, totalUnreadCount: 1 })
+    expect(bInbox.items.map(item => [item.thread.threadRef, item.unreadCount]))
+      .toEqual([[started.task.threadRef, 1]])
+
+    // A reads the Thread: the read presents that Activity and consumes exactly
+    // A's receipt, leaving A no unread work in it.
+    await ledger.readThread({ requestId: requestId('control-a-consume'), actor: a.actor, workspaceId: alpha, taskRef: started.task.taskRef })
+    const storedRead = storedOperations(pool).find(operation => operation.kind === 'team/thread-read'
+      && operation.requestId === 'control-a-consume')
+    expect(storedRead).toBeDefined()
+    const removed = (storedRead!.data as unknown as ControlInbox).inbox.control?.removed ?? []
+    expect(removed.map(fact => [fact.memberId, fact.role, fact.activityRef])).toEqual([[a.member.memberId, 'previous-accountable', activityRef]])
+    expect(ledger.memberInbox(a.actor, {})).toMatchObject({ controlCount: 0, totalUnreadCount: 0 })
+    // B's receipt is untouched: another Member's read is not B's acknowledgement.
+    expect(ledger.memberInbox(b.actor, {})).toMatchObject({ controlCount: 1, totalUnreadCount: 1 })
+
+    // The consumption is durable, not process state: the same records replay.
+    const reopened = new AgentTeamLedger(await tableAt(pool))
+    expect(() => reopened.validate()).not.toThrow()
+    expect(reopened.memberInbox(a.actor, {})).toMatchObject({ controlCount: 0, totalUnreadCount: 0 })
+    expect(reopened.memberInbox(b.actor, {})).toMatchObject({ controlCount: 1, totalUnreadCount: 1 })
   })
 
   it('writes no receipt under rules version 2, so an older segment keeps its stored bytes', async () => {
