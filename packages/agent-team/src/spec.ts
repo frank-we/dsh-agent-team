@@ -244,6 +244,24 @@ const mainAttentionKeySchema = z.object({
   projectRef: projectRefSchema,
 }).strict()
 
+const controlFactSchema = z.object({
+  memberId: memberIdSchema,
+  activityRef: activityRefSchema.optional(),
+  operationId: operationIdSchema,
+  sequence: z.number().int().positive(),
+  order: z.number().int().nonnegative(),
+  occurredAt: z.string().datetime(),
+  kind: z.enum(['transfer']),
+  workspaceId: workspaceIdSchema,
+  projectRef: projectRefSchema,
+  threadRef: threadRefSchema,
+  taskRef: taskRefSchema,
+  role: z.enum(['accountable', 'previous-accountable']),
+  claimRefs: z.array(claimRefSchema),
+  from: memberIdSchema.optional(),
+  to: memberIdSchema.optional(),
+}).strict()
+
 const inboxDeltaSchema = z.object({
   attention: z.object({
     set: z.array(attentionSchema),
@@ -268,6 +286,10 @@ const inboxDeltaSchema = z.object({
   mainAttention: z.object({
     set: z.array(mainAttentionSchema),
     removed: z.array(mainAttentionKeySchema),
+  }).strict().optional(),
+  control: z.object({
+    added: z.array(controlFactSchema),
+    removed: z.array(controlFactSchema),
   }).strict().optional(),
 }).strict()
 

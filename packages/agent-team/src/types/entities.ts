@@ -430,6 +430,47 @@ export interface AgentTeamReminderMarker {
   readonly sequence: number
 }
 
+/**
+ * One recipient-private receipt: the minimal immutable record that a Member was
+ * the legitimate subject of a control fact at the moment its operation
+ * committed. It is written inside the same operation as the business change and
+ * is never reconstructed from later state, so replay re-derives it from the
+ * facts that operation itself committed.
+ */
+export interface AgentTeamControlFact {
+  /** The one Member this receipt belongs to. */
+  readonly memberId: AgentTeamMemberId
+  /** Original Activity identity when the fact has one; otherwise identity is `operationId` alone. */
+  readonly activityRef?: AgentTeamActivityRef | undefined
+  /** Identity of the operation that committed this fact. */
+  readonly operationId: AgentTeamOperationId
+  /** Ledger sequence of that operation. */
+  readonly sequence: number
+  /** Position inside the operation, so one operation's several facts keep their original order. */
+  readonly order: number
+  readonly occurredAt: string
+  /** What changed for this Member. */
+  readonly kind: AgentTeamControlKind
+  /** Source address a reader needs to route the fact back to its Thread. */
+  readonly workspaceId: WorkspaceId
+  readonly projectRef: AgentTeamProjectRef
+  readonly threadRef: AgentTeamThreadRef
+  readonly taskRef: AgentTeamTaskRef
+  /** This Member's own role in the fact. */
+  readonly role: AgentTeamControlRole
+  /** Only this Member's affected Claims. */
+  readonly claimRefs: readonly AgentTeamClaimRef[]
+  /** Transfer endpoints, present on a transfer fact. */
+  readonly from?: AgentTeamMemberId | undefined
+  readonly to?: AgentTeamMemberId | undefined
+}
+
+/** What a control fact records. */
+export type AgentTeamControlKind = 'transfer'
+
+/** This Member's role in a control fact. */
+export type AgentTeamControlRole = 'accountable' | 'previous-accountable'
+
 /** Durable changes to private Member inbox state carried by one operation. */
 export interface AgentTeamInboxDelta {
   readonly attention: {
@@ -462,6 +503,11 @@ export interface AgentTeamInboxDelta {
     readonly set: readonly AgentTeamMainAttention[]
     /** Main stream Attention periods ended by this operation. */
     readonly removed: readonly AgentTeamMainAttentionKey[]
+  }
+  /** Present only when it changes something, so every delta written before control receipts existed keeps its stored bytes. */
+  readonly control?: {
+    readonly added: readonly AgentTeamControlFact[]
+    readonly removed: readonly AgentTeamControlFact[]
   }
 }
 

@@ -151,10 +151,10 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     ledgerAtBoot(test).validate()
   })
 
-  it('boots an empty Team on rules version 2 and rejects old ledger media', async () => {
+  it('boots an empty Team on the current rules version and rejects old ledger media', async () => {
     const pool = new MemoryMediaPool()
     const first = await harness(pool)
-    expect(first.ctx.agentTeam.status()).toEqual({ initialized: true, sequence: 2, operationCount: 2, projectCount: 0, agentMemberCount: 0, humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, rulesVersion: 2 })
+    expect(first.ctx.agentTeam.status()).toEqual({ initialized: true, sequence: 2, operationCount: 2, projectCount: 0, agentMemberCount: 0, humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, rulesVersion: 3 })
     const records = [...pool.media.get('agent_team')!.tables.get('operations')!.values()]
     await first.fiber.dispose()
     const replay = await first.ctx.plugin(AgentTeam)
@@ -355,8 +355,8 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     expect(revivedLedger.inbox(actor, { workspaceId: alpha }).totalUnreadCount).toBe(0)
     // Adopting a later rules version afterwards must not re-judge the legacy accept recorded before it.
     const table = revived.facility.get('agent_team')!.table('operations') as unknown as KvTable<AgentTeamOperationId, AgentTeamOperation>
-    await new AgentTeamLedger(table, { rulesVersion: 2 }).initialize()
-    const upgraded = new AgentTeamLedger(table, { rulesVersion: 2 })
+    await new AgentTeamLedger(table).initialize()
+    const upgraded = new AgentTeamLedger(table)
     expect(() => upgraded.validate()).not.toThrow()
     expect(upgraded.inbox(actor, { workspaceId: alpha }).totalUnreadCount).toBe(0)
   })
