@@ -59,11 +59,15 @@ L02 shows three late windows — an observed-but-unprocessed completed `turn/end
 
 L04 unloads only the Team composition, leaving the base AgentLoop, Session store, and preset registry live; the same ordinary non-Team Session does a real request and a real tool turn both before and after the unload — its actual request carries the installed tool and the user body with no Team tool name, and no Team preset is composed in either phase.
 
-L05 reads the original ledger and full JSONL prefix through the public reader (empty checkpoint, base sequence zero, shipped inbox projection) using the real target notice identity. A queued notice is pending there before unload; after a clean unload the projection drops it and the original pending is gone, yet resume re-derives a NEW notice (new id bound to the same ledger fact) from the still-unread ledger — recovery of unread Team evidence, not a replay of the old insertion.
+L05 reads the original ledger and full JSONL prefix through the public reader (empty checkpoint, base sequence zero, shipped inbox projection) using the real target notice identity. A queued notice is pending there before unload; after a clean unload the projection drops it and the original pending is gone, yet resume re-derives a NEW notice (new id bound to the same ledger fact) from the still-unread ledger.
+
+That recovery is appended after the pre-unload prefix: the old insertion stays history and is not re-inserted, which is recovery of unread Team evidence, not a replay of the old insertion.
 
 A notice the old process actually admitted is recognised as a `user/message` (same id, not re-listed pending) and carried forward on resume.
 
-L06 corrupts one Member's Session artifact; boot survives, that Member is not activated and keeps a public activation diagnostic while its real unread Team fact and diagnostic are retained in the original ledger, and the other Member keeps working with its durable Session intact. One Member holding an unsettled lifecycle wait does not block another Member from finishing real work, and that wait is released as cancelled, not fulfilled.
+L06 corrupts one Member's Session artifact; boot survives and that Member is not activated. Its activation diagnostic is current Host runtime state re-derived from the failure, not a persisted ledger operation; the same Member's real Team unread fact stays unread in the original ledger, where the unread set the ledger re-derives is identical before and after the fault.
+
+The other Member keeps working with its durable Session intact; one Member holding an unsettled lifecycle wait does not block another Member from finishing real work, and that wait is released as cancelled, not fulfilled.
 
 These checks prove only what the public lifecycle Interface can express. L02's timer and re-verification are controllable probes standing in for a future scheduler, not production scheduling; a durable pending that survives a hard crash is N02's save-barrier evidence, reused rather than re-proven. This example exercises a clean unload only, not default `cancel`: re-deriving a new notice from still-unread ledger evidence is expected recovery of unread Team evidence, not a replay of cancelled user input, and production covered/read suppression stays out of this gate (N09).
 
