@@ -50,6 +50,21 @@ These checks prove only what the PUBLIC Agent Interface can express. They do not
 
 A default `cancel` does not automatically recover a not-yet-admitted pending user input, so its preservation is not claimed. The original Inbox insertion remains as Session `agent/inbox/spliced` history, and `clear` only empties the current inbox projection — an empty projection does not prove the history body or a durable source never existed. The notifier must not replay a cancelled pending input on its own authority from that old insertion, and durable trust in what was delivered rests on N02's actual flush and prefix evidence.
 
+## Notification lifecycle regression
+`packages/agent-team/tests/public-lifecycle-n04.spec.ts` drives the same real public composition — SQLite WAL ledger plus JSONL Sessions — through the lifecycle matrix L01–L06. L07 is QA's and the reviewer's independent re-check of N01–N04 on the same final version, not an executor test here. A real unload is a fiber-only dispose that keeps the medium on disk; the reload reopens the same durable root and Team startup re-activates the enabled Member via `agents.resume` into a new exact Agent and Session for the same durable id.
+
+L01 shows the exact objects are replaced (same id, new identity), the preset is re-established, the resumed Session keeps the old generation's real work, the new instance completes its own work, and a stale old reference cannot reach the new adapter or Session.
+
+L02 shows three late windows — an observed-but-unprocessed completed `turn/end` callback, an armed context-owned timer, and a barrier-held async re-verification — all go inert after a real reload while the new generation works. L03 shows a real unload aborts an unsettled maintenance wait and settles an admitted in-flight model request through the adapter's abort contract; an old gate released afterwards delivers nothing.
+
+L04 unloads only the Team composition, leaving the base AgentLoop, Session store, and preset registry live; a plain non-Team Session created there runs a normal turn with no Team preset, tools, prompt, or notice residue.
+
+L05 shows recovery reads only the original ledger and full JSONL prefix through the public reader (empty checkpoint, base sequence zero, shipped inbox projection): it does not resurrect a queued notice the durable log shows was discarded even though the old live inbox held it, and it recognises a notice the old process actually admitted as a `user/message` rather than re-surfacing it as pending.
+
+L06 corrupts one Member's Session artifact; boot survives, that Member is simply not activated, and the other Member and the whole composition keep working with its durable Session intact.
+
+These checks prove only what the public lifecycle Interface can express. L02's timer and re-verification are controllable probes standing in for a future scheduler, not production scheduling; a durable pending that survives a hard crash is N02's save-barrier evidence, reused rather than re-proven; and clearing the live inbox is not proof of durable removal.
+
 ## Delivery checklist
 - No shipped DSH defaults were changed accidentally.
 - Package README, manifest, exports, and visible behavior agree.

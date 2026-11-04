@@ -50,6 +50,21 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 
 默认 `cancel` 不会自动恢复尚未接纳的 pending 用户输入，故不声称其被保留。原 Inbox insertion 仍是 Session `agent/inbox/spliced` 历史，`clear` 只清空当前 inbox projection——projection 为空并不证明历史正文或持久来源从不存在。通知方不得凭该旧 insertion 自行重放已取消的 pending 输入，对实际投递的持久可信度仍取决于 N02 的实际 flush 与前缀证据。
 
+## 通知生命周期回归
+`packages/agent-team/tests/public-lifecycle-n04.spec.ts` 以同一套真实公开组装——SQLite WAL ledger 加 JSONL Session——驱动生命周期矩阵 L01–L06。L07 是 QA 与 reviewer 在同一最终版本上对 N01–N04 的独立复核，不是本文件里的执行者测试。真实卸载是只 dispose fiber、把介质留在磁盘上；重载重开同一 durable root，Team 启动经 `agents.resume` 把 enabled Member 重激活为同一 durable id 上的新 exact Agent 与 Session。
+
+L01 表明 exact 对象被替换（同 id、新对象）、preset 重新成立、resumed Session 保留旧生成的真实工作、新实例完成自己的工作，且旧引用无法触达新 adapter 或 Session。
+
+L02 表明三个迟到窗口——已观察未处理的 completed `turn/end` 回调、已 arm 的 context 自有 timer、已启动但屏障未释放的异步重验——在真实重载后都失效，而新生成正常工作。L03 表明真实卸载会 abort 未落定的 maintenance 等待、并让已准入的在途 model 请求按 adapter abort 契约 settle；之后释放旧 gate 不投递任何东西。
+
+L04 只卸载 Team 组装，保留基础 AgentLoop、Session store 与 preset registry 存活；在其上创建的普通非 Team Session 跑一次正常 turn，没有 Team preset、工具、prompt 或 notice 残留。
+
+L05 表明恢复只经公开 reader 读原 ledger 与完整 JSONL 前缀（空 checkpoint、baseSeq 0、shipped inbox projection）：它不会复活 durable 日志已显示被丢弃的排队 notice——尽管旧 live inbox 曾持有它——并把旧进程真正接纳的 notice 识别为 `user/message`，而非重新当作 pending。
+
+L06 破坏一个 Member 的 Session 产物；boot 存活，该 Member 只是未被激活，另一个 Member 与整个组装继续工作，其 durable Session 完好。
+
+这些检查只证明公开生命周期 Interface 能表达的部分。L02 的 timer 与重验是替未来调度占位的可控探针，不是生产调度；硬崩溃后仍存活的 durable pending 是 N02 的保存屏障证据，复用而非重证；清空 live inbox 不是持久删除的证明。
+
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
 - package README、manifest、导出和可见行为保持一致。
