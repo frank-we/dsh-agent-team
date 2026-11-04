@@ -10,11 +10,17 @@
  *   - M03  real SIGKILL after a claimed pre-step rejection: durable dequeue+reject.
  *   - M04  real request checkpoint + controlled delayed flush listener: the
  *          Adapter is blocked until release, then starts; prefix durable before kill.
- *   - M05  unproven / not pass: the shipped backend auto-drains a live tail within
- *          its 200ms batch window, so a plain no-flush hard exit does not hold a
- *          durable gap here; whether a public test seam can express a deterministic
- *          one is pending the architect's ruling, not concluded by this test.
- *   - M06  ctx.sessions.flush contract: false / delayed / first-failure-rejects.
+ *   - M05  a public test-owned SessionPersistence ADAPTER over a real JSONL
+ *          backend in an INDEPENDENT Context holds a deterministic unsaved tail
+ *          (the shipped backend's private 200ms router never sees main live
+ *          events). A real SIGKILL leaves the ledger anchor durable while the
+ *          Session source for it is absent — a durable anchor is not a durable
+ *          source. Proves only this controlled public adapter's fault window.
+ *   - M06  ctx.sessions.flush contract (false / delayed / first-failure by
+ *          registration / non-Error value preserved / writer+fail+delay in one
+ *          flush) AND a real partial write: the adapter durably accepts a
+ *          contiguous sub-batch, then a SIGKILL leaves exactly that partial
+ *          logical prefix, never a fabricated tail.
  *   - M07  real request checkpoint flush FAILURE blocks the Adapter; actual prefix.
  *   - M08  a live observer process reads the originals while the producer holds.
  *   - M09  real SQLite missing-medium / corrupt-file bounded failures, plus a
@@ -35,8 +41,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { bootMemberHarness, GatedAdapter, ScriptedAdapter, textResponse, requestId } from './helpers/member-boot.ts'
 import { drivePendingSave } from './helpers/n02-scenario.ts'
 import { FlushGate } from './helpers/n02-policy.ts'
-import { runProducerReport, spawnHoldProducer, spawnSigkillProducer, spawnPolicyProducer, killWithSigkill, runObserver, releaseAndAwait, boundedWait } from './helpers/n02-spawn.ts'
-import { readLedger, readSession } from './helpers/durable-reader.ts'
+import { runProducerReport, spawnHoldProducer, spawnSigkillProducer, spawnPolicyProducer, spawnSeamProducer, killWithSigkill, runObserver, releaseAndAwait, boundedWait } from './helpers/n02-spawn.ts'
+import { readLedger } from './helpers/durable-reader.ts'
 
 afterEach(() => { /* boot dispose is awaited inside each test */ })
 
@@ -251,47 +257,104 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
       offA()
       offB()
       expect(await boot.ctx.sessions.flush(agent.session)).toBe(true)
+
+      // (c) A non-Error original value is preserved EXACTLY (never wrapped in an Error).
+      const nonError = 'm06 exact non-Error rejection value'
+      const offNon = boot.ctx.on('session/flush', () => { throw nonError })
+      await expect(boot.ctx.sessions.flush(agent.session)).rejects.toBe(nonError)
+      offNon()
+
+      // (d) A failing listener + a still-delayed listener + the REAL writer all
+      // participate in ONE flush: while the delay is unresolved the flush does NOT
+      // settle even though a rejection already exists; after all settle it rejects
+      // the first-registered failure's original value.
+      const stallGate = new FlushGate()
+      stallGate.mode = 'stall'
+      stallGate.install(boot.ctx)
+      const firstFail = new Error('m06 first-registered among simultaneous failures')
+      const offFirst = boot.ctx.on('session/flush', () => { throw firstFail })
+      let settledSimultaneous = false
+      const simultaneous = boot.ctx.sessions.flush(agent.session).then(value => { settledSimultaneous = true; return value })
+      await new Promise(resolve => { setTimeout(resolve, 30) })
+      expect(settledSimultaneous).toBe(false)
+      expect(stallGate.stalledCount).toBeGreaterThanOrEqual(1)
+      stallGate.release()
+      await expect(simultaneous).rejects.toBe(firstFail)
+      offFirst()
     } finally {
       await boot.dispose()
     }
   }, 120_000)
 
-  it('M05 evidence ceiling — observe the shipped JSONL backend auto-drain a live tail within its 200ms batch window, so a plain no-flush turn leaves no durable gap here (M05 unproven, pending architect ruling)', async () => {
-    const adapter = new ScriptedAdapter()
-    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+  it('M06 — a real partial write: the adapter durably accepts a contiguous sub-batch, then a SIGKILL leaves exactly that partial logical prefix (never a fabricated tail)', async () => {
+    const held = spawnSeamProducer('m06', { body: 'm06 partial target body', forward: 3 })
+    const barrier = await boundedWait(held.report, 120_000, 'm06 partial report')
     try {
-      const project = await boot.ctx.agentTeam.createProject({ requestId: requestId('m05-project'), workspaceId: boot.workspaceId, name: 'N02 m05', description: 'unsaved tail ceiling' })
-      const member = await boot.ctx.agentTeam.addMember({ requestId: requestId('m05-member'), workspaceId: boot.workspaceId, handle: 'tail-worker', description: 'm05 worker', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-      const agent = boot.ctx.agents.get(member.status.member.sessionId)!
-      const sessionId = String(agent.session.id)
-
-      // Committed prefix.
-      adapter.enqueue(textResponse('prefix done'))
-      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'prefix body' }], source: { kind: 'user' } }))
-      await agent.whenIdle()
-      expect(await boot.ctx.sessions.flush(agent.session)).toBe(true)
-      const prefixCount = agent.session.ownEvents().length
-
-      // Target turn appended to memory; NO explicit flush afterwards.
-      adapter.enqueue(textResponse('tail done'))
-      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'm05 tail body' }], source: { kind: 'user' } }))
-      await agent.whenIdle()
-      expect(agent.session.ownEvents().length).toBeGreaterThan(prefixCount) // tail is in memory
-
-      // The backend's live-write batch timer (LIVE_WRITE_BATCH_MAX_DELAY_MS=200)
-      // drains the tail WITHOUT any flush: after the window the "unsaved" tail is
-      // on disk too. This only records that observation — it does NOT conclude the
-      // public surface lacks a seam. M05 stays unproven until the architect rules
-      // whether a public test seam can hold a deterministic unsaved tail.
-      await new Promise(resolve => { setTimeout(resolve, 450) })
-      const drained = await readSession(join(boot.root, 'sessions'), sessionId as never)
-      const drainedCount = drained.events.length
-      await drained.dispose()
-      expect(drainedCount).toBeGreaterThan(prefixCount)
+      expect(barrier.mode).toBe('m06')
+      expect(barrier.prefixDisk).toBe(barrier.cutoff)
+      expect(barrier.forwardTailCount).toBe(3)
+      // A real accepted sub-batch: the durable prefix is cutoff + the forwarded
+      // sub-batch, strictly less than the live tail.
+      expect(barrier.acceptedDisk).toBe(Number(barrier.cutoff) + Number(barrier.forwardTailCount))
+      expect(Number(barrier.acceptedDisk)).toBeLessThan(Number(barrier.liveEventCount))
+      expect(barrier.gateHolding).toBe(true)
+      await killWithSigkill(held)
+      const recovery = await runObserver({
+        N02_ROOT: String(barrier.root), N02_LEDGER: String(barrier.ledgerSqlitePath),
+        N02_SESSION: String(barrier.sessionId), N02_REF: '', N02_NOTICE: '',
+      })
+      // The durable Session is exactly the accepted partial prefix: a real
+      // contiguous prefix, not the full live tail and never a fabricated/repaired
+      // record. The ledger still replays every committed operation.
+      expect(recovery.eventCount).toBe(barrier.acceptedDisk)
+      expect(Number(recovery.eventCount)).toBeGreaterThan(Number(barrier.cutoff))
+      expect(recovery.operationCount).toBe(barrier.liveOperationCount)
     } finally {
-      await boot.dispose()
+      if (held.child.exitCode === null && held.child.signalCode === null) held.child.kill('SIGKILL')
+      await rm(String(barrier.root), { recursive: true, force: true })
     }
-  }, 120_000)
+  }, 180_000)
+
+  it('M05 — a public test-owned SessionPersistence adapter over a real JSONL backend holds a deterministic unsaved tail; a real SIGKILL leaves the ledger anchor durable but its Session source absent', async () => {
+    const held = spawnSeamProducer('m05', { body: 'm05 real target body' })
+    const barrier = await boundedWait(held.report, 120_000, 'm05 report')
+    try {
+      expect(barrier.mode).toBe('m05')
+      // The committed prefix really landed on the original medium.
+      expect(barrier.prefixDisk).toBe(barrier.cutoff)
+      // The target genuinely ran in the LIVE session: notice admitted + Adapter
+      // input + a completed turn, all beyond the prefix.
+      expect(barrier.liveUserMessage).toBe(true)
+      expect(barrier.liveTurnEnd).toBe(true)
+      expect(Number(barrier.targetAdapterRequests)).toBeGreaterThanOrEqual(1)
+      expect(Number(barrier.liveEventCount)).toBeGreaterThan(Number(barrier.cutoff))
+      // ...yet the underlying medium still holds ONLY the prefix: a deterministic
+      // unsaved tail the shipped 200ms router can never see (it is not wired to
+      // main events) and the producer cannot flush.
+      expect(barrier.underlyingEventCount).toBe(barrier.cutoff)
+      expect(barrier.gateHolding).toBe(true)
+      // Only a real SIGKILL ends the producer (no dispose/close/final flush).
+      await killWithSigkill(held)
+      const recovery = await runObserver({
+        N02_ROOT: String(barrier.root), N02_LEDGER: String(barrier.ledgerSqlitePath),
+        N02_SESSION: String(barrier.sessionId), N02_REF: String(barrier.targetMessageRef), N02_NOTICE: String(barrier.noticeId),
+      })
+      // The ledger anchor is durable and the anchor count matches the live one...
+      expect(recovery.ledgerAnchorRefs).toContain(barrier.targetMessageRef)
+      expect(recovery.operationCount).toBe(barrier.liveOperationCount)
+      // ...but the Session source for that anchor was in the unsaved tail: it is
+      // GONE. A durable ledger anchor does not imply a durable Session source.
+      expect(recovery.ledgerAnchorInSession).toBe(false)
+      expect(recovery.coldNoticeId).toBeUndefined()
+      expect(recovery.coldInboxPending).toBe(false)
+      expect(recovery.coldUserMessage).toBe(false)
+      // The durable Session is exactly the prefix — never the in-memory tail.
+      expect(recovery.eventCount).toBe(barrier.cutoff)
+    } finally {
+      if (held.child.exitCode === null && held.child.signalCode === null) held.child.kill('SIGKILL')
+      await rm(String(barrier.root), { recursive: true, force: true })
+    }
+  }, 180_000)
 
   it('M08 — a live observer process reads the originals while the producer holds the gate', async () => {
     const held = spawnHoldProducer('m08')

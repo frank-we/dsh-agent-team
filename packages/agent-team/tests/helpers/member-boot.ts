@@ -41,6 +41,7 @@ import AgentTeam from '../../src/index.ts'
 import { SqliteStorageBackend } from '../../src/vendor/storage-sqlite/index.ts'
 import type { AgentTeamMemberId, AgentTeamRequestId } from '../../src/types.ts'
 import { MemoryStorageBackend } from './memory-backend.ts'
+import { SeamPersistence } from './n02-seam.ts'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 
 export const requestId = (value: string): AgentTeamRequestId => value as AgentTeamRequestId
@@ -179,6 +180,10 @@ export interface MemberBootResult {
   readonly storageDomain: DomainFacility
   /** Absolute path of the SQLite ledger artifact when `storageBackend === 'sqlite'`, else `undefined`. */
   readonly ledgerSqlitePath: string | undefined
+  /** The public test-owned persistence adapter, when `options.seamPersistence` is set. */
+  readonly seam: SeamPersistence | undefined
+  /** The independent Context that hosts the real JSONL backend behind the seam, when set. */
+  readonly seamBackend: Context | undefined
   /** Disposable normal cleanup: dispose the fiber, close the facility, remove this run's tree. */
   readonly dispose: () => Promise<void>
 }
@@ -195,7 +200,7 @@ export async function bootMemberHarness(
   reopen?: { readonly root: string },
   realCompaction = false,
   storageBackend: 'memory' | 'sqlite' = 'memory',
-  options?: { readonly checkpointPolicy?: boolean },
+  options?: { readonly checkpointPolicy?: boolean; readonly seamPersistence?: boolean },
 ): Promise<MemberBootResult> {
   const root = reopen?.root ?? await mkdtemp(join(tmpdir(), 'dsh-agent-team-member-'))
   const checkout = join(root, 'checkout')
@@ -255,7 +260,26 @@ export async function bootMemberHarness(
   // writable fake keeps the service present.
   const jobsState: { jobs: Array<{ id: string; label: string; status: string; reported: boolean }> } = { jobs: [] }
   ctx.provide('jobs', { list: () => jobsState.jobs })
-  if (persistenceBackend === 'jsonl') await ctx.plugin(JsonlSessionPersistence, { root: persistence })
+  // Persistence: either the shipped JSONL backend on the main Context (ordinary
+  // journeys) or, for the M05/M06 unsaved-tail window, a public test-owned
+  // adapter on the main Context over a REAL JSONL backend hosted in an
+  // independent Context (see n02-seam.ts). Never both.
+  let seam: SeamPersistence | undefined
+  let seamBackend: Context | undefined
+  if (persistenceBackend === 'jsonl') {
+    if (options?.seamPersistence === true) {
+      const backend = new Context()
+      await backend.plugin(JsonlSessionPersistence, { root: persistence })
+      seamBackend = backend
+      const underlying = backend.sessionPersistence
+      await ctx.plugin({
+        name: 'n02-seam-persistence',
+        apply(serviceCtx: Context) { seam = new SeamPersistence(serviceCtx, underlying) },
+      })
+    } else {
+      await ctx.plugin(JsonlSessionPersistence, { root: persistence })
+    }
+  }
   // The real semantic request checkpoint (M04–M07): llm/stream awaits a full
   // `ctx.sessions.flush` before the downstream Adapter is constructed, and it
   // also flushes at `agent/pre-step`. Opt-in so ordinary journeys keep the bare
@@ -301,10 +325,13 @@ export async function bootMemberHarness(
   // medium deletion happens here; whoever boots decides when to dispose.
   const dispose = async () => {
     await ctx.fiber.dispose()
+    // The seam's own write handles can be closed by disposing its backend
+    // Context (the JSONL tracker's teardown closes every open handle).
+    await seamBackend?.fiber.dispose()
     await facility.closeAll()
     await rm(root, { recursive: true, force: true })
   }
-  return { ctx, workspaceId, root, checkout, workspaces, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, storageDomain: facility, ledgerSqlitePath, dispose }
+  return { ctx, workspaceId, root, checkout, workspaces, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, storageDomain: facility, ledgerSqlitePath, seam, seamBackend, dispose }
 }
 
 export async function waitFor<T>(probe: () => T | undefined, timeoutMs = 60_000): Promise<T> {

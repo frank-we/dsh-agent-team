@@ -1,10 +1,11 @@
 /**
- * N02 independent observer process (M08).
+ * N02 independent observer process (M08, and the fresh recovery for M05/M06).
  *
- * Reads the two ORIGINAL mediums left by a still-alive producer through the
- * public readers only — no Team Host mount, no Agent resume, no flush, no medium
- * writes — and emits ONE JSON report. It must not consume Team unread and its
- * values must come from disk, never a producer snapshot.
+ * Reads the two ORIGINAL mediums left by a still-alive or hard-killed producer
+ * through the public readers only — no Team Host mount, no Agent resume, no
+ * flush, and NO test logical writes (an opening of the SQLite WAL may still take
+ * its standard physical side effects) — and emits ONE JSON report. Its values
+ * come from disk, never a producer snapshot.
  */
 
 import { join } from 'node:path'
@@ -15,6 +16,7 @@ import {
   noticeIdForRef,
   hasUserMessage,
   pendingIds,
+  threadAnchorRefs,
 } from '../helpers/durable-reader.ts'
 
 async function main(): Promise<void> {
@@ -36,10 +38,18 @@ async function main(): Promise<void> {
     && (event.data as unknown as { inserted?: ReadonlyArray<{ id?: string }> }).inserted?.some(message => message.id === notice))
   const blockedTurnEnd = session.events.some(event => event.type === 'turn/end'
     && (event.data as { reason?: { kind?: string } }).reason?.kind === 'blocked')
+  // Identity join BELOW must incorporate the ledger anchor, not just the caller's
+  // claimed ref: a Session source only counts if some durable `team/thread-started`
+  // anchor actually resolves to it in the Session log.
+  const ledgerAnchorRefs = threadAnchorRefs(ledger.operations)
+  const ledgerAnchorInSession = ledgerAnchorRefs.length > 0
+    && ledgerAnchorRefs.every(anchorRef => noticeIdForRef(session.events, anchorRef) !== undefined)
   const report = {
     ok: true,
     operationCount: ledger.operations.length,
     eventCount: session.events.length,
+    ledgerAnchorRefs,
+    ledgerAnchorInSession,
     coldInboxPending: pending,
     coldUserMessage: userMsg,
     coldNoticeId: foundRef,

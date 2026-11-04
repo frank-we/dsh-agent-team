@@ -27,7 +27,13 @@ For a focused run: `npm run test:browser -- -t "four same-origin"`. Run the comp
 
 It pins that a queued notice is durable yet unadmitted, that a pre-step rejection dequeues it without a `user/message`, that the save barrier is a real-writer `ctx.sessions.flush` whose `false`/rejection are untrusted, and that the request checkpoint withholds the adapter until the flush completes. The behavior these checks exercise is documented in [Memory, context pressure, and notifications](../team-collaboration/memory-and-context.md#agent-notification-boundary).
 
-> TODO: an unflushed live tail is not yet proven to be a durable gap — the JSONL backend drains live events on a bounded batch timer, and whether a public test seam can hold a deterministic un-saved tail is under review; record the conclusion when resolved.
+The unsaved-tail window (M05) is proven with a public test seam: a test-owned `SessionPersistence` adapter mounts as the only persistence service over a real JSONL backend hosted in an independent `Context`, so the backend's private batching router never sees main live events.
+
+A committed prefix is flushed; a real Team Message then runs to completion only in the live Session (notice, `user/message`, adapter input, `turn/end`), and a real `SIGKILL` leaves the ledger anchor durable while the Session source for it is gone — a durable ledger anchor does not imply a durable Session source.
+
+This proves only the controlled public adapter's fault window; it does not claim the shipped JSONL 200 ms batch timer is configurable off, nor that disk power loss or physical tearing is covered.
+
+The partial-write case (M06) durably accepts a contiguous sub-batch before a `SIGKILL`, so recovery reads exactly that partial logical prefix and never a fabricated tail; the same-flush contract rejects with the first-registered failure's original value (including a non-`Error` value) only after every listener settles.
 
 ## Delivery checklist
 - No shipped DSH defaults were changed accidentally.

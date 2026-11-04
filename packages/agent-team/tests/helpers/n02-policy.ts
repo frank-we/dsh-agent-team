@@ -26,8 +26,11 @@ export class FlushGate {
   install(ctx: Context): void {
     ctx.on('session/flush', () => {
       if (this.mode === 'fail') {
-        // oxlint-disable-next-line typescript/prefer-promise-reject-errors
-        throw this.armedFail instanceof Error ? this.armedFail : new Error(String(this.armedFail ?? 'flush gate failed'))
+        // Preserve the EXACT caller-owned value (Error or non-Error): the store
+        // flush contract rejects with the first registered listener's original
+        // value, so wrapping it in an Error would hide the real behavior.
+        // oxlint-disable-next-line typescript/only-throw-error
+        throw this.armedFail
       }
       if (this.mode === 'stall') return new Promise<void>(resolve => { this.stalls.push(resolve) })
       return undefined

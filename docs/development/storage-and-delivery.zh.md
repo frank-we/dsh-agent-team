@@ -27,7 +27,13 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 
 它钉住：排队通知可持久但未接纳；pre-step 拒绝后出队且不产生 `user/message`；保存屏障是真实 writer 参与的 `ctx.sessions.flush`，其 `false`／拒绝不可信；request checkpoint 在 flush 完成前阻止下游 Adapter 构造。这些检查所验证的行为见 [Memory、上下文压力与通知](../team-collaboration/memory-and-context.zh.md#agent-notification-boundary)。
 
-> TODO: 未 flush 的 live 尾巴尚不能证明是持久缺口——JSONL backend 以有界批处理定时器 drain live 事件，公开测试 seam 能否稳定持住未保存尾巴仍在核；结论确定后补记。
+未保存尾巴窗口（M05）用公开测试 seam 证明：一个测试自有的 `SessionPersistence` Adapter 作为唯一持久服务挂载，底层是托管在独立 `Context` 中的真实 JSONL backend，因此 backend 的私有批处理 router 永远看不到主 Context 的 live 事件。
+
+先 flush 真实提交前缀；随后一条真实 Team Message 只在 live Session 中跑到完成（notice、`user/message`、Adapter 输入、`turn/end`），真实 `SIGKILL` 后 ledger anchor 仍持久，而它对应的 Session source 已丢失——持久的 ledger anchor 并不保证持久的 Session source。
+
+这只证明受控公开 Adapter 的故障窗口；不声称 shipped JSONL 的 200 ms 批处理定时器可配置关闭，也不声称覆盖磁盘掉电或物理撕裂。
+
+部分写入（M06）在 `SIGKILL` 前已持久接受一个连续子批次，因此恢复只读到该部分逻辑前缀，绝不读到伪造的尾巴；同一次 flush 的合同在所有 listener settle 后，才以首个注册失败的原始值拒绝（含非 `Error` 原值）。
 
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。

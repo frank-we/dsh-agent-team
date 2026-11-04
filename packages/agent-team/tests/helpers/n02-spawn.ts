@@ -13,6 +13,7 @@ export const producerPath = resolve(here, '../fixtures/n02-producer.ts')
 export const holdProducerPath = resolve(here, '../fixtures/n02-producer-hold.ts')
 export const sigkillProducerPath = resolve(here, '../fixtures/n02-producer-sigkill.ts')
 export const policyProducerPath = resolve(here, '../fixtures/n02-producer-policy.ts')
+export const seamProducerPath = resolve(here, '../fixtures/n02-producer-seam.ts')
 export const observerPath = resolve(here, '../fixtures/n02-observer.ts')
 
 export interface ProducerReport { ok: boolean; [key: string]: unknown }
@@ -89,6 +90,15 @@ export function spawnSigkillProducer(tag: string, mode: 'pending' | 'reject' = '
 /** Spawn a request-checkpoint / unsaved-tail producer (M04/M05/M07); it holds for a parent SIGKILL. */
 export function spawnPolicyProducer(mode: 'm04' | 'm05' | 'm07', body?: string): SpawnedScript {
   return spawnScript(policyProducerPath, { N02_MODE: mode, ...(body === undefined ? {} : { N02_BODY: body }) })
+}
+
+/** Spawn a public-seam unsaved-tail / partial-write producer (M05/M06); it holds for a parent SIGKILL. */
+export function spawnSeamProducer(mode: 'm05' | 'm06', options: { body?: string; forward?: number } = {}): SpawnedScript {
+  return spawnScript(seamProducerPath, {
+    N02_MODE: mode,
+    ...(options.body === undefined ? {} : { N02_BODY: options.body }),
+    ...(options.forward === undefined ? {} : { N02_FORWARD: String(options.forward) }),
+  })
 }
 
 /** Send a real SIGKILL and confirm the OS reports that exact signal (not a normal exit). */
