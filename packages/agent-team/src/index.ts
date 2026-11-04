@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { Context, Service } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { installModelSelection, type Agent, type AgentHandle, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
@@ -56,6 +56,12 @@ import { classifyRecoverableError, failureDetail, RecoveryCoordinator, type Reco
 import { StoredSessionReadError, StoredSessionReader, sessionFailureOf, type StoredSessionInspection } from './stored-session-reader.ts'
 import { agentTeamDomainSpec } from './spec.ts'
 import { SqliteStorageBackend } from './vendor/storage-sqlite/index.ts'
+import {
+  installSessionModelSubmissionAdapter,
+  type SessionModelSubmission,
+  type SessionModelSubmissionAdapter,
+  type SessionModelSubmissionVerdict,
+} from './session-model-submission.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { planInboxDelivery, type InboxDeliveryPlan } from './inbox-delivery.ts'
 import { MemberIdleTracker } from './member-idle.ts'
@@ -300,6 +306,24 @@ export class AgentTeamDmDeliveryError extends Error {
   }
 }
 
+/**
+ * Read the provider/model pair a model-selection request carries.
+ *
+ * @param request - an untyped submission payload from the adapted entry point.
+ * @returns the pair, or undefined when the payload is not a selection request.
+ */
+function modelSelectionOf(request: unknown): { readonly provider: string; readonly model: string; readonly reasoningEffort?: ReasoningEffortId } | undefined {
+  if (request === null || typeof request !== 'object') return undefined
+  const candidate = request as { provider?: unknown; model?: unknown; reasoningEffort?: unknown }
+  if (typeof candidate.provider !== 'string' || candidate.provider === '') return undefined
+  if (typeof candidate.model !== 'string' || candidate.model === '') return undefined
+  return {
+    provider: candidate.provider,
+    model: candidate.model,
+    ...(typeof candidate.reasoningEffort === 'string' ? { reasoningEffort: candidate.reasoningEffort as ReasoningEffortId } : {}),
+  }
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     agentTeam: AgentTeam
@@ -332,6 +356,12 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly modelSelections = new Map<AgentTeamMemberId, ModelSelectionRef>()
   /** Agent ids with a turn in flight; restarts must wait for the boundary. */
   private readonly runningAgents = new Set<SessionId>()
+  /**
+   * Protects the Session model-selection entry point. Installed before any Team
+   * Session operation is admitted and never removed by a Host reload, so the
+   * protection outlives this Service instance.
+   */
+  private sessionModelSubmission: SessionModelSubmissionAdapter | undefined
   private readonly memberRuntime = new MemberRuntime({
     ctx: this.ctx,
     liveMemberContext: memberId => this.liveContextFor(memberId),
@@ -849,6 +879,19 @@ export default class AgentTeam extends TypertRemoteService {
       },
     })
     this.ledger = ledger
+    // Install the model-selection protection before any Team Session operation
+    // can be admitted, and only open it once the ledger can answer a binding
+    // query. A reload of this Service keeps the protection: it lives on the
+    // Context, not on this instance.
+    this.sessionModelSubmission = installSessionModelSubmissionAdapter(this.ctx, {
+      classifier: () => ({
+        classify: submission => this.classifyModelSubmission(submission),
+      }),
+      delegateTeamMember: async (request, memberId) => this.delegateMemberModelSubmission(request, memberId),
+      log: message => this.ctx.logger.warn(`agent-team: ${message}`),
+    })
+    this.sessionModelSubmission.open()
+    this.ctx.effect(() => () => this.sessionModelSubmission?.markDisposed(), 'agentTeam.sessionModelSubmission')
     // A live Config edit in the constructor's window may have arrived before
     // the ledger existed; sync once here so @ matching starts from the stored
     // name.
@@ -915,6 +958,73 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private async sessionPersisted(sessionId: SessionId): Promise<boolean> {
     return this.sessionReader.exists(sessionId)
+  }
+
+  /**
+   * Decide whether one Session model-selection submission belongs to a current
+   * Team Member.
+   *
+   * Only a durable Member binding *and* a live Agent on exactly that Session
+   * count. A handle that happens to match, an older generation's Session, or a
+   * Session that merely runs the Team preset are not current bindings, and an
+   * unresolvable ledger leaves no trustworthy verdict.
+   *
+   * @param submission - the Session and the carrier-reported principal.
+   * @returns the verdict; `refused` rather than a guess when nothing is proven.
+   */
+  private classifyModelSubmission(submission: SessionModelSubmission): SessionModelSubmissionVerdict {
+    const ledger = this.ledger
+    if (ledger === undefined) return { kind: 'refused', reason: 'the Team ledger is not open yet' }
+    // The live handle is the authority: a stored row alone cannot prove the
+    // Session currently bound to it is this Member's running generation.
+    for (const [memberId, handle] of this.handles) {
+      if (handle.agent.session.id !== submission.sessionId) continue
+      const member = ledger.getMember(memberId)
+      if (member === undefined) return { kind: 'refused', reason: 'the live binding has no durable Member' }
+      if (member.sessionId !== submission.sessionId) {
+        return { kind: 'refused', reason: 'the live Session is not the Member\'s recorded generation' }
+      }
+      if (member.state !== 'enabled') {
+        return { kind: 'refused', reason: `the Member is ${member.state}` }
+      }
+      return { kind: 'team-member', memberId }
+    }
+    // No live handle claims this Session. If a durable Member records it, the
+    // Session is a Team Member's but not its running generation: refuse rather
+    // than let it reach the original method.
+    const recorded = ledger.listMembers().find(member => member.sessionId === submission.sessionId)
+    if (recorded !== undefined) {
+      return { kind: 'refused', reason: `the Session belongs to Member '${recorded.handle}' but no live Agent holds it` }
+    }
+    return { kind: 'ordinary' }
+  }
+
+  /**
+   * Route one Team Member's model submission to the Member's durable target.
+   *
+   * This micro-task only proves the entry-point protection: the durable target
+   * write, its Session echo, and the request admission belong to later
+   * micro-tasks. Delegating here records the intent and refuses to touch the
+   * original method's Session selection or Host default.
+   *
+   * @param request - the original submission request, carried through unchanged.
+   * @param memberId - the Member the binding proved.
+   * @returns the Team-side result for this submission.
+   */
+  private async delegateMemberModelSubmission(request: unknown, memberId: string): Promise<unknown> {
+    const member = this.requireLedger().getMember(memberId as AgentTeamMemberId)
+    if (member === undefined) throw new Error(`Agent Member '${memberId}' no longer exists`)
+    const selection = modelSelectionOf(request)
+    if (selection === undefined) throw new Error('the model selection request carries no provider/model pair')
+    await this.assertModelRoute(selection)
+    // The durable target write and its Session echo are later micro-tasks; this
+    // returns the intent that was accepted so a caller cannot mistake the call
+    // for a completed change.
+    return Object.freeze({
+      memberId: member.memberId,
+      accepted: Object.freeze({ ...selection }),
+      applied: false,
+    })
   }
 
   /** Resolve one exact live Agent to its durable Team Member; forks do not inherit identity. */
