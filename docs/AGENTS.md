@@ -36,14 +36,6 @@ A change that invalidates a documented fact updates the owning document in the s
 
 The full index and Where to start paths are in [`README.md`](README.md).
 
-## Portable context and citations
-
-- A reader of the remote repository must be able to understand and verify a document without the author's computer or Team conversation. State the problem, scope, decision, rationale, assumptions, limitations, and verification status where they are needed; never substitute an inaccessible discussion pointer for the missing explanation.
-- Use repository-relative links with meaningful section anchors for material delivered in this repository. External evidence needs a public URL, the repository or publisher, a version/tag/commit or publication date, and the relevant section or symbol. Cross-check the cited version; a sibling checkout path alone is not a remotely verifiable citation.
-- Do not use real machine-local Team Thread/Message/Task/Claim/Activity/Project refs, private attachment paths, absolute host paths, or commits that only exist locally as citations or implementation dependencies. Live routing and approvals belong in Team messages. When a decision comes from discussion, write its complete outcome and basis into the document and cite deliverable evidence instead.
-- Clearly marked synthetic protocol examples and parameterized setup paths are allowed to explain a format; they must not appear to identify real evidence. Distinguish reproducible tests from executed results, proposed behavior from implemented behavior, and a recorded decision from proof that it works.
-- Repair a non-portable citation by restoring the missing context and a verifiable source, not by only deleting an identifier. If evidence is unavailable, narrow the claim or mark the evidence gap explicitly. Before delivery, check that every substantive claim has sufficient local explanation and that cited links, versions, and anchors resolve for a remote reader.
-
 ## Maintenance discipline
 
 - Source and tests define implementation behavior. When prose conflicts with code, fix the documentation — never record behavior the code does not implement.
