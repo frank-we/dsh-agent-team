@@ -55,15 +55,15 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 
 L01 表明 exact 对象被替换（同 id、新对象）、preset 重新成立、resumed Session 保留旧生成的真实工作、新实例完成自己的工作，且旧引用无法触达新 adapter 或 Session。
 
-L02 表明三个迟到窗口——已观察未处理的 completed `turn/end` 回调、已 arm 的 context 自有 timer、已启动但屏障未释放的异步重验——在真实重载后都失效，而新生成正常工作。L03 表明真实卸载会 abort 未落定的 maintenance 等待、并让已准入的在途 model 请求按 adapter abort 契约 settle；之后释放旧 gate 不投递任何东西。
+L02 表明三个迟到窗口——已观察未处理的 completed `turn/end` 回调、已 arm 的 context 自有 timer、已启动但屏障未释放的异步重验——在真实重载后都失效，而新生成正常工作。L03 表明真实卸载会 abort 未落定的 maintenance 等待、释放一个已请求取消但尚未落定的生命周期等待、并让已准入的在途 model 请求按 adapter abort 契约 settle；之后释放旧 gate 不投递任何东西。
 
-L04 只卸载 Team 组装，保留基础 AgentLoop、Session store 与 preset registry 存活；在其上创建的普通非 Team Session 跑一次正常 turn，没有 Team preset、工具、prompt 或 notice 残留。
+L04 只卸载 Team 组装，保留基础 AgentLoop、Session store 与 preset registry 存活；同一普通非 Team Session 在卸载前后都做真实请求与真实工具 turn——其实际请求携带已装工具与用户正文、不含 Team 工具名，且两阶段都不组成 Team preset。
 
-L05 表明恢复只经公开 reader 读原 ledger 与完整 JSONL 前缀（空 checkpoint、baseSeq 0、shipped inbox projection）：它不会复活 durable 日志已显示被丢弃的排队 notice——尽管旧 live inbox 曾持有它——并把旧进程真正接纳的 notice 识别为 `user/message`，而非重新当作 pending。
+L05 用真实目标 notice 身份读原 ledger 与完整 JSONL 前缀（空 checkpoint、baseSeq 0、shipped inbox projection）。排队 notice 在卸载前确为 pending；clean 卸载后 projection 丢弃它，但 resume 会从 durable ledger unread 重新推导并重投——恢复源自 ledger，而非被丢弃的 projection 或旧内存态。旧进程真正接纳的 notice 被识别为 `user/message`（不重列 pending）并在 resume 时续存。
 
-L06 破坏一个 Member 的 Session 产物；boot 存活，该 Member 只是未被激活，另一个 Member 与整个组装继续工作，其 durable Session 完好。
+L06 破坏一个 Member 的 Session 产物；boot 存活，该 Member 只是未被激活并保留公开 activation 诊断，另一个 Member 与整个组装继续工作、其 durable Session 完好。一个 Member 持有未落定生命周期等待不妨碍另一个 Member 完成真实工作，且该等待按 cancelled 释放、不按 fulfilled。
 
-这些检查只证明公开生命周期 Interface 能表达的部分。L02 的 timer 与重验是替未来调度占位的可控探针，不是生产调度；硬崩溃后仍存活的 durable pending 是 N02 的保存屏障证据，复用而非重证；清空 live inbox 不是持久删除的证明。
+这些检查只证明公开生命周期 Interface 能表达的部分。L02 的 timer 与重验是替未来调度占位的可控探针，不是生产调度；硬崩溃后仍存活的 durable pending 是 N02 的保存屏障证据、复用而非重证。被 clean 卸载或默认 `cancel` 清掉的 Session projection pending **不会**被持久抑制：真实 Team unread 会在 resume 时从 ledger 重新浮出，故生产的 covered／read 抑制不在本门范围内。
 
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
