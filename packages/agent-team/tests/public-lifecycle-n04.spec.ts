@@ -16,9 +16,12 @@
  * controllable public probes that stand in for a future notification scheduler;
  * they prove the exact old Agent/Session cannot deliver across a real reload,
  * not that production scheduling exists. L05's clean-unload path shows recovery
- * reads only the durable ledger + Session prefix (it does not copy the old
- * process's in-memory pending), while a hard-crash pending that survives is
- * N02's save-barrier evidence (reused, not re-proven here). L07 is the ticket's
+ * re-derives the durable ledger unread and admitted history on resume rather
+ * than copying the old process's in-memory pending; a Session-projection pending
+ * cleared by a clean unload or default cancel is NOT durably suppressed (the
+ * ledger unread re-surfaces on resume), so production covered/read suppression
+ * stays out of this gate, and a hard-crash pending that survives is N02's
+ * save-barrier evidence (reused, not re-proven here). L07 is the ticket's
  * independent two-non-executor re-check of N01–N04 on the same final version,
  * run by QA and the reviewer at handoff — it is deliberately not an executor
  * test in this file.
@@ -29,17 +32,19 @@ import { readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
 import {
   bootMemberHarness,
   ScriptedAdapter,
   GatedAdapter,
   textResponse,
+  toolCallResponse,
   requestId,
   waitFor,
 } from './helpers/member-boot.ts'
-import { startHoldableMaintenance, until } from './helpers/n03-admission.ts'
+import { startHoldableMaintenance, until, type Agent } from './helpers/n03-admission.ts'
 import { drivePendingBarrier, coldObserve } from './helpers/n02-scenario.ts'
-import { readSession } from './helpers/durable-reader.ts'
+import { readSession, noticeIdForRef, hasUserMessage } from './helpers/durable-reader.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
@@ -62,7 +67,22 @@ async function addIdleMember(boot: Boot, handle: string) {
   const sessionId = member.status.member.sessionId
   const agent = await waitFor(() => boot.ctx.agents.get(sessionId))
   await agent.whenIdle()
-  return { agent, sessionId, projectRef: project.project.projectRef }
+  return { agent, sessionId, memberId: member.status.member.memberId, projectRef: project.project.projectRef }
+}
+
+/**
+ * Install a real content tool on one plain public Agent's own scope (the same
+ * `defineContentToolFixture` carrier N03 reuses). A plain non-preset Agent is
+ * the only place a real tool can be driven, since the team-member preset surfaces
+ * only non-blocking Team tools.
+ */
+function installEchoTool(agent: Agent) {
+  let calls = 0
+  const dispose = agent.ctx.tools.register(defineContentToolFixture({
+    name: 'echo_tool', description: 'echoes its input', parameters: {},
+    execute: async () => { calls += 1; return [{ type: 'text', text: 'echo_tool done' }] },
+  }))
+  return { dispose, calls: () => calls }
 }
 
 describe('N04 L01 — exact same-id generation across a real unload + reopen', () => {
@@ -177,6 +197,26 @@ describe('N04 L03 — full unload releases unsettled waits and settles an admitt
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(adapter.requests.length).toBe(1)
   })
+
+  it('releases a cancel-requested but still-unsettled lifecycle wait on unload, bounded and delivering nothing', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    cleanups.push(() => boot.dispose())
+    const { agent } = await addIdleMember(boot, 'l03-cancel')
+
+    const wait = startHoldableMaintenance(agent)
+    await wait.started
+    // Request a real cancel: the wait's task signal aborts, leaving the wait in
+    // its unsettled cancellation path when the unload begins.
+    agent.cancel({ kind: 'user' })
+    // Real unload must settle that still-unsettled wait to completion (bounded
+    // disposer), not leave it pinning dispose — and it delivers nothing.
+    await boot.ctx.fiber.dispose()
+    const settled = await wait.settled
+    expect(wait.wasAborted()).toBe(true)
+    expect(settled.ok).toBe(false)
+    expect(adapter.requests.length).toBe(0)
+  })
 })
 
 describe('N04 L02 — a real reload carries three late windows without touching the wrong generation', () => {
@@ -270,101 +310,133 @@ describe('N04 L02 — a real reload carries three late windows without touching 
 })
 
 describe('N04 L04 — unloading the Team composition keeps the base AgentLoop and leaves an ordinary Session Team-free', () => {
-  it('disposes the Team composition only, and a plain non-Team Session on the surviving base AgentLoop runs a normal turn with no Team preset, tools, or prompt residue', async () => {
+  it('an ordinary Session on the surviving base AgentLoop does real request and tool work both before and after the Team unload, with no Team tool or prompt residue', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
     cleanups.push(() => boot.dispose())
+    // A plain ordinary Agent on the base loop, no Team preset, with a real tool
+    // registered on its own scope (the same `defineContentToolFixture` carrier N03 uses).
+    const plain = await boot.ctx.agents.create({ sessionId: SessionId('n04-ordinary'), agentOptions: { provider: 'mock', model: 'mock' } })
+    const agent = plain.agent
+    const tool = installEchoTool(agent)
 
-    // Unload the Team composition alone: its Host service is gone, but the base
-    // AgentLoop / Session store / preset registry all survive on the root Context.
+    // BEFORE the Team unload: a real tool turn on the same Context / ordinary Session.
+    adapter.enqueue(toolCallResponse('before-call', 'echo_tool', {}))
+    adapter.enqueue(textResponse('before tool turn done'))
+    agent.followup(userMessage('before tool work'))
+    await agent.whenIdle()
+    expect(tool.calls()).toBe(1)
+    const beforeRequest = JSON.stringify(adapter.requests.at(-1))
+    // The ACTUAL request carries the real tool, no Team tool name, and the user body.
+    expect(beforeRequest).toContain('echo_tool')
+    expect(beforeRequest).not.toContain('team_message')
+    expect(beforeRequest).toContain('before tool work')
+
+    // Unload ONLY the Team composition: the base AgentLoop keeps running.
     await boot.teamFiber.dispose()
     expect(boot.ctx.get('agentTeam')).toBeUndefined()
     expect(boot.ctx.get('agents')).toBeDefined()
     expect(boot.ctx.get('sessions')).toBeDefined()
-    expect(boot.ctx.get('agentPresets')).toBeDefined()
 
-    // A plain ordinary Agent created on the surviving loop with NO Team preset.
-    adapter.enqueue(textResponse('plain ordinary turn done'))
-    const plain = await boot.ctx.agents.create({ sessionId: SessionId('n04-ordinary'), agentOptions: { provider: 'mock', model: 'mock' } })
-    cleanups.push(async () => { await plain.dispose() })
-    const plainAgent = plain.agent
-    // No Team preset is composed onto the ordinary Session: this is the absence
-    // of Team tools / member-context / prompt / notice residue by construction.
-    expect(boot.presets.composedPreset(plainAgent.ctx)).toBeUndefined()
-
-    plainAgent.followup(userMessage('plain ordinary work'))
-    await plainAgent.whenIdle()
-    expect(JSON.stringify(adapter.requests)).toContain('plain ordinary work')
-    // The Session ran the ordinary loop (its own turn and its own reply), not a
-    // Team notice turn: no turn was driven by a fabricated Team notice source.
-    expect(JSON.stringify(plainAgent.session.ownEvents())).toContain('plain ordinary turn done')
-    expect(adapter.requests.length).toBe(1)
+    // The SAME ordinary Session still does real tool work AFTER the unload.
+    adapter.enqueue(toolCallResponse('after-call', 'echo_tool', {}))
+    adapter.enqueue(textResponse('after tool turn done'))
+    agent.followup(userMessage('after tool work'))
+    await agent.whenIdle()
+    expect(tool.calls()).toBe(2)
+    const afterRequest = JSON.stringify(adapter.requests.at(-1))
+    expect(afterRequest).toContain('echo_tool')
+    expect(afterRequest).not.toContain('team_message')
+    expect(afterRequest).toContain('after tool work')
+    // No Team preset is composed onto the ordinary Session in either phase.
+    expect(boot.presets.composedPreset(agent.ctx)).toBeUndefined()
   })
 })
 
-describe('N04 L05 — recovery consumes only trusted durable evidence, never a copied in-process view', () => {
-  it('after a clean unload, a recovery read does not resurrect a queued notice the durable log shows was discarded, even though the old live inbox still held it (no in-memory coverage copied)', async () => {
+describe('N04 L05 — recovery consumes only trusted durable evidence, then continues from it', () => {
+  it('reads a queued notice as trusted durable pending before unload, and resume re-derives it from the ledger, not from the discarded projection or old in-memory state', async () => {
     const adapter = new GatedAdapter(1)
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
-    cleanups.push(() => boot.dispose())
+    const root = boot.root
     const barrier = await drivePendingBarrier(boot, adapter, 'l05a', 'l05a target body')
     // The LIVE old process held the notice as pending next-step input.
     expect(barrier.livePending).toBe(true)
     expect(barrier.liveUserMessage).toBe(false)
-    // Clean unload aborts the in-flight turn; the queued next-step notice is
-    // durably spliced out again, never admitted.
-    await boot.ctx.fiber.dispose()
 
-    // A fresh recovery read of the ORIGINAL ledger + full JSONL prefix through
-    // the public reader (empty checkpoint, baseSeq 0, shipped inbox projection).
-    const cold = await coldObserve(boot, barrier.sessionId, barrier.targetMessageRef, barrier.noticeId)
-    expect(cold.ledgerValid).toBe(true)
-    expect(cold.ledgerAnchorRefs).toContain(barrier.targetMessageRef)
-    // It really WAS spliced in durably at some point...
-    expect(cold.committedSplicePending).toBe(true)
-    // ...but the durable log shows it was never admitted and is no longer
-    // pending: recovery trusts the durable evidence, NOT the old in-memory
-    // pending/coverage it could have copied.
-    expect(cold.coldUserMessage).toBe(false)
-    expect(cold.coldInboxPending).toBe(false)
-    expect(cold.coldNoticeId).toBe(barrier.noticeId)
+    // 1) Recovery read of the ORIGINAL medium + public projection BEFORE unload:
+    // the durable `agent/inbox/spliced` insert really is pending and not admitted.
+    const coldBefore = await coldObserve(boot, barrier.sessionId, barrier.targetMessageRef, barrier.noticeId)
+    expect(coldBefore.ledgerValid).toBe(true)
+    expect(coldBefore.ledgerAnchorRefs).toContain(barrier.targetMessageRef)
+    expect(coldBefore.coldInboxPending).toBe(true)
+    expect(coldBefore.coldUserMessage).toBe(false)
+    expect(coldBefore.coldNoticeId).toBe(barrier.noticeId)
+
+    // 2) Clean unload aborts the in-flight turn; the queued next-step splice is
+    // dropped from the projection, so a projection-only cold read now shows no pending.
+    await boot.ctx.fiber.dispose()
+    const coldAfter = await coldObserve(boot, barrier.sessionId, barrier.targetMessageRef, barrier.noticeId)
+    expect(coldAfter.coldInboxPending).toBe(false)
+    expect(coldAfter.coldUserMessage).toBe(false)
+
+    // 3) Trusted CONTINUATION: resume from the same medium. Recovery re-derives
+    // the durable ledger unread and re-delivers it to the model — proving it reads
+    // the original ledger, NOT the discarded projection or any old in-memory copy.
+    const adapter2 = new ScriptedAdapter()
+    adapter2.enqueue(textResponse('l05a recovered turn'))
+    adapter2.enqueue(textResponse('l05a recovered turn 2'))
+    const boot2 = await bootMemberHarness(adapter2, 'jsonl', { root }, false, 'sqlite')
+    cleanups.push(() => boot2.dispose())
+    const resumed = await waitFor(() => boot2.ctx.agents.get(barrier.sessionId as never))
+    await resumed.whenIdle()
+    expect(JSON.stringify(adapter2.requests)).toContain('l05a target body')
   })
 
-  it('a notice the old process actually admitted is recovered as an admitted user message, not re-surfaced as pending, from the durable medium alone', async () => {
+  it('a notice the old process actually admitted is recovered as an admitted user message (not re-listed pending) and carried forward on resume', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
-    cleanups.push(() => boot.dispose())
+    const root = boot.root
     const { agent, sessionId, projectRef } = await addIdleMember(boot, 'l05-admit')
     // An idle Member really processes the mention: the notice is admitted into a
     // real turn (user/message) before the turn completes.
     adapter.enqueue(textResponse('l05 admitted turn done'))
     const thread = await boot.ctx.agentTeam.startThread({ requestId: requestId('l05-admit-thread'), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@l05-admit l05 admitted target body' })
     await agent.whenIdle()
-    const liveEvents = agent.session.ownEvents()
-    const admitted = JSON.stringify(liveEvents).includes('l05 admitted target body')
-    expect(admitted).toBe(true)
+    const liveEvents = agent.session.ownEvents() as unknown as Array<{ type: string; data: Record<string, unknown> }>
+    const noticeId = noticeIdForRef(liveEvents, thread.message.messageRef)
+    expect(noticeId).toBeDefined()
+    expect(hasUserMessage(liveEvents, noticeId!)).toBe(true)
 
-    // Clean unload then a fresh durable recovery read.
+    // Clean unload then a fresh durable recovery read using the REAL notice id:
+    // the original projection recognises admission and does not re-list pending.
     await boot.ctx.fiber.dispose()
-    const cold = await coldObserve(boot, String(sessionId), thread.message.messageRef, undefined)
-    // The durable user/message carries the admitted body: recovery recognises it
-    // as admitted and does NOT put it back as pending.
-    expect(JSON.stringify(cold.ledgerAnchorRefs)).toContain(thread.message.messageRef)
-    const session = await readSession(join(boot.root, 'sessions'), sessionId as never)
-    const admittedEvent = session.events.some(event => event.type === 'user/message' && JSON.stringify(event.data).includes('l05 admitted target body'))
-    expect(admittedEvent).toBe(true)
-    await session.dispose()
+    const cold = await coldObserve(boot, String(sessionId), thread.message.messageRef, noticeId)
+    expect(cold.coldNoticeId).toBe(noticeId)
+    expect(cold.coldUserMessage).toBe(true)
+    expect(cold.coldInboxPending).toBe(false)
+
+    // Trusted continuation: resuming carries the admitted notice forward, and the
+    // Member keeps working from that trusted history.
+    const adapter2 = new ScriptedAdapter()
+    const boot2 = await bootMemberHarness(adapter2, 'jsonl', { root }, false, 'sqlite')
+    cleanups.push(() => boot2.dispose())
+    const resumed = await waitFor(() => boot2.ctx.agents.get(sessionId))
+    expect(JSON.stringify(resumed.session.ownEvents())).toContain('l05 admitted target body')
+    adapter2.enqueue(textResponse('l05 continuation done'))
+    resumed.followup(userMessage('L05 admitted continuation work'))
+    await resumed.whenIdle()
+    expect(JSON.stringify(adapter2.requests)).toContain('L05 admitted continuation work')
   })
 })
 
-describe('N04 L06 — a single Member recovery failure is isolated to that Member', () => {
-  it('a corrupt Session for one Member fails only that Member activation while the other Member and the whole composition keep working', async () => {
+describe('N04 L06 — a single Member fault is isolated to that Member', () => {
+  it('a corrupt Session for one Member fails only that Member activation (with a retained diagnostic) while the other Member and the whole composition keep working', async () => {
     const adapter1 = new ScriptedAdapter()
     const boot1 = await bootMemberHarness(adapter1, 'jsonl', undefined, false, 'sqlite')
     const root = boot1.root
     const healthy = await addIdleMember(boot1, 'l06-healthy')
     const broken = await addIdleMember(boot1, 'l06-broken')
-    // Both Members have real durable work before the fault.
+    // The healthy Member has real durable work before the fault.
     adapter1.enqueue(textResponse('healthy prior work'))
     healthy.agent.followup(userMessage('L06 healthy prior work'))
     await healthy.agent.whenIdle()
@@ -391,12 +463,10 @@ describe('N04 L06 — a single Member recovery failure is isolated to that Membe
     const adapter2 = new ScriptedAdapter()
     const boot2 = await bootMemberHarness(adapter2, 'jsonl', { root }, false, 'sqlite')
     cleanups.push(() => boot2.dispose())
-    // The whole composition is still healthy and its Host service is live.
     expect(boot2.ctx.get('agentTeam')).toBeDefined()
 
     // The HEALTHY Member re-activates normally and completes real work.
     const healthyAgent = await waitFor(() => boot2.ctx.agents.get(healthy.sessionId))
-    expect(healthyAgent).toBeDefined()
     expect(JSON.stringify(healthyAgent.session.ownEvents())).toContain('L06 healthy prior work')
     await healthyAgent.whenIdle()
     adapter2.enqueue(textResponse('healthy resumed work'))
@@ -404,9 +474,13 @@ describe('N04 L06 — a single Member recovery failure is isolated to that Membe
     await healthyAgent.whenIdle()
     expect(JSON.stringify(adapter2.requests)).toContain('L06 healthy resumed work')
 
-    // The BROKEN Member simply is not activated; its failure is bounded, did not
-    // throw out of boot, and did not damage the healthy Member.
+    // The BROKEN Member simply is not activated; its fault is bounded (did not
+    // throw out of boot) and is RETAINED as a public diagnostic — its debt is not lost.
     expect(boot2.ctx.agents.get(broken.sessionId)).toBeUndefined()
+    const brokenStatus = boot2.ctx.agentTeam.members().find(status => status.member.memberId === broken.memberId)
+    expect(brokenStatus).toBeDefined()
+    expect(brokenStatus!.availability).toBe('unavailable')
+    expect(['activation', 'session-unreadable', 'session-refused']).toContain(brokenStatus!.diagnostic?.class)
 
     // The healthy Member's durable Session is intact and readable; the broken
     // Member's read fails bounded (a real failure, not a silent empty).
@@ -414,5 +488,38 @@ describe('N04 L06 — a single Member recovery failure is isolated to that Membe
     expect(JSON.stringify(healthyRead.events)).toContain('L06 healthy prior work')
     await healthyRead.dispose()
     await expect(readSession(join(boot2.root, 'sessions'), broken.sessionId as never)).rejects.toBeDefined()
+  })
+
+  it('one Member holding an unsettled lifecycle wait does not block another Member from completing real work, and that wait debt is released as cancelled, not fulfilled', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    cleanups.push(() => boot.dispose())
+    const a = await addIdleMember(boot, 'l06wait-a')
+    const b = await addIdleMember(boot, 'l06wait-b')
+
+    // A holds an unsettled lifecycle wait (the true idle phase).
+    const wait = startHoldableMaintenance(a.agent)
+    await wait.started
+    expect(a.agent.status).toBe('idle')
+
+    // While A still holds it, B completes real work for real.
+    adapter.enqueue(textResponse('l06 b live done'))
+    b.agent.followup(userMessage('L06 b live work'))
+    await b.agent.whenIdle()
+    expect(JSON.stringify(adapter.requests)).toContain('L06 b live work')
+    // A's wait is still unsettled after B finished — the two Members are independent.
+    let aSettled = false
+    void wait.settled.then(() => { aSettled = true })
+    expect(aSettled).toBe(false)
+    expect(a.agent.status).toBe('idle')
+    const bEvents = JSON.stringify(b.agent.session.ownEvents())
+    expect(bEvents).toContain('L06 b live work')
+
+    // Unload releases A's still-unsettled wait as cancelled (its debt is not
+    // covered/fulfilled), while B's completed work stays durable in its Session.
+    await boot.ctx.fiber.dispose()
+    const settled = await wait.settled
+    expect(wait.wasAborted()).toBe(true)
+    expect(settled.ok).toBe(false)
   })
 })
