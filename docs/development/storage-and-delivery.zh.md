@@ -33,7 +33,7 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 
 这只证明受控公开 Adapter 的故障窗口；不声称 shipped JSONL 的 200 ms 批处理定时器可配置关闭，也不声称覆盖磁盘掉电或物理撕裂。
 
-部分写入（M06）在 `SIGKILL` 前已持久接受一个连续子批次，因此恢复只读到该部分逻辑前缀，绝不读到伪造的尾巴；同一次 flush 的合同在所有 listener settle 后，才以首个注册失败的原始值拒绝（含非 `Error` 原值）。某个兄弟 listener 失败不会抹掉真实 writer 的完整持久写入——冷读两处原存储可确认。
+部分写入（M06）在 `SIGKILL` 前已持久接受一个连续子批次，因此恢复只读到该部分逻辑前缀，绝不读到伪造的尾巴；同一次 flush 的合同在所有 listener settle 后，才以首个注册失败的原始值拒绝（含非 `Error` 原值）。某个兄弟 listener 失败不会抹掉真实 writer 的完整持久写入——真实 `SIGKILL` 后全新 recovery 从两处原存储读到完整数据。
 
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。

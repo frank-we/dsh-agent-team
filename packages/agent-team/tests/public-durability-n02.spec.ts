@@ -41,8 +41,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { bootMemberHarness, GatedAdapter, ScriptedAdapter, textResponse, requestId } from './helpers/member-boot.ts'
 import { drivePendingSave } from './helpers/n02-scenario.ts'
 import { FlushGate } from './helpers/n02-policy.ts'
-import { runProducerReport, spawnHoldProducer, spawnSigkillProducer, spawnPolicyProducer, spawnSeamProducer, killWithSigkill, runObserver, releaseAndAwait, boundedWait } from './helpers/n02-spawn.ts'
-import { readLedger, readSession } from './helpers/durable-reader.ts'
+import { runProducerReport, spawnHoldProducer, spawnSigkillProducer, spawnPolicyProducer, spawnSeamProducer, spawnFullWriteProducer, killWithSigkill, runObserver, releaseAndAwait, boundedWait } from './helpers/n02-spawn.ts'
+import { readLedger } from './helpers/durable-reader.ts'
 
 afterEach(() => { /* boot dispose is awaited inside each test */ })
 
@@ -315,45 +315,29 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
     }
   }, 180_000)
 
-  it('M06 — a real writer that fully writes while another listener fails: the flush rejects, yet a cold read of both original stores shows the full durable data', async () => {
-    const adapter = new ScriptedAdapter()
-    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+  it('M06 — a real writer that fully writes while another listener fails, then a real SIGKILL: fresh recovery reads the FULL data from both original stores', async () => {
+    const held = spawnFullWriteProducer()
+    const barrier = await boundedWait(held.report, 120_000, 'm06full report')
     try {
-      const project = await boot.ctx.agentTeam.createProject({ requestId: requestId('m06full-project'), workspaceId: boot.workspaceId, name: 'N02 m06full', description: 'full write + listener failure' })
-      const member = await boot.ctx.agentTeam.addMember({ requestId: requestId('m06full-member'), workspaceId: boot.workspaceId, handle: 'full-worker', description: 'm06full worker', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-      const agent = boot.ctx.agents.get(member.status.member.sessionId)!
-      const sessionId = String(agent.session.id)
-
-      adapter.enqueue(textResponse('full done'))
-      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'm06 full body' }], source: { kind: 'user' } }))
-      await agent.whenIdle()
-      const liveEventCount = agent.session.ownEvents().length
-      const liveOperationCount = [...boot.storageDomain.get('agent_team')!.table('operations').entries()].length
-
-      // The real writer participates in the SAME flush as a different failing
-      // listener; the whole flush rejects with that listener's value...
-      const listenerFailure = new Error('m06 other listener failed after the real writer wrote')
-      const off = boot.ctx.on('session/flush', () => { throw listenerFailure })
-      await expect(boot.ctx.sessions.flush(agent.session)).rejects.toBe(listenerFailure)
-      off()
-
-      // ...yet a cold read of BOTH original stores proves the real writer fully
-      // wrote: the rejection of a sibling listener is NOT a data loss.
-      const session = await readSession(join(boot.root, 'sessions'), sessionId as never)
-      const sessionCount = session.events.length
-      await session.dispose()
-      const ledger = await readLedger(boot.ledgerSqlitePath!)
-      const operationCount = ledger.operations.length
-      ledger.ledger.validate()
-      await ledger.dispose()
-      expect(sessionCount).toBe(liveEventCount)
-      expect(operationCount).toBe(liveOperationCount)
-      // A subsequent clean flush still reports true (the real writer participated).
-      expect(await boot.ctx.sessions.flush(agent.session)).toBe(true)
+      expect(barrier.mode).toBe('m06full')
+      // The aggregate flush failed because a sibling listener threw...
+      expect(barrier.flushRejected).toBe(true)
+      // ...and there is NO clean flush before the kill (the producer only holds).
+      await killWithSigkill(held)
+      const recovery = await runObserver({
+        N02_ROOT: String(barrier.root), N02_LEDGER: String(barrier.ledgerSqlitePath),
+        N02_SESSION: String(barrier.sessionId), N02_REF: '', N02_NOTICE: '',
+      })
+      // The real writer had already fully written within that same allSettled:
+      // both original stores hold the complete data despite the overall failure.
+      expect(recovery.eventCount).toBe(barrier.liveEventCount)
+      expect(recovery.operationCount).toBe(barrier.liveOperationCount)
+      expect(Number(recovery.eventCount)).toBeGreaterThan(0)
     } finally {
-      await boot.dispose()
+      if (held.child.exitCode === null && held.child.signalCode === null) held.child.kill('SIGKILL')
+      await rm(String(barrier.root), { recursive: true, force: true })
     }
-  }, 120_000)
+  }, 180_000)
 
   it('M05 — a public test-owned SessionPersistence adapter over a real JSONL backend holds a deterministic unsaved tail; a real SIGKILL leaves the ledger anchor durable but its Session source absent', async () => {
     const held = spawnSeamProducer('m05', { body: 'm05 real target body' })

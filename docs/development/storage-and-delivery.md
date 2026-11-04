@@ -33,7 +33,7 @@ A committed prefix is flushed; a real Team Message then runs to completion only 
 
 This proves only the controlled public adapter's fault window; it does not claim the shipped JSONL 200 ms batch timer is configurable off, nor that disk power loss or physical tearing is covered.
 
-The partial-write case (M06) durably accepts a contiguous sub-batch before a `SIGKILL`, so recovery reads exactly that partial logical prefix and never a fabricated tail; the same-flush contract rejects with the first-registered failure's original value (including a non-`Error` value) only after every listener settles. A sibling listener's failure does not undo the real writer's full durable write — a cold read of both original stores confirms it.
+The partial-write case (M06) durably accepts a contiguous sub-batch before a `SIGKILL`, so recovery reads exactly that partial logical prefix and never a fabricated tail; the same-flush contract rejects with the first-registered failure's original value (including a non-`Error` value) only after every listener settles. A sibling listener's failure does not undo the real writer's full durable write — a fresh recovery after a real `SIGKILL` reads the full data from both original stores.
 
 ## Delivery checklist
 - No shipped DSH defaults were changed accidentally.

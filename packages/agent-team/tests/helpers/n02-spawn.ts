@@ -14,6 +14,7 @@ export const holdProducerPath = resolve(here, '../fixtures/n02-producer-hold.ts'
 export const sigkillProducerPath = resolve(here, '../fixtures/n02-producer-sigkill.ts')
 export const policyProducerPath = resolve(here, '../fixtures/n02-producer-policy.ts')
 export const seamProducerPath = resolve(here, '../fixtures/n02-producer-seam.ts')
+export const fullWriteProducerPath = resolve(here, '../fixtures/n02-producer-fullwrite.ts')
 export const observerPath = resolve(here, '../fixtures/n02-observer.ts')
 
 export interface ProducerReport { ok: boolean; [key: string]: unknown }
@@ -99,6 +100,11 @@ export function spawnSeamProducer(mode: 'm05' | 'm06', options: { body?: string;
     ...(options.body === undefined ? {} : { N02_BODY: options.body }),
     ...(options.forward === undefined ? {} : { N02_FORWARD: String(options.forward) }),
   })
+}
+
+/** Spawn the M06 full-write / sibling-listener-failure producer; it holds for a parent SIGKILL. */
+export function spawnFullWriteProducer(): SpawnedScript {
+  return spawnScript(fullWriteProducerPath, {})
 }
 
 /** Send a real SIGKILL and confirm the OS reports that exact signal (not a normal exit). */
