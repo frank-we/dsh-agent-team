@@ -109,3 +109,13 @@ The browser journey uses a deterministic keyless Host/Client driver. It covers A
 - It asserts an ordinary candidate exists only after a real `reason.kind=completed` `turn/end`: tool returns, `step/end`, and a serial `agent/turn-stopping` that steers an extra step produce none.
 - It asserts a mixed Inbox claim takes a whole next-step batch plus one next-turn item in one step, and that `followup`, `inject`, and `send(next-turn,false)` drain rather than buffer.
 - Limits: this is feasibility evidence for the public contract only — it does not implement or verify a production scheduler, makes no external-model or live-install claim, and passing it alone does not open the control domain (each of the four first-gate checks must pass independently).
+
+### Public durability feasibility verification
+
+`packages/agent-team/tests/public-durability.spec.ts` is a reproducible isolated check that the public Session durability surface can express the failure windows a notification scheduler must distinguish. It boots the real Loader, Agent registry, AgentLoop, JSONL Session backend and `team-member` preset over a throwaway store root, with a deterministic in-memory adapter.
+
+- Run it alone with `npx vitest run packages/agent-team/tests/public-durability.spec.ts`; it also runs under `npm test` and is pinned to the repository's certified DSH baseline (see [DSH release compatibility](../dsh-release-compatibility.md)).
+- It stops a driven Member at three stages and asserts they stay distinct: an injected message is a durable `agent/inbox/spliced` queue record with no `user/message` and no adapter request; a message claimed from that queue but rejected at `agent/pre-step` ends the turn `blocked` with no `step/start`, no `user/message`, and no request; only a `user/message` plus the request checkpoint is admission to model input.
+- It asserts `ctx.sessions.flush` returns `true` only when a durability listener participated and settled, that a no-listener store returns `false`, and that a rejecting listener makes it reject — `false` and a rejection are not trusted durable coverage.
+- It reads the stored prefix through a separate backend instance (a hard-restart cold read) and asserts a buffered append / `turn/end` stays in memory only until a successful flush commits it, so an append is not presumed saved.
+- Limits: feasibility for the public contract only. The harness keeps the Team ledger in memory, so cross-store ledger durability is exercised by the later commit/claim crash checks, not here; there is no provider credential, so admission proves in-process request input, never remote model processing, execution, or Team read. Passing alone does not open the control domain (all four first-gate checks must pass independently).

@@ -114,3 +114,13 @@ npm run test:browser
 - 断言普通候选只在真实 `reason.kind=completed` 的 `turn/end` 之后出现：工具返回、`step/end`、以及会 steer 出额外一步的 serial `agent/turn-stopping` 都不产生候选。
 - 断言混合 Inbox claim 在同一步领走整批 next-step 加一条 next-turn，且 `followup`、`inject`、`send(next-turn,false)` 都会被排空而非缓冲。
 - 限制：本检查只是公开合同的可行性证据——不实现也不验证生产调度器，不对外部模型或实装安装作任何声明；单独通过也不开放控制域（四道首门检查须各自独立通过）。
+
+### 公开持久证据可行性验证
+
+`packages/agent-team/tests/public-durability.spec.ts` 是对公开 Session 持久化能力能否表达通知调度必须区分的故障窗口的可复现隔离检查。它与 turn 边界检查一样启动真实 Loader、Agent registry、AgentLoop、JSONL Session 后端与 `team-member` preset，跑在一次性 store 根上，并使用确定性内存适配器。
+
+- 单独运行：`npx vitest run packages/agent-team/tests/public-durability.spec.ts`；它也在 `npm test` 内运行，并锁定到仓库认证的 DSH 基线（见 [DSH 发布兼容性](../dsh-release-compatibility.zh.md)）。
+- 把一个被驱动的 Member 分别停在三处并断言它们保持可区分：注入的消息只是一条持久 `agent/inbox/spliced` 队列记录，没有 `user/message` 也没有适配器请求；从队列中 claim 后被 `agent/pre-step` 拒绝的消息以 `blocked` 结束 turn，无 `step/start`、无 `user/message`、无请求；只有 `user/message` 加请求 checkpoint 才算进入模型输入。
+- 断言 `ctx.sessions.flush` 仅在持久化 listener 参与且全部成功时返回 `true`，无 listener 的 store 返回 `false`，抛错的 listener 会让它拒绝——`false` 与拒绝都不是可信的持久覆盖。
+- 通过另一后端实例读取存储前缀（硬重启冷读），断言缓冲的 append / `turn/end` 在成功 flush 前只留在内存，因此不得推定 append 已保存。
+- 限制：仅是公开合同的可行性证据。harness 把 Team ledger 放在内存，跨库 ledger 持久化由后续 commit/claim 崩溃检查覆盖，不在本检查内；没有 provider 凭据，故接纳只证明进程内请求输入，绝不证明远端模型处理、执行或 Team 已读。单独通过不开放控制域（四道首门检查须各自独立通过）。
