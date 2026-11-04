@@ -14,6 +14,20 @@
  * (a raw object or a prototype method invoked directly) are not intercepted.
  * {@link sessionModelSubmissionSupport} states that limit for the record.
  *
+ * ## Lifetime across a running Host reload
+ *
+ * `ctx.accessor()` registers its effect on the calling Context's *fiber*, so an
+ * accessor installed on the Host service's own context disappears the moment
+ * that Host fiber reloads — leaving a window where a Team Session submission
+ * would reach the original method again. To close that window the accessor is
+ * installed once on the **Context that loads the Host** (`ctx.fiber.parent`),
+ * whose fiber outlives a Host-entry reload but still unwinds on a full bundle
+ * unload. That single accessor consults a mutable holder for the *current*
+ * adapter, so a reload swaps the adapter underneath a seam that never blinks:
+ * during the gap no adapter is bound and every submission fails closed instead
+ * of delegating. Installing once (remembered per parent Context) also means a
+ * reload never leaves a duplicate accessor behind.
+ *
  * @module
  */
 
@@ -104,6 +118,21 @@ export interface SessionModelSubmissionAdapterOptions {
 }
 
 /**
+ * The persistent seam for one parent Context: the accessor is installed once,
+ * and it dispatches to whichever adapter the current Host instance bound here.
+ *
+ * Kept for the life of the parent Context's fiber, which spans Host-entry
+ * reloads. Absent an adapter (between Host instances) every call fails closed.
+ */
+interface SessionModelSubmissionSeam {
+  /** The adapter of the current Host instance, or undefined while it is reloading. */
+  adapter?: SessionModelSubmissionAdapter | undefined
+}
+
+/** One seam per parent Context; keyed by the Context that loads the Host. */
+const seams = new WeakMap<Context, SessionModelSubmissionSeam>()
+
+/**
  * Install the submission adapter on the Context that owns the Session
  * Controller service.
  *
@@ -111,43 +140,85 @@ export interface SessionModelSubmissionAdapterOptions {
  * protection, so opening admission first would leave a window where a Team
  * Session submission reaches the original method.
  *
+ * The accessor is installed on `ctx.fiber.parent` — the Context that loads this
+ * Host — so a Host-fiber reload keeps the seam in place while a full bundle
+ * unload still unwinds it. Re-installing after a reload reuses the existing
+ * accessor and only rebinds the adapter, so no duplicate accessor accumulates.
+ *
  * @param ctx - Context whose reads of `sessionController.selectModel` must be intercepted.
  * @param options - classifier, Team-Member delegate, and log sink.
- * @returns the installed handle; disposing it removes the protection.
+ * @returns the installed handle; disposing it detaches this Host instance but leaves the seam for a reload.
  */
 export function installSessionModelSubmissionAdapter(
   ctx: Context,
   options: SessionModelSubmissionAdapterOptions,
 ): SessionModelSubmissionAdapter {
-  const adapter = new SessionModelSubmissionAdapter(options)
-  ctx.accessor(ACCESSOR_KEY, {
-    get(this: Context, receiver: unknown) {
-      // `this` is the accessing Context, which carries `invocation`; the
-      // receiver is the traceable service view the caller will bind to.
-      const invocation = (this as Context & { invocation?: { peer?: { principal?: { kind?: string } } } }).invocation
-      const principalKind = invocation?.peer?.principal?.kind
-      const original = originalOf(receiver)
-      const originalMethod = Reflect.get(original as object, SESSION_SELECT_MODEL_METHOD)
-      if (typeof originalMethod !== 'function') return originalMethod
-      return adapter.wrap(receiver, originalMethod as (request: unknown) => Promise<unknown>, principalKind)
-    },
-  })
+  const parent = ctx.fiber.parent
+  const seam = seamFor(parent)
+  const adapter = new SessionModelSubmissionAdapter(options, seam)
+  // Bind eagerly so the seam admits as soon as the Host opens the adapter; the
+  // accessor itself already exists, so a reload leaves no unguarded window.
+  seam.adapter = adapter
   return adapter
 }
 
+/** Get or create the single seam for a parent Context, installing the accessor once. */
+function seamFor(parent: Context): SessionModelSubmissionSeam {
+  let seam = seams.get(parent)
+  if (seam === undefined) {
+    seam = {}
+    seams.set(parent, seam)
+  }
+  // Re-arm the accessor if this Context's fiber was unloaded and re-mounted
+  // (disable → re-enable). A live seam keeps its one accessor; a reload never
+  // reaches here twice because the same parent Context is reused.
+  if (!Object.hasOwn(parent.reflect.props, ACCESSOR_KEY)) {
+    parent.accessor(ACCESSOR_KEY, {
+      get(this: Context, receiver: unknown) {
+        // `this` is the accessing Context, which carries `invocation`; the
+        // receiver is the traceable service view the caller will bind to.
+        const invocation = (this as Context & { invocation?: { peer?: { principal?: { kind?: string } } } }).invocation
+        const principalKind = invocation?.peer?.principal?.kind
+        const original = originalOf(receiver)
+        const originalMethod = Reflect.get(original as object, SESSION_SELECT_MODEL_METHOD)
+        if (typeof originalMethod !== 'function') return originalMethod
+        return (request: unknown): Promise<unknown> => {
+          // Resolve the adapter at call time, not read time: a call during the
+          // reload gap finds no adapter and is refused rather than delegated.
+          const adapter = seam!.adapter
+          if (adapter === undefined) {
+            return Promise.reject(new SessionModelSubmissionRefusal(
+              SESSION_MODEL_SUBMISSION_REFUSALS.notReady,
+              'Team model selection protection is between Host instances; retry once the Team Host is ready',
+            ))
+          }
+          return adapter.dispatch(receiver, originalMethod as (request: unknown) => Promise<unknown>, principalKind, request)
+        }
+      },
+    })
+  }
+  return seam
+}
+
 /**
- * The installed protection: it decides per call, and reports its own readiness
- * so startup can refuse Team operations until the protection is live.
+ * One Host instance's participation in the seam: it decides per call, binds
+ * into the seam when opened, and detaches on disposal so a reload gap fails
+ * closed. It never removes the seam itself; only the parent Context's unload
+ * does.
  */
 export class SessionModelSubmissionAdapter {
   private ready = false
   private disposed = false
 
-  constructor(private readonly options: SessionModelSubmissionAdapterOptions) {}
+  constructor(
+    private readonly options: SessionModelSubmissionAdapterOptions,
+    private readonly seam: SessionModelSubmissionSeam,
+  ) {}
 
   /** Mark the adapter as admitting submissions. Call only after the classifier is usable. */
   open(): void {
     if (this.disposed) throw new Error('session model submission adapter: cannot open a disposed adapter')
+    this.seam.adapter = this
     this.ready = true
   }
 
@@ -161,10 +232,15 @@ export class SessionModelSubmissionAdapter {
     return this.ready && !this.disposed
   }
 
-  /** Record disposal so a removed adapter can never reopen. */
+  /**
+   * Record disposal so a removed adapter can never reopen, and detach from the
+   * seam so a submission during a Host reload is refused instead of delegated
+   * by a disposed instance.
+   */
   markDisposed(): void {
     this.disposed = true
     this.ready = false
+    if (this.seam.adapter === this) this.seam.adapter = undefined
   }
 
   /** The support statement a compatibility record cites. */
@@ -182,49 +258,53 @@ export class SessionModelSubmissionAdapter {
   }
 
   /**
-   * Build the replacement method for one read.
+   * Decide and dispatch one submission read through this adapter.
    * @param receiver - the traceable service view the caller binds to.
    * @param originalMethod - the method this read resolved before adaptation.
    * @param principalKind - principal kind the carrier reported, or undefined.
-   * @returns a method that decides, then either delegates or refuses.
+   * @param request - the Model-selection request carried through unchanged.
+   * @returns the delegated Team result, or the original method's result on the caller's receiver.
    */
-  wrap(
+  dispatch(
     receiver: unknown,
     originalMethod: (request: unknown) => Promise<unknown>,
     principalKind: string | undefined,
-  ): (request: unknown) => Promise<unknown> {
-    return async (request: unknown): Promise<unknown> => {
-      const refusal = this.refuseBeforeDelegate(principalKind)
-      if (refusal !== undefined) throw refusal
-      const sessionId = sessionIdOf(request)
-      if (sessionId === undefined) {
-        throw new SessionModelSubmissionRefusal(
-          SESSION_MODEL_SUBMISSION_REFUSALS.unverifiedIdentity,
-          'the model selection request carries no Session identity to verify',
-        )
-      }
-      const classifier = this.options.classifier()
-      if (classifier === undefined) {
-        throw new SessionModelSubmissionRefusal(
-          SESSION_MODEL_SUBMISSION_REFUSALS.notReady,
-          'the Team Host is not available to classify this model selection',
-        )
-      }
-      const verdict = classifier.classify({ sessionId, principalKind })
-      if (verdict.kind === 'refused') {
-        this.refuse(verdict.reason)
-      }
-      if (verdict.kind === 'team-member') {
-        // The original method is never called for a Team Member: it would append
-        // a Session selection and save the Host default, creating a second
-        // authority beside the Member's durable target.
-        return this.options.delegateTeamMember(request, verdict.memberId)
-      }
-      // Ordinary Session: the captured original runs on this call's own receiver,
-      // so validation, normalization, reasoning effort, errors, and the default
-      // save all behave exactly as before.
-      return originalMethod.call(receiver, request)
+    request: unknown,
+  ): Promise<unknown> {
+    const refusal = this.refuseBeforeDelegate(principalKind)
+    if (refusal !== undefined) return Promise.reject(refusal)
+    const sessionId = sessionIdOf(request)
+    if (sessionId === undefined) {
+      return Promise.reject(new SessionModelSubmissionRefusal(
+        SESSION_MODEL_SUBMISSION_REFUSALS.unverifiedIdentity,
+        'the model selection request carries no Session identity to verify',
+      ))
     }
+    const classifier = this.options.classifier()
+    if (classifier === undefined) {
+      return Promise.reject(new SessionModelSubmissionRefusal(
+        SESSION_MODEL_SUBMISSION_REFUSALS.notReady,
+        'the Team Host is not available to classify this model selection',
+      ))
+    }
+    const verdict = classifier.classify({ sessionId, principalKind })
+    if (verdict.kind === 'refused') {
+      try {
+        this.refuse(verdict.reason)
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    if (verdict.kind === 'team-member') {
+      // The original method is never called for a Team Member: it would append
+      // a Session selection and save the Host default, creating a second
+      // authority beside the Member's durable target.
+      return this.options.delegateTeamMember(request, verdict.memberId)
+    }
+    // Ordinary Session: the captured original runs on this call's own receiver,
+    // so validation, normalization, reasoning effort, errors, and the default
+    // save all behave exactly as before.
+    return originalMethod.call(receiver, request)
   }
 
   /** Refuse when the adapter cannot trust its own state or the caller's identity. */

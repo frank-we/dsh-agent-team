@@ -206,6 +206,7 @@ Member 工具策略测试在 Member 激活前或激活后挂载真实 experiment
 | traceable 代理仍可解包 | 适配器能通过 traceable service 代理自带的 original target symbol 取到原方法；这同样是 Cordis 的实现细节，不是声明过的 API。 |
 | 绕过面未变 | 跳过 Context 读取的调用仍在承诺之外，与文档所述一致。 |
 | 拒绝仍然 fail-closed | 适配缺失或已 dispose 时拒绝，而不是回落到原方法。 |
+| 访问器生命周期与 bundle 一致 | 访问器安装在加载 Host 的那个 Context 上，因此 Host entry 重载后仍恰一份注册（窗口内 fail-closed），完整 bundle 卸载会移除它——不重复、也不会被永久留存。 |
 
 任一行被候选版本打破，都是该适配的认证阻塞项：报告它并保持原入口未适配，而不是发一个猜测。不要因为一次探针恰好通过，就把承诺扩大为「原始对象或原型调用也被拦截」。
 

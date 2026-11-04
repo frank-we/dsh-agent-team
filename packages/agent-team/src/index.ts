@@ -357,9 +357,10 @@ export default class AgentTeam extends TypertRemoteService {
   /** Agent ids with a turn in flight; restarts must wait for the boundary. */
   private readonly runningAgents = new Set<SessionId>()
   /**
-   * Protects the Session model-selection entry point. Installed before any Team
-   * Session operation is admitted and never removed by a Host reload, so the
-   * protection outlives this Service instance.
+   * Protects the Session model-selection entry point. The seam is installed on
+   * the Context that loads this Host (the Group scope), so a Host reload keeps
+   * it while a full bundle unload unwinds it; this field is only this Host
+   * instance's participation, detached on dispose so a reload gap fails closed.
    */
   private sessionModelSubmission: SessionModelSubmissionAdapter | undefined
   private readonly memberRuntime = new MemberRuntime({
@@ -881,8 +882,10 @@ export default class AgentTeam extends TypertRemoteService {
     this.ledger = ledger
     // Install the model-selection protection before any Team Session operation
     // can be admitted, and only open it once the ledger can answer a binding
-    // query. A reload of this Service keeps the protection: it lives on the
-    // Context, not on this instance.
+    // query. The seam is registered on the Context that loads this Host (its
+    // parent), so a Host reload keeps one accessor in place while this instance's
+    // adapter detaches on dispose: a submission in the reload gap is refused, not
+    // delegated to the original method.
     this.sessionModelSubmission = installSessionModelSubmissionAdapter(this.ctx, {
       classifier: () => ({
         classify: submission => this.classifyModelSubmission(submission),
