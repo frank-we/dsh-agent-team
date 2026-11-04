@@ -256,7 +256,7 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
     }
   }, 120_000)
 
-  it('M05 evidence ceiling — the shipped JSONL backend auto-drains a live tail within its 200ms batch window, so a plain no-flush hard exit cannot hold a durable gap', async () => {
+  it('M05 evidence ceiling — observe the shipped JSONL backend auto-drain a live tail within its 200ms batch window, so a plain no-flush turn leaves no durable gap here (M05 unproven, pending architect ruling)', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     try {
