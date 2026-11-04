@@ -12,7 +12,9 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { bootMemberHarness, ScriptedAdapter, GatedAdapter, textResponse, requestId } from './helpers/member-boot.ts'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { bootMemberHarness, ScriptedAdapter, GatedAdapter, textResponse, toolCallResponse, requestId } from './helpers/member-boot.ts'
 import {
   AdmissionObserver,
   CandidateController,
@@ -30,6 +32,36 @@ async function makeIdleMember(boot: Awaited<ReturnType<typeof bootMemberHarness>
   const agent = boot.ctx.agents.get(member.status.member.sessionId)!
   await agent.whenIdle()
   return agent
+}
+
+/**
+ * Install a real, holdable tool on one public Agent. The team-member preset
+ * surfaces only non-blocking Team tools, so a holdable tool is exercised on a
+ * plain public AgentLoop agent under the same public Interface. The tool honours
+ * `exec.signal` exactly like a cooperative real tool: an abort rejects the body
+ * so the loop records a cancellation instead of pinning the disposer.
+ */
+function installHoldableTool(agent: Agent) {
+  const started = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  let signal: AbortSignal | undefined
+  let finished = false
+  const dispose = agent.ctx.tools.register(defineContentToolFixture({
+    name: 'hold_tool', description: 'holds until released or aborted', parameters: {},
+    execute: async (_args, exec) => {
+      signal = exec.signal
+      started.resolve()
+      const aborted = new Promise<'abort'>(resolve => {
+        if (exec.signal.aborted) { resolve('abort'); return }
+        exec.signal.addEventListener('abort', () => resolve('abort'), { once: true })
+      })
+      const outcome = await Promise.race([gate.promise.then(() => 'release' as const), aborted])
+      if (outcome === 'abort') exec.signal.throwIfAborted()
+      finished = true
+      return [{ type: 'text', text: 'hold_tool done' }]
+    },
+  }))
+  return { started: started.promise, release: () => gate.resolve(), signal: () => signal, finished: () => finished, dispose }
 }
 
 describe('N03 P01 — maintenance normal release: ordinary candidate waits, not armed by maintenance', () => {
@@ -191,46 +223,57 @@ describe('N03 P03 — keepInbox cancel aborts active but preserves pending; noti
   }, 60_000)
 })
 
-describe('N03 P04 — default cancel clears pending; carried user continues only via trusted re-establishment', () => {
-  it('clears queued pending on default cancel, then carried user re-established from the original message is admitted ahead of the probe', async () => {
+describe('N03 P04 — default cancel clears pending; admitted carried user survives in the original Session', () => {
+  it('clears the pending probe on default cancel while the in-flight carried user (already a Session user/message) persists, and continuation resumes from that original Session ahead of the probe', async () => {
     const adapter = new GatedAdapter(1)
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
     try {
       const agent = await makeIdleMember(boot, adapter, 'p04-worker')
       const obs = new AdmissionObserver().install(boot.ctx, agent, adapter)
-      const running = new CandidateController('P04 running turn body', 'p04-run')
+      // carried = the in-flight user message that started the active turn, so it
+      // is genuinely admitted to the Session before any cancel — an original
+      // Session basis, never an oracle re-seed.
       const carried = new CandidateController('P04 carried user body', 'p04-user')
       const probe = new CandidateController('P04 own pending probe body', 'p04-probe')
 
-      running.deliverFollowup(agent)
-      await adapter.started.promise
       carried.deliverFollowup(agent)
-      probe.deliverFollowup(agent)
-      await until(() => (obs.insertedIds().includes(carried.id) && obs.insertedIds().includes(probe.id) ? true : undefined))
+      await adapter.started.promise // the carried user turn is in flight/admitted
+      // Original Session basis exists at cancel time: the carried user is a user/message.
+      expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 carried user body'))).toBe(true)
+      probe.deliverFollowup(agent) // the notifier's own pending probe, queued
+      await until(() => (obs.insertedIds().includes(probe.id) ? true : undefined))
 
-      // Default cancel: aborts the active turn AND clears pending (not admission, not read).
+      // Default cancel: aborts the active turn AND clears the pending probe.
       agent.cancel({ kind: 'user' })
       await agent.whenIdle()
       expect(obs.turnEndKinds()).toContain('aborted')
       const afterCancel = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
-      expect(afterCancel.size).toBe(0) // default cancel really cleared it
-      expect(obs.discardedIds()).toEqual(expect.arrayContaining([carried.id, probe.id]))
+      expect(afterCancel.size).toBe(0) // default cancel really cleared pending
+      expect(obs.discardedIds()).toContain(probe.id)
+      // Clearing the queue is not admission and not read: the probe was never a
+      // user/message and never reached the Adapter; the carried user is intact.
+      expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 own pending probe body'))).toBe(false)
+      expect(obs.adapterRequestCount('P04 own pending probe body')).toBe(0)
+      expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 carried user body'))).toBe(true)
 
-      // Trusted continuation: re-establish carried user from the ORIGINAL message, first.
-      adapter.enqueue(textResponse('p04 carried done'))
-      carried.deliverFollowup(agent)
+      // Trusted continuation: a real new user turn resumes from the original
+      // Session (carried message still in history), and the cleared probe never
+      // returns or leapfrogs.
+      adapter.enqueue(textResponse('p04 continuation done'))
+      const continuation = new CandidateController('P04 continuation body', 'p04-cont')
+      continuation.deliverFollowup(agent)
       await agent.whenIdle()
-      expect(obs.reachedAdapter('P04 carried user body')).toBe(true)
-      // Only after the carried user completes do we deliver the probe (never leapfrogs).
-      adapter.enqueue(textResponse('p04 probe done'))
-      probe.deliverFollowup(agent)
-      await agent.whenIdle()
-      expect(obs.adapterRequestCount('P04 own pending probe body')).toBe(1)
-      const reqs = adapter.requests
-      const carriedIdx = reqs.findIndex(r => JSON.stringify(r).includes('P04 carried user body'))
-      const probeIdx = reqs.findIndex(r => JSON.stringify(r).includes('P04 own pending probe body'))
-      expect(carriedIdx).toBeGreaterThanOrEqual(0)
-      expect(probeIdx).toBeGreaterThan(carriedIdx) // carried admitted first; probe only afterwards
+      const last = adapter.requests.at(-1) ?? {}
+      const lastText = JSON.stringify(last)
+      expect(lastText).toContain('P04 carried user body')
+      expect(lastText).toContain('P04 continuation body')
+      expect(lastText).not.toContain('P04 own pending probe body')
+      // The carried user precedes the continuation (carried first, probe absent).
+      const carriedAt = lastText.indexOf('P04 carried user body')
+      const continuationAt = lastText.indexOf('P04 continuation body')
+      expect(carriedAt).toBeGreaterThanOrEqual(0)
+      expect(continuationAt).toBeGreaterThan(carriedAt)
+      expect(obs.adapterRequestCount('P04 own pending probe body')).toBe(0)
     } finally {
       await boot.dispose()
     }
@@ -363,6 +406,89 @@ describe('N03 P07 — independent waiters across members; unload releases an uns
       expect(adapter.requests.length).toBe(reqCountBefore)
     } finally {
       if (!disposed) await boot.dispose()
+    }
+  }, 60_000)
+})
+
+describe('N03 P06 (tool journey) — a timely probe does not cancel an in-flight tool', () => {
+  it('keeps the tool signal un-aborted, lets the tool finish, and consumes the probe at the next pre-step', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    const ordinary = await boot.ctx.agents.create({ sessionId: SessionId('p06-tool-timely'), agentOptions: { provider: 'mock', model: 'mock' } })
+    const agent = ordinary.agent
+    const tool = installHoldableTool(agent)
+    try {
+      const obs = new AdmissionObserver().install(boot.ctx, agent, adapter)
+      const work = new CandidateController('P06 tool work body', 'p06-tool')
+      const probe = new CandidateController('P06 tool timely probe body', 'p06-tool-probe')
+      adapter.enqueue(toolCallResponse('p06-tool-call', 'hold_tool', {}))
+      work.deliverFollowup(agent)
+      await tool.started // the tool is genuinely executing / holding
+      expect(agent.status).toBe('running')
+      probe.deliverSend(agent, 'next-step', true) // a timely delivery attempt while the tool holds
+      // The tool's own signal must NOT be aborted by the notification.
+      expect(tool.signal()?.aborted).toBe(false)
+      expect(obs.turnEndKinds()).not.toContain('aborted')
+
+      adapter.enqueue(textResponse('P06 tool turn done'))
+      tool.release() // let the tool finish normally
+      await agent.whenIdle()
+      expect(tool.finished()).toBe(true) // the tool completed
+      expect(obs.turnEndKinds()).toContain('completed')
+      expect(obs.reachedAdapter('P06 tool work body')).toBe(true)
+      expect(obs.reachedAdapter('P06 tool timely probe body')).toBe(true) // probe consumed at the next pre-step
+    } finally {
+      tool.dispose()
+      await ordinary.dispose()
+      await boot.dispose()
+    }
+  }, 60_000)
+})
+
+describe('N03 P06 (tool journey) — cancel during a tool hold preserves carried order', () => {
+  it('aborts the in-flight tool with keepInbox, keeps carried user + probe, and the carried user resumes ahead of the probe', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    const ordinary = await boot.ctx.agents.create({ sessionId: SessionId('p06-tool-cancel'), agentOptions: { provider: 'mock', model: 'mock' } })
+    const agent = ordinary.agent
+    const tool = installHoldableTool(agent)
+    try {
+      const obs = new AdmissionObserver().install(boot.ctx, agent, adapter)
+      const work = new CandidateController('P06c tool work body', 'p06c')
+      const carried = new CandidateController('P06c carried user body', 'p06c-user')
+      const probe = new CandidateController('P06c own probe body', 'p06c-probe')
+      adapter.enqueue(toolCallResponse('p06c-call', 'hold_tool', {}))
+      work.deliverFollowup(agent) // starts the turn and holds inside the tool
+      await tool.started
+      carried.deliverFollowup(agent) // genuine queued user continuation
+      probe.deliverFollowup(agent) // the notifier's own pending probe
+      await until(() => (obs.insertedIds().includes(carried.id) && obs.insertedIds().includes(probe.id) ? true : undefined))
+
+      agent.cancel({ kind: 'user' }, { keepInbox: true })
+      await agent.whenIdle()
+      expect(obs.turnEndKinds()).toContain('aborted')
+      expect(tool.signal()?.aborted).toBe(true) // cancel aborts the in-flight tool's signal
+      const pending = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
+      expect(pending.has(carried.id)).toBe(true)
+      expect(pending.has(probe.id)).toBe(true)
+
+      // The notifier removes only its own pending by id.
+      expect(agent.inbox.remove(probe.id)).toBe(true)
+      const after = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
+      expect(after.has(probe.id)).toBe(false)
+      expect(after.has(carried.id)).toBe(true)
+
+      // Resume: the carried user is admitted; the removed probe never is.
+      adapter.enqueue(textResponse('P06c resume'))
+      const wake = new CandidateController('P06c wake body', 'p06c-wake')
+      wake.deliverFollowup(agent)
+      await agent.whenIdle()
+      expect(obs.reachedAdapter('P06c carried user body')).toBe(true)
+      expect(obs.reachedAdapter('P06c own probe body')).toBe(false)
+    } finally {
+      tool.dispose()
+      await ordinary.dispose()
+      await boot.dispose()
     }
   }, 60_000)
 })

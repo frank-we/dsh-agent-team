@@ -38,11 +38,15 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 ## 通知准入回归
 `packages/agent-team/tests/public-admission-n03.spec.ts` 以维护／取消准入矩阵（P01–P07）驱动同一套真实公开组装。它复用 N01/N02 的 runner-neutral boot，并用一个测试自有、可撤销的控制器持有普通候选，因此在等待未解除期间绝不入队候选，也不伪造 Team marker 或 notice source。全部断言只读公开 Agent Interface（`runMaintenance`、`cancel`、`inbox`、`send`／`followup`／`steer`／`inject`、`whenIdle`、`status`）、`agent/*` 事件与持久的 `turn/end` 日志。
 
-它钉住：maintenance 释放本身不 arm 任何 turn，只在重新核验后投递被持有的候选（P01）；等待期间或 settle 与投递之间出现的用户工作优先，普通候选绝不插入自己的 turn（P02）；`cancel(cause, { keepInbox: true })` 中断活动 turn，同时保留排队的用户输入与候选，通知方只按 id 撤除自有 pending（P03）；默认 `cancel` 真实清空 pending，于是 carried 用户输入先凭可信续接重建、候选绝不越过（P04）。
+它钉住：maintenance 释放本身不 arm 任何 turn，只在重新核验后投递被持有的候选（P01）；等待期间或 settle 与投递之间出现的用户工作优先，普通候选绝不插入自己的 turn（P02）。
 
-它区分真实的 `completed` 与 `error`、`blocked`、`aborted`、`max-tokens`，仅在 `completed` 时释放候选（P05）；并表明 timely 的 next-step 投递不会中断在途 request，该 request 随后正常完成（P06）。等待相互独立——某个 Member 持有的 maintenance 不阻塞另一个 Member 的工作——且卸载组装会释放未落定的 maintenance 等待，卸载后旧释放不投递任何东西（P07）。
+它也钉住：`cancel(cause, { keepInbox: true })` 中断活动 turn，同时保留排队的用户输入与候选，通知方只按 id 撤除自有 pending（P03）；默认 `cancel` 清空 pending 探针，而 carried 用户——已是 Session 的 `user/message`——在原 Session 中保留，后续续接在探针之前恢复它，且清空队列既非接纳也非已读（P04）。
 
-这些检查只证明公开 Agent Interface 能表达的部分：系统本身并未实现普通通知抑制；P05 表明 `turn/end` 分类对门控策略公开可观测，而非 loop 会抑制候选。工具持有（非 request）的在途步骤不在覆盖范围内。
+它区分真实的 `completed` 与 `error`、`blocked`、`aborted`、`max-tokens`，仅在 `completed` 时释放候选（P05）；并表明 timely 的 next-step 投递不会中断在途 request，该 request 随后正常完成（P06 请求）。
+
+同一 timely 旅程也在真实工具内持住——由于 team-member preset 只暴露非阻塞的 Team 工具，持住工具跑在普通公开 AgentLoop agent 上：工具 signal 不被中断、工具完成、探针到达下一 pre-step；工具持有期间 `keepInbox` 取消会中断工具但保留 carried 次序（P06 工具）。等待相互独立，卸载组装会释放未落定的 maintenance 等待，卸载后旧释放不投递任何东西（P07）。
+
+这些检查只证明公开 Agent Interface 能表达的部分：系统本身并未实现普通通知抑制；P05 表明 `turn/end` 分类对门控策略公开可观测，而非 loop 会抑制候选。默认 `cancel` 清空的、仅处于 pending 的用户消息没有公开持久来源可在无外部 oracle 下恢复，故不声称其被保留；只有已接纳的 carried 输入得以存活，且工具旅程运行在普通 AgentLoop agent 而非 Team preset Member 上。
 
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
