@@ -147,6 +147,22 @@ Member tool-policy tests mount the real experimental Team service and tool plugi
 
 Its `team:policy` and required `team:identity` prompts still reach Members. A complete mixed-profile coexistence run has not been certified; these tool checks do not establish general plugin compatibility; [Tools and preset](architecture/tools-and-preset.md) records the local filtering limits.
 
+### 3.6 Version-limited low-level adaptations
+
+Some Team behavior leans on a mechanism the DSH/Cordis public API exposes but does not declare as a stable delegation contract. The Session model-selection protection is one: it reads `sessionController.selectModel` through Cordis's service-member association lookup (`ctx.accessor`), so that a Team Session's submission never reaches the original method.
+
+Certify this adaptation explicitly on every candidate, and record the outcome as a version-limited fact rather than a contract:
+
+| Check | Required conclusion |
+| --- | --- |
+| Association lookup still resolves | A `ctx.accessor` installed for `sessionController.selectModel` is consulted on the Gateway's method-read path. |
+| Caller identity still arrives | The accessor observes this call's invocation Peer; concurrent calls keep their own identities. |
+| Traceable proxy still unwraps | The adapter can reach the original method through the traceable service proxy's own target symbol, a Cordis implementation detail rather than a declared API. |
+| Bypass surface unchanged | Calls that skip a Context read are still outside the promise, exactly as documented. |
+| Refusal is still fail-closed | A missing or disposed adaptation refuses instead of falling back to the original method. |
+
+A candidate that breaks any row is a certification blocker for that adaptation: report it and keep the original entry point unadapted rather than shipping a guess. Never widen the promise to "raw object or prototype calls are intercepted" because a probe happened to pass.
+
 ## 4. Results and release gates
 
 | Result | Action |

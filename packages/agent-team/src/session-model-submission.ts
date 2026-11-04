@@ -176,6 +176,7 @@ export class SessionModelSubmissionAdapter {
         'Calls that bypass a Context read (a raw object or a prototype method invoked directly) are not intercepted.',
         'Only the verified Gateway path is covered; global Remotes and Harness source are unchanged.',
         'The service-member association lookup is a current Cordis implementation detail, not a declared delegation interface.',
+        'Unwrapping the traceable service proxy through its original-target symbol is likewise a current Cordis implementation detail, not a declared API.',
       ]),
     })
   }
