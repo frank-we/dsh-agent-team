@@ -147,7 +147,7 @@ Member tool-policy tests mount the real experimental Team service and tool plugi
 
 Its `team:policy` and required `team:identity` prompts still reach Members. A complete mixed-profile coexistence run has not been certified; these tool checks do not establish general plugin compatibility; [Tools and preset](architecture/tools-and-preset.md) records the local filtering limits.
 
-### 3.6 Version-limited low-level adaptations
+### 3.8 Version-limited low-level adaptations
 
 Some Team behavior leans on a mechanism the DSH/Cordis public API exposes but does not declare as a stable delegation contract. The Session model-selection protection is one: it reads `sessionController.selectModel` through Cordis's service-member association lookup (`ctx.accessor`), so that a Team Session's submission never reaches the original method.
 

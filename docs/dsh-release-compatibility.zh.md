@@ -193,7 +193,7 @@ Member 工具策略测试在 Member 激活前或激活后挂载真实 experiment
 
 其 `team:policy` 与必需的 `team:identity` 提示仍会进入 Member 上下文。完整混合 profile 的共存运行尚未认证，工具检查不代表通用插件兼容；本地过滤的限制见 [Tools and preset](architecture/tools-and-preset.zh.md)。
 
-### 3.6 版本限定的低层适配
+### 3.8 版本限定的低层适配
 
 有些 Team 行为依赖 DSH/Cordis 公开 API 暴露、但没有声明为稳定委托契约的机制。会话模型选择的保护就是其中之一：它通过 Cordis 的 service-member 关联读取（`ctx.accessor`）读取 `sessionController.selectModel`，使 Team Session 的提交不会到达原方法。
 
