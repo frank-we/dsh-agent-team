@@ -15,16 +15,16 @@
  * Honest limits. L02's armed timer and barrier-held re-verification are
  * controllable public probes that stand in for a future notification scheduler;
  * they prove the exact old Agent/Session cannot deliver across a real reload,
- * not that production scheduling exists. L05's clean-unload path shows recovery
- * re-derives the durable ledger unread and admitted history on resume rather
- * than copying the old process's in-memory pending; a Session-projection pending
- * cleared by a clean unload or default cancel is NOT durably suppressed (the
- * ledger unread re-surfaces on resume), so production covered/read suppression
- * stays out of this gate, and a hard-crash pending that survives is N02's
- * save-barrier evidence (reused, not re-proven here). L07 is the ticket's
- * independent two-non-executor re-check of N01–N04 on the same final version,
- * run by QA and the reviewer at handoff — it is deliberately not an executor
- * test in this file.
+ * not that production scheduling exists. L05 uses a clean unload only (default
+ * cancel is NOT exercised): the queued Session projection is cleared, the
+ * ORIGINAL pending is gone, and resume re-derives a NEW notice (new id, same
+ * ledger fact) from the still-unread ledger — expected recovery of unread Team
+ * evidence, not a replay of cancelled user input, and not a production
+ * covered/read suppression (that is N09's scope). A hard-crash pending that
+ * survives is N02's save-barrier evidence (reused, not re-proven here). L07 is
+ * the ticket's independent two-non-executor re-check of N01–N04 on the same
+ * final version, run by QA and the reviewer at handoff — it is deliberately not
+ * an executor test in this file.
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -44,7 +44,7 @@ import {
 } from './helpers/member-boot.ts'
 import { startHoldableMaintenance, until, type Agent } from './helpers/n03-admission.ts'
 import { drivePendingBarrier, coldObserve } from './helpers/n02-scenario.ts'
-import { readSession, noticeIdForRef, hasUserMessage } from './helpers/durable-reader.ts'
+import { readSession, noticeIdForRef, hasUserMessage, readLedger, threadAnchorRefs } from './helpers/durable-reader.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
@@ -52,6 +52,10 @@ afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => clea
 function userMessage(text: string) {
   return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 }
+
+/** The seven model-facing Team tool names and the member-context source kind. */
+const TEAM_TOOL_NAMES = ['team_attention', 'team_dm', 'team_inbox', 'team_message', 'team_task', 'team_thread', 'team_view'] as const
+const MEMBER_CONTEXT_KIND = 'contexera-agent-team-member-context'
 
 type Boot = Awaited<ReturnType<typeof bootMemberHarness>>
 
@@ -206,13 +210,19 @@ describe('N04 L03 — full unload releases unsettled waits and settles an admitt
 
     const wait = startHoldableMaintenance(agent)
     await wait.started
-    // Request a real cancel: the wait's task signal aborts, leaving the wait in
-    // its unsettled cancellation path when the unload begins.
+    // Register the completion observer BEFORE the cancel so an already-resolved
+    // promise cannot hide behind an unrun microtask.
+    let settledNow = false
+    void wait.settled.then(() => { settledNow = true })
+    // Request a real cancel; the wait's task signal aborts. No await here, so at
+    // the instant the unload begins the wait is genuinely still unsettled.
     agent.cancel({ kind: 'user' })
+    expect(settledNow).toBe(false)
     // Real unload must settle that still-unsettled wait to completion (bounded
     // disposer), not leave it pinning dispose — and it delivers nothing.
     await boot.ctx.fiber.dispose()
     const settled = await wait.settled
+    expect(settledNow).toBe(true)
     expect(wait.wasAborted()).toBe(true)
     expect(settled.ok).toBe(false)
     expect(adapter.requests.length).toBe(0)
@@ -327,10 +337,12 @@ describe('N04 L04 — unloading the Team composition keeps the base AgentLoop an
     await agent.whenIdle()
     expect(tool.calls()).toBe(1)
     const beforeRequest = JSON.stringify(adapter.requests.at(-1))
-    // The ACTUAL request carries the real tool, no Team tool name, and the user body.
+    // The ACTUAL request carries the real tool and user body, and NONE of the
+    // Team tools or Member context.
     expect(beforeRequest).toContain('echo_tool')
-    expect(beforeRequest).not.toContain('team_message')
     expect(beforeRequest).toContain('before tool work')
+    for (const name of TEAM_TOOL_NAMES) expect(beforeRequest).not.toContain(name)
+    expect(beforeRequest).not.toContain(MEMBER_CONTEXT_KIND)
 
     // Unload ONLY the Team composition: the base AgentLoop keeps running.
     await boot.teamFiber.dispose()
@@ -346,8 +358,9 @@ describe('N04 L04 — unloading the Team composition keeps the base AgentLoop an
     expect(tool.calls()).toBe(2)
     const afterRequest = JSON.stringify(adapter.requests.at(-1))
     expect(afterRequest).toContain('echo_tool')
-    expect(afterRequest).not.toContain('team_message')
     expect(afterRequest).toContain('after tool work')
+    for (const name of TEAM_TOOL_NAMES) expect(afterRequest).not.toContain(name)
+    expect(afterRequest).not.toContain(MEMBER_CONTEXT_KIND)
     // No Team preset is composed onto the ordinary Session in either phase.
     expect(boot.presets.composedPreset(agent.ctx)).toBeUndefined()
   })
@@ -390,6 +403,31 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
     const resumed = await waitFor(() => boot2.ctx.agents.get(barrier.sessionId as never))
     await resumed.whenIdle()
     expect(JSON.stringify(adapter2.requests)).toContain('l05a target body')
+
+    // Distinguish a genuinely NEW recovered notice from a replay of the old
+    // insertion: the ORIGINAL pending id must never become an admitted input,
+    // while a NEW notice bound to the SAME ledger fact carries the new id.
+    const resumedEvents = resumed.session.ownEvents() as unknown as Array<{ type: string; data: Record<string, unknown> }>
+    const factRef = barrier.targetMessageRef
+    const refsOf = (source: { teamFacts?: { messages?: ReadonlyArray<{ messageRef: string }> } } | undefined): string[] =>
+      (source?.teamFacts?.messages ?? []).map(message => message.messageRef)
+    const oldId = String(barrier.noticeId)
+    const admittedIds: string[] = []
+    const splicedIds: string[] = []
+    for (const event of resumedEvents) {
+      if (event.type === 'user/message') {
+        const data = event.data as { id?: string; source?: { form?: string; teamFacts?: { messages?: ReadonlyArray<{ messageRef: string }> } } }
+        if (data.source?.form === 'notice' && refsOf(data.source).includes(factRef)) admittedIds.push(String(data.id))
+      } else if (event.type === 'agent/inbox/spliced') {
+        for (const message of (event.data as { inserted?: ReadonlyArray<{ id?: string; source?: { form?: string; teamFacts?: { messages?: ReadonlyArray<{ messageRef: string }> } } }> }).inserted ?? []) {
+          if (message.source?.form === 'notice' && refsOf(message.source).includes(factRef)) splicedIds.push(String(message.id))
+        }
+      }
+    }
+    expect(admittedIds.includes(oldId)).toBe(false) // old insertion never replayed as input
+    expect(splicedIds).toContain(oldId) // old splice stays in history only
+    const newAdmitted = admittedIds.filter(id => id !== oldId)
+    expect(newAdmitted.length).toBeGreaterThanOrEqual(1) // a NEW notice re-derived from the ledger unread
   })
 
   it('a notice the old process actually admitted is recovered as an admitted user message (not re-listed pending) and carried forward on resume', async () => {
@@ -422,6 +460,8 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
     cleanups.push(() => boot2.dispose())
     const resumed = await waitFor(() => boot2.ctx.agents.get(sessionId))
     expect(JSON.stringify(resumed.session.ownEvents())).toContain('l05 admitted target body')
+    // The SAME admitted notice id is carried forward as a user/message (not re-listed pending).
+    expect(hasUserMessage(resumed.session.ownEvents() as unknown as Array<{ type: string; data: Record<string, unknown> }>, noticeId!)).toBe(true)
     adapter2.enqueue(textResponse('l05 continuation done'))
     resumed.followup(userMessage('L05 admitted continuation work'))
     await resumed.whenIdle()
@@ -430,21 +470,34 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
 })
 
 describe('N04 L06 — a single Member fault is isolated to that Member', () => {
-  it('a corrupt Session for one Member fails only that Member activation (with a retained diagnostic) while the other Member and the whole composition keep working', async () => {
-    const adapter1 = new ScriptedAdapter()
+  it('a corrupt Session for one Member fails only that Member, whose real unread fact and diagnostic are retained, while the other Member keeps working', async () => {
+    const adapter1 = new GatedAdapter(1)
     const boot1 = await bootMemberHarness(adapter1, 'jsonl', undefined, false, 'sqlite')
     const root = boot1.root
+    // Broken Member A: a real Team mention parked as an UNREAD pending notice (busy
+    // Member), so it owns a genuine unread fact before the fault.
+    const broken = await drivePendingBarrier(boot1, adapter1, 'l06debt', 'l06 debt target body')
+    expect(broken.livePending).toBe(true)
     const healthy = await addIdleMember(boot1, 'l06-healthy')
-    const broken = await addIdleMember(boot1, 'l06-broken')
-    // The healthy Member has real durable work before the fault.
+    // The healthy Member has real durable work before the fault (flushed to disk).
     adapter1.enqueue(textResponse('healthy prior work'))
     healthy.agent.followup(userMessage('L06 healthy prior work'))
     await healthy.agent.whenIdle()
+    await boot1.ctx.sessions.flush(healthy.agent.session)
+
+    // Before the fault: the unread fact is durably pending in A's Member Inbox and
+    // anchored in the original ledger, with a baseline operation count.
+    const coldBefore = await coldObserve(boot1, broken.sessionId, broken.targetMessageRef, broken.noticeId)
+    expect(coldBefore.committedSplicePending).toBe(true)
+    expect(coldBefore.coldInboxPending).toBe(true)
+    expect(coldBefore.ledgerAnchorRefs).toContain(broken.targetMessageRef)
+    // Baseline recorded AFTER both Members exist, so a reopen that adds no Team
+    // operation leaves the count unchanged (debt not consumed).
+    const operationCountBefore = [...boot1.storageDomain.get('agent_team')!.table('operations').entries()].length
 
     await boot1.ctx.fiber.dispose()
 
-    // Corrupt ONLY the broken Member's Session artifact on the durable medium,
-    // leaving the healthy Member's Session and the shared ledger untouched.
+    // Corrupt ONLY A's Session artifact on the durable medium.
     async function walk(dir: string): Promise<string[]> {
       const out: string[] = []
       for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -467,20 +520,27 @@ describe('N04 L06 — a single Member fault is isolated to that Member', () => {
 
     // The HEALTHY Member re-activates normally and completes real work.
     const healthyAgent = await waitFor(() => boot2.ctx.agents.get(healthy.sessionId))
-    expect(JSON.stringify(healthyAgent.session.ownEvents())).toContain('L06 healthy prior work')
     await healthyAgent.whenIdle()
     adapter2.enqueue(textResponse('healthy resumed work'))
     healthyAgent.followup(userMessage('L06 healthy resumed work'))
     await healthyAgent.whenIdle()
     expect(JSON.stringify(adapter2.requests)).toContain('L06 healthy resumed work')
 
-    // The BROKEN Member simply is not activated; its fault is bounded (did not
-    // throw out of boot) and is RETAINED as a public diagnostic — its debt is not lost.
-    expect(boot2.ctx.agents.get(broken.sessionId)).toBeUndefined()
-    const brokenStatus = boot2.ctx.agentTeam.members().find(status => status.member.memberId === broken.memberId)
+    // The BROKEN Member is not activated; its fault is bounded (did not throw out
+    // of boot) and is RETAINED as a public activation diagnostic.
+    expect(boot2.ctx.agents.get(broken.sessionId as never)).toBeUndefined()
+    const brokenStatus = boot2.ctx.agentTeam.members().find(status => String(status.member.memberId) === String(broken.memberId))
     expect(brokenStatus).toBeDefined()
     expect(brokenStatus!.availability).toBe('unavailable')
     expect(['activation', 'session-unreadable', 'session-refused']).toContain(brokenStatus!.diagnostic?.class)
+
+    // DEBT retained: the original ledger still carries the SAME unread fact (its
+    // thread anchor), and no operation consumed it — the failure preserved debt.
+    const ledgerAfter = await readLedger(boot2.ledgerSqlitePath!)
+    try {
+      expect(threadAnchorRefs(ledgerAfter.operations)).toContain(broken.targetMessageRef)
+      expect(ledgerAfter.operations.length).toBe(operationCountBefore)
+    } finally { await ledgerAfter.dispose() }
 
     // The healthy Member's durable Session is intact and readable; the broken
     // Member's read fails bounded (a real failure, not a silent empty).
@@ -501,24 +561,27 @@ describe('N04 L06 — a single Member fault is isolated to that Member', () => {
     const wait = startHoldableMaintenance(a.agent)
     await wait.started
     expect(a.agent.status).toBe('idle')
+    // Register the completion observer at wait start, so it would record a
+    // settlement that happens at any point during B's work.
+    let aSettled = false
+    void wait.settled.then(() => { aSettled = true })
 
     // While A still holds it, B completes real work for real.
     adapter.enqueue(textResponse('l06 b live done'))
     b.agent.followup(userMessage('L06 b live work'))
     await b.agent.whenIdle()
+    await new Promise(resolve => setTimeout(resolve, 0)) // let any microtask settle
     expect(JSON.stringify(adapter.requests)).toContain('L06 b live work')
-    // A's wait is still unsettled after B finished — the two Members are independent.
-    let aSettled = false
-    void wait.settled.then(() => { aSettled = true })
+    // A's wait is still unsettled AFTER B finished — the two Members are independent.
     expect(aSettled).toBe(false)
     expect(a.agent.status).toBe('idle')
-    const bEvents = JSON.stringify(b.agent.session.ownEvents())
-    expect(bEvents).toContain('L06 b live work')
+    expect(JSON.stringify(b.agent.session.ownEvents())).toContain('L06 b live work')
 
     // Unload releases A's still-unsettled wait as cancelled (its debt is not
     // covered/fulfilled), while B's completed work stays durable in its Session.
     await boot.ctx.fiber.dispose()
     const settled = await wait.settled
+    expect(aSettled).toBe(true)
     expect(wait.wasAborted()).toBe(true)
     expect(settled.ok).toBe(false)
   })
