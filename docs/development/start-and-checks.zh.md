@@ -122,5 +122,5 @@ npm run test:browser
 - 单独运行：`npx vitest run packages/agent-team/tests/public-durability.spec.ts`；它也在 `npm test` 内运行，并锁定到仓库认证的 DSH 基线（见 [DSH 发布兼容性](../dsh-release-compatibility.zh.md)）。
 - 把一个被驱动的 Member 分别停在三处并断言它们保持可区分：注入的消息只是一条持久 `agent/inbox/spliced` 队列记录，没有 `user/message` 也没有适配器请求；从队列中 claim 后被 `agent/pre-step` 拒绝的消息以 `blocked` 结束 turn，无 `step/start`、无 `user/message`、无请求；只有 `user/message` 加请求 checkpoint 才算进入模型输入。
 - 断言 `ctx.sessions.flush` 仅在持久化 listener 参与且全部成功时返回 `true`，无 listener 的 store 返回 `false`，抛错的 listener 会让它拒绝——`false` 与拒绝都不是可信的持久覆盖。
-- 通过另一后端实例读取存储前缀（硬重启冷读），断言缓冲的 append / `turn/end` 在成功 flush 前只留在内存，因此不得推定 append 已保存。
-- 限制：仅是公开合同的可行性证据。harness 把 Team ledger 放在内存，跨库 ledger 持久化由后续 commit/claim 崩溃检查覆盖，不在本检查内；没有 provider 凭据，故接纳只证明进程内请求输入，绝不证明远端模型处理、执行或 Team 已读。单独通过不开放控制域（四道首门检查须各自独立通过）。
+- 通过同进程内另一后端实例读取同一 store 根的存储前缀（同进程冷读，非进程级硬重启），断言缓冲的 append / `turn/end` 在成功 flush 前只留在内存，因此不得推定 append 已保存。
+- 限制：仅可行性，且只是同进程内窄切片。程序化挂载的 harness 把 Team ledger 放在内存，本检查从同进程内第二个后端实例读取 Session 前缀；不证明针对持久（落盘）ledger 的进程级硬重启——该旅程由 02 各子票交付。无 provider 凭据：接纳只证进程内请求输入，不证远端处理/执行/Team 已读。单独通过不开放控制域。

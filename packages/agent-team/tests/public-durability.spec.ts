@@ -17,9 +17,11 @@
  *   - `ctx.sessions.flush` returns a boolean that is true only after at least one
  *     durability listener participated and every listener settled; `false` (no
  *     listener) and a rejection are not trusted durable coverage;
- *   - a buffered append / `turn/end` is NOT durable until a successful flush — a
- *     cold read of the stored prefix, standing in for a hard restart, sees exactly
- *     what the last successful flush committed.
+ *   - a buffered append / `turn/end` is NOT durable until a successful flush — an
+ *     in-process cold read of the stored prefix from a second backend instance sees
+ *     exactly what the last successful flush committed. This is a narrow in-process
+ *     slice; a genuine process-level hard restart against a durable ledger is not
+ *     proven here (the 02 sub-tickets deliver that journey).
  *
  * Evidence ceiling: this is feasibility only. The harness stores the Team ledger
  * in memory, so cross-store ledger durability is exercised by the later
@@ -77,10 +79,10 @@ async function bootMember(adapter: ScriptedAdapter): Promise<{
 }
 
 /**
- * Read one Session exactly as a fresh process would after a hard restart: a
- * *separate* JSONL backend instance over the same store root, reading the
- * artifact the last successful flush committed. This is a cold read of durable
- * storage, not of the live in-memory session object.
+ * Read one Session from a second, in-process JSONL backend instance over the same
+ * store root — the artifact the last successful flush committed. This is an
+ * in-process cold read of durable storage, not of the live in-memory session
+ * object; it is not a process-level hard restart (the 02 sub-tickets deliver that).
  */
 async function coldRead(root: string, sessionId: SessionId): Promise<RecordedEvent[]> {
   const ctx = new Context()
@@ -270,8 +272,8 @@ describe('02 public durability — ctx.sessions.flush is the trusted coverage bo
     expect(afterFirst.filter(event => event.type === 'turn/end')).toHaveLength(1)
 
     // Turn 2 without a flush: it is appended to the committed in-memory log but the
-    // stored prefix is unchanged — an append / turn/end is not presumed saved. A hard
-    // restart right now would lose it.
+    // stored prefix is unchanged — an append / turn/end is not presumed saved. A
+    // process crash before the next successful flush would lose it.
     const second = userMessage('second turn body')
     adapter.enqueue(textResponse('turn two'))
     agent.followup(second)
