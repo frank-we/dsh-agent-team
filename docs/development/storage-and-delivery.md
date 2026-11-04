@@ -35,6 +35,15 @@ This proves only the controlled public adapter's fault window; it does not claim
 
 The partial-write case (M06) durably accepts a contiguous sub-batch before a `SIGKILL`, so recovery reads exactly that partial logical prefix and never a fabricated tail; the same-flush contract rejects with the first-registered failure's original value (including a non-`Error` value) only after every listener settles. A sibling listener's failure does not undo the real writer's full durable write — a fresh recovery after a real `SIGKILL` reads the full data from both original stores.
 
+## Notification admission regression
+`packages/agent-team/tests/public-admission-n03.spec.ts` drives the same real public composition through the maintenance/cancel admission matrix (P01–P07). It reuses N01/N02's runner-neutral boot and a test-owned ordinary candidate held by a revocable controller, so the candidate is never enqueued while a wait is pending and no Team marker or notice source is fabricated. Every assertion reads only the public Agent Interface (`runMaintenance`, `cancel`, `inbox`, `send`/`followup`/`steer`/`inject`, `whenIdle`, `status`), the `agent/*` events, and the durable `turn/end` log.
+
+It pins that a released maintenance arms no turn and delivers the held candidate only after re-verification (P01); that user work during the hold or between settle and delivery wins, and an ordinary candidate never inserts its own turn (P02); that `cancel(cause, { keepInbox: true })` aborts the active turn while preserving queued user input and the candidate, and the notifier removes only its own pending by id (P03); and that a default `cancel` truly clears pending, so carried user input is re-established first as a trusted continuation and the candidate never leapfrogs (P04).
+
+It distinguishes real `completed` from `error`, `blocked`, `aborted`, and `max-tokens`, releasing the candidate only on `completed` (P05); and shows that a timely next-step delivery does not abort an in-flight request, which then completes normally (P06). Waiters stay independent — one Member's held maintenance does not block another Member's work — and disposing the composition releases an unsettled maintenance wait, so a stale release after unload delivers nothing (P07).
+
+These checks prove only what the PUBLIC Agent Interface can express. They do not implement ordinary suppression inside the system; P05 shows the `turn/end` taxonomy is publicly observable for a gating policy, not that the loop suppresses a candidate. A tool-held (non-request) in-flight step is not covered.
+
 ## Delivery checklist
 - No shipped DSH defaults were changed accidentally.
 - Package README, manifest, exports, and visible behavior agree.

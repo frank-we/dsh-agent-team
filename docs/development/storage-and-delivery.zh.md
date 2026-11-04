@@ -35,6 +35,15 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 
 部分写入（M06）在 `SIGKILL` 前已持久接受一个连续子批次，因此恢复只读到该部分逻辑前缀，绝不读到伪造的尾巴；同一次 flush 的合同在所有 listener settle 后，才以首个注册失败的原始值拒绝（含非 `Error` 原值）。某个兄弟 listener 失败不会抹掉真实 writer 的完整持久写入——真实 `SIGKILL` 后全新 recovery 从两处原存储读到完整数据。
 
+## 通知准入回归
+`packages/agent-team/tests/public-admission-n03.spec.ts` 以维护／取消准入矩阵（P01–P07）驱动同一套真实公开组装。它复用 N01/N02 的 runner-neutral boot，并用一个测试自有、可撤销的控制器持有普通候选，因此在等待未解除期间绝不入队候选，也不伪造 Team marker 或 notice source。全部断言只读公开 Agent Interface（`runMaintenance`、`cancel`、`inbox`、`send`／`followup`／`steer`／`inject`、`whenIdle`、`status`）、`agent/*` 事件与持久的 `turn/end` 日志。
+
+它钉住：maintenance 释放本身不 arm 任何 turn，只在重新核验后投递被持有的候选（P01）；等待期间或 settle 与投递之间出现的用户工作优先，普通候选绝不插入自己的 turn（P02）；`cancel(cause, { keepInbox: true })` 中断活动 turn，同时保留排队的用户输入与候选，通知方只按 id 撤除自有 pending（P03）；默认 `cancel` 真实清空 pending，于是 carried 用户输入先凭可信续接重建、候选绝不越过（P04）。
+
+它区分真实的 `completed` 与 `error`、`blocked`、`aborted`、`max-tokens`，仅在 `completed` 时释放候选（P05）；并表明 timely 的 next-step 投递不会中断在途 request，该 request 随后正常完成（P06）。等待相互独立——某个 Member 持有的 maintenance 不阻塞另一个 Member 的工作——且卸载组装会释放未落定的 maintenance 等待，卸载后旧释放不投递任何东西（P07）。
+
+这些检查只证明公开 Agent Interface 能表达的部分：系统本身并未实现普通通知抑制；P05 表明 `turn/end` 分类对门控策略公开可观测，而非 loop 会抑制候选。工具持有（非 request）的在途步骤不在覆盖范围内。
+
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
 - package README、manifest、导出和可见行为保持一致。
