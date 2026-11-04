@@ -159,6 +159,28 @@ export async function readInboxProjection(
   return { inbox, dispose: async () => { await ctx.fiber.dispose() } }
 }
 
+/** The Thread ref a committed `team/thread-started` anchor Message ref belongs to. */
+export function threadRefForAnchor(operations: readonly AgentTeamOperation[], messageRef: string): string | undefined {
+  for (const operation of operations) {
+    if (operation.kind !== 'team/thread-started') continue
+    const data = operation.data as { anchor?: { messageRef?: string }; thread?: { threadRef?: string } }
+    if (data.anchor?.messageRef === messageRef) return data.thread?.threadRef
+  }
+  return undefined
+}
+
+/**
+ * One Member's Team unread Thread set as the LEDGER re-derives it through the
+ * shipped `notificationSnapshot`, keyed by Thread ref. This is Team Inbox
+ * unread — never the Session's projected pending input, which is a different
+ * mechanism and says nothing about what the Team still owes the Member.
+ */
+export function unreadThreadFacts(ledger: AgentTeamLedger, memberId: string): Array<{ threadRef: string; unreadCount: number; newestSequence: number }> {
+  return ledger.notificationSnapshot(memberId as never).threads
+    .map(entry => ({ threadRef: String(entry.item.thread.threadRef), unreadCount: entry.item.unreadCount, newestSequence: entry.item.newestSequence }))
+    .sort((left, right) => left.threadRef.localeCompare(right.threadRef))
+}
+
 /** Pending notice ids still present in a projected inbox state. */
 export function pendingIds(inbox: InboxState | undefined): Set<string> {
   return new Set([...(inbox?.['next-step'] ?? []), ...(inbox?.['next-turn'] ?? [])].map(message => message.id))

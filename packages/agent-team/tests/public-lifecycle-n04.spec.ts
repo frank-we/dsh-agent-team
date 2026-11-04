@@ -18,13 +18,13 @@
  * not that production scheduling exists. L05 uses a clean unload only (default
  * cancel is NOT exercised): the queued Session projection is cleared, the
  * ORIGINAL pending is gone, and resume re-derives a NEW notice (new id, same
- * ledger fact) from the still-unread ledger — expected recovery of unread Team
- * evidence, not a replay of cancelled user input, and not a production
- * covered/read suppression (that is N09's scope). A hard-crash pending that
- * survives is N02's save-barrier evidence (reused, not re-proven here). L07 is
- * the ticket's independent two-non-executor re-check of N01–N04 on the same
- * final version, run by QA and the reviewer at handoff — it is deliberately not
- * an executor test in this file.
+ * ledger fact) from the still-unread ledger, appended after the pre-unload
+ * prefix — expected recovery of unread Team evidence, not a replay of cancelled
+ * user input, and not a production covered/read suppression (that is N09's
+ * scope). A hard-crash pending that survives is N02's save-barrier evidence
+ * (reused, not re-proven here). L07 is the ticket's independent two-non-executor
+ * re-check of N01–N04 on the same final version, run by QA and the reviewer at
+ * handoff — it is deliberately not an executor test in this file.
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -44,7 +44,7 @@ import {
 } from './helpers/member-boot.ts'
 import { startHoldableMaintenance, until, type Agent } from './helpers/n03-admission.ts'
 import { drivePendingBarrier, coldObserve } from './helpers/n02-scenario.ts'
-import { readSession, noticeIdForRef, hasUserMessage, readLedger, threadAnchorRefs } from './helpers/durable-reader.ts'
+import { readSession, noticeIdForRef, hasUserMessage, readLedger, threadAnchorRefs, threadRefForAnchor, unreadThreadFacts } from './helpers/durable-reader.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
@@ -391,6 +391,10 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
     const coldAfter = await coldObserve(boot, barrier.sessionId, barrier.targetMessageRef, barrier.noticeId)
     expect(coldAfter.coldInboxPending).toBe(false)
     expect(coldAfter.coldUserMessage).toBe(false)
+    // The durable log exactly as the OLD process left it: the cut recovery appends after.
+    const preResume = await readSession(join(root, 'sessions'), barrier.sessionId as never)
+    const preResumeEvents = preResume.events.length
+    await preResume.dispose()
 
     // 3) Trusted CONTINUATION: resume from the same medium. Recovery re-derives
     // the durable ledger unread and re-delivers it to the model — proving it reads
@@ -403,31 +407,50 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
     const resumed = await waitFor(() => boot2.ctx.agents.get(barrier.sessionId as never))
     await resumed.whenIdle()
     expect(JSON.stringify(adapter2.requests)).toContain('l05a target body')
+    // Recovery really appended: the resumed log is longer than the old prefix.
+    const resumedEvents = resumed.session.ownEvents() as unknown as Array<{ type: string; data: Record<string, unknown> }>
+    expect(resumedEvents.length).toBeGreaterThan(preResumeEvents)
 
     // Distinguish a genuinely NEW recovered notice from a replay of the old
-    // insertion: the ORIGINAL pending id must never become an admitted input,
-    // while a NEW notice bound to the SAME ledger fact carries the new id.
-    const resumedEvents = resumed.session.ownEvents() as unknown as Array<{ type: string; data: Record<string, unknown> }>
+    // insertion. Classify every notice bound to this ledger fact by how it exists:
+    // queued input (`agent/inbox/spliced`) versus admitted model input (`user/message`).
     const factRef = barrier.targetMessageRef
     const refsOf = (source: { teamFacts?: { messages?: ReadonlyArray<{ messageRef: string }> } } | undefined): string[] =>
       (source?.teamFacts?.messages ?? []).map(message => message.messageRef)
     const oldId = String(barrier.noticeId)
-    const admittedIds: string[] = []
-    const splicedIds: string[] = []
-    for (const event of resumedEvents) {
-      if (event.type === 'user/message') {
-        const data = event.data as { id?: string; source?: { form?: string; teamFacts?: { messages?: ReadonlyArray<{ messageRef: string }> } } }
-        if (data.source?.form === 'notice' && refsOf(data.source).includes(factRef)) admittedIds.push(String(data.id))
-      } else if (event.type === 'agent/inbox/spliced') {
-        for (const message of (event.data as { inserted?: ReadonlyArray<{ id?: string; source?: { form?: string; teamFacts?: { messages?: ReadonlyArray<{ messageRef: string }> } } }> }).inserted ?? []) {
-          if (message.source?.form === 'notice' && refsOf(message.source).includes(factRef)) splicedIds.push(String(message.id))
+    const classify = (events: ReadonlyArray<{ type: string; data: Record<string, unknown> }>): { admitted: string[]; spliced: string[] } => {
+      const admitted: string[] = []
+      const spliced: string[] = []
+      for (const event of events) {
+        if (event.type === 'user/message') {
+          const data = event.data as { id?: string; source?: { form?: string; teamFacts?: { messages?: ReadonlyArray<{ messageRef: string }> } } }
+          if (data.source?.form === 'notice' && refsOf(data.source).includes(factRef)) admitted.push(String(data.id))
+        } else if (event.type === 'agent/inbox/spliced') {
+          for (const message of (event.data as { inserted?: ReadonlyArray<{ id?: string; source?: { form?: string; teamFacts?: { messages?: ReadonlyArray<{ messageRef: string }> } } }> }).inserted ?? []) {
+            if (message.source?.form === 'notice' && refsOf(message.source).includes(factRef)) spliced.push(String(message.id))
+          }
         }
       }
+      return { admitted, spliced }
     }
-    expect(admittedIds.includes(oldId)).toBe(false) // old insertion never replayed as input
-    expect(splicedIds).toContain(oldId) // old splice stays in history only
-    const newAdmitted = admittedIds.filter(id => id !== oldId)
-    expect(newAdmitted.length).toBeGreaterThanOrEqual(1) // a NEW notice re-derived from the ledger unread
+    // Whole history: the old queued insertion is still there as history only, and
+    // never became model input.
+    const wholeHistory = classify(resumedEvents)
+    expect(wholeHistory.spliced).toContain(oldId)
+    expect(wholeHistory.admitted.includes(oldId)).toBe(false)
+    // The old splice really is inherited (before the cut), so a re-insertion would
+    // land in the suffix below rather than hide inside the inherited history.
+    expect(classify(resumedEvents.slice(0, preResumeEvents)).spliced).toContain(oldId)
+    // The RECOVERY-NEW suffix — what this generation itself appended — must not
+    // re-insert the old id, and must not admit it either. A re-insertion would land
+    // here even though the inherited history also carries the old id, so this is
+    // the bounded claim, not a whole-history scan.
+    const recovery = classify(resumedEvents.slice(preResumeEvents))
+    expect(recovery.spliced).not.toContain(oldId)
+    expect(recovery.admitted.includes(oldId)).toBe(false)
+    // What recovery DOES add is a genuinely NEW notice bound to the same ledger fact.
+    const newAdmitted = recovery.admitted.filter(id => id !== oldId)
+    expect(newAdmitted.length).toBeGreaterThanOrEqual(1)
   })
 
   it('a notice the old process actually admitted is recovered as an admitted user message (not re-listed pending) and carried forward on resume', async () => {
@@ -470,7 +493,7 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
 })
 
 describe('N04 L06 — a single Member fault is isolated to that Member', () => {
-  it('a corrupt Session for one Member fails only that Member, whose real unread fact and diagnostic are retained, while the other Member keeps working', async () => {
+  it('a corrupt Session for one Member fails only that Member, whose real Team unread fact stays unread while its activation diagnostic is current runtime state, and the other Member keeps working', async () => {
     const adapter1 = new GatedAdapter(1)
     const boot1 = await bootMemberHarness(adapter1, 'jsonl', undefined, false, 'sqlite')
     const root = boot1.root
@@ -485,15 +508,21 @@ describe('N04 L06 — a single Member fault is isolated to that Member', () => {
     await healthy.agent.whenIdle()
     await boot1.ctx.sessions.flush(healthy.agent.session)
 
-    // Before the fault: the unread fact is durably pending in A's Member Inbox and
-    // anchored in the original ledger, with a baseline operation count.
+    // Before the fault: the notice is a real queued Session input AND A really owes
+    // an unread Team fact in the original ledger. Two mechanisms, kept separate:
+    // the Session projection's pending input is not the Team unread. Record the Team
+    // unread set the ORIGINAL ledger itself re-derives for A — the direct measure of
+    // the debt.
     const coldBefore = await coldObserve(boot1, broken.sessionId, broken.targetMessageRef, broken.noticeId)
     expect(coldBefore.committedSplicePending).toBe(true)
     expect(coldBefore.coldInboxPending).toBe(true)
     expect(coldBefore.ledgerAnchorRefs).toContain(broken.targetMessageRef)
-    // Baseline recorded AFTER both Members exist, so a reopen that adds no Team
-    // operation leaves the count unchanged (debt not consumed).
-    const operationCountBefore = [...boot1.storageDomain.get('agent_team')!.table('operations').entries()].length
+    const ledgerBefore = await readLedger(boot1.ledgerSqlitePath!)
+    const brokenUnreadBefore = unreadThreadFacts(ledgerBefore.ledger, broken.memberId)
+    const brokenFactThreadRef = threadRefForAnchor(ledgerBefore.operations, broken.targetMessageRef)
+    await ledgerBefore.dispose()
+    expect(brokenFactThreadRef).toBeDefined()
+    expect(brokenUnreadBefore.some(entry => entry.threadRef === brokenFactThreadRef)).toBe(true)
 
     await boot1.ctx.fiber.dispose()
 
@@ -527,19 +556,23 @@ describe('N04 L06 — a single Member fault is isolated to that Member', () => {
     expect(JSON.stringify(adapter2.requests)).toContain('L06 healthy resumed work')
 
     // The BROKEN Member is not activated; its fault is bounded (did not throw out
-    // of boot) and is RETAINED as a public activation diagnostic.
+    // of boot) and surfaces as a public activation diagnostic — current Host
+    // runtime state re-derived from the failure, not a persisted ledger operation.
     expect(boot2.ctx.agents.get(broken.sessionId as never)).toBeUndefined()
     const brokenStatus = boot2.ctx.agentTeam.members().find(status => String(status.member.memberId) === String(broken.memberId))
     expect(brokenStatus).toBeDefined()
     expect(brokenStatus!.availability).toBe('unavailable')
     expect(['activation', 'session-unreadable', 'session-refused']).toContain(brokenStatus!.diagnostic?.class)
 
-    // DEBT retained: the original ledger still carries the SAME unread fact (its
-    // thread anchor), and no operation consumed it — the failure preserved debt.
+    // DEBT retained, measured directly: the SAME Member's Team unread set, as the
+    // ORIGINAL ledger re-derives it through the shipped notification snapshot, is
+    // unchanged by the fault — the failed activation consumed no unread fact. (The
+    // Session's projected pending input is a different mechanism and is NOT called
+    // Team Inbox unread.)
     const ledgerAfter = await readLedger(boot2.ledgerSqlitePath!)
     try {
       expect(threadAnchorRefs(ledgerAfter.operations)).toContain(broken.targetMessageRef)
-      expect(ledgerAfter.operations.length).toBe(operationCountBefore)
+      expect(unreadThreadFacts(ledgerAfter.ledger, broken.memberId)).toEqual(brokenUnreadBefore)
     } finally { await ledgerAfter.dispose() }
 
     // The healthy Member's durable Session is intact and readable; the broken
