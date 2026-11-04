@@ -11,10 +11,24 @@
  * Matrix (ticket §2): L01 exact same-id generation, L02 Host/composition reload
  * (three late windows), L03 full unload, L04 ordinary Session retention, L05
  * trusted recovery, L06 single-Member failure isolation, L07 full re-check.
+ *
+ * Honest limits. L02's armed timer and barrier-held re-verification are
+ * controllable public probes that stand in for a future notification scheduler;
+ * they prove the exact old Agent/Session cannot deliver across a real reload,
+ * not that production scheduling exists. L05's clean-unload path shows recovery
+ * reads only the durable ledger + Session prefix (it does not copy the old
+ * process's in-memory pending), while a hard-crash pending that survives is
+ * N02's save-barrier evidence (reused, not re-proven here). L07 is the ticket's
+ * independent two-non-executor re-check of N01–N04 on the same final version,
+ * run by QA and the reviewer at handoff — it is deliberately not an executor
+ * test in this file.
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
+import { readdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import {
   bootMemberHarness,
   ScriptedAdapter,
@@ -23,7 +37,9 @@ import {
   requestId,
   waitFor,
 } from './helpers/member-boot.ts'
-import { startHoldableMaintenance } from './helpers/n03-admission.ts'
+import { startHoldableMaintenance, until } from './helpers/n03-admission.ts'
+import { drivePendingBarrier, coldObserve } from './helpers/n02-scenario.ts'
+import { readSession } from './helpers/durable-reader.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
@@ -46,7 +62,7 @@ async function addIdleMember(boot: Boot, handle: string) {
   const sessionId = member.status.member.sessionId
   const agent = await waitFor(() => boot.ctx.agents.get(sessionId))
   await agent.whenIdle()
-  return { agent, sessionId }
+  return { agent, sessionId, projectRef: project.project.projectRef }
 }
 
 describe('N04 L01 — exact same-id generation across a real unload + reopen', () => {
@@ -114,6 +130,7 @@ describe('N04 L03 — full unload releases unsettled waits and settles an admitt
   it('aborts a held maintenance wait on a real unload, releases it, and delivers nothing after the old barrier is removed', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    cleanups.push(() => boot.dispose())
     const { agent } = await addIdleMember(boot, 'l03-wait')
 
     const wait = startHoldableMaintenance(agent)
@@ -140,6 +157,7 @@ describe('N04 L03 — full unload releases unsettled waits and settles an admitt
   it('settles an admitted in-flight model request on a real unload, and a later gate release delivers nothing', async () => {
     const adapter = new GatedAdapter(1)
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    cleanups.push(() => boot.dispose())
     const { agent } = await addIdleMember(boot, 'l03-effect')
 
     // A real turn whose model request the gate holds: this effect is ADMITTED
@@ -158,5 +176,243 @@ describe('N04 L03 — full unload releases unsettled waits and settles an admitt
     adapter.release.resolve()
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(adapter.requests.length).toBe(1)
+  })
+})
+
+describe('N04 L02 — a real reload carries three late windows without touching the wrong generation', () => {
+  it('a parked completed turn/end callback, an armed owned timer, and a barrier-held async re-verification all go inert after a real unload + reopen, while the new generation works', async () => {
+    const adapter1 = new ScriptedAdapter()
+    const boot1 = await bootMemberHarness(adapter1, 'jsonl', undefined, false, 'sqlite')
+    const root = boot1.root
+    const { agent: oldAgent, sessionId } = await addIdleMember(boot1, 'l02-worker')
+
+    // (a) OBSERVED-BUT-UNPROCESSED completed turn/end callback: an async listener
+    // sees the old generation's completed turn/end, then parks on a gate before
+    // doing anything with it — the observed-but-unprocessed window.
+    const gateA = Promise.withResolvers<void>()
+    let observedCompletedTurnEnd = false
+    const offA = boot1.ctx.on('session/event', (session, event) => {
+      if (session !== oldAgent.session || event.type !== 'turn/end') return
+      if ((event.data as { reason?: { kind?: string } }).reason?.kind !== 'completed') return
+      observedCompletedTurnEnd = true
+      void gateA.promise.then(() => { try { oldAgent.followup(userMessage('L02 late turn-end delivery')) } catch { /* disposed: rejection is the contract */ } })
+    })
+    adapter1.enqueue(textResponse('l02 completed turn'))
+    oldAgent.followup(userMessage('L02 completed work'))
+    await oldAgent.whenIdle()
+    expect(observedCompletedTurnEnd).toBe(true)
+    offA()
+
+    // (c) STARTED-BUT-BARRIER-NOT-RELEASED async re-verification: a real
+    // maintenance job that has started holding the idle phase but whose own
+    // re-verification barrier is not released. On release it would try to
+    // deliver a late batch; after the swap that must not reach anything.
+    const reverifyGate = Promise.withResolvers<void>()
+    let reverifyStarted = false
+    const reverifyDone = oldAgent.runMaintenance(async (signal) => {
+      reverifyStarted = true
+      await Promise.race([
+        reverifyGate.promise,
+        new Promise<void>(resolve => { if (signal.aborted) { resolve(); return } signal.addEventListener('abort', () => resolve(), { once: true }) }),
+      ])
+      if (signal.aborted) throw new Error('aborted')
+      try { oldAgent.followup(userMessage('L02 late reverify delivery')) } catch { /* disposed */ }
+    }).catch(() => { /* aborted on unload */ })
+    await until(() => (reverifyStarted ? true : undefined))
+    expect(oldAgent.status).toBe('idle')
+
+    // (b) ARMED OWNED TIMER: a timer effect owned by the old context that would
+    // fire a late delivery unless disposal clears it first.
+    let timerFired = false
+    boot1.ctx.effect(() => {
+      const timer = setTimeout(() => { timerFired = true; try { oldAgent.followup(userMessage('L02 late timer delivery')) } catch { /* disposed */ } }, 40)
+      return () => clearTimeout(timer)
+    })
+
+    const adapter1Before = adapter1.requests.length
+
+    // REAL unload: fiber-only dispose keeps the durable medium on disk.
+    await boot1.ctx.fiber.dispose()
+
+    // REAL reload from the same durable root: the Team composition re-activates
+    // the member into a NEW exact Agent/Session for the same durable id.
+    const adapter2 = new ScriptedAdapter()
+    const boot2 = await bootMemberHarness(adapter2, 'jsonl', { root }, false, 'sqlite')
+    cleanups.push(() => boot2.dispose())
+    const newAgent = await waitFor(() => boot2.ctx.agents.get(sessionId))
+    expect(newAgent).not.toBe(oldAgent)
+
+    // Fire every late window AFTER the generation has swapped.
+    gateA.resolve()
+    reverifyGate.resolve()
+    await new Promise(resolve => setTimeout(resolve, 120))
+
+    // No old-generation late effect reached the new generation, and the old
+    // adapter took no extra work after the swap.
+    expect(timerFired).toBe(false)
+    await reverifyDone
+    expect(adapter1.requests.length).toBe(adapter1Before)
+    const lateBodies = ['L02 late turn-end delivery', 'L02 late reverify delivery', 'L02 late timer delivery']
+    for (const body of lateBodies) {
+      expect(JSON.stringify(adapter2.requests)).not.toContain(body)
+      expect(JSON.stringify(newAgent.session.ownEvents())).not.toContain(body)
+    }
+
+    // The new generation still carries the OLD generation's legitimate work
+    // (same durable Session), and completes its own fresh work for real.
+    expect(JSON.stringify(newAgent.session.ownEvents())).toContain('L02 completed work')
+    await newAgent.whenIdle()
+    adapter2.enqueue(textResponse('l02 new generation done'))
+    newAgent.followup(userMessage('L02 new generation work'))
+    await newAgent.whenIdle()
+    expect(JSON.stringify(adapter2.requests)).toContain('L02 new generation work')
+  })
+})
+
+describe('N04 L04 — unloading the Team composition keeps the base AgentLoop and leaves an ordinary Session Team-free', () => {
+  it('disposes the Team composition only, and a plain non-Team Session on the surviving base AgentLoop runs a normal turn with no Team preset, tools, or prompt residue', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    cleanups.push(() => boot.dispose())
+
+    // Unload the Team composition alone: its Host service is gone, but the base
+    // AgentLoop / Session store / preset registry all survive on the root Context.
+    await boot.teamFiber.dispose()
+    expect(boot.ctx.get('agentTeam')).toBeUndefined()
+    expect(boot.ctx.get('agents')).toBeDefined()
+    expect(boot.ctx.get('sessions')).toBeDefined()
+    expect(boot.ctx.get('agentPresets')).toBeDefined()
+
+    // A plain ordinary Agent created on the surviving loop with NO Team preset.
+    adapter.enqueue(textResponse('plain ordinary turn done'))
+    const plain = await boot.ctx.agents.create({ sessionId: SessionId('n04-ordinary'), agentOptions: { provider: 'mock', model: 'mock' } })
+    cleanups.push(async () => { await plain.dispose() })
+    const plainAgent = plain.agent
+    // No Team preset is composed onto the ordinary Session: this is the absence
+    // of Team tools / member-context / prompt / notice residue by construction.
+    expect(boot.presets.composedPreset(plainAgent.ctx)).toBeUndefined()
+
+    plainAgent.followup(userMessage('plain ordinary work'))
+    await plainAgent.whenIdle()
+    expect(JSON.stringify(adapter.requests)).toContain('plain ordinary work')
+    // The Session ran the ordinary loop (its own turn and its own reply), not a
+    // Team notice turn: no turn was driven by a fabricated Team notice source.
+    expect(JSON.stringify(plainAgent.session.ownEvents())).toContain('plain ordinary turn done')
+    expect(adapter.requests.length).toBe(1)
+  })
+})
+
+describe('N04 L05 — recovery consumes only trusted durable evidence, never a copied in-process view', () => {
+  it('after a clean unload, a recovery read does not resurrect a queued notice the durable log shows was discarded, even though the old live inbox still held it (no in-memory coverage copied)', async () => {
+    const adapter = new GatedAdapter(1)
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    cleanups.push(() => boot.dispose())
+    const barrier = await drivePendingBarrier(boot, adapter, 'l05a', 'l05a target body')
+    // The LIVE old process held the notice as pending next-step input.
+    expect(barrier.livePending).toBe(true)
+    expect(barrier.liveUserMessage).toBe(false)
+    // Clean unload aborts the in-flight turn; the queued next-step notice is
+    // durably spliced out again, never admitted.
+    await boot.ctx.fiber.dispose()
+
+    // A fresh recovery read of the ORIGINAL ledger + full JSONL prefix through
+    // the public reader (empty checkpoint, baseSeq 0, shipped inbox projection).
+    const cold = await coldObserve(boot, barrier.sessionId, barrier.targetMessageRef, barrier.noticeId)
+    expect(cold.ledgerValid).toBe(true)
+    expect(cold.ledgerAnchorRefs).toContain(barrier.targetMessageRef)
+    // It really WAS spliced in durably at some point...
+    expect(cold.committedSplicePending).toBe(true)
+    // ...but the durable log shows it was never admitted and is no longer
+    // pending: recovery trusts the durable evidence, NOT the old in-memory
+    // pending/coverage it could have copied.
+    expect(cold.coldUserMessage).toBe(false)
+    expect(cold.coldInboxPending).toBe(false)
+    expect(cold.coldNoticeId).toBe(barrier.noticeId)
+  })
+
+  it('a notice the old process actually admitted is recovered as an admitted user message, not re-surfaced as pending, from the durable medium alone', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    cleanups.push(() => boot.dispose())
+    const { agent, sessionId, projectRef } = await addIdleMember(boot, 'l05-admit')
+    // An idle Member really processes the mention: the notice is admitted into a
+    // real turn (user/message) before the turn completes.
+    adapter.enqueue(textResponse('l05 admitted turn done'))
+    const thread = await boot.ctx.agentTeam.startThread({ requestId: requestId('l05-admit-thread'), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@l05-admit l05 admitted target body' })
+    await agent.whenIdle()
+    const liveEvents = agent.session.ownEvents()
+    const admitted = JSON.stringify(liveEvents).includes('l05 admitted target body')
+    expect(admitted).toBe(true)
+
+    // Clean unload then a fresh durable recovery read.
+    await boot.ctx.fiber.dispose()
+    const cold = await coldObserve(boot, String(sessionId), thread.message.messageRef, undefined)
+    // The durable user/message carries the admitted body: recovery recognises it
+    // as admitted and does NOT put it back as pending.
+    expect(JSON.stringify(cold.ledgerAnchorRefs)).toContain(thread.message.messageRef)
+    const session = await readSession(join(boot.root, 'sessions'), sessionId as never)
+    const admittedEvent = session.events.some(event => event.type === 'user/message' && JSON.stringify(event.data).includes('l05 admitted target body'))
+    expect(admittedEvent).toBe(true)
+    await session.dispose()
+  })
+})
+
+describe('N04 L06 — a single Member recovery failure is isolated to that Member', () => {
+  it('a corrupt Session for one Member fails only that Member activation while the other Member and the whole composition keep working', async () => {
+    const adapter1 = new ScriptedAdapter()
+    const boot1 = await bootMemberHarness(adapter1, 'jsonl', undefined, false, 'sqlite')
+    const root = boot1.root
+    const healthy = await addIdleMember(boot1, 'l06-healthy')
+    const broken = await addIdleMember(boot1, 'l06-broken')
+    // Both Members have real durable work before the fault.
+    adapter1.enqueue(textResponse('healthy prior work'))
+    healthy.agent.followup(userMessage('L06 healthy prior work'))
+    await healthy.agent.whenIdle()
+
+    await boot1.ctx.fiber.dispose()
+
+    // Corrupt ONLY the broken Member's Session artifact on the durable medium,
+    // leaving the healthy Member's Session and the shared ledger untouched.
+    async function walk(dir: string): Promise<string[]> {
+      const out: string[] = []
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name)
+        if (entry.isDirectory()) out.push(...await walk(path))
+        else out.push(path)
+      }
+      return out
+    }
+    const sessionFiles = await walk(join(root, 'sessions'))
+    const brokenFile = sessionFiles.find(path => path.includes(String(broken.sessionId)) && path.endsWith('.zstd'))
+    expect(brokenFile).toBeDefined()
+    await writeFile(brokenFile!, Buffer.from('L06 deliberately corrupt, unreadable session artifact'))
+
+    // REAL reload over the same root: boot must survive one Member's fault.
+    const adapter2 = new ScriptedAdapter()
+    const boot2 = await bootMemberHarness(adapter2, 'jsonl', { root }, false, 'sqlite')
+    cleanups.push(() => boot2.dispose())
+    // The whole composition is still healthy and its Host service is live.
+    expect(boot2.ctx.get('agentTeam')).toBeDefined()
+
+    // The HEALTHY Member re-activates normally and completes real work.
+    const healthyAgent = await waitFor(() => boot2.ctx.agents.get(healthy.sessionId))
+    expect(healthyAgent).toBeDefined()
+    expect(JSON.stringify(healthyAgent.session.ownEvents())).toContain('L06 healthy prior work')
+    await healthyAgent.whenIdle()
+    adapter2.enqueue(textResponse('healthy resumed work'))
+    healthyAgent.followup(userMessage('L06 healthy resumed work'))
+    await healthyAgent.whenIdle()
+    expect(JSON.stringify(adapter2.requests)).toContain('L06 healthy resumed work')
+
+    // The BROKEN Member simply is not activated; its failure is bounded, did not
+    // throw out of boot, and did not damage the healthy Member.
+    expect(boot2.ctx.agents.get(broken.sessionId)).toBeUndefined()
+
+    // The healthy Member's durable Session is intact and readable; the broken
+    // Member's read fails bounded (a real failure, not a silent empty).
+    const healthyRead = await readSession(join(boot2.root, 'sessions'), healthy.sessionId as never)
+    expect(JSON.stringify(healthyRead.events)).toContain('L06 healthy prior work')
+    await healthyRead.dispose()
+    await expect(readSession(join(boot2.root, 'sessions'), broken.sessionId as never)).rejects.toBeDefined()
   })
 })
