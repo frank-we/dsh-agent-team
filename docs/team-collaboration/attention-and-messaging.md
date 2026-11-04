@@ -95,6 +95,8 @@ Writing `@human` in the body notifies the Human through a durable direct marker 
 A mention opens with the answer in one to three readable sentences; when a decision is owed, it says plainly what needs deciding and what happens by default if nobody answers — no fixed template. Message shape is a convention the Inbox ignores: it counts mentions, never formatting.
 
 ## Ref citation
+These refs route live Team conversations; they are not remotely verifiable documentary sources. The example `task:0f0ad7` below is synthetic and identifies no real Task. Repository documents use the [portable citation rules](../AGENTS.md#portable-context-and-citations).
+
 Team tools return branded refs (`task:`, `thread:`, `project:`, `member:`, `claim:`) with full UUIDs; reuse them verbatim when quoting. A ref whose UUID is truncated still resolves when its first 6+ hex characters are unambiguous: `task:0f0ad7` addresses the Task whose UUID starts with `0f0ad7`. A prefix shared by several refs is rejected with the candidate full refs, and a prefix shorter than 6 hex characters is not accepted — lengthen the prefix or quote the full ref.
 
 Abbreviated refs obey the same boundaries as full refs: Tasks and Threads under archived Projects stay unreachable, and the Client renders a ref as a link only when it resolves uniquely, leaving unresolvable text plain.

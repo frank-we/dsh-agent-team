@@ -90,4 +90,6 @@ direct-mention 通知点名它携带的 Message，并在这条 Message 回答另
 mention 以一到三句可读的话开头并先给答案。需要决策时，用平实的语言说清两件事：需要决定什么，无人应答时默认发生什么。不设固定模板。消息形态只是约定。Inbox 从不看消息形态。Inbox 计数的是 mention，绝不是排版。
 
 ## Ref 引用
+这些 ref 用于实时 Team 会话路由，不是可从远程验证的文档依据。下方 `task:0f0ad7` 是虚构格式示例，不指向真实 Task。仓库文档遵循[可移植引用规则](../AGENTS.md#portable-context-and-citations)。
+
 Team 工具返回的 branded ref（`task:`、`thread:`、`project:`、`member:`、`claim:`）带完整 UUID。引用时请原样复用。UUID 被截断的 ref 在前 6+ 个 hex 字符唯一时仍可解析。`task:0f0ad7` 指向 UUID 以 `0f0ad7` 开头的 Task。多个 ref 共享同一前缀时会被拒绝并列出候选全量 ref。前缀短于 6 个 hex 字符不接受。请加长前缀或引用完整 ref。简写 ref 与完整 ref 遵守相同边界。archived Project 下的 Task/Thread 仍不可达。Client 只在唯一可解析时把 ref 渲染为链接，不可解析的保持纯文本。
