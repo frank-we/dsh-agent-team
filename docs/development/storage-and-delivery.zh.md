@@ -59,11 +59,11 @@ L02 表明三个迟到窗口——已观察未处理的 completed `turn/end` 回
 
 L04 只卸载 Team 组装，保留基础 AgentLoop、Session store 与 preset registry 存活；同一普通非 Team Session 在卸载前后都做真实请求与真实工具 turn——其实际请求携带已装工具与用户正文、不含 Team 工具名，且两阶段都不组成 Team preset。
 
-L05 用真实目标 notice 身份读原 ledger 与完整 JSONL 前缀（空 checkpoint、baseSeq 0、shipped inbox projection）。排队 notice 在卸载前确为 pending；clean 卸载后 projection 丢弃它，但 resume 会从 durable ledger unread 重新推导并重投——恢复源自 ledger，而非被丢弃的 projection 或旧内存态。旧进程真正接纳的 notice 被识别为 `user/message`（不重列 pending）并在 resume 时续存。
+L05 用真实目标 notice 身份读原 ledger 与完整 JSONL 前缀（空 checkpoint、baseSeq 0、shipped inbox projection）。排队 notice 在卸载前确为 pending；clean 卸载后 projection 丢弃它、原 pending 已清，但 resume 会从仍未读的 ledger 重新推导出**新 notice**（新 id、绑定同一 ledger fact）——这是恢复未读 Team 证据，不是重放旧 insertion。旧进程真正接纳的 notice 被识别为 `user/message`（同 id、不重列 pending）并在 resume 时续存。
 
-L06 破坏一个 Member 的 Session 产物；boot 存活，该 Member 只是未被激活并保留公开 activation 诊断，另一个 Member 与整个组装继续工作、其 durable Session 完好。一个 Member 持有未落定生命周期等待不妨碍另一个 Member 完成真实工作，且该等待按 cancelled 释放、不按 fulfilled。
+L06 破坏一个 Member 的 Session 产物；boot 存活，该 Member 未被激活并保留公开 activation 诊断，同时其真实未读 Team 事实与诊断在原 ledger 中保留，另一个 Member 继续工作、其 durable Session 完好。一个 Member 持有未落定生命周期等待不妨碍另一个 Member 完成真实工作，且该等待按 cancelled 释放、不按 fulfilled。
 
-这些检查只证明公开生命周期 Interface 能表达的部分。L02 的 timer 与重验是替未来调度占位的可控探针，不是生产调度；硬崩溃后仍存活的 durable pending 是 N02 的保存屏障证据、复用而非重证。被 clean 卸载或默认 `cancel` 清掉的 Session projection pending **不会**被持久抑制：真实 Team unread 会在 resume 时从 ledger 重新浮出，故生产的 covered／read 抑制不在本门范围内。
+这些检查只证明公开生命周期 Interface 能表达的部分。L02 的 timer 与重验是替未来调度占位的可控探针，不是生产调度；硬崩溃后仍存活的 durable pending 是 N02 的保存屏障证据、复用而非重证。本例只执行 clean 卸载、未执行默认 `cancel`：从仍未读的 ledger 证据重导新 notice 属恢复未读 Team 证据，不是重放已取消的用户输入，生产 covered／read 抑制不在本门范围内（N09）。
 
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
