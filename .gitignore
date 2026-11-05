@@ -21,3 +21,10 @@ artifacts/
 .codex/
 .entire/
 .pi/
+
+# Project team configuration and shared worktree state. Bare names (no trailing
+# slash) also ignore the symlink form used by linked worktrees; a "dir/" rule
+# matches directories only. See .dsh-team/README.md section 6.
+.dsh-team
+node_modules
+.scratch/active
