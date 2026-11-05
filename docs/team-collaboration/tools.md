@@ -34,8 +34,6 @@ The control page routes an unreachable row to a narrow read instead of a Thread 
 
 A narrow read answers with the reader's own minimal events, the source address and today's access statement, and nothing else: no source discussion, no other Member's history, no attachment, no internal path, no write token, and no restored access. It is the only way a receipt about a source the reader can no longer open is ever confirmed; an identical retry answers from the stored record rather than consuming twice.
 
-A narrow read answers with the reader's own minimal events, the source address and today's access statement, and nothing else: no source discussion, no other Member's history, no attachment, no internal path, no write token, and no restored access. It is the only way a receipt about a source the reader can no longer open is ever confirmed; an identical retry answers from the stored record rather than consuming twice.
-
 Capacity is decided before the ledger confirms anything. The render runs against the model's reading capacity first and then the fixed reading output budget, so a group that fits neither consumes nothing and stays unread; a control group cannot be split, and the result says so instead of offering a continuation. A refused preview leaves the ordinary read's own permission refusal exactly as it was.
 
 ## `team_thread`
