@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup } from '@testing-library/react'
 import type { AgentTeamMemberModelApplicationState, AgentTeamMemberModelEchoState, AgentTeamMemberModelSubmitRejection, AgentTeamSubmitMemberModelTargetResult } from './helpers/m04-stub.ts'
 import { M04_LOCALE_KEYS, echoLocaleKey, applicationLocaleKey, rejectionLocaleKey, submitFeedback, type M04LocaleKey } from './helpers/m04-state.ts'
+import { en, zh } from '../src/client/locales.ts'
 import { runtimeWithTeam } from './harness.tsx'
 
 afterEach(cleanup)
@@ -33,6 +34,29 @@ describe('M04 locale key table', () => {
   })
   it('covers the frozen vocabulary: 3 echo + 5 application + 3 feedback + 5 rejection keys', () => {
     expect(Object.keys(M04_LOCALE_KEYS)).toHaveLength(16)
+  })
+  // 这一组把替身的键表钉在**生产词表**上：键名漂移或漏翻译会直接失败（缺键连 typecheck 都过不去）。
+  it('lands every frozen key in both production locales with its own copy', () => {
+    for (const key of Object.values(M04_LOCALE_KEYS)) {
+      expect(zh[key].length).toBeGreaterThan(0)
+      expect(en[key].length).toBeGreaterThan(0)
+      expect(zh[key]).not.toBe(en[key])
+    }
+  })
+  it('renders each state through the production copy of the key it selects', () => {
+    const landed = (key: M04LocaleKey): string => zh[M04_LOCALE_KEYS[key]]
+    expect(landed(echoLocaleKey({ kind: 'confirmed' }))).toBe(zh.targetEchoConfirmed)
+    expect(landed(echoLocaleKey({ kind: 'pending' }))).toBe(zh.targetEchoPending)
+    expect(landed(echoLocaleKey({ kind: 'failed', code: 'ledger-write-failed' }))).toBe(zh.targetEchoFailed)
+    expect(landed(applicationLocaleKey({ kind: 'idle' }))).toBe(zh.targetAppIdle)
+    expect(landed(applicationLocaleKey({ kind: 'pending' }))).toBe(zh.targetAppPending)
+    expect(landed(applicationLocaleKey({ kind: 'applied' }))).toBe(zh.targetAppApplied)
+    expect(landed(applicationLocaleKey({ kind: 'preparing' }))).toBe(zh.targetAppPreparing)
+    expect(landed(applicationLocaleKey({ kind: 'paused', code: 'admission-refused' }))).toBe(zh.targetAppPaused)
+    expect(landed(submitFeedback({ kind: 'accepted', target: null, targetVersion: '1' as never, receipt: 'receipt:1' as never }).key)).toBe(zh.targetSaved)
+    expect(landed(submitFeedback({ kind: 'unchanged', target: null, targetVersion: '1' as never }).key)).toBe(zh.targetUnchanged)
+    expect(landed(submitFeedback({ kind: 'conflict', currentTarget: null, currentTargetVersion: '2' as never }).key)).toBe(zh.targetConflict)
+    expect(landed(submitFeedback({ kind: 'rejected', reason: 'host-not-ready' }).key)).toBe(zh.rejectionHostNotReady)
   })
 })
 
