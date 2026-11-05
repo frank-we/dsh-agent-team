@@ -233,7 +233,8 @@ function blankToAbsent<T extends { readonly [key: string]: unknown }>(args: T, k
 
 /** The address/selection parameters every Team tool treats as optional presence. */
 const OPTIONAL_ADDRESS_KEYS = ['workspace', 'projectRef', 'threadRef', 'taskRef', 'messageRef', 'replyToMessageRef',
-  'claimRef', 'memberRef', 'accountable', 'target', 'beforeSequence', 'limit', 'cursor', 'mine', 'baseRevision'] as const
+  'claimRef', 'memberRef', 'accountable', 'target', 'beforeSequence', 'limit', 'cursor', 'mine', 'baseRevision',
+  'scope', 'controlSourceWorkspace'] as const
 
 /** Optional collection parameters where `[]` names nothing and must not be read as a real argument. */
 const OPTIONAL_COLLECTION_KEYS = ['attachments', 'sourceThreadRefs'] as const
@@ -368,14 +369,32 @@ const REMINDER_SCHEMA = { type: 'object', additionalProperties: false, propertie
   baselineSequence: { type: 'number', required: true }, sequence: { type: 'number', required: true }, occurredAt: { type: 'string', required: true },
 } } as const
 
+const CONTROL_ITEM_SCHEMA = { type: 'object', additionalProperties: false, properties: {
+  activityRef: { type: 'string' }, operationId: { type: 'string', required: true }, sequence: { type: 'number', required: true },
+  occurredAt: { type: 'string', required: true }, kind: { type: 'string', required: true }, role: { type: 'string', required: true },
+  workspaceId: { type: 'string', required: true }, projectRef: { type: 'string', required: true },
+  threadRef: { type: 'string' }, taskRef: { type: 'string' }, claimRefs: { type: 'array', required: true, items: { type: 'string' } },
+  reachable: { type: 'boolean', required: true },
+} } as const
+
 const teamInbox = defineTool({
   name: 'team_inbox',
-  description: 'List your bounded Team Inbox across all joined Workspaces for triage: unread Thread summaries and one row per Project Main stream with unread for you, with counts, without message bodies and without marking anything read. Read a selected Thread with team_thread read; the inbox itself authorizes no mutation. This is your own unread queue; to see work in flight (whether or not you have unread on it), use team_task board.',
-  parameters: { limit: { type: 'number' }, workspace: workspaceParam },
+  description: 'List your bounded Team Inbox across all joined Workspaces for triage: unread Thread summaries and one row per Project Main stream with unread for you, with counts, without message bodies and without marking anything read. Read a selected Thread with team_thread read; the inbox itself authorizes no mutation. This is your own unread queue; to see work in flight (whether or not you have unread on it), use team_task board. `scope: controls` answers your own control receipts instead — the record that a transfer, close, acceptance, reopen or lifecycle event named you — on their own bounded page, including sources you can no longer open. A receipt is confirmed only by the ordinary read that presents its fact, never by listing it.',
+  parameters: {
+    scope: { type: 'string', enum: ['unread', 'controls'], description: "unread (default) is the ordinary unread queue; controls lists your own control receipts on their own page, which a full unread page cannot hide." },
+    limit: { type: 'number', description: 'unread: unread Threads to return; controls: receipt rows to return. An integer from 1 to 100, default 50.' },
+    controlSourceWorkspace: { type: 'string', description: 'controls only: match one exact Workspace id, or a unique prefix of at least six hex characters, against your own receipts. Absent lists every source you hold a receipt in, including archived and departed ones.' },
+    workspace: workspaceParam,
+  },
   output: {
     schema: { type: 'object', additionalProperties: false, properties: {
       totalUnreadCount: { type: 'number', required: true }, totalDirectCount: { type: 'number', required: true },
       hasMore: { type: 'boolean', required: true },
+      controlCount: { type: 'number', required: true },
+      controls: { type: 'array', items: CONTROL_ITEM_SCHEMA },
+      controlContinueAfter: { type: 'object', additionalProperties: false, properties: {
+        sequence: { type: 'number', required: true }, activityRef: { type: 'string' }, operationId: { type: 'string', required: true },
+      } },
       items: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         workspaceId: { type: 'string', required: true }, threadRef: { type: 'string', required: true }, projectRef: { type: 'string', required: true },
         taskRef: { type: 'string' }, status: { type: 'string' }, accountable: { type: 'string' }, revision: { type: 'number', required: true }, unreadCount: { type: 'number', required: true }, directCount: { type: 'number', required: true },
@@ -388,6 +407,22 @@ const teamInbox = defineTool({
     } },
         // Triage surface only: totals, both counters per row (direct renders even when zero), a bounded-list conclusion so truncation never reads as drained, and one route to the tool that acknowledges work. No subject, body, revision label, or write token: the required current read supplies the write basis.
     render: (_args, value) => {
+      // The control page is the one answer that carries `controls`, empty or not;
+      // it renders on its own terms rather than borrowing the unread wording.
+      if (value.controls !== undefined) {
+        const controls = value.controls ?? []
+        if (controls.length === 0) return [{ type: 'text', text: value.controlCount > 0
+          ? `Control receipts — ${value.controlCount} held, none on this page.`
+          : 'Control receipts — none: no transfer, close, acceptance, reopen or lifecycle event has named you.' }]
+        const more = value.hasMore
+          ? '; more receipts sit beyond this page — ask for up to 100 rows or continue from the last one.'
+          : '.'
+        return [{ type: 'text', text: [
+          `Control receipts — ${value.controlCount} held, ${controls.length} shown${more}`,
+          ...controls.map(item => `${item.workspaceId} · ${item.threadRef ?? item.projectRef} · ${item.kind} as ${item.role}${item.claimRefs.length === 0 ? '' : ` · claims ${item.claimRefs.join(', ')}`} · ${formatTeamTimestamp(item.occurredAt)}${item.reachable ? '' : ' · source not reachable — this listing is where it is discoverable'}`),
+          'Listing confirms nothing. Read the source Thread with team_thread read to acknowledge the fact itself.',
+        ].join('\n') }]
+      }
       if (value.items.length === 0 && value.main.length === 0) {
         return [{ type: 'text', text: value.totalUnreadCount > 0
           ? `Inbox — ${value.totalUnreadCount} unread update(s) on Threads beyond this bounded page — read these Threads to drain the queue.`
@@ -409,9 +444,26 @@ const teamInbox = defineTool({
     const agent = exec.agent
     if (agent === undefined) throw new Error('team_inbox requires an Agent session')
     const host = service(agent)
+    if (args.scope === 'controls') {
+      // The control listing answers on its own terms: it addresses sources by the
+      // reader's own receipts, so `workspace` (an ordinary authorization scope)
+      // is not consulted and cannot turn a lost source into a refusal.
+      if (args.workspace !== undefined) throw new Error('team_inbox scope: controls does not take workspace; use controlSourceWorkspace to match one of your own receipt sources')
+      const controls = host.controlInboxForAgent(agent, {
+        ...(args.limit === undefined ? {} : { limit: args.limit }),
+        ...(args.controlSourceWorkspace === undefined ? {} : { controlSourceWorkspace: args.controlSourceWorkspace }),
+      })
+      return {
+        totalUnreadCount: 0, totalDirectCount: 0, hasMore: controls.hasMore, controlCount: controls.controlCount,
+        controls: controls.items.map(item => ({ ...item, claimRefs: [...item.claimRefs] })),
+        ...(controls.continueAfter === undefined ? {} : { controlContinueAfter: { ...controls.continueAfter } }),
+        main: [], items: [],
+      }
+    }
     const inbox = host.inboxForAgent(agent, { ...(args.workspace === undefined ? {} : { workspaceId: workspaceOf(args, agent) }), ...(args.limit === undefined ? {} : { limit: args.limit }) })
     return {
       totalUnreadCount: inbox.totalUnreadCount, totalDirectCount: inbox.totalDirectCount, hasMore: inbox.hasMore,
+      controlCount: inbox.controlCount,
       main: inbox.main.map(row => ({ workspaceId: row.workspaceId, projectRef: row.projectRef, projectName: row.projectName,
         unreadCount: row.unreadCount, directCount: row.directCount, newestOccurredAt: row.newestOccurredAt })),
       items: inbox.items.map(item => {

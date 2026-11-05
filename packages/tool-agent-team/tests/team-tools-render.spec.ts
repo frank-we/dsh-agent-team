@@ -198,6 +198,41 @@ describe('team_inbox renders triage, not a read', () => {
     expect(text).not.toContain('baseRevision')
     expect(text).not.toContain('Subject')
   })
+
+  it('renders the control page on its own terms, confirming nothing', () => {
+    // The control listing is a different answer, not a second section of the
+    // unread queue: its header counts receipts, its rows name the fact, and it
+    // says plainly that listing acknowledges nothing.
+    const text = renderText(teamTools().get('team_inbox')!, { scope: 'controls' }, {
+      totalUnreadCount: 0, totalDirectCount: 0, hasMore: false, controlCount: 3, main: [], items: [],
+      controls: [
+        { operationId: 'operation:aaaa', sequence: 12, occurredAt: '2026-09-08T08:58:41.000Z', kind: 'transfer', role: 'previous-accountable',
+          workspaceId: 'ws1', projectRef: PROJECT, threadRef: 'thread:aaaa1111-0000-4000-8000-000000000001', claimRefs: [], reachable: true },
+        { operationId: 'operation:bbbb', sequence: 20, occurredAt: '2026-09-09T08:58:41.000Z', kind: 'close', role: 'claim-owner',
+          workspaceId: 'ws1', projectRef: PROJECT, threadRef: 'thread:aaaa1111-0000-4000-8000-000000000001', claimRefs: ['claim:cccc'], reachable: false },
+      ],
+    })
+    expect(text).toContain('Control receipts — 3 held, 2 shown')
+    expect(text).toContain('transfer as previous-accountable')
+    expect(text).toContain('claims claim:cccc')
+    expect(text).toContain('source not reachable — this listing is where it is discoverable')
+    expect(text).toContain('Listing confirms nothing')
+    expect(text).not.toContain('Inbox —')
+  })
+
+  it('says when the reader holds no control receipt at all', () => {
+    const text = renderText(teamTools().get('team_inbox')!, { scope: 'controls' }, {
+      totalUnreadCount: 0, totalDirectCount: 0, hasMore: false, controlCount: 0, main: [], items: [], controls: [],
+    })
+    expect(text).toContain('Control receipts — none')
+    expect(text).not.toContain('Inbox empty')
+  })
+
+  it('names the control scope in the tool description so the model can reach it', () => {
+    const description = teamTools().get('team_inbox')!.description
+    expect(description).toContain('scope: controls')
+    expect(description).toContain('never by listing it')
+  })
 })
 
 describe('team_attention renders Attention only', () => {

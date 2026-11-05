@@ -1,6 +1,7 @@
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
 import type {
   AgentTeamActivity,
+  AgentTeamActivityRef,
   AgentTeamAgentMember,
   AgentTeamAgentMemberStatus,
   AgentTeamAttachmentId,
@@ -10,6 +11,8 @@ import type {
   AgentTeamClaim,
   AgentTeamClaimActivity,
   AgentTeamClaimRef,
+  AgentTeamControlKind,
+  AgentTeamControlRole,
   AgentTeamDirectMarker,
   AgentTeamMainActivity,
   AgentTeamMainMarker,
@@ -818,6 +821,59 @@ export interface AgentTeamMainInboxItem {
   readonly newestSequence: number
   readonly newestOccurredAt: string
   readonly newestActor: AgentTeamInboxActor
+}
+
+/**
+ * One row of a Member's isolated control listing: the smallest address a reader
+ * needs to route a receipt back to its source, plus whether that source is
+ * reachable right now. It carries no discussion content — only the fact.
+ */
+export interface AgentTeamControlItem {
+  /** The original Activity when the fact has one; otherwise the operation that committed it. */
+  readonly activityRef?: AgentTeamActivityRef
+  readonly operationId: AgentTeamOperationId
+  readonly sequence: number
+  readonly occurredAt: string
+  readonly kind: AgentTeamControlKind
+  readonly role: AgentTeamControlRole
+  readonly workspaceId: WorkspaceId
+  readonly projectRef: AgentTeamProjectRef
+  readonly threadRef?: AgentTeamThreadRef
+  readonly taskRef?: AgentTeamTaskRef
+  readonly claimRefs: readonly AgentTeamClaimRef[]
+  /** Whether the source can still be opened through an ordinary read; a fact that cannot is discoverable here and only here. */
+  readonly reachable: boolean
+}
+
+/**
+ * The isolated control listing: a Member's receipts, independent of the ordinary
+ * Inbox page. It answers with its own bounded rows, its own whole count and its
+ * own continuation entry, so a full ordinary page never hides a control fact and
+ * a source the reader has lost access to is still discoverable.
+ */
+export interface AgentTeamControlInbox {
+  /** Every live receipt this reader holds in the matched sources. */
+  readonly controlCount: number
+  /** The newest rows, at most the requested limit. */
+  readonly items: readonly AgentTeamControlItem[]
+  readonly hasMore: boolean
+  /** Sequence and original fact identity of the last row, for continuing past this page. */
+  readonly continueAfter?: {
+    readonly sequence: number
+    readonly activityRef?: AgentTeamActivityRef
+    readonly operationId: AgentTeamOperationId
+  }
+}
+
+export interface AgentTeamControlInboxRequest {
+  /** Receipts to return: an integer from 1 to 100, default 50. */
+  readonly limit?: number
+  /**
+   * Match one exact Workspace id, or a unique prefix of at least six hex
+   * characters, against this reader's own receipts only. Absent means every
+   * source this reader holds a receipt in, including archived and departed ones.
+   */
+  readonly controlSourceWorkspace?: string
 }
 
 export interface AgentTeamInbox {

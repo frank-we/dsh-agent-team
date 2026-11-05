@@ -454,8 +454,10 @@ export interface AgentTeamControlFact {
   /** Source address a reader needs to route the fact back to its Thread. */
   readonly workspaceId: WorkspaceId
   readonly projectRef: AgentTeamProjectRef
-  readonly threadRef: AgentTeamThreadRef
-  readonly taskRef: AgentTeamTaskRef
+  /** The Thread this fact belongs to; absent for a fact that lives in the Project's Main stream. */
+  readonly threadRef?: AgentTeamThreadRef | undefined
+  /** The Task this fact belongs to; absent for a fact that is not about one Task. */
+  readonly taskRef?: AgentTeamTaskRef | undefined
   /** This Member's own role in the fact. */
   readonly role: AgentTeamControlRole
   /** Only this Member's affected Claims. */
@@ -466,10 +468,14 @@ export interface AgentTeamControlFact {
 }
 
 /** What a control fact records. */
-export type AgentTeamControlKind = 'transfer'
+export type AgentTeamControlKind =
+  | 'transfer' | 'close' | 'accept' | 'reopen'
+  | 'project-archived' | 'workspace-left'
+  | 'owner-added' | 'owner-removed'
+  | 'member-suspended' | 'member-archived' | 'member-removed'
 
 /** This Member's role in a control fact. */
-export type AgentTeamControlRole = 'accountable' | 'previous-accountable'
+export type AgentTeamControlRole = 'accountable' | 'previous-accountable' | 'claim-owner' | 'owner' | 'member'
 
 /** Durable changes to private Member inbox state carried by one operation. */
 export interface AgentTeamInboxDelta {

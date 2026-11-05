@@ -75,6 +75,8 @@ import type {
   AgentTeamActivityRef,
   AgentTeamClaimList,
   AgentTeamClaimRequest,
+  AgentTeamControlInbox,
+  AgentTeamControlInboxRequest,
   AgentTeamClaimResult,
   AgentTeamClientMemberStatus,
   AgentTeamAttachmentId,
@@ -1929,6 +1931,15 @@ export default class AgentTeam extends TypertRemoteService {
     if (request.workspaceId === undefined) return this.requireLedger().memberInbox(actor, request)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().inbox(actor, { ...request, workspaceId: request.workspaceId })
+  }
+
+  /**
+   * The reader's own control receipts, on their own page. It is answered without
+   * writing: a receipt is confirmed by the ordinary read that presents its fact,
+   * never by looking at this listing.
+   */
+  controlInboxForAgent(agent: Agent, request: AgentTeamControlInboxRequest = {}): AgentTeamControlInbox {
+    return this.requireLedger().memberControlInbox(this.memberActor(agent), request)
   }
 
   async readThreadForAgent(agent: Agent, request: AgentTeamThreadReadRequest,

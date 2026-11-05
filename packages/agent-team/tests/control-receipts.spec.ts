@@ -154,7 +154,7 @@ describe('AgentTeam control receipts', () => {
       control.added = control.added.filter(fact => fact.role !== 'previous-accountable')
       return operation
     })
-    await expect(harness(poolOf(dropped))).rejects.toThrow(/invalid Task transfer control receipts/)
+    await expect(harness(poolOf(dropped))).rejects.toThrow(/invalid control receipts for this operation/)
 
     // Re-addressing the receipt to another identity is refused the same way.
     const forged = rewrite(operation => {
@@ -162,7 +162,7 @@ describe('AgentTeam control receipts', () => {
       control.added = control.added.map(fact => fact.role === 'previous-accountable' ? { ...fact, memberId: AGENT_TEAM_HUMAN_MEMBER_ID } : fact)
       return operation
     })
-    await expect(harness(poolOf(forged))).rejects.toThrow(/invalid Task transfer control receipts/)
+    await expect(harness(poolOf(forged))).rejects.toThrow(/invalid control receipts for this operation/)
 
     // Pointing the receipt at another Activity is refused too: its source address
     // must be the Activity the operation itself committed.
@@ -171,7 +171,7 @@ describe('AgentTeam control receipts', () => {
       control.added = control.added.map(fact => ({ ...fact, activityRef: 'activity:elsewhere' as never }))
       return operation
     })
-    await expect(harness(poolOf(reAddressed))).rejects.toThrow(/invalid Task transfer control receipts/)
+    await expect(harness(poolOf(reAddressed))).rejects.toThrow(/invalid control receipts for this operation/)
   })
 
   it('makes a receipt discoverable without Attention, counts it once beside an Activity marker, and lets a read consume exactly it', async () => {
