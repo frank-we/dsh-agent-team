@@ -25,6 +25,8 @@ import type {
   AgentTeamThread,
   AgentTeamThreadAttention,
   AgentTeamThreadRef,
+  AgentTeamModelSelection,
+  AgentTeamReceiptRef,
 } from "./entities.ts"
 
 /** The first durable operation in every Agent Team ledger. */
@@ -188,6 +190,26 @@ export interface AgentTeamProjectUpdatedOperation extends AgentTeamOperationBase
 export interface AgentTeamMemberUpdatedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-updated'
   readonly data: { readonly member: AgentTeamAgentMember }
+}
+
+/**
+ * Durable acceptance of one Member's persistent model target through the narrow
+ * Team interface (edit-Agent entry, or a legacy entry delegated by the Host).
+ * The acceptance moves the Member's model fact, bumps the per-Member target
+ * version, and names the receipt a retry replays; the echo onto the Member's
+ * Session is derived, never stored here.
+ */
+export interface AgentTeamMemberModelTargetSubmittedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-model-target-submitted'
+  readonly data: {
+    readonly member: AgentTeamAgentMember
+    /** The accepted intent: a selection, or `null` to clear the dedicated target and inherit the Host default. */
+    readonly model: AgentTeamModelSelection | null
+    /** The version this acceptance created; the prior version plus one. */
+    readonly targetVersion: number
+    /** Stable durable reference to this acceptance; replay re-derives the same ref. */
+    readonly receipt: AgentTeamReceiptRef
+  }
 }
 
 /** Durable addition of one Agent Member to one Project. */
@@ -509,6 +531,7 @@ export type AgentTeamOperation =
   | AgentTeamProjectOwnerRemovedOperation
   | AgentTeamProjectUpdatedOperation
   | AgentTeamMemberUpdatedOperation
+  | AgentTeamMemberModelTargetSubmittedOperation
   | AgentTeamProjectMemberAddedOperation
   | AgentTeamProjectMemberRemovedOperation
   | AgentTeamMemberWorkspaceJoinedOperation
