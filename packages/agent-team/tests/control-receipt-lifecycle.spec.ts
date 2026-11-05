@@ -129,9 +129,10 @@ describe('AgentTeam control receipts across the lifecycle', () => {
     expect(closed.task.resolution).toBe('closed')
     const reopened = new AgentTeamLedger(await tableAt(pool))
     expect(() => reopened.validate()).not.toThrow()
-    // A's earlier receipt for the transfer that appointed it was consumed by the
-    // read that drained it, so the close receipt is the one it still holds.
-    expect(reopened.memberInbox(a.actor, {}).controlCount).toBe(1)
+    // Two receipts survive the restart: the seed's grant of ownership to A, and
+    // the close. A's earlier receipt for the transfer that appointed it was
+    // consumed by the read that drained it, so it is not one of the two.
+    expect(reopened.memberInbox(a.actor, {}).controlCount).toBe(2)
   })
 
   it('records the accepted-work owners and the accountable of an acceptance, including a Member who follows nothing', async () => {
@@ -270,10 +271,12 @@ describe('AgentTeam control receipts across the lifecycle', () => {
     // isolated control listing, not this page, is where such a receipt is found.
     // The record itself still carries them, and replay re-derives that record.
     expect(controlFactsOf(controlOperation(storedOperations(pool), 'team/member-workspace-left'))).toHaveLength(facts.length)
-    expect(ledger.memberInbox(b.actor, {}).controlCount).toBe(0)
+    // One receipt is still counted: the seed's grant of ownership, whose source
+    // is the other Workspace's Project, which B can still open.
+    expect(ledger.memberInbox(b.actor, {}).controlCount).toBe(1)
     const reopened = new AgentTeamLedger(await tableAt(pool))
     expect(() => reopened.validate()).not.toThrow()
-    expect(reopened.memberInbox(b.actor, {}).controlCount).toBe(0)
+    expect(reopened.memberInbox(b.actor, {}).controlCount).toBe(1)
     // A claim B held on the other Workspace's Task is untouched by that leave.
     expect(claimed.claim.state).toBe('active')
     expect(started.task.taskRef).toBeDefined()
@@ -286,15 +289,22 @@ describe('AgentTeam control receipts across the lifecycle', () => {
     await ledger.changeTask({ requestId: requestId('list-close'), actor: agentTeamHumanActor(),
       workspaceId: alpha, taskRef: started.task.taskRef, action: 'close', baseRevision: humanRevision })
 
-    // Each reader sees its own receipts and nobody else's: A's accountable
-    // receipt, B's released-Claim receipt, C's none.
+    // Each reader sees its own receipts and nobody else's: the grant the seed
+    // made to it, its own angle on the close, and — for A — the transfer that
+    // appointed it. C was granted ownership too, so it holds exactly that fact.
     const aListing = ledger.memberControlInbox(a.actor, {})
     const bListing = ledger.memberControlInbox(b.actor, {})
     expect(aListing.items.map(item => [item.kind, item.role])).toContainEqual(['close', 'accountable'])
     expect(bListing.items.map(item => [item.kind, item.role, item.claimRefs]))
       .toContainEqual(['close', 'claim-owner', [claimed.claim.claimRef]])
-    expect(aListing.items.every(item => item.role === 'accountable')).toBe(true)
-    expect(ledger.memberControlInbox(c.actor, {})).toMatchObject({ controlCount: 0, items: [], hasMore: false })
+    // A grant is one Main stream fact about the Member whose own standing moved:
+    // role `owner`, no Thread of its own, in the Project the grant names.
+    expect(aListing.items.filter(item => item.kind === 'owner-added').map(item => [item.role, item.threadRef, item.projectRef]))
+      .toEqual([['owner', undefined, started.task.projectRef]])
+    expect(aListing.items.filter(item => item.kind === 'close').map(item => item.role)).toEqual(['accountable'])
+    expect(ledger.memberControlInbox(c.actor, {})).toMatchObject({ controlCount: 1, hasMore: false })
+    expect(ledger.memberControlInbox(c.actor, {}).items.map(item => [item.kind, item.role, item.reachable]))
+      .toEqual([['owner-added', 'owner', true]])
     // The listing is read-only: it writes no operation and acknowledges nothing.
     expect(ledger.memberControlInbox(b.actor, {}).controlCount).toBe(bListing.controlCount)
 
@@ -425,6 +435,71 @@ describe('AgentTeam control receipts across the lifecycle', () => {
     })
     await expect(harness(poolOf(reAddressed))).rejects.toThrow(/invalid control receipts for this operation/)
     expect(b.member.memberId).toBeDefined()
+  })
+
+  it('gives a withdrawn owner its own withdrawal and every handover it caused, in one operation', async () => {
+    const { pool, ledger, projectRef, a, b, started, drain } = await seedLifecycle()
+    // B takes the Task's accountability, so withdrawing its ownership has a
+    // handover to write as well as the withdrawal itself. Both writes are the
+    // Human's, so it drains its own unread work before each one.
+    await drain(a, 'a5')
+    const humanRevision = (await ledger.readThread({ requestId: requestId('lifecycle-human-read-removal'), actor: agentTeamHumanActor(),
+      workspaceId: alpha, taskRef: started.task.taskRef })).value.thread.revision
+    const toB = committed((await ledger.transferTask({ requestId: requestId('lifecycle-remove-to-b'), actor: agentTeamHumanActor(),
+      workspaceId: alpha, taskRef: started.task.taskRef, target: b.member.memberId, baseRevision: humanRevision })).value)
+    expect(toB.task.accountable).toBe(b.member.memberId)
+    await ledger.readThread({ requestId: requestId('lifecycle-human-read-removal-2'), actor: agentTeamHumanActor(),
+      workspaceId: alpha, taskRef: started.task.taskRef })
+    await ledger.removeProjectOwner({ requestId: requestId('lifecycle-remove-owner'), actor: agentTeamHumanActor(),
+      workspaceId: alpha, projectRef, memberId: b.member.memberId })
+    const operation = controlOperation(storedOperations(pool), 'team/project-owner-removed')
+
+    // Two Activity identities, both naming B: the Main stream withdrawal whose
+    // subject it is, and the Thread handover it caused. The Human is the
+    // handover's other endpoint and gets no receipt — its contract is unchanged.
+    expect(controlFactsOf(operation).map(fact =>
+      [fact.memberId, fact.kind, fact.role, fact.activityRef, fact.threadRef, fact.taskRef, fact.from, fact.to, fact.claimRefs]))
+      .toEqual([
+        [b.member.memberId, 'owner-removed', 'owner', operation.data.activity.activityRef, undefined, undefined, undefined, undefined, []],
+        [b.member.memberId, 'owner-removed', 'previous-accountable', operation.data.transfers[0]!.activityRef,
+          started.task.threadRef, started.task.taskRef, b.member.memberId, AGENT_TEAM_HUMAN_MEMBER_ID, []],
+      ])
+    expect(operation.data.tasks[0]!.accountable).toBe(AGENT_TEAM_HUMAN_MEMBER_ID)
+
+    // Both are B's own and reachable while it still participates in the Project,
+    // in the order the listing fixes: newest identity first, then by position.
+    const listing = ledger.memberControlInbox(b.actor, {})
+    expect(listing.items.filter(item => item.kind === 'owner-removed').map(item => [item.role, item.reachable]))
+      .toEqual([['previous-accountable', true], ['owner', true]])
+    // Nobody else gained a fact about B's withdrawal.
+    expect(ledger.memberControlInbox(a.actor, {}).items.every(item => item.kind !== 'owner-removed')).toBe(true)
+    const reopened = new AgentTeamLedger(await tableAt(pool))
+    expect(() => reopened.validate()).not.toThrow()
+    expect(reopened.memberControlInbox(b.actor, {}).controlCount).toBe(listing.controlCount)
+  })
+
+  it('leaves a granted Member a Main stream receipt, and its own Main read is what confirms it', async () => {
+    const { ledger, projectRef, c } = await seedLifecycle()
+    // The seed's grant is a Main stream Activity: C can discover it without
+    // following any Thread, and the ordinary Main stream page carries it once.
+    expect(c.member.memberId).toBeDefined()
+    expect(ledger.memberInbox(c.actor, {}).controlCount).toBe(1)
+    // A Main stream read answers with `{ value, committed }`, so the bound is
+    // read off the wrapper and the page off its value.
+    const main = await ledger.readMainStream({ requestId: requestId('lifecycle-main-read'), actor: c.actor,
+      workspaceId: alpha, projectRef })
+    expect(main.committed).toBe(true)
+    expect(main.value.consumedMarkers.length).toBeGreaterThan(0)
+    expect(ledger.memberInbox(c.actor, {}).controlCount).toBe(0)
+    expect(ledger.memberControlInbox(c.actor, {}).controlCount).toBe(0)
+
+    // A read that stops before the grant presents nothing and confirms nothing.
+    const { ledger: second, projectRef: secondProject, c: other } = await seedLifecycle()
+    const short = await second.readMainStream({ requestId: requestId('lifecycle-main-short'), actor: other.actor,
+      workspaceId: alpha, projectRef: secondProject, readThroughSequence: 0 })
+    expect(short.committed).toBe(false)
+    expect(second.memberInbox(other.actor, {}).controlCount).toBe(1)
+    expect(second.memberControlInbox(other.actor, {}).controlCount).toBe(1)
   })
 })
 

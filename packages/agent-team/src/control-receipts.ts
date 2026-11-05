@@ -104,6 +104,20 @@ export function controlFactKey(fact: AgentTeamControlFact): string {
 }
 
 /**
+ * The subject of an ownership change: the one Member whose own owner standing
+ * changed. Nobody else's standing moved, so no other owner and no Main stream
+ * follower is a subject — following the stream is not owning the Project.
+ */
+export function ownerRecipients(args: {
+  readonly memberId: AgentTeamMemberId | undefined
+  readonly activityRef: AgentTeamActivityRef
+  readonly isReceivable: (memberId: AgentTeamMemberId) => boolean
+}): readonly ControlRecipient[] {
+  if (args.memberId === undefined || !args.isReceivable(args.memberId)) return []
+  return [{ memberId: args.memberId, role: 'owner', activityRef: args.activityRef }]
+}
+
+/**
  * The recipients of one transfer, in the order the operation fixes them: the new
  * accountable first, then the previous one. The previous accountable is a
  * recipient even when it is also the actor — being the actor is not being the
@@ -204,6 +218,8 @@ export interface ControlSource {
   readonly claimRefs: readonly AgentTeamClaimRef[]
   readonly from?: AgentTeamMemberId | undefined
   readonly to?: AgentTeamMemberId | undefined
+  /** The one Member whose own owner standing this fact changed, when the fact is an ownership change. */
+  readonly subject?: AgentTeamMemberId | undefined
 }
 
 /** The parts of an operation the source walk needs; the envelope is the same one the operation commits. */
@@ -219,6 +235,12 @@ const CONTROL_KIND_OF: Readonly<Record<string, AgentTeamControlKind>> = Object.f
   'team/member-workspace-left': 'workspace-left',
   'team/member-archived': 'member-archived',
   'team/member-removed': 'member-removed',
+})
+
+/** The two ownership changes, which name their subject in a Main stream Activity rather than a Thread one. */
+const OWNER_KIND_OF: Readonly<Record<string, AgentTeamControlKind>> = Object.freeze({
+  'team/project-owner-added': 'owner-added',
+  'team/project-owner-removed': 'owner-removed',
 })
 
 const TASK_FACT_KIND: Readonly<Record<string, AgentTeamControlKind>> = Object.freeze({
@@ -258,11 +280,36 @@ function operationsActivities(data: Record<string, unknown>): readonly Record<st
  * subjects it really touched. Its Task hidden behind the departure is not one:
  * an open Task that merely becomes unreachable has no per-subject Activity, so
  * claiming it as a control fact would invent a fact the reader could never open.
+ *
+ * An ownership change contributes its Main stream Activity, whose subject is
+ * the one Member whose owner standing moved. A withdrawal also contributes each
+ * responsibility-return transfer it wrote, so the owner it took Tasks from can
+ * find the handover as well as the withdrawal.
  */
 export function controlSourcesOf(operationKind: string, data: unknown, envelope: ControlSourceEnvelope): readonly ControlSource[] {
   const record = asRecord(data)
   if (record === undefined) return []
   const base = { operationId: envelope.operationId, sequence: envelope.sequence, occurredAt: envelope.occurredAt }
+  const ownerKind = OWNER_KIND_OF[operationKind]
+  if (ownerKind !== undefined) {
+    const activity = asRecord(record['activity'])
+    if (activity === undefined) return []
+    const sources: ControlSource[] = [Object.freeze({ ...base, kind: ownerKind,
+      activityRef: asText(activity['activityRef']) as AgentTeamActivityRef | undefined,
+      projectRef: asText(activity['projectRef']) as AgentTeamProjectRef | undefined,
+      workspaceId: asText(record['workspaceId']) as WorkspaceId | undefined,
+      claimRefs: Object.freeze([]), subject: asText(activity['memberId']) as AgentTeamMemberId | undefined })]
+    for (const transfer of asRecords(record['transfers'])) {
+      sources.push(Object.freeze({ ...base, kind: ownerKind,
+        activityRef: asText(transfer['activityRef']) as AgentTeamActivityRef | undefined,
+        threadRef: asText(transfer['threadRef']) as AgentTeamThreadRef | undefined,
+        taskRef: asText(transfer['taskRef']) as AgentTeamTaskRef | undefined,
+        workspaceId: asText(record['workspaceId']) as WorkspaceId | undefined,
+        claimRefs: Object.freeze([]), from: asText(transfer['from']) as AgentTeamMemberId | undefined,
+        to: asText(transfer['to']) as AgentTeamMemberId | undefined }))
+    }
+    return sources
+  }
   if (operationKind === 'team/task-accountable-changed') {
     const activity = asRecord(record['activity'])
     const task = asRecord(record['task'])

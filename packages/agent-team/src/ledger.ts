@@ -175,7 +175,7 @@ import { formatTeamTimestamp } from './time-format.ts'
 import { resolveBodyMentions } from './mentions.ts'
 import { recoveryFor } from './recovery-hints.ts'
 import { planTaskReminders, reviewReminderRecipient } from './task-reminders.ts'
-import { affectedClaims, controlFactsFor, controlSourcesOf, taskFactRecipients, transferRecipients } from './control-receipts.ts'
+import { affectedClaims, controlFactsFor, controlSourcesOf, ownerRecipients, taskFactRecipients, transferRecipients } from './control-receipts.ts'
 import type { ControlFactSource, ControlSource } from './control-receipts.ts'
 import type { AgentTeamBodyMentionCandidate } from './mentions.ts'
 
@@ -621,7 +621,12 @@ function mainMarkerKey(marker: AgentTeamMainMarker): string {
  * otherwise. Two roles on the same fact merge; different facts never do.
  */
 function controlFactKey(fact: Pick<AgentTeamControlFact, 'memberId' | 'activityRef' | 'operationId'>): string {
-  return `${fact.memberId}|${fact.activityRef ?? fact.operationId}`
+  return controlReceiptKey(fact.memberId, fact.activityRef, fact.operationId)
+}
+
+/** The same identity from its parts, so a read can address a receipt it has not loaded yet. */
+function controlReceiptKey(memberId: string, activityRef: string | undefined, operationId: string | undefined): string {
+  return `${memberId}|${activityRef ?? operationId}`
 }
 
 /** One Main stream Attention period's identity, as the projection's flat key. */
@@ -927,7 +932,14 @@ export class AgentTeamLedger {
         && this.mainAttentionForFrom(this.state, request.memberId, request.projectRef) === undefined
         ? [this.startMainAttention(request.memberId, request.projectRef, sequence, 'project-owner')] : []
       const inbox = this.inboxDelta([], [], [], [], returned.markers, [], ownerInbox.mainMarkers?.added ?? [], [], [], [], grantedMainAttention)
-      const data = Object.freeze({ ...base, activity, inbox,
+      // The receipt derivation reads only this operation's own committed bytes —
+      // the Activity, the handovers it wrote against the pre-operation projection
+      // and the Workspace — so deriving it from that projection of the data and
+      // storing the data gives a replay identical sources, and the receipts ride
+      // inside the same operation.
+      const controlFacts = this.controlReceiptsForWrite(this.state, kind,
+        { ...base, activity, ...(kind === 'team/project-owner-removed' ? { transfers: returned.transfers } : {}) }, envelope)
+      const data = Object.freeze({ ...base, activity, inbox: this.mergeControlFacts(inbox, controlFacts),
         ...(kind === 'team/project-owner-removed' ? { transfers: returned.transfers, tasks: returned.tasks, threads: returned.threads } : {}) })
       const operation: AgentTeamProjectOwnerAddedOperation | AgentTeamProjectOwnerRemovedOperation = Object.freeze({
         ...envelope, kind, data,
@@ -2056,11 +2068,13 @@ export class AgentTeamLedger {
    * One receipt as a listing row. `reachable` is derived now, from whether the
    * source is still visible and still readable by this Member — it is never
    * stored, because access is today's state and the fact's content is the past's.
+   * A Main stream fact lives in its Project's stream rather than in a Thread, so
+   * its Project is the source that has to be open.
    */
   private controlItemFor(memberId: AgentTeamMemberId, fact: AgentTeamControlFact): AgentTeamControlItem {
     const project = this.visibleProject(this.state.projects.get(fact.projectRef))
-    const thread = fact.threadRef === undefined ? undefined : this.state.threads.get(fact.threadRef)
-    const reachable = project !== undefined && thread !== undefined && this.participatesIn(memberId, project.workspaceId)
+    const source = fact.threadRef === undefined || this.state.threads.get(fact.threadRef) !== undefined
+    const reachable = project !== undefined && source && this.participatesIn(memberId, project.workspaceId)
     return Object.freeze({ ...(fact.activityRef === undefined ? {} : { activityRef: fact.activityRef }),
       operationId: fact.operationId, sequence: fact.sequence, occurredAt: fact.occurredAt, kind: fact.kind, role: fact.role,
       workspaceId: fact.workspaceId, projectRef: fact.projectRef,
@@ -5404,6 +5418,10 @@ export class AgentTeamLedger {
    * The only legal durable result of reading through `readThrough`: the markers it consumes, and whether the
    * reader's own Main stream Attention watermark moves. The watermark itself is replayed from the operation,
    * so the delta carries the Attention row and the markers alone.
+   *
+   * A Main stream Activity that is also this reader's control receipt is consumed by the same rule as its
+   * marker: the read presented the fact, so the receipt for it has arrived. A receipt whose Activity this
+   * read did not present — because the bound stops short of it — is left for the read that does.
    */
   private prepareMainReadFrom(projection: Projection, memberId: AgentTeamMemberId, projectRef: AgentTeamProjectRef, readThrough: number): {
     readonly advances: boolean
@@ -5415,15 +5433,33 @@ export class AgentTeamLedger {
     const advances = attention !== undefined && readThrough > attention.readThroughSequence
       && unread.some(item => item.ordinary && item.source.sequence <= readThrough)
     const consumed = Object.freeze((projection.mainMarkersByMember.get(memberId)?.get(projectRef) ?? []).filter(marker => marker.sequence <= readThrough))
+    const consumedControlFacts = this.consumedControlFactsFor(projection, memberId, consumed)
     // The Human's Attention is derived rather than stored, so its read advances
     // the stored watermark instead of a delta row; every other Member's row is
     // carried by the delta so replay re-derives the same standing.
     const inbox = memberId === AGENT_TEAM_HUMAN_MEMBER_ID
       ? this.inboxDelta([], [], [], [], [], [], [], consumed)
       : advances && attention !== undefined
-        ? this.inboxDelta([], [], [], [], [], [], [], consumed, [], [], [Object.freeze({ ...attention, readThroughSequence: readThrough })])
-        : this.inboxDelta([], [], [], [], [], [], [], consumed)
+        ? this.inboxDelta([], [], [], [], [], [], [], consumed, [], [], [Object.freeze({ ...attention, readThroughSequence: readThrough })], [], [], consumedControlFacts)
+        : this.inboxDelta([], [], [], [], [], [], [], consumed, [], [], [], [], [], consumedControlFacts)
     return Object.freeze({ advances, consumed, inbox })
+  }
+
+  /**
+   * This reader's Main stream receipts whose Activity the read is consuming. The
+   * lookup goes through the receipt identity the projection stores, so a Main
+   * fact is found by the very Activity that presented it and a Thread fact —
+   * which no Main marker names — can never be caught by this rule.
+   */
+  private consumedControlFactsFor(projection: Projection, memberId: AgentTeamMemberId,
+    consumed: readonly AgentTeamMainMarker[]): readonly AgentTeamControlFact[] {
+    const facts: AgentTeamControlFact[] = []
+    for (const marker of consumed) {
+      if (!('activityRef' in marker)) continue
+      const fact = projection.controlFacts.get(controlReceiptKey(memberId, marker.activityRef, ''))
+      if (fact !== undefined) facts.push(fact)
+    }
+    return Object.freeze(facts)
   }
 
   /** The newest page through `readThrough` a read answers with, plus any older entry whose marker the read consumes, so no marker is cleared unseen. */
@@ -6687,16 +6723,22 @@ export class AgentTeamLedger {
       const recipients = source.from !== undefined && source.to !== undefined
         ? transferRecipients({ from: source.from, to: source.to,
           activityRef: addressed.activityRef, isReceivable: memberId => this.hasPrivateInboxFrom(projection, memberId) })
-        // A close or an acceptance ends the accountable's Task; a reopen hands it
-        // back. A departure that released Claims does not touch another Task's
-        // accountable, so only the released owners are its subjects.
-        : taskFactRecipients({
-          accountable: (addressed.kind === 'close' || addressed.kind === 'accept' || addressed.kind === 'reopen') && addressed.taskRef !== undefined
-            ? projection.tasks.get(addressed.taskRef)?.accountable : undefined,
-          affected: affectedClaims(source.claimRefs, claimRef => projection.claims.get(claimRef)?.owner),
-          activityRef: addressed.activityRef,
-          isReceivable: memberId => this.hasPrivateInboxFrom(projection, memberId),
-        })
+        // An ownership change names one subject: the Member whose own owner
+        // standing moved. A withdrawal's handovers were walked as separate
+        // sources, so this rule never has to reach for their endpoints.
+        : source.subject !== undefined
+          ? ownerRecipients({ memberId: source.subject, activityRef: addressed.activityRef,
+            isReceivable: memberId => this.hasPrivateInboxFrom(projection, memberId) })
+          // A close or an acceptance ends the accountable's Task; a reopen hands
+          // it back. A departure that released Claims does not touch another
+          // Task's accountable, so only the released owners are its subjects.
+          : taskFactRecipients({
+            accountable: (addressed.kind === 'close' || addressed.kind === 'accept' || addressed.kind === 'reopen') && addressed.taskRef !== undefined
+              ? projection.tasks.get(addressed.taskRef)?.accountable : undefined,
+            affected: affectedClaims(source.claimRefs, claimRef => projection.claims.get(claimRef)?.owner),
+            activityRef: addressed.activityRef,
+            isReceivable: memberId => this.hasPrivateInboxFrom(projection, memberId),
+          })
       facts.push(...controlFactsFor(addressed, recipients))
     }
     // One operation's facts share one positional order, so replay compares the
@@ -6707,22 +6749,22 @@ export class AgentTeamLedger {
   /**
    * Resolve the source address a fact needs to be routable from the projection
    * the operation was derived against: the Thread names its Project, the Project
-   * names its Workspace, and the Task names the Thread. A source whose address
-   * cannot be resolved is not a fact this ledger can hand anyone a route to, so
-   * it is dropped rather than written with a half address.
+   * names its Workspace, and the Task names the Thread. A Main stream fact has no
+   * Thread, so it is addressed by the Project its Activity names. A source whose
+   * address cannot be resolved is not a fact this ledger can hand anyone a route
+   * to, so it is dropped rather than written with a half address.
    */
   private addressedControlSource(projection: Projection, source: ControlSource): (ControlFactSource & { readonly activityRef: AgentTeamActivityRef }) | undefined {
     // A handover that names only one endpoint is not a fact anyone can be routed
     // to; every other kind is identified by its Activity alone.
-    if (source.kind === 'transfer' && (source.from === undefined || source.to === undefined)) return undefined
+    if ((source.from === undefined) !== (source.to === undefined)) return undefined
     const threadRef = source.threadRef ?? (source.taskRef === undefined ? undefined : projection.tasks.get(source.taskRef)?.threadRef)
-    if (threadRef === undefined) return undefined
-    const projectRef = source.projectRef ?? this.projectRefForThreadFrom(projection, threadRef)
+    const projectRef = threadRef === undefined ? source.projectRef : source.projectRef ?? this.projectRefForThreadFrom(projection, threadRef)
     if (projectRef === undefined) return undefined
     const workspaceId = source.workspaceId ?? projection.projects.get(projectRef)?.workspaceId
     if (workspaceId === undefined || source.activityRef === undefined) return undefined
     return Object.freeze({ kind: source.kind, operationId: source.operationId, sequence: source.sequence, occurredAt: source.occurredAt,
-      workspaceId, projectRef, threadRef, ...(source.taskRef === undefined ? {} : { taskRef: source.taskRef }),
+      workspaceId, projectRef, ...(threadRef === undefined ? {} : { threadRef }), ...(source.taskRef === undefined ? {} : { taskRef: source.taskRef }),
       activityRef: source.activityRef })
   }
 
