@@ -56,7 +56,9 @@ import type {
   AgentTeamOperation,
   AgentTeamOperationId,
   AgentTeamOperationReceipt,
+  AgentTeamReceiptRef,
   AgentTeamRequestId,
+  AgentTeamTargetVersion,
   AgentTeamTask,
   AgentTeamTaskRef,
   AgentTeamThread,
@@ -653,6 +655,13 @@ interface RetryCoverage {
   readonly same: () => Promise<RetryOutcome>
   /** The same request id with one payload field changed: must collide, not resolve. */
   readonly changed: () => Promise<unknown>
+  /**
+   * What the changed payload must do. `collision` (the default protocol) throws
+   * the request-id collision; `resolved-conflict` declares a kind whose durable
+   * identity answers a documented outcome value instead — the mutation must
+   * then RESOLVE, and the value is verified.
+   */
+  readonly changedOutcome?: 'collision' | 'resolved-conflict'
 }
 
 interface ProtocolRow {
@@ -705,6 +714,18 @@ const reminderRaised: Op<'team/reminder-raised'> = {
     workspaceId: alpha, taskRef: fixtureTask.taskRef, kind: 'stalled', recipient: human.memberId, baselineSequence: 6,
     inbox: { ...emptyInbox, reminderMarkers: { added: [{ memberId: human.memberId, threadRef: humanThread,
       taskRef: fixtureTask.taskRef, kind: 'stalled', baselineSequence: 6, sequence: 40 }], removed: [] } },
+  },
+}
+
+const memberModelTargetSubmitted: Op<'team/member-model-target-submitted'> = {
+  ...opBase('operation:protocol-model-target', 'request:protocol-model-target', 41),
+  previousOperationId,
+  kind: 'team/member-model-target-submitted',
+  data: {
+    member: { ...fixtureMember, model: { provider: 'protocol', model: 'protocol-large' } },
+    model: { provider: 'protocol', model: 'protocol-large' },
+    targetVersion: 1 as AgentTeamTargetVersion,
+    receipt: 'receipt:protocol-model-target' as AgentTeamReceiptRef,
   },
 }
 
@@ -971,6 +992,38 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         handle: 'protocol-agent-two',
         description: memberUpdated.data.member.description,
       }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-model-target-submitted': {
+    stored: memberModelTargetSubmitted,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.submitMemberModelTarget({
+          requestId: memberModelTargetSubmitted.requestId,
+          actor: human,
+          memberId,
+          model: memberModelTargetSubmitted.data.model,
+          expectedTargetVersion: memberModelTargetSubmitted.data.targetVersion as AgentTeamTargetVersion,
+        })
+        if (out.value.kind !== 'accepted') throw new Error(`expected the accepted replay, received '${out.value.kind}'`)
+        expect(out.value.receipt, 'the submit replay answers with the stored receipt ref').toBe(memberModelTargetSubmitted.data.receipt)
+        // The retry harness reads the committing operation's receipt off the value.
+        return { ...out, value: out.value.operationReceipt }
+      },
+      // A reused requestId with a different intent is this kind's documented
+      // non-collision: the durable identity answers the current target as a
+      // conflict instead of throwing (contract §2.1).
+      changed: () => ledger.submitMemberModelTarget({
+        requestId: memberModelTargetSubmitted.requestId,
+        actor: human,
+        memberId,
+        model: null,
+        expectedTargetVersion: memberModelTargetSubmitted.data.targetVersion as AgentTeamTargetVersion,
+      }),
+      changedOutcome: 'resolved-conflict',
     },
     legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'derived', inbox: 'none' },
@@ -1557,7 +1610,13 @@ describe('operation protocol coverage', () => {
     const resolved = await coverage.same()
     expect(resolved.committed, `${kind}: a same-request retry must resolve the stored record, not commit again`).toBe(false)
     expect(receiptOf(resolved.value).operationId, `${kind}: the retry must answer with the stored record's receipt`).toBe(row.stored.operationId)
-    await expect(coverage.changed(), `${kind}: a mutated payload under the same request id must collide`).rejects.toThrow(collision)
+    if (coverage.changedOutcome === 'resolved-conflict') {
+      const value = await coverage.changed()
+      const carried = value as { readonly kind?: string; readonly value?: { readonly kind?: string } }
+      expect(carried.value?.kind ?? carried.kind, `${kind}: a mutated payload under the same request id must resolve as the declared outcome`).toBe('conflict')
+    } else {
+      await expect(coverage.changed(), `${kind}: a mutated payload under the same request id must collide`).rejects.toThrow(collision)
+    }
   })
 
   it.each(Object.entries(protocol))('declared legacy load policy holds for %s', (kind, row) => {

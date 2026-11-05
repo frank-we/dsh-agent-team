@@ -1,5 +1,5 @@
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { Branded } from '@deepseek-ai/dsh-brand'
+import type { Branded, BrandedNumber } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 
@@ -8,6 +8,12 @@ export type AgentTeamOperationId = Branded<'AgentTeamOperationId'>
 
 /** Caller-supplied idempotency identifier for one business operation. */
 export type AgentTeamRequestId = Branded<'AgentTeamRequestId'>
+
+/** Monotonic per-Member version of the durable model target; 0 means no target has been accepted yet. */
+export type AgentTeamTargetVersion = BrandedNumber<'AgentTeamTargetVersion'>
+
+/** Stable durable reference to one accepted Member model target; replaying the ledger re-derives the same ref. */
+export type AgentTeamReceiptRef = Branded<'AgentTeamReceiptRef'>
 
 /** Stable identifier of one uploaded composer attachment (cache, not archive). */
 export type AgentTeamAttachmentId = Branded<'AgentTeamAttachmentId'>
@@ -65,6 +71,12 @@ export interface AgentTeamModelSelection {
   /** Adapter-owned reasoning effort, or the model's provider/default behavior when absent. */
   readonly reasoningEffort?: ReasoningEffortId
 }
+
+/** The Member model intent a submission carries: a selection, or `null` to clear the dedicated target and inherit the Host default. */
+export type AgentTeamMemberModelIntent = AgentTeamModelSelection | null
+
+/** The concrete route a real ordinary request actually used; the shape `lastActual` carries. */
+export type AgentTeamMemberModelRoute = AgentTeamModelSelection
 
 /** Durable capability intent of one Member, carried on the Member entity through every lifecycle operation. Names are not validated against known tools at commit time, so a Harness upgrade renaming tools cannot make an old ledger unreplayable; divergence surfaces at activation as runtime-derived warnings, never persisted. */
 export interface AgentTeamMemberCapabilities {
