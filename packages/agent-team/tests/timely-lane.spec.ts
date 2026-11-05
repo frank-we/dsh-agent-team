@@ -500,4 +500,65 @@ describe('the pending-notice race over a scripted inbox', () => {
     expect(ctx.agentTeam['inboxNoticeDeliveries'].get(member.memberId)?.timely?.attempt).toBe(1)
     expect(ctx.agentTeam.validateLedger()).toBeUndefined()
   })
+
+  it('keeps a running Member at zero proactive delivery through a 1,000-commit storm, then releases one batch (S01/S12)', async () => {
+    const adapter = new GatedAdapter(1)
+    const { ctx, workspaceId, projectRef } = await setup(adapter, { ordinaryDelivery: { windowMs: 0, cooldownMs: 0 } })
+    const { agent, memberId } = await addMember(ctx, workspaceId, projectRef, 'builder')
+    const started = await ctx.agentTeam.startThread({ requestId: requestId('anchor'), workspaceId,
+      projectRef, kind: 'discussion', body: `@builder own the storm check` })
+    if (started.kind !== 'committed') throw new Error('anchor failed')
+    await waitFor(() => adapter.requests.length === 1 ? true : undefined)
+    await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('follow'), workspaceId,
+      threadRef: started.thread.threadRef, action: 'follow' })
+    // The anchor's own timely notice is already on the Session; the storm may
+    // add no further queued notice of any kind.
+    const queuedNotices = () => agent.session.ownEvents().filter(event => event.type === 'user/message'
+      && JSON.stringify(event.data).includes('Team Inbox has unread work')).length
+    const noticesBeforeStorm = queuedNotices()
+
+    // The storm: 1,000 real un-addressed commits flood in while the Member's
+    // turn is held mid-flight at the gate. Every one only arms — zero Inbox
+    // insertions, zero extra Adapter requests, zero claimed or user messages.
+    let revision = started.thread.revision
+    for (let index = 1; index <= 1000; index += 1) {
+      const update = await ctx.agentTeam.reply({ requestId: requestId(`storm-${index}`), workspaceId,
+        threadRef: started.thread.threadRef, body: `Storm update #${index}`, baseRevision: revision })
+      if (update.kind !== 'committed') throw new Error(`storm commit ${index} failed`)
+      revision = update.thread.revision
+    }
+    expect(adapter.requests).toHaveLength(1)
+    expect(queuedNotices()).toBe(noticesBeforeStorm)
+    expect(ctx.agentTeam['ordinaryScheduler'].stateOf(memberId).armedSinceMs).toBeDefined()
+    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary).toBeUndefined()
+
+    // One timely mention rides the same storm thread: it delivers at the next
+    // pre-step without carrying any ordinary route or count from the storm.
+    const mention = await ctx.agentTeam.reply({ requestId: requestId('mention'), workspaceId,
+      threadRef: started.thread.threadRef, body: `@builder the storm passed — triage it`, baseRevision: revision })
+    if (mention.kind !== 'committed') throw new Error('mention failed')
+
+    // The completed turn alone releases the storm: one batch, one request,
+    // body-free re-presentation with the ordinary route and its unread count.
+    adapter.enqueue(textResponse('Reading the mention.'))
+    adapter.enqueue(textResponse('Reading the armed ordinary batch.'))
+    adapter.release.resolve()
+    await waitFor(() => adapter.requests.length >= 3 ? true : undefined)
+    await waitForIdle(ctx, agent)
+    const mentionRequest = JSON.stringify(adapter.requests[1]!.messages)
+    expect(mentionRequest).toContain('the storm passed')
+    // The mention turn carries the timely lane alone: no ordinary route, no
+    // ordinary count from the storm, and no mid-turn Inbox hint.
+    expect(mentionRequest).not.toContain('"lane":"ordinary"')
+    expect(mentionRequest).not.toContain(': 1000 unread updates')
+    const releaseRequest = JSON.stringify(adapter.requests[2]!.messages)
+    expect(releaseRequest).toContain('Team Inbox has unread work')
+    expect(releaseRequest).toContain(`Thread ${started.thread.threadRef}: 1000 unread updates`)
+    expect(releaseRequest).toContain('"lane":"ordinary"')
+    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary?.attempt).toBe(1)
+    // The storm's durable unread debt survived intact for the Member's own
+    // read: the 1,000 storm updates plus the two mentions stay unread there.
+    expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).items
+      .find(item => item.thread.threadRef === started.thread.threadRef)).toMatchObject({ unreadCount: 1002 })
+  })
 })
