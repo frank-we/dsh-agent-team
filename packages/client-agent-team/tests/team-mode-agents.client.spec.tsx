@@ -417,10 +417,14 @@ describe('Team agent surfaces', () => {
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'architect' } })
     fireEvent.change(within(editor).getByLabelText(/说明/), { target: { value: 'System design owner' } })
     fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    // The target travels on the narrow interface, so the member update that follows carries the identity only.
+    await waitFor(() => { expect(b.submitMemberModelTarget).toHaveBeenCalledWith(expect.objectContaining({
+      memberId: 'member:builder', model: { provider: 'deepseek-official', model: 'deepseek-reasoner' },
+    })) })
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalledWith(expect.objectContaining({
       memberId: 'member:builder', handle: 'architect', description: 'System design owner',
-      model: { provider: 'deepseek-official', model: 'deepseek-reasoner' },
     })) })
+    expect('model' in (b.updateMember.mock.calls.at(-1)?.[0] as Record<string, unknown>)).toBe(false)
     // The renamed handle reaches the roster through the refreshed projection.
     expect(await b.view.findByText('architect')).toBeTruthy()
     fireEvent.keyDown(document, { key: 'Escape' })
@@ -654,7 +658,7 @@ describe('Team archival surfaces', () => {
 })
 
 describe('Team member editor partial update payload', () => {
-  it('states the model explicitly and leaves capabilities alone', async () => {
+  it('keeps the model off the member update and leaves capabilities alone', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))
     await b.view.findByText('builder')
@@ -665,9 +669,11 @@ describe('Team member editor partial update payload', () => {
     fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalled() })
     const payload = b.updateMember.mock.calls.at(-1)?.[0] as Record<string, unknown>
-    // "Follow global default" is an explicit clear now; an omitted field would
-    // keep a stuck pin. Capabilities stay out: an absent field no longer clears.
-    expect(payload.model).toBeNull()
+    // The target now has its own narrow write, so a member update never states a
+    // model: an absent field keeps the stored override, and the target path owns
+    // clearing it. Capabilities stay out: an absent field no longer clears.
+    expect('model' in payload).toBe(false)
     expect('capabilities' in payload).toBe(false)
+    expect(b.submitMemberModelTarget).not.toHaveBeenCalled()
   })
 })

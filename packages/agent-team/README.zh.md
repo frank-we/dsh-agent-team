@@ -14,6 +14,8 @@ Service 自己持有 SQLite-backed DomainFacility，并使用 `ctx.workspaceRegi
 
 有一类记录存的是「进度」，而不是它当场报告的那份投影。`team/thread-read` receipt 只携带 Workspace、Member、Thread ref、可选 Task ref、read watermark 与 Inbox delta；Thread、其 facts、anchor、读者的 Attention 与读完后剩余的未读计数，都在每次重放时从 projection 重新派生，因此重放一条读不再需要克隆一份假设投影、也不再重新数未读。这个形态之前写入的记录会把整份画面连同 delta 一起冻结：同一个 strict union 同时接受两形，旧记录以自身完整派生作为 expected 值，加载时就地 normalize 与校验，绝不改写任何已存储字节。两形都不符的记录——receipt 里多带画面字段、旧记录缺了所属 Task 或缺了一条 fact——会让整个 domain 打不开，而不是被猜测。对一次已提交读的相同重试返回原 receipt，画面取自当前 projection，从不返回冻结的旧画面。
 
+一个 Member 只有一个持久模型目标。`memberModelTarget` 投影已接受的目标（`null` 表示沿 Host 默认继承）、其单调递增版本、派生到该 Member 当前 Session 绑定上的回显，以及目标的应用状态。`submitMemberModelTarget` 是编辑入口与所有被委托的旧入口共同落到的 Human 专属提交面：它追加一条携带目标、递增后版本与 receipt 的 operation，重试以该 receipt 重放。requestId 身份核验先于版本栅栏——同意图返回原 receipt，同 id 异意图以 conflict 回答当前目标——而失准的版本栅栏绝不覆盖后到的目标。业务拒绝走封闭的 `rejected` 结果变体（`unauthorized`／`binding-unresolved`／`host-not-ready`／`member-not-enabled`／`invalid-request`）；branded error 只承载传输级失败。回显与应用都是派生的、从不存储，保存不发模型请求：只有真实普通请求装配出的 route 才能证明 `applied`。`preparing` 与 `paused` 词汇自始存在，但在安全 route 准入落地前恒不可达。
+
 ## 持久化与生命周期
 
 `storage-domain` 在持久读取处校验每条 record，并拒绝被其他版本标记的 backend unit。Team 只在 `KvTable.put()` 完成后更新 projection。其 Fiber 持有 Domain handle；dispose 通过 Cordis 移除拒绝新的 Service 调用，排空已接受的 Domain write，并在名称可重新打开前关闭 backend unit。
@@ -72,3 +74,4 @@ Host ledger 和 Human status read 不改变模型请求或 cache reuse。
 - **永久 ledger** — M1 不提供 snapshot 或 compaction，storage 会随已提交协作事实增长。
 - **没有 remote provider seam** — 在真实 remote Consumer 需要另一 Provider 前，本包合并 capability definition 和唯一实现。
 - **自身不提供 Session 迁移** — Member Sessions 依赖 Host 的 Session persistence 与其已发布格式迁移链；本包不提供 Team ledger 或 Member Session 迁移、兼容读取或回退。
+- **尚无安全 route 准入** — Member 的持久模型目标已可接受、计版本并回显，但把真实请求迁移到该目标上属于后续包：`preparing` 与 `paused` 恒不可达，且只有真实普通请求才能证明 `applied`。

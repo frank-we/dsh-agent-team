@@ -20,12 +20,16 @@ import type {
   AgentTeamMainMessage,
   AgentTeamMemberCapabilities,
   AgentTeamMemberId,
+  AgentTeamMemberModelIntent,
+  AgentTeamMemberModelRoute,
   AgentTeamMessage,
   AgentTeamMessageRef,
   AgentTeamMessageReplyContext,
   AgentTeamModelSelection,
   AgentTeamOperationId,
+  AgentTeamReceiptRef,
   AgentTeamRequestId,
+  AgentTeamTargetVersion,
   AgentTeamTask,
   AgentTeamTaskActivity,
   AgentTeamTaskRef,
@@ -180,6 +184,96 @@ export interface AgentTeamUpdateMemberResult extends AgentTeamMemberResult {
 export interface AgentTeamAddMemberResult extends AgentTeamMemberResult {
   readonly workspaceIds: readonly WorkspaceId[]
 }
+
+/** Why the derived Session echo of an accepted model target is known to have failed. The target stays saved; the echo rebuilds from durable facts. */
+export type AgentTeamMemberModelEchoFailure =
+  /** The live Session refused or missed the echo write, so its effective selection does not reflect the accepted target. */
+  | 'selection-echo-refused'
+
+/** Derived echo of the accepted model target onto the Member's current Session binding. It always derives from the newest accepted target — a later acceptance retires every earlier echo state, and it is never a stored state machine. */
+export type AgentTeamMemberModelEchoState =
+  | { readonly kind: 'confirmed' }
+  /** The echo is not knowable yet: no live Session binding, or none has reflected the target. It rebuilds from durable facts at activation. */
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'failed'; readonly code: AgentTeamMemberModelEchoFailure; readonly detail?: string | undefined }
+
+/** Why a Member's model application is paused awaiting explicit Human recovery. */
+export type AgentTeamMemberModelApplicationPause =
+  /** Safe route-migration preparation failed; the target stays saved. */
+  | 'preparation-failed'
+  /** The durable commit outcome could not be proven; fail closed until trusted state is re-established. */
+  | 'commit-uncertain'
+
+/** Read-only projection of how a Member's accepted model target has been applied. Only a real ordinary request proves `applied`; an echo or a selection read never does. `preparing` and `paused` exist from the start but stay unreachable until safe admission lands. */
+export type AgentTeamMemberModelApplicationState =
+  | { readonly kind: 'idle' }
+  /** The target is saved but no real ordinary request has used it yet. */
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'preparing' }
+  | { readonly kind: 'applied' }
+  | { readonly kind: 'paused'; readonly code: AgentTeamMemberModelApplicationPause; readonly detail?: string | undefined }
+
+/** Closed vocabulary of business rejections for a Member model target submission. Business rejections always ride the `rejected` result variant; branded errors carry transport-level failures only. */
+export type AgentTeamMemberModelSubmitRejection =
+  | 'unauthorized'
+  | 'binding-unresolved'
+  | 'host-not-ready'
+  | 'member-not-enabled'
+  | 'invalid-request'
+
+/** Read the current model target projection of one Member: the accepted target, its version, and the derived echo and application states. */
+export interface AgentTeamMemberModelTargetRequest {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+}
+
+export interface AgentTeamMemberModelTargetResult {
+  /** The accepted target, or `null` when the Member inherits the Host default. */
+  readonly target: AgentTeamMemberModelIntent
+  /** Monotonic version of the accepted target; 0 means none has been accepted yet. */
+  readonly targetVersion: AgentTeamTargetVersion
+  /** Echo of the target onto the Member's current Session binding; see AgentTeamMemberModelEchoState. */
+  readonly echo: AgentTeamMemberModelEchoState
+  /** How the target has been applied; see AgentTeamMemberModelApplicationState. */
+  readonly application: AgentTeamMemberModelApplicationState
+  /** Route of the last real ordinary request, proven from the live Session; `null` when none is provable. Never the selection read. */
+  readonly lastActual: AgentTeamMemberModelRoute | null
+}
+
+/** Human intent to submit one Member's persistent model target through the narrow Team interface; it never carries handle or description overrides. Authorization rides the Member's durable workspace binding, so the request carries no workspace claim. */
+export interface AgentTeamSubmitMemberModelTargetRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly memberId: AgentTeamMemberId
+  /** The target, or `null` to clear the dedicated target and inherit the Host default. */
+  readonly model: AgentTeamMemberModelIntent
+  /** Target version the caller read; a mismatch rejects as `conflict` instead of overwriting a later target. */
+  readonly expectedTargetVersion: AgentTeamTargetVersion
+}
+
+/** Outcome of one Member model target submission. Business rejections are the `rejected` variant, never a thrown branded error. */
+export type AgentTeamSubmitMemberModelTargetResult =
+  | {
+      readonly kind: 'accepted'
+      readonly target: AgentTeamMemberModelIntent
+      readonly targetVersion: AgentTeamTargetVersion
+      readonly receipt: AgentTeamReceiptRef
+    }
+  | {
+      /** Same-value suppression: the intent equals the currently accepted target; nothing was resubmitted and no version moved. A success outcome for the Client. */
+      readonly kind: 'unchanged'
+      readonly target: AgentTeamMemberModelIntent
+      readonly targetVersion: AgentTeamTargetVersion
+    }
+  | {
+      /** The version fence failed, or the requestId was reused with a different intent: the current target was not overwritten. */
+      readonly kind: 'conflict'
+      readonly currentTarget: AgentTeamMemberModelIntent
+      readonly currentTargetVersion: AgentTeamTargetVersion
+    }
+  | {
+      readonly kind: 'rejected'
+      readonly reason: AgentTeamMemberModelSubmitRejection
+    }
 
 /** Operator intent to nudge one error-stopped Member into continuing its work. */
 export interface AgentTeamRecoverMemberRequest {

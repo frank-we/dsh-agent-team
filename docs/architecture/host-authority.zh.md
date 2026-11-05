@@ -112,6 +112,14 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 以上已在真实 Cordis／Loader 重载（Group row 下挂 Host 子 row）与真实 Host 重启上验证：访问器跨越 Host entry 重载存活且恰一份注册，窗口内的提交在原方法执行前即被拒绝，卸载 group 会移除访问器。
 - 授权是分层的：Gateway 的 RemoteAccess 策略在任何方法被读取之前就拒绝非 owner Peer，适配器再重复一次 principal 校验，所以绕过 Gateway 的裸 Context 读取也不是缺口。
 
+### Member 模型目标及其回显
+- Member 记录的 model 字段是唯一的持久模型目标。Human 的窄提交 `submitMemberModelTarget`（requestId、memberId、model-or-null、expectedTargetVersion）与所有被 Host 委托的旧 Session 入口，都通过同一个 ledger 操作 `team/member-model-target-submitted` 接受；不存在第二个模型 store。`null` 意图清除专用目标、回落到 Host 默认继承，且接受只改动该 Member 的 model overlay。
+- 判定顺序是固定的：先看 requestId 的持久身份——同一请求重放其原接受结果，被复用的 requestId 携带不同意图时按 `conflict` 回应当前目标，不进入版本栅栏——然后是版本栅栏，再是同值抑制（`unchanged`，版本不动）。旧入口两者都没有，Host 为记录铸造自己的身份、不带栅栏提交；同一路线的重复提交被抑制，不伪造迁移。
+- 业务拒绝走 `rejected` 结果变体，词汇封闭（`unauthorized`／`binding-unresolved`／`host-not-ready`／`member-not-enabled`／`invalid-request`）；抛出的 branded error 只承载传输级失败。两者绝不混用。
+- 回显是派生的，不落存储：读取时拿 Member 的活 Session 绑定与最新已接受目标对照。无活绑定即 `pending`（下次 activation 从持久事实重建），回显未到达的选择即 `failed`、code 为封闭的 `selection-echo-refused`；两种情况下目标都保持已保存。后到的接受使先前一切回显状态即刻失效，同值的显式重提交能在不动版本的情况下修复一次丢失的回显。
+- 应用状态只陈述、不冒认：`applied` 必须由真实普通请求实际装配的 route 证明，回显或读取 selection 都不算。`preparing` 与 `paused` 词汇自始存在，但在安全准入落地前恒不可达——出现即缺陷。保存不唤醒 Member，也不产生模型调用。
+- 走 config 路径（`updateMember`）的模型变更推进同一个 per-Member 版本，因此过期栅栏会 conflict 而不是覆盖后来的编辑；保持模型不变的 config 编辑不推版本。
+
 ## 私有记忆、归档与身份效应
 - Member preset 根据当前 Host facts 与当前 Session surface 派生身份、Project ownership、Workspace 参与及私有记忆上下文。分类和记忆更新规则见 [Member 上下文注入](../team-collaboration/memory-and-context.zh.md#member-上下文注入)，不建立第二份持久状态。
 - `$DSH_HOME/agent-team/members/` 下的 private-memory directories 是 Member identity 的 Host-owned effects，不是第二权威。Member activation 确保 private-memory directory、`notes/` 和缺失的 `memory.md` 存在。startup 不会清理 ledger 不知道的 `member:` directories。显式 Member removal 会归档这个 Member 的 Session，并移除这个 Member 的 private-memory directory。Team removal path 之外的 entries 保持不动。

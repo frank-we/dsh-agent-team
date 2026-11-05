@@ -14,13 +14,17 @@ import type {
   AgentTeamMessageRef,
   AgentTeamOperation,
   AgentTeamOperationId,
+  AgentTeamReceiptRef,
   AgentTeamRequestId,
+  AgentTeamTargetVersion,
   AgentTeamTaskRef,
   AgentTeamThreadRef,
 } from './types.ts'
 
 const operationIdSchema = z.string().regex(/^operation:[^:]+$/).transform(value => value as AgentTeamOperationId)
 const requestIdSchema = z.string().min(1).transform(value => value as AgentTeamRequestId)
+const receiptRefSchema = z.string().regex(/^receipt:[^:]+$/).transform(value => value as AgentTeamReceiptRef)
+const targetVersionSchema = z.number().int().nonnegative().transform(value => value as AgentTeamTargetVersion)
 const memberIdSchema = z.string().regex(/^member:[^:]+$/).transform(value => value as AgentTeamMemberId)
 const workspaceIdSchema = z.string().min(1).transform(value => value as WorkspaceId)
 const sessionIdSchema = z.string().min(1).transform(value => value as SessionId)
@@ -524,6 +528,17 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-updated'),
     data: z.object({ member: memberSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-model-target-submitted'),
+    data: z.object({
+      member: memberSchema,
+      model: z.union([modelSelectionSchema, z.null()]),
+      targetVersion: targetVersionSchema,
+      receipt: receiptRefSchema,
+    }).strict(),
   }).strict(),
   z.object({
     ...operationBase,

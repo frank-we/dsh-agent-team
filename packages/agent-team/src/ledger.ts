@@ -172,6 +172,12 @@ import type {
   AgentTeamProjectOwnerResult,
   AgentTeamUpdateProjectResult,
   AgentTeamUpdateMemberRequest,
+  AgentTeamMemberModelTargetSubmittedOperation,
+  AgentTeamMemberModelIntent,
+  AgentTeamReceiptRef,
+  AgentTeamSubmitMemberModelTargetRequest,
+  AgentTeamSubmitMemberModelTargetResult,
+  AgentTeamTargetVersion,
   AgentTeamView,
   AgentTeamViewRequest,
 } from './types.ts'
@@ -353,6 +359,10 @@ export interface AgentTeamAuthorizedUpdateMemberRequest extends AgentTeamUpdateM
   readonly actor: AgentTeamHumanActor
 }
 
+export interface AgentTeamAuthorizedSubmitMemberModelTargetRequest extends AgentTeamSubmitMemberModelTargetRequest {
+  readonly actor: AgentTeamHumanActor
+}
+
 export interface AgentTeamAuthorizedDmRequest extends AgentTeamDmRequest {
   readonly actor: AgentTeamMemberActor
 }
@@ -506,6 +516,10 @@ interface Projection {
   readonly controlFacts: Map<string, AgentTeamControlFact>
   /** Control receipts bucketed per Member and Thread, kept sorted by sequence for stable ordering. */
   readonly controlFactsByMember: Map<AgentTeamMemberId, Map<AgentTeamThreadRef, AgentTeamControlFact[]>>
+  /** Per-Member monotonic version of the durable model target; 0 means no target has been accepted yet. */
+  readonly modelTargetVersions: Map<AgentTeamMemberId, number>
+  /** Receipt ref of the operation that produced each Member's current model target; absent before the first acceptance. */
+  readonly modelTargetReceipts: Map<AgentTeamMemberId, AgentTeamReceiptRef>
 }
 
 /** Kinds a rules-version-1 segment rejects (owner operations carry their own check), and the one kind version 2 stops writing. */
@@ -562,7 +576,8 @@ function emptyProjection(): Projection {
     threadsByWriter: new Map(),
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
     mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
-    controlFacts: new Map(), controlFactsByMember: new Map() }
+    controlFacts: new Map(), controlFactsByMember: new Map(),
+    modelTargetVersions: new Map(), modelTargetReceipts: new Map() }
 }
 
 /** Exhaustiveness guard for the closed operation union: adding a kind must update every dispatch. */
@@ -666,6 +681,22 @@ function freezeCapabilities(capabilities: AgentTeamMemberCapabilities | undefine
     }),
   }
 }
+
+/** The model target a Member record carries: its durable selection, or `null` for Host-default inheritance. */
+function modelTargetOf(member: AgentTeamAgentMember): AgentTeamMemberModelIntent {
+  return member.model ?? null
+}
+
+/** The stable receipt ref of the operation that accepted a model target: `receipt:` over the operation's own identity, so replay re-derives the same ref. */
+function modelTargetReceiptOf(operationId: AgentTeamOperationId): AgentTeamReceiptRef {
+  return `receipt:${operationId.slice('operation:'.length)}` as AgentTeamReceiptRef
+}
+
+/** The fresh outcomes a model target submission can produce; rejections are mapped before the ledger is reached. The accepted variant carries the committing operation's full receipt for the Host's invalidation, which the Remote shape does not expose. */
+export type AgentTeamSubmitMemberModelTargetOutcome =
+  | (Extract<AgentTeamSubmitMemberModelTargetResult, { readonly kind: 'accepted' }> & { readonly operationReceipt: AgentTeamOperationReceipt })
+  | Extract<AgentTeamSubmitMemberModelTargetResult, { readonly kind: 'unchanged' | 'conflict' | 'rejected' }>
+
 
 
 /** Replay and append logic behind the Agent Team service interface. */
@@ -1061,6 +1092,95 @@ export class AgentTeamLedger {
     return this.setMemberState(request, 'suspended')
   }
 
+  /**
+   * Accept one Member's persistent model target: the one submission logic the
+   * edit entry and every legacy entry the Host delegates submit through.
+   *
+   * The verdict order is fixed: the requestId's durable identity first — the
+   * same request replays its original acceptance and a reused requestId with a
+   * different intent answers the current target without entering the version
+   * fence — then the fence, then same-value suppression. The acceptance moves
+   * the Member's model fact, bumps the per-Member version, and names the
+   * receipt a retry replays. Authorization and route checks stay with the
+   * caller; they map onto the closed rejection vocabulary there.
+   */
+  submitMemberModelTarget(request: AgentTeamAuthorizedSubmitMemberModelTargetRequest): Promise<AgentTeamLedgerResult<AgentTeamSubmitMemberModelTargetOutcome>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) return this.resolved(this.modelTargetReplayOutcome(existing, request))
+      this.assertHumanActor(request.actor)
+      const prior = this.state.members.get(request.memberId)
+      if (prior === undefined) return this.committed({ kind: 'rejected' as const, reason: 'binding-unresolved' as const })
+      if (prior.state !== 'enabled') return this.committed({ kind: 'rejected' as const, reason: 'member-not-enabled' as const })
+      if (request.model !== null && (request.model.provider.trim() === '' || request.model.model.trim() === '')) {
+        return this.committed({ kind: 'rejected' as const, reason: 'invalid-request' as const })
+      }
+      const currentVersion = this.state.modelTargetVersions.get(request.memberId) ?? 0
+      const currentTarget = modelTargetOf(prior)
+      if (request.expectedTargetVersion !== currentVersion) {
+        return this.committed({ kind: 'conflict' as const, currentTarget, currentTargetVersion: currentVersion as AgentTeamTargetVersion })
+      }
+      if (isDeepStrictEqual(currentTarget, request.model)) {
+        return this.committed({ kind: 'unchanged' as const, target: currentTarget, targetVersion: currentVersion as AgentTeamTargetVersion })
+      }
+      const targetVersion = currentVersion + 1
+      const base = this.operationBase(request, this.nextSequence())
+      const operation: AgentTeamMemberModelTargetSubmittedOperation = Object.freeze({
+        ...base, kind: 'team/member-model-target-submitted',
+        data: Object.freeze({
+          member: this.memberWithModel(prior, request.model),
+          model: request.model === null ? null : Object.freeze({ ...request.model }),
+          targetVersion,
+          receipt: modelTargetReceiptOf(base.operationId),
+        }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({
+        kind: 'accepted' as const,
+        target: request.model,
+        targetVersion: targetVersion as AgentTeamTargetVersion,
+        receipt: modelTargetReceiptOf(operation.operationId),
+        operationReceipt: this.receipt(operation),
+      })
+    })
+  }
+
+  /** One Member record with its model overlay replaced: a selection freezes in, `null` clears back to Host-default inheritance. */
+  private memberWithModel(prior: AgentTeamAgentMember, model: AgentTeamMemberModelIntent): AgentTeamAgentMember {
+    const { model: _priorModel, ...priorWithoutModel } = prior
+    return Object.freeze({
+      ...priorWithoutModel,
+      ...(model === null ? {} : { model: Object.freeze({ ...model }) }),
+    })
+  }
+
+  /**
+   * What a retried model target submission answers with, decided from the
+   * durable requestId association alone: the same Member and intent replays the
+   * original acceptance, and any different intent answers the Member's current
+   * target as a conflict without entering the version fence.
+   */
+  private modelTargetReplayOutcome(operation: AgentTeamOperation, request: AgentTeamAuthorizedSubmitMemberModelTargetRequest): AgentTeamSubmitMemberModelTargetOutcome {
+    if (operation.kind !== 'team/member-model-target-submitted') this.throwRequestCollision(request.requestId)
+    if (this.sameActor(operation.actor, request.actor) && operation.data.member.memberId === request.memberId
+      && isDeepStrictEqual(operation.data.model, request.model)) {
+      return {
+        kind: 'accepted',
+        target: operation.data.model,
+        targetVersion: operation.data.targetVersion as AgentTeamTargetVersion,
+        receipt: operation.data.receipt,
+        operationReceipt: this.receipt(operation),
+      }
+    }
+    const current = this.state.members.get(request.memberId)
+    return {
+      kind: 'conflict',
+      currentTarget: current === undefined ? null : modelTargetOf(current),
+      currentTargetVersion: (this.state.modelTargetVersions.get(request.memberId) ?? 0) as AgentTeamTargetVersion,
+    }
+  }
+
   resumeMember(request: AgentTeamAuthorizedSetMemberStateRequest): Promise<AgentTeamLedgerResult<AgentTeamDurableMemberResult>> {
     return this.setMemberState(request, 'enabled')
   }
@@ -1094,6 +1214,21 @@ export class AgentTeamLedger {
 
   getMember(memberId: AgentTeamMemberId): AgentTeamAgentMember | undefined {
     return this.state.members.get(memberId)
+  }
+
+  /** The durable model target facts of one Member: the accepted intent, its monotonic version, and the receipt of the operation that accepted it. */
+  modelTargetOf(memberId: AgentTeamMemberId): {
+    readonly target: AgentTeamMemberModelIntent
+    readonly targetVersion: AgentTeamTargetVersion
+    readonly receipt?: AgentTeamReceiptRef | undefined
+  } {
+    const member = this.state.members.get(memberId)
+    const receipt = this.state.modelTargetReceipts.get(memberId)
+    return {
+      target: member === undefined ? null : modelTargetOf(member),
+      targetVersion: (this.state.modelTargetVersions.get(memberId) ?? 0) as AgentTeamTargetVersion,
+      ...(receipt === undefined ? {} : { receipt }),
+    }
   }
 
   /**
@@ -3030,6 +3165,7 @@ export class AgentTeamLedger {
       case 'team/member-session-rolled-over':
       case 'team/member-session-recycled':
       case 'team/member-updated':
+      case 'team/member-model-target-submitted':
       case 'team/member-removed':
         return this.memberWorkspaceScopes(operation.data.member.memberId)
       case 'team/member-archived':
@@ -3202,6 +3338,7 @@ export class AgentTeamLedger {
       case 'team/member-session-rolled-over':
       case 'team/member-session-recycled':
       case 'team/member-updated':
+      case 'team/member-model-target-submitted':
       case 'team/project-member-added':
       case 'team/thread-read':
       case 'team/control-read':
@@ -3445,6 +3582,20 @@ export class AgentTeamLedger {
           && other.handle.normalize('NFKC').trim().toLowerCase() === normalized) throw new Error('invalid Member update handle')
       }
       if (normalized === this.humanHandle.normalize('NFKC').trim().toLowerCase()) throw new Error('invalid Member update handle')
+      return
+    }
+    if (operation.kind === 'team/member-model-target-submitted') {
+      assertHuman()
+      const prior = projection.members.get(operation.data.member.memberId)
+      if (prior === undefined || operation.data.member.state !== prior.state
+        || operation.data.member.sessionId !== prior.sessionId || operation.data.member.workspaceId !== prior.workspaceId
+        || operation.data.member.handle !== prior.handle || operation.data.member.description !== prior.description
+        || operation.data.member.presetId !== prior.presetId
+        || operation.data.member.privateMemoryPath !== prior.privateMemoryPath) throw new Error('invalid model target submission')
+      // The acceptance moves only the model overlay, and the recorded version
+      // must be exactly the next one this Member's target sequence produced.
+      if (!isDeepStrictEqual(modelTargetOf(operation.data.member), operation.data.model)) throw new Error('invalid model target submission')
+      if (operation.data.targetVersion !== (projection.modelTargetVersions.get(operation.data.member.memberId) ?? 0) + 1) throw new Error('invalid model target version')
       return
     }
     if (operation.kind === 'team/project-member-added') {
@@ -4300,7 +4451,21 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-updated') {
+      const prior = target.members.get(operation.data.member.memberId)
       target.members.set(operation.data.member.memberId, operation.data.member)
+      // A model change through the config path is an accepted target change
+      // too: the version must advance or a stale fence would pass. The config
+      // path has no separate receipt semantics; the operation's own ref serves.
+      if (prior !== undefined && !isDeepStrictEqual(modelTargetOf(prior), modelTargetOf(operation.data.member))) {
+        target.modelTargetVersions.set(operation.data.member.memberId, (target.modelTargetVersions.get(operation.data.member.memberId) ?? 0) + 1)
+        target.modelTargetReceipts.set(operation.data.member.memberId, modelTargetReceiptOf(operation.operationId))
+      }
+      return
+    }
+    if (operation.kind === 'team/member-model-target-submitted') {
+      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.modelTargetVersions.set(operation.data.member.memberId, operation.data.targetVersion)
+      target.modelTargetReceipts.set(operation.data.member.memberId, operation.data.receipt)
       return
     }
     if (operation.kind === 'team/project-member-added') {
@@ -4342,6 +4507,8 @@ export class AgentTeamLedger {
       target.members.set(operation.data.member.memberId, operation.data.member)
       for (const membership of target.memberships.values()) membership.delete(operation.data.member.memberId)
       for (const owners of target.owners.values()) owners.delete(operation.data.member.memberId)
+      target.modelTargetVersions.delete(operation.data.member.memberId)
+      target.modelTargetReceipts.delete(operation.data.member.memberId)
       this.dropMainAttention(target, operation.data.member.memberId)
       this.applyReleaseSnapshot(target, operation, operation.data, operation.occurredAt)
       return

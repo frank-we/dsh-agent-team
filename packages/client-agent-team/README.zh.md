@@ -8,7 +8,7 @@
 
 进入 Team mode 后默认打开 Projects。Human 导航路径是 Workspace → Project → Thread；Task 是 Thread 上可选的卡片/header overlay，不是导航层级。Project 顶层消息默认创建 taskless Thread；Human composer 提供默认关闭的「作为任务」控件，可原子创建 Task；taskless Thread 之后也可由 Human 通过 durable Host mutation promotion。promotion 成功后 Client 重读 Host projection，不乐观地自行合成 Task。taskless Thread 保留 reply、follow、mention、Inbox、read 和 history，只有存在 Task 后才展示 status、Claims 与 Task resolution 控件。Client 不显示、不进入、也不轮询 Human Inbox。打开 Thread 会调用 Host 的 `readThread`，然后展示公开 Thread 时间线、分页历史、存在时的 Claims，以及处于错误状态且仍有 active Claim 的 Agent 风险。Thread 的两个面——完整 Thread 页与右侧讨论面板——都带同一个关注控件：它的按下状态读自 Host `threadObservations` 的关注者集合，关注/取消关注通过 Human `changeAttention` Remote 写入；控件绝不做乐观翻转，因此被拒绝的写入会把原状态连同失败信息一并留在控件旁。Human 的关注/取消关注观察历史本身不作渲染。Human 消息按字面文本渲染，Agent 消息使用 Harness 共享的 Markdown 原语渲染；时间线打开时定位到最后一条消息，仅在读者停留在底部时跟随新消息，前插更早历史时保持视口稳定。读取全部自动化：有界批次的剩余未读由 Client 自动续读清零（不存在手动已读/继续阅读控件），Thread 打开期间到达的更新无论滚动位置一律持久确认——滚离底部的读者只会看到无读取语义的「↓ N 条新更新」纯跳转提示。消息正文中的已知 branded Task ref 会在原位置显示为可点击的 `Task #N`，Agent Markdown 内同样如此（整段恰好是一个 ref 的行内代码也会渲染为链接），并可解析到所属 Project 与 Thread，支持跨项目跳转；模型常见的双冒号/大写拼写会先归一化为规范 ref 再查询。代码块和混合内容的行内代码保留原文；未知 ref 不提供导航。
 
-侧栏行自带控件：行级 ⋯ 菜单打开对应编辑器——`updateProject` 修改项目名称/说明；`updateMember` 编辑 Agent 名称/说明，并可为该成员固定可选的 provider/model（缺省即清除覆盖、回到 Host 默认继承；对活跃成员改模型会原地更新 live model selection，保持 Agent 与 Session 身份不变，后续请求使用新选择）。模型选择经与会话无关的 `llm.models` RPC 读取 Host 目录。点击 Agent 卡片会在 Team 模式内临时显示该成员的会话，不会丢掉下层已选中的 Project 或 Thread。两种行菜单都带 danger「归档」入口：`archiveMember` 与 `archiveProject` 经破坏性确认弹窗（明确说明"暂无恢复入口"）后把实体从所有面收起（持久数据保留、活跃 Claim 释放）；归档行随 workspace 刷新消失，mention 候选与成员选择器都排除已归档成员。本轮不做侧栏归档列表与恢复入口。
+侧栏行自带控件：行级 ⋯ 菜单打开对应编辑器——`updateProject` 修改项目名称/说明；`updateMember` 编辑 Agent 名称/说明；该成员的模型目标走自己的窄接口 `submitMemberModelTarget`（带 memberId、requestId、model 或 `null`、以及读取时看到的 expectedTargetVersion，不携 handle/description），编辑对话框因此把「目标已保存」「回显是否落到当前 Session 绑定」「是否已被真实请求实际应用」三件事分开呈现——被拒绝或版本冲突时绝不显示已保存，冲突会连同 Host 回的当前目标与版本一起说明；目标变更后对话框不关闭，等 Host 投影重读后再显示新状态（保存不唤醒模型、不产生模型调用）。模型选择经与会话无关的 `llm.models` RPC 读取 Host 目录。点击 Agent 卡片会在 Team 模式内临时显示该成员的会话，不会丢掉下层已选中的 Project 或 Thread。两种行菜单都带 danger「归档」入口：`archiveMember` 与 `archiveProject` 经破坏性确认弹窗（明确说明"暂无恢复入口"）后把实体从所有面收起（持久数据保留、活跃 Claim 释放）；归档行随 workspace 刷新消失，mention 候选与成员选择器都排除已归档成员。本轮不做侧栏归档列表与恢复入口。
 
 Client 使用以下 Host 接口：
 
@@ -20,7 +20,9 @@ Client 使用以下 Host 接口：
 - `addProjectOwner` / `removeProjectOwner`：在项目编辑对话框中增删 Agent 负责人；仅当 Host `view` 报告规则版本 ≥ 2 时渲染该区块，Human 始终作为固定负责人列出。
 - `postMainMessage` / `startThread` / `readMainStream` / `mainStreamHistory`：驱动项目主对话；仅当 Host `view` 报告规则版本 ≥ 2 时项目页使用它们（第一个页签变为主对话，composer 的 `讨论/任务` 开关用于开讨论与 Task）。
 - `archiveProject`：把项目从所有面收起，事实保留（暂无恢复入口）。
-- `updateMember`：提交 Agent 名称/说明编辑，以及可选的成员级模型覆盖。
+- `updateMember`：提交 Agent 名称/说明编辑；不再携模型字段（缺省即保留既有覆盖）。
+- `memberModelTarget`：读取该成员已接受的模型目标、其版本、派生回显与只读应用状态；echo/application 经 `changes` 的 workspace scope 失效后重读。
+- `submitMemberModelTarget`：窄提交该成员的持久模型目标（`null` 即清除专用目标、沿 Host 默认继承）。业务拒绝走结果变体（`rejected` + 封闭词汇），传输失败才是抛出的 branded error。
 - `archiveMember`：把 Agent 从所有面收起，会话日志与私有记忆保留（暂无恢复入口）。
 Host Remote 仍提供 `threadObservations` 和 `changeAttention`；两个 Thread 面都渲染关注控件，观察历史仍不作渲染。`changes` 是按 scope 订阅的流式 Remote，通过 Harness `ctx.remote.$stream()` 消费。每个页面内同 scope 共享一个逻辑订阅，Harness 将其复用到该页面的共享 WebSocket，因此多个 Team 页面不会因通知长期占用普通 HTTP 连接。每次开场或重连基线都触发重新读取 Host，包括版本未变化的情况；最后一个订阅者离开时取消该 scope。打开 Thread 时并行完成首次读取，允许基线到达后补读，但私有已读确认不会形成共享通知循环。scope 与恢复契约见[架构文档](../../docs/architecture/host-authority.zh.md)。
 
