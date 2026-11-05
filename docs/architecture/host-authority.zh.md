@@ -22,7 +22,7 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - 它的地址是 `activityRef`（一个事件）或 `operationId`（本人同一次 operation 的完整原子事件组，按该 operation 自己的顺序），两者恰取其一，且记录不得点名其他 Member。未知 ref、别人的回执、读者在其中并不持有回执的来源，是同一种拒绝，因为被寻址的集合是从操作前投影里本人自己的回执照出来的。
 - 答案只带本人最小事件、来源地址与当前访问说明——绝不是来源讨论、附件、其他人的 history、内部路径、write token，也不是恢复的权限。replay 重导被寻址集合并精确比对被移除的回执，所以消费了伪造、多带或跨来源回执的记录在重开时被拒。
 - 容量判断在 ledger 队列里、记录存在之前渲染：模型的读取容量与固定输出上限都装不下的结果什么也不消费，原子整组要么全确认、要么不确认；相同重试从已存记录自己的 delta 回答，而不是第二次消费。这个 kind 不改任何 Thread scope，也不唤醒任何其他参与者，因此它不观察 Attention，也不修订 Thread、Task 或 Project。
-- Agent 通过与 Thread marker 相同的 direct 通知路径被 Main stream marker 唤醒；Attention 覆盖的普通 Main stream 更新同样立即投递。每条未读事实都会打断，因此 Thread 的普通更新只因读者 follow 了该 Thread 才到达：没有任何身份——owner 或 accountable——被放进更慢的等级，也没有任何东西在通知发出前先累积计数。`covered` 是保存在进程内的签名，用于阻止同一批 durable facts 的重复派生花掉第二次尝试；已入队但尚未读取的通知会被替换，而不是叠加。
+- Agent 通过与 Thread marker 相同的 direct 通知路径被 Main stream marker 唤醒；Attention 覆盖的普通 Main stream 更新同样立即投递。未读事实分成两条独立规划的 lane——timely 承载读者自己的义务或召唤，ordinary 承载其余——lane 从不写入 operation。Thread 的普通更新只因读者 follow 了该 Thread 才到达。`covered` 是每条 lane 一份的进程内签名，阻止对同一批未变 facts 的第二次尝试；已入队但尚未读取的通知会被替换，而不是叠加。
 - 回复把被回答的 Message 记为自身 Message 上的 `replyToMessageRef`，Host 在提交前用 ledger 解析这个 ref：未知的 ref、或属于别的 Thread 的 ref 一律拒绝，不会被存下。父消息作者在提交时加入收件人，与 mention 走同一套解析、拿同一个 direct marker 被送达——全程没有任何邀请环节。规则版本 2 下 `undeliveredMentions` 永远不会被填上：每个可寻址的收件人都会送达，不论该 Thread 是否曾经承载过它，也不因此开始任何 Attention。报告未送达的残余只属于版本 1 兼容路径。被引用的画面 —— 父消息作者与其正文一行 —— 是读取期派生（`replyTo`），绝不是第二份存储副本。因此它不可能与父消息不一致，父消息不在本次读取这一页里时也照样填得上。ref 不再可解析时只留裸 ref。引用不是可选项：这个参数属于回复契约的一部分，携带 ref 的回复只按 ref 本身被接受或拒绝。
 - Projections、Inbox results、tools、commands、Remote responses 和 UI 都从已提交的 operations 派生。
 - Client code 不得解释 ledger records，也不得创建 parallel authority。
@@ -39,7 +39,7 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - ledger append 之后剩下的是 delivery 效果：commit listeners、Client change invalidation、participation notice。每个受影响的 Member 还会收到一次 wake。每一项都经过同一条边界：普通失败只记日志，不让操作本身失败，调用方仍收到 committed result。
 - 通知读取只在一次同步 read set 内共享 Thread/Main 未读材料，文本渲染复用本次 delivery plan，不跨 commit 缓存。`running` 边沿先从当前未读事实重新派生，再判断是否已经覆盖；读取之后不能仅凭上一条通知的 coverage 作此判断。
 - 一次提交影响至少 8 个身份时，通知 effect 延迟到 durable commit 和 Client invalidation 之后执行。同一 Member 按序处理；后续小批次遇到未完成队列时也加入，不能插队。不同 Member 独立调度。关闭时跳过尚未开始的 effect，activation 再从持久未读事实派生。队列排空只表示派发结束，不代表 Agent 已读取或回复通知。
-- 同步执行的 invariant divergence 仍会让调用方收到 reject；延迟通知中的 divergence 因 commit 已经返回，只记 error 级日志。失败的 Inbox wake 清掉这个 wake 记录的 notice state。因此，下一次触及该 Member 的 commit 重新推导同一批 durable Inbox facts 并重试，不追加第二次操作。DM 保留显式的 recorded-but-not-delivered 错误。
+- 同步执行的 invariant divergence 仍会让调用方收到 reject；延迟通知中的 divergence 因 commit 已经返回，只记 error 级日志。失败的 Inbox wake 停止该 Member 的自动重试：失败连同其 lane 与原因被记录，该 lane 的 covered 被丢弃，facts 保持待偿等待显式恢复——transition 或 activation 清除该停止。DM 保留显式的 recorded-but-not-delivered 错误。
 
 ## 哪些操作会唤醒 Member，以及成员卡住时怎么选
 
@@ -52,7 +52,7 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 | `activation` | 一次新的 activation，有 carried input 时带上旧 Session id |
 | `running` | Member 自身 `agent/status` 转为 `running`——每次转换一次，不是每步一次 |
 
-唤醒不是第二权威，也不承诺恰好一次被模型处理。一次投递失败会清掉它记录的 notice 状态，于是下一条触及该 Member 的提交会重新派生同样持久事实并重试，不会追加第二次通知。
+唤醒不是第二权威，也不承诺恰好一次被模型处理。投递失败的 wake 停止该 Member 对失败 lane 的自动重试；其 durable facts 保持待偿，transition 或 activation 会在显式恢复下重新派生它们。
 
 `recoverMember` 是人工入口，按顺序且只选一个：
 

@@ -96,7 +96,10 @@ describe('Inbox notices present direct signals before ordinary work', () => {
     expect(notice.length).toBeLessThanOrEqual(32 * 1024)
     expect(notice).toContain('main newest direct')
     expect(notice).toContain('already in current context; still unread')
-    expect(notice).toContain('2 unread updates')
+    // The timely notice stays pure: the Main direct carries no Thread ordinary
+    // count, whose facts were only withdrawn from the pending ordinary notice,
+    // not paid. (The fixed read-guidance footer may still say "unread updates".)
+    expect(notice).not.toMatch(/\d unread update/)
     expect(notice).not.toContain('first direct in thread')
     expect(notice.indexOf('Direct Main stream mention')).toBeGreaterThanOrEqual(0)
     expect(notice.indexOf('Direct Main stream mention')).toBeLessThan(notice.indexOf('already in current context'))
@@ -105,6 +108,18 @@ describe('Inbox notices present direct signals before ordinary work', () => {
       .find(item => item.thread.threadRef === threadRef)).toMatchObject({ unreadCount: 3, directCount: 1 })
     expect(ctx.agentTeam.mainStreamHistoryForAgent(agent, { workspaceId, projectRef }).standing)
       .toMatchObject({ unreadCount: 1, directCount: 1 })
+
+    // The withdrawn ordinary debt rederives on the next ordinary commit: that
+    // notice carries the Thread's ordinary count and never the timely facts.
+    adapter.enqueue(textResponse('Noted the next ordinary update.'))
+    const next = await ctx.agentTeam.reply({ requestId: requestId('ordinary-3'), workspaceId,
+      threadRef, body: 'Ordinary update 3', baseRevision: revision })
+    if (next.kind !== 'committed') throw new Error('third ordinary update failed')
+    await waitFor(() => adapter.requests.length === 5 ? true : undefined)
+    await waitForIdle(ctx, agent)
+    const ordinaryNotice = latestNotice(agent)
+    expect(ordinaryNotice).toContain('3 unread updates')
+    expect(ordinaryNotice).not.toContain('main newest direct')
   })
 
   it('selects the eight Thread scopes after ranking missing direct facts', async () => {

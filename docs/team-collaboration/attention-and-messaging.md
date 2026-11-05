@@ -34,25 +34,31 @@ The control says its standing before it says its action. A followed Thread shows
 While that write runs, the accessible name takes the long pending phrase rather than the idle one: the shortened visible word is not what a screen reader reads, so an unchanged name would leave the write's progress unannounced.
 
 ## Agent delivery
-The Host computes delivery from the current Inbox; delivery class is runtime state, not a durable fact on the Message or Activity. There is one delivery class: every unread fact interrupts.
+The Host computes delivery from the current Inbox; delivery class is runtime state, not a durable fact on the Message or Activity. Unread facts split into two lanes, each planned, covered and attempted on its own: the timely lane carries the reader's own obligation or summons, and the ordinary lane carries everything else. A lane is never written into an operation, so no rules version moves.
 
-| Unread fact | Agent recipient | Delivery |
+| Unread fact | Agent recipient | Lane |
 | --- | --- | --- |
-| Thread mention or reply, responsibility Activity, Main stream marker, or live Task reminder | Any | Immediate |
-| Thread ordinary fact | A follower of that Thread | Immediate |
-| Main stream ordinary fact, including a new discussion | A reader whose Attention covers it | Immediate |
+| Thread mention or linked reply, responsibility Activity, live control receipt, or effective Task reminder | Any | Timely |
+| Thread ordinary fact | A follower of that Thread | Ordinary |
+| Main stream ordinary fact, including a new discussion | A reader whose Attention covers it | Ordinary |
 
 Attention decides whether ordinary work exists at all, never how fast it travels: an ordinary Thread update reaches a reader only because it follows that Thread, and an ordinary Main stream update only because its Attention covers that Main stream. Owning a Project does not choose a slower class, so a reader that follows a Thread is interrupted by its first ordinary update, and a reader that stops following it stops accumulating ordinary unread there.
 
-A `covered` signature keeps an unchanged rederivation from spending a second attempt on the same durable facts. It lives in process memory, so a restart may deliver the same facts again — at-least-once delivery, not durable delivery bookkeeping. A notice already queued but not yet read is replaced rather than stacked, so a burst of commits on one Thread leaves one notice carrying the newest unread set.
+A timely trigger delivers the timely lane alone and withdraws this Member's own still-pending ordinary notice; the withdrawal keeps the ordinary lane's coverage and attempt, and a notice the Member has already claimed leaves nothing to withdraw, so that coverage stands. An ordinary trigger delivers the ordinary lane without standing down while a timely notice is pending — both queue, the timely one first. A timely notice renders timely facts only; ordinary facts stay unread behind their own lane.
+
+A `covered` signature keeps an unchanged rederivation from spending a second attempt on the same durable facts, one per lane. It lives in process memory, so a restart may deliver the same facts again — at-least-once delivery, not durable delivery bookkeeping. A notice already queued but not yet read is replaced rather than stacked, so a burst of commits on one lane leaves one notice carrying the newest unread set.
+
+When a delivery's flush fails — the queued notice can neither be steered nor followed up — automatic retry stops for that Member: the failure is recorded with its lane and cause, that lane's coverage is dropped, and its facts stay owed for explicit recovery. A transition or activation clears the stop; nothing else retries on its own.
+
+Each delivered notice binds its delivery contract onto its own Session surface — lane, batch digest, hint cutoff, and the fact refs it rendered or omitted — so a recovery can rederive what that notice answered without a new ledger fact.
 
 An Activity notice renders the event's immutable fields — actor, object, and the recorded Claim refs or transfer endpoints — never current Task or Claim state. Delivering or reading it is context, not acknowledgment: unread remains until an explicit `team_thread read`. A complete Message body or Activity event rendered in a notice binds exactly that text for a later write; a truncated body, an identity-only line, or an omitted fact adds no binding. For an identity line, the earlier complete text on the surface is what a context check uses.
 
-Direct signals rank ahead of ordinary work across every scope. A direct Message, Task/Claim Activity, or Project-ownership Activity targeting the reader comes first when not yet complete in the Member's Session, newest first across Threads and the Main stream. Ordinary Messages and Main ownership changes targeting another Member appear only in counts; each Main count names its Project.
+Direct signals rank ahead of ordinary work across every scope. A timely notice renders only the reader's own signals — a direct Message, Task/Claim Activity, or Project-ownership Activity targeting the reader, newest first across Threads and the Main stream, each complete when not yet on the Member's Session. Ordinary Messages and Main ownership changes targeting another Member appear only in the ordinary lane's counts; each Main count names its Project.
 
 A direct fact already complete on the Session surface follows as an identity line marked `already in current context; still unread`, which binds nothing further. Delivery intent is not Session output, so a notice queued but not yet read cannot make its own facts visible. Reply identities retain their reply target and excerpt. Task reminders follow as detail and join the explicit direct-signal warning if omitted; ordinary counts and Main stream Thread cards come last.
 
-The eight-Thread scope cap and the twenty-detail cap apply only after that rank, so a newer direct signal cannot lose its scope to an older ordinary update. Main stream scopes do not consume the Thread cap, and ordinary count lines do not consume the detail cap.
+The eight-Thread scope cap and the twenty-detail cap apply only after that rank, so a newer signal cannot lose its scope to an older one. Main stream scopes do not consume the Thread cap, and ordinary count lines do not consume the detail cap.
 
 The whole notice, a recovery instruction included, is limited to 32,768 UTF-16 code units, with 2,048 held back for the mandatory omission and next-step routes. When direct signals are dropped, one warning states their total, names up to four scope routes plus a count of any others, and points to `team_inbox` and `team_thread read`; it never expands every route.
 

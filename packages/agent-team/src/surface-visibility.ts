@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { activityFact, activityFactDigest, activityIdentity, type ActivityFact, type ActivityIdentity } from './activity-facts.ts'
 import { isAgentTeamSource } from './context-source.ts'
+import type { NotificationLane } from './notification-lanes.ts'
 import type { AgentTeamMainTimelineEntry, AgentTeamMemberId, AgentTeamProjectRef, AgentTeamThreadReadFact, AgentTeamThreadRef } from './types.ts'
 
 export const NOTIFICATION_TRUNCATION_MARKER = '[Message body truncated; use team_thread read for the full Message.]'
@@ -10,10 +11,32 @@ export const NOTIFICATION_BODY_MAX_CHARACTERS = 8 * 1024
 
 export type SurfaceActivityBinding = ActivityIdentity & { readonly factDigest: string }
 
+/** The delivery lane a notice belongs to: the reader's own summons, or ordinary backlog. */
+export type NoticeLane = NotificationLane
+
+/** The delivery contract an Inbox notice binds onto its own surface, for recovery rederivation and audits. */
+export interface NoticeSourceBinding {
+  readonly lane: NoticeLane
+  /** Digest of the coverage record the delivery attempt answered, so a successor can tell which batch this notice was. */
+  readonly batch: string
+  /** Newest committed sequence the notice actually presented; facts after it are not answered by this hint. */
+  readonly hintCutoff: number
+  /** Fact identities the notice rendered, in render order. */
+  readonly factRefs: readonly string[]
+  /** Fact identities the notice dropped, which stay unread. */
+  readonly omissions: readonly string[]
+}
+
 export type TeamMessageSurface = {
   readonly textDigest: string
   readonly messages: readonly (MessageAddress & { readonly messageRef: string; readonly bodyDigest: string; readonly start?: number; readonly end?: number; readonly total?: number })[]
   readonly activities: readonly SurfaceActivityBinding[]
+  /** Present only on a notice that carries the delivery contract; ordinary tool rejections and recovery notices omit it. */
+  readonly lane?: NoticeLane
+  readonly batch?: string
+  readonly hintCutoff?: number
+  readonly factRefs?: readonly string[]
+  readonly omissions?: readonly string[]
 }
 
 type MessageAddress = { readonly threadRef: string; readonly projectRef?: never }
@@ -28,13 +51,16 @@ export type RenderedTeamMessage = MessageAddress & {
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex')
 
 /** Bind rendered bodies or exact parts to the producer's complete output text. */
-export function teamMessageSurface(text: string, messages: readonly RenderedTeamMessage[], activities: readonly ActivityFact[] = []) {
+export function teamMessageSurface(text: string, messages: readonly RenderedTeamMessage[], activities: readonly ActivityFact[] = [],
+  source?: NoticeSourceBinding) {
   const boundActivities = activities.map(fact => ({ ...activityIdentity(fact), factDigest: activityFactDigest(fact) }))
   return { textDigest: digest(text), messages: messages.map(message => ({
     ...(message.threadRef === undefined ? { projectRef: message.projectRef } : { threadRef: message.threadRef }),
     messageRef: message.messageRef, bodyDigest: digest(message.body),
     ...(message.part === undefined ? {} : { ...message.part, total: message.body.length }),
-  })), activities: boundActivities }
+  })), activities: boundActivities,
+  ...(source === undefined ? {} : { lane: source.lane, batch: source.batch, hintCutoff: source.hintCutoff,
+    factRefs: [...source.factRefs], omissions: [...source.omissions] }) }
 }
 
 /** A live projection, not a read receipt. Cropped text cannot attest through retained metadata. */
@@ -77,7 +103,22 @@ function surfaceOf(value: unknown): TeamMessageSurface | undefined {
     && typeof message.messageRef === 'string' && typeof message.bodyDigest === 'string')) return undefined
   const activities = surface.activities
   if (activities !== undefined && (!Array.isArray(activities) || !activities.every(isSurfaceActivityBinding))) return undefined
+  if (!isNoticeSourceBinding(surface)) return undefined
   return { ...(surface as TeamMessageSurface), activities: (activities ?? []) as readonly SurfaceActivityBinding[] }
+}
+
+/**
+ * The delivery contract is all-or-nothing and strictly typed: a surface that
+ * names a lane must name the whole binding, so a half-copied source can never
+ * pass as a notice with a delivery record.
+ */
+function isNoticeSourceBinding(surface: Partial<TeamMessageSurface>): boolean {
+  if (surface.lane === undefined) return surface.batch === undefined && surface.hintCutoff === undefined
+    && surface.factRefs === undefined && surface.omissions === undefined
+  if (surface.lane !== 'timely' && surface.lane !== 'ordinary') return false
+  return typeof surface.batch === 'string' && typeof surface.hintCutoff === 'number'
+    && Array.isArray(surface.factRefs) && surface.factRefs.every(ref => typeof ref === 'string')
+    && Array.isArray(surface.omissions) && surface.omissions.every(ref => typeof ref === 'string')
 }
 
 function isSurfaceActivityBinding(value: unknown): value is SurfaceActivityBinding {

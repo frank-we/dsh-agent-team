@@ -45,7 +45,8 @@ import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from 
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
-import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage } from './surface-visibility.ts'
+import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
+import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
 import { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
@@ -247,7 +248,12 @@ type NotificationCause =
  * One Member's Inbox notice delivery state. `covered` is the durable fact set the queued notice answers;
  * `attempt` counts delivery attempts. A failed delivery keeps `attempt` and drops `covered`, so the next fact rederives and retries.
  */
-interface InboxNoticeDelivery {
+/**
+ * One lane's delivery state. `covered` is the durable fact set the queued notice answered;
+ * `attempt` counts that lane's delivery attempts. A failed delivery keeps `attempt` and drops `covered`,
+ * so the facts stay owed — and the Member's automatic retry stops until an explicit recovery re-arms it.
+ */
+interface LaneDeliveryState {
   readonly covered: string
   readonly attempt: number
   /**
@@ -257,6 +263,25 @@ interface InboxNoticeDelivery {
    * them as delivered by a notice that never named them.
    */
   readonly undelivered: readonly AgentTeamThreadRef[]
+}
+
+/** One Member's delivery state per lane: each lane keeps its own coverage, attempts and undelivered bookkeeping. */
+interface InboxNoticeDelivery {
+  readonly timely?: LaneDeliveryState
+  readonly ordinary?: LaneDeliveryState
+}
+
+/**
+ * Why a Member's automatic notification retry is stopped: a failed flush or
+ * delivery. The ledger debt and the precise diagnostic stand; only an explicit
+ * recovery — activation, a session transition's rederivation, or a new
+ * generation — re-arms the notice path. Commits, deadlines and status edges do
+ * not spin on a Member whose Session could not take the last notice.
+ */
+interface NotificationStop {
+  readonly detail: string
+  readonly lane: NotificationLane
+  readonly occurredAt: string
 }
 
 function sameChangeScope(left: AgentTeamChangeScope, right: AgentTeamChangeScope): boolean {
@@ -391,17 +416,22 @@ export default class AgentTeam extends TypertRemoteService {
     /** The post-commit configuration apply failed; the stored row is ahead of the live surface. */
     capabilityApply?: AgentTeamMemberDiagnostic
   }>()
-  /** Team notice ids waiting for a turn boundary, keyed by the live Agent message id. */
-  private readonly pendingTeamWakes = new Map<string, { readonly memberId: AgentTeamMemberId; readonly sessionId: SessionId }>()
+  /** Team notice ids waiting for a turn boundary, keyed by the live Agent message id. `lane` names the Inbox notice's lane; recovery and acceptance notices carry none. */
+  private readonly pendingTeamWakes = new Map<string, { readonly memberId: AgentTeamMemberId; readonly sessionId: SessionId; readonly lane?: NotificationLane }>()
   /** Agents that already spent their one acceptance boundary; cleared when the Agent settles. */
   private readonly acceptanceBoundaries = new WeakSet<Agent>()
   /** Notice removals initiated by Team itself, which are normal replacement/disposal operations. */
   private readonly expectedInboxDiscards = new Set<string>()
   /**
-   * Per-Member Inbox notice delivery: the unread facts the last attempt covered and the attempts they have spent.
+   * Per-Member Inbox notice delivery: per lane, the unread facts the last attempt covered and the attempts they have spent.
    * A retry after a failed wake spends the next attempt over the same durable facts, never a second operation.
    */
   private readonly inboxNoticeDeliveries = new Map<AgentTeamMemberId, InboxNoticeDelivery>()
+  /**
+   * Members whose automatic notification retry is stopped by a failed flush or delivery. The debt stands and the
+   * diagnostic is kept; explicit recovery (activation, session transition, new generation) is the way back in.
+   */
+  private readonly notificationStops = new Map<AgentTeamMemberId, NotificationStop>()
   private attachmentGcTimer?: ReturnType<typeof setInterval> | undefined
   /**
    * New-release check behind the settings footnote. Memory-only and background-refreshed,
@@ -3018,13 +3048,14 @@ export default class AgentTeam extends TypertRemoteService {
     return 'running transition'
   }
 
-  private inboxDeliveryPlan(notifications: ReturnType<AgentTeamLedger['notificationFacts']>,
-    main: ReturnType<AgentTeamLedger['mainNotificationFacts']>, previous?: InboxNoticeDelivery): InboxDeliveryPlan {
+  private inboxDeliveryPlan(notifications: readonly LaneThreadMaterial[],
+    main: ReturnType<AgentTeamLedger['mainNotificationFacts']>,
+    coverage?: { readonly covered?: string | undefined; readonly undelivered?: readonly AgentTeamThreadRef[] | undefined }): InboxDeliveryPlan {
     return planInboxDelivery({ threads: notifications, main: main.map(({ project, entries }) => ({ projectRef: project.projectRef, entries })),
-      covered: previous?.covered, undelivered: previous?.undelivered })
+      covered: coverage?.covered, undelivered: coverage?.undelivered })
   }
 
-  private notificationIdentity(notifications: ReturnType<AgentTeamLedger['notificationFacts']>, main: ReturnType<AgentTeamLedger['mainNotificationFacts']> = []): string {
+  private notificationIdentity(notifications: readonly LaneThreadMaterial[], main: ReturnType<AgentTeamLedger['mainNotificationFacts']> = []): string {
     let newest = 0
     for (const { item } of notifications) newest = Math.max(newest, item.newestSequence)
     for (const { entries } of main) newest = Math.max(newest, entries.at(-1)?.sequence ?? 0)
@@ -3086,9 +3117,22 @@ export default class AgentTeam extends TypertRemoteService {
     const mainNotifications = material.main
     const scope = this.memberScope(member.memberId, agent.id)
     const causeText = this.notificationCauseText(cause)
+    // Explicit recovery re-arms a stopped Member: an activation is the
+    // operator's own action, and a session transition is a new generation
+    // rederiving the same durable facts.
+    if (cause.kind === 'transition' || cause.kind === 'activation') this.notificationStops.delete(member.memberId)
     if (notifications.length === 0 && mainNotifications.length === 0) {
       this.dropInboxCoverage(member.memberId)
       this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the Member has no unread Team facts`)
+      return
+    }
+    // A stopped Member's automatic notification retry waits for explicit
+    // recovery: the ledger debt stands, the diagnostic is kept, and a commit,
+    // deadline or status edge must not spin on a Session that could not take
+    // the last notice.
+    const stop = this.notificationStops.get(member.memberId)
+    if (stop !== undefined) {
+      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the automatic notification retry is stopped by an earlier failed ${stop.lane} delivery (${stop.detail}); the durable unread facts stay owed for explicit recovery`)
       return
     }
     // Any ordinary next-turn input already queued (a rollover's or recovery's
@@ -3097,35 +3141,71 @@ export default class AgentTeam extends TypertRemoteService {
     if (!sequenced) {
       sequenced = agent.inbox.nextTurn.some(message => message.source.kind === 'user')
     }
+    const lanes = splitInboxLanes({ threads: notifications, main: mainNotifications })
     const previous = this.inboxNoticeDeliveries.get(member.memberId)
-    const plan = this.inboxDeliveryPlan(notifications, mainNotifications, previous)
-    const facts = this.notificationIdentity(notifications, mainNotifications)
-    // An unchanged rederivation spends no attempt: the delivery already made
-    // for these facts stands, which is what keeps a repeated commit's logging
-    // bounded.
-    if (plan.trigger === undefined) {
-      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: ${plan.signature === ''
+    const plans = planTwoLaneInboxDelivery({
+      timely: lanes.timely, ordinary: lanes.ordinary,
+      covered: { timely: previous?.timely?.covered, ordinary: previous?.ordinary?.covered },
+      undelivered: { timely: previous?.timely?.undelivered, ordinary: previous?.ordinary?.undelivered },
+    })
+    // The reader's own summons goes first, alone: the timely notice carries no
+    // ordinary backlog, and it withdraws the stale ordinary notice it supersedes
+    // while the ordinary facts keep their debt.
+    if (plans.timely.trigger !== undefined) {
+      this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
+      return
+    }
+    if (plans.ordinary.trigger === undefined) {
+      const facts = this.notificationIdentity(notifications, mainNotifications)
+      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: ${plans.timely.signature === '' && plans.ordinary.signature === ''
         ? 'the Member has no unread Team facts'
         : `the same unread facts (${facts}) already have a delivery attempt`}`)
       return
     }
+    this.deliverLaneNotice(agent, member, cause, 'ordinary', lanes.ordinary, plans.ordinary, sequenced)
+  }
+
+  /**
+   * Deliver one lane's plan as its own notice. The two lanes share neither
+   * coverage nor pending notice: a timely delivery withdraws only the ordinary
+   * notice it supersedes (resetting that lane's coverage, because the facts it
+   * answered are no longer presented), and an ordinary delivery never touches a
+   * pending timely one — the reader's summons keeps its place in the queue.
+   */
+  private deliverLaneNotice(agent: Agent, member: AgentTeamAgentMember, cause: NotificationCause, lane: NotificationLane,
+    material: LaneMaterial, plan: InboxDeliveryPlan, sequenced = false): void {
+    const scope = this.memberScope(member.memberId, agent.id)
+    const causeText = this.notificationCauseText(cause)
+    const facts = this.notificationIdentity(material.threads, material.main)
     const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
     // steerResume already combines the recovery instruction and these durable
     // facts. Its synchronous running transition must not replace that notice.
     if (pending.some(message => this.isRecoveryNotice(message))) {
-      this.coverInboxFacts(member.memberId, plan)
-      this.ctx.logger.info(`agent-team: Team Inbox notice carried by the queued recovery instruction for ${scope} cause ${causeText} (${facts}): queued with that recovery instruction, not yet read by the model`)
+      this.coverLaneFacts(member.memberId, lane, plan)
+      this.ctx.logger.info(`agent-team: Team Inbox notice carried by the queued recovery instruction for ${scope} cause ${causeText} lane '${lane}' (${facts}): queued with that recovery instruction, not yet read by the model`)
       return
     }
-    const existingInboxHint = pending.find(message => this.isInboxNotice(message))
-    if (existingInboxHint !== undefined) this.removeExpectedTeamWake(agent, existingInboxHint)
-    const notice = this.notificationText(agent, notifications, member.memberId, mainNotifications, plan)
+    if (lane === 'timely') {
+      for (const message of pending) {
+        if (this.isInboxNotice(message) && this.pendingLaneOf(message) === 'ordinary'
+          && this.removeExpectedTeamWake(agent, message)) {
+          // The withdrawn notice's facts are no longer presented anywhere, so
+          // they are owed again: the next ordinary window re-derives them.
+          this.dropLaneCoverage(member.memberId, 'ordinary')
+        }
+      }
+    }
+    const existingLaneHint = pending.find(message => this.isInboxNotice(message) && this.pendingLaneOf(message) === lane)
+    if (existingLaneHint !== undefined) this.removeExpectedTeamWake(agent, existingLaneHint)
+    const notice = this.notificationText(agent, material.threads, member.memberId, material.main, plan, '', lane)
+    const source: NoticeSourceBinding = { lane, batch: deliveryBatchId(plan.delivered), hintCutoff: notice.hintCutoff,
+      factRefs: notice.factRefs, omissions: notice.omissions }
     const hint = createUserMessage({
       content: [{ type: 'text', text: notice.text }],
-      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY, teamFacts: teamMessageSurface(notice.text, notice.messages, notice.activities) },
+      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY, teamFacts: teamMessageSurface(notice.text, notice.messages, notice.activities, source) },
     })
-    this.trackTeamWake(agent, hint)
-    const attempt = this.beginInboxDelivery(member.memberId, plan, notice.undelivered)
+    this.trackTeamWake(agent, hint, lane)
+    const attempt = this.beginLaneDelivery(member.memberId, lane, plan, notice.undelivered)
     try {
       // Steer normally claims the nearest step boundary — which would
       // preempt carried input that a swap or crash recovery queued as
@@ -3135,12 +3215,22 @@ export default class AgentTeam extends TypertRemoteService {
       if (sequenced) agent.followup(hint)
       else agent.steer(hint)
     } catch (error) {
-      this.dropInboxCoverage(member.memberId)
+      this.dropLaneCoverage(member.memberId, lane)
+      // A failed delivery stops this Member's automatic notification retry:
+      // the facts stay owed, the diagnostic stands, and only an explicit
+      // recovery — activation, a session transition, or a new generation —
+      // re-arms the notice path.
+      this.notificationStops.set(member.memberId, { detail: failureDetail(error), lane, occurredAt: new Date().toISOString() })
       if (error instanceof AgentTeamInvariantError) throw error
-      this.ctx.logger.warn(`agent-team: Team Inbox notice delivery failed for ${scope} cause ${causeText} attempt ${attempt} (${facts}): ${failureDetail(error)}; the operation is committed and stands, and the failed delivery stands as an attempt so the next fact touching this Member rederives and retries it`)
+      this.ctx.logger.warn(`agent-team: Team Inbox notice delivery failed for ${scope} cause ${causeText} attempt ${attempt} lane '${lane}' (${facts}): ${failureDetail(error)}; the operation is committed and stands, the failed delivery is not retried automatically, and the durable unread facts stay owed for explicit recovery`)
       return
     }
-    this.ctx.logger.info(`agent-team: Team Inbox notice queued for ${scope} cause ${causeText} attempt ${attempt} delivery ${plan.trigger} lane '${sequenced ? 'follow-up turn' : 'next step'}' (${facts}): queued for the Member's next step, not yet read by the model`)
+    this.ctx.logger.info(`agent-team: Team Inbox notice queued for ${scope} cause ${causeText} attempt ${attempt} delivery ${plan.trigger} lane '${lane}' queue '${sequenced ? 'follow-up turn' : 'next step'}' (${facts}): queued for the Member's next step, not yet read by the model`)
+  }
+
+  /** Which lane a queued Inbox notice belongs to, from the wake tracked when it was queued. */
+  private pendingLaneOf(message: UserMessage): NotificationLane | undefined {
+    return this.pendingTeamWakes.get(message.id)?.lane
   }
 
   /**
@@ -3175,19 +3265,21 @@ export default class AgentTeam extends TypertRemoteService {
     return this.isInboxNotice(message) || this.isRecoveryNotice(message) || isAcceptanceNotice(message)
   }
 
-  private trackTeamWake(agent: Agent, message: UserMessage): void {
+  private trackTeamWake(agent: Agent, message: UserMessage, lane?: NotificationLane): void {
     const member = this.memberForAgent(agent)
     if (member === undefined) return
-    this.pendingTeamWakes.set(message.id, { memberId: member.memberId, sessionId: agent.id })
+    this.pendingTeamWakes.set(message.id, { memberId: member.memberId, sessionId: agent.id, ...(lane === undefined ? {} : { lane }) })
   }
 
-  /** Remove a Team notice that Host code is replacing or disposing on purpose. */
-  private removeExpectedTeamWake(agent: Agent, message: UserMessage): void {
+  /** Remove a Team notice that Host code is replacing or disposing on purpose; false when it had already been claimed. */
+  private removeExpectedTeamWake(agent: Agent, message: UserMessage): boolean {
     this.expectedInboxDiscards.add(message.id)
     if (!agent.inbox.remove(message.id)) {
       this.expectedInboxDiscards.delete(message.id)
       this.pendingTeamWakes.delete(message.id)
+      return false
     }
+    return true
   }
 
   private expectPendingTeamWakes(agent: Agent): void {
@@ -3224,7 +3316,7 @@ export default class AgentTeam extends TypertRemoteService {
       && source.form === 'notice' && source.summary === TEAM_RECOVERY_NOTICE_SUMMARY
   }
 
-  private notificationText(agent: Agent, notifications: ReturnType<AgentTeamLedger['notificationFacts']>, readerId?: AgentTeamMemberId, main: ReturnType<AgentTeamLedger['mainNotificationFacts']> = [], deliveryPlan?: InboxDeliveryPlan, prefix = ''): { readonly text: string; readonly messages: readonly RenderedTeamMessage[]; readonly activities: readonly ActivityFact[]; readonly renderedThreads: ReadonlySet<AgentTeamThreadRef>; readonly undelivered: readonly AgentTeamThreadRef[] } {
+  private notificationText(agent: Agent, notifications: readonly LaneThreadMaterial[], readerId?: AgentTeamMemberId, main: ReturnType<AgentTeamLedger['mainNotificationFacts']> = [], deliveryPlan?: InboxDeliveryPlan, prefix = '', lane?: NotificationLane): { readonly text: string; readonly messages: readonly RenderedTeamMessage[]; readonly activities: readonly ActivityFact[]; readonly renderedThreads: ReadonlySet<AgentTeamThreadRef>; readonly undelivered: readonly AgentTeamThreadRef[]; readonly factRefs: readonly string[]; readonly omissions: readonly string[]; readonly hintCutoff: number } {
     const maxCharacters = 32 * 1024
     // The recovery instruction shares this budget, and footers state what was
     // omitted; hold both back so a full notice still fits 32K of UTF-16.
@@ -3260,6 +3352,8 @@ export default class AgentTeam extends TypertRemoteService {
       readonly sequence: number
       readonly detail: boolean
       readonly direct: boolean
+      /** The fact's own immutable identity, when the fact has one; aggregate counts and cards do not. */
+      readonly ref?: string
       readonly text: () => string
       readonly message?: RenderedTeamMessage
       readonly activity?: ActivityFact
@@ -3283,6 +3377,7 @@ export default class AgentTeam extends TypertRemoteService {
           ? 'Team Task reminder\nThis Task has been waiting for acceptance for at least 30 minutes. Review the work and accept it, or record what still needs to change.'
           : 'Team Task reminder\nThis Task has stalled: its public Thread has had no progress for 24 hours, or an active Claim owner has been idle for more than 24 hours. Check the current state and move it forward.'
         candidates.push({ scope, priority: 2, order: order++, sequence: reminder.sequence, detail: true, direct: true,
+          ref: `reminder:${reminder.taskRef}:${reminder.kind}:${reminder.baselineSequence}`,
           text: () => `${detail}\nOccurred at: ${formatTeamTimestamp(reminder.occurredAt)}\nTask: ${reminder.taskRef}\nThread: ${item.thread.threadRef}` })
       }
       for (const entry of facts) {
@@ -3290,6 +3385,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (direct && fact.kind === 'message') {
           const onSurface = isFactOnSurface(surface, entry, item.thread.threadRef)
           candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: fact.sequence, detail: true, direct: true,
+            ref: fact.message.messageRef,
             text: () => {
               const sender = fact.message.sender === AGENT_TEAM_HUMAN_MEMBER_ID
                 ? 'human' : this.requireLedger().getMember(fact.message.sender)?.handle ?? fact.message.sender
@@ -3312,6 +3408,7 @@ export default class AgentTeam extends TypertRemoteService {
           const activity = activityFact(fact.activity)
           const onSurface = isFactOnSurface(surface, entry, item.thread.threadRef)
           candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: fact.sequence, detail: true, direct: true,
+            ref: fact.activity.activityRef,
             text: () => {
               if (onSurface) {
                 return ['Team Task update', `${activity.activityRef} (Task ${activity.taskRef}, Thread ${activity.threadRef}) — already in current context; still unread`].join('\n')
@@ -3342,12 +3439,14 @@ export default class AgentTeam extends TypertRemoteService {
         if (entry.kind === 'message' && entry.direct) {
           const onSurface = isMainEntryOnSurface(surface, entry, project.projectRef)
           candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: entry.sequence, detail: true, direct: true,
+            ref: entry.message.messageRef,
             text: () => this.mainNotificationDetail(entry, project, onSurface),
             ...(onSurface || entry.message.body.length > NOTIFICATION_BODY_MAX_CHARACTERS ? {} : { message: {
               projectRef: project.projectRef, messageRef: entry.message.messageRef, body: entry.message.body } }) })
         } else if (entry.kind === 'activity' && entry.direct) {
           const onSurface = isMainEntryOnSurface(surface, entry, project.projectRef)
           candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: entry.sequence, detail: true, direct: true,
+            ref: entry.activity.activityRef,
             text: () => this.mainNotificationDetail(entry, project, onSurface), ...(onSurface ? {} : { activity: activityFact(entry.activity) }) })
         } else if (entry.kind === 'thread-card') {
           candidates.push({ scope, priority: 3, order: order++, sequence: entry.sequence, detail: true, direct: false,
@@ -3372,10 +3471,14 @@ export default class AgentTeam extends TypertRemoteService {
     candidates.sort((left, right) => left.priority - right.priority
       || (left.priority <= 1 ? right.sequence - left.sequence : left.order - right.order))
     const emittedScopes = new Set<string>()
+    const factRefs: string[] = []
+    const omissions: string[] = []
+    let hintCutoff = 0
     for (const candidate of candidates) {
       const scopeFull = candidate.scope.threadRef !== undefined && !rendered.has(candidate.scope.threadRef) && rendered.size >= 8
       if (scopeFull || (candidate.detail && detailedFactCount >= 20)) {
         omitted = true
+        if (candidate.ref !== undefined) omissions.push(candidate.ref)
         if (candidate.direct) {
           omittedDirectCount += 1
           omittedDirectRoutes.add(scopeRoute(candidate.scope))
@@ -3384,6 +3487,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
       if (!emittedScopes.has(candidate.scope.key)) {
         if (!append(candidate.scope.header)) {
+          if (candidate.ref !== undefined) omissions.push(candidate.ref)
           if (candidate.direct) {
             omittedDirectCount += 1
             omittedDirectRoutes.add(scopeRoute(candidate.scope))
@@ -3394,6 +3498,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (candidate.scope.threadRef !== undefined) rendered.add(candidate.scope.threadRef)
       }
       if (!append(candidate.text())) {
+        if (candidate.ref !== undefined) omissions.push(candidate.ref)
         if (candidate.direct) {
           omittedDirectCount += 1
           omittedDirectRoutes.add(scopeRoute(candidate.scope))
@@ -3401,6 +3506,8 @@ export default class AgentTeam extends TypertRemoteService {
         continue
       }
       if (candidate.detail) detailedFactCount += 1
+      if (candidate.ref !== undefined) factRefs.push(candidate.ref)
+      if (candidate.sequence > hintCutoff) hintCutoff = candidate.sequence
       if (candidate.message !== undefined) messages.push(candidate.message)
       if (candidate.activity !== undefined) activities.push(candidate.activity)
     }
@@ -3416,7 +3523,8 @@ export default class AgentTeam extends TypertRemoteService {
     // character budget dropped them. Their facts were never delivered, so the
     // next plan must keep them out of `covered`.
     const undelivered = notifications.map(({ item }) => item.thread.threadRef).filter(threadRef => !rendered.has(threadRef))
-    return { text: sections.join('\n\n'), messages, activities, renderedThreads: rendered, undelivered }
+    return { text: sections.join('\n\n'), messages, activities, renderedThreads: rendered, undelivered,
+      factRefs: Object.freeze(factRefs), omissions: Object.freeze(omissions), hintCutoff }
   }
 
   private mainNotificationDetail(entry: AgentTeamMainTimelineEntry, project: AgentTeamProject, onSurface = false): string {
@@ -3506,31 +3614,46 @@ export default class AgentTeam extends TypertRemoteService {
   /** Forget a Member's notice delivery entirely: a new generation starts over. */
   private clearMemberNotificationState(memberId: AgentTeamMemberId): void {
     this.inboxNoticeDeliveries.delete(memberId)
+    this.notificationStops.delete(memberId)
   }
 
-  /** Record that the queued notice now answers these facts, keeping the attempt count. */
-  private coverInboxFacts(memberId: AgentTeamMemberId, plan: InboxDeliveryPlan): void {
-    this.inboxNoticeDeliveries.set(memberId, { covered: plan.delivered, attempt: this.inboxNoticeDeliveries.get(memberId)?.attempt ?? 0,
-      undelivered: this.inboxNoticeDeliveries.get(memberId)?.undelivered ?? [] })
+  /** Record that the queued lane notice now answers these facts, keeping the lane's attempt count. */
+  private coverLaneFacts(memberId: AgentTeamMemberId, lane: NotificationLane, plan: InboxDeliveryPlan): void {
+    const current = this.inboxNoticeDeliveries.get(memberId)
+    const previous = lane === 'timely' ? current?.timely : current?.ordinary
+    this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: { covered: plan.delivered, attempt: previous?.attempt ?? 0, undelivered: previous?.undelivered ?? [] } })
   }
 
-  /** Spend one delivery attempt and mark the facts it covers; the count rises first so a failed wake still reports the attempt it spent. */
-  private beginInboxDelivery(memberId: AgentTeamMemberId, plan: InboxDeliveryPlan, undelivered: readonly AgentTeamThreadRef[]): number {
-    const attempt = (this.inboxNoticeDeliveries.get(memberId)?.attempt ?? 0) + 1
-    // `delivered` is what this notice actually answered, so an unchanged
-    // rederivation of the same facts stands down; `signature` is only for the log.
-    this.inboxNoticeDeliveries.set(memberId, { covered: plan.delivered, attempt, undelivered })
-    return attempt
+  /** Spend one lane's delivery attempt and mark the facts it covers; the count rises first so a failed wake still reports the attempt it spent. */
+  private beginLaneDelivery(memberId: AgentTeamMemberId, lane: NotificationLane, plan: InboxDeliveryPlan, undelivered: readonly AgentTeamThreadRef[]): number {
+    const current = this.inboxNoticeDeliveries.get(memberId)
+    const attempt = (lane === 'timely' ? current?.timely?.attempt : current?.ordinary?.attempt) ?? 0
+    const next: LaneDeliveryState = { covered: plan.delivered, attempt: attempt + 1, undelivered }
+    this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: next })
+    return attempt + 1
   }
 
   /**
-   * Drop the fact coverage but keep the attempt count, so the next commit retries the same facts as the next attempt.
+   * Drop one lane's fact coverage but keep its attempt count. The lane's facts
+   * stay owed: either the delivery failed, or the notice that answered them was
+   * withdrawn before the model could see it.
    */
-  private dropInboxCoverage(memberId: AgentTeamMemberId): void {
-    const delivery = this.inboxNoticeDeliveries.get(memberId)
-    if (delivery !== undefined) {
-      this.inboxNoticeDeliveries.set(memberId, { covered: '', attempt: delivery.attempt, undelivered: delivery.undelivered })
+  private dropLaneCoverage(memberId: AgentTeamMemberId, lane: NotificationLane): void {
+    const current = this.inboxNoticeDeliveries.get(memberId)
+    const previous = lane === 'timely' ? current?.timely : current?.ordinary
+    if (previous !== undefined) {
+      this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: { covered: '', attempt: previous.attempt, undelivered: previous.undelivered } })
     }
+  }
+
+  /** A rederivation with no unread anywhere forgets both lanes' coverage; attempts stay for the log. */
+  private dropInboxCoverage(memberId: AgentTeamMemberId): void {
+    const current = this.inboxNoticeDeliveries.get(memberId)
+    if (current === undefined) return
+    this.inboxNoticeDeliveries.set(memberId, {
+      ...(current.timely === undefined ? {} : { timely: { ...current.timely, covered: '' } }),
+      ...(current.ordinary === undefined ? {} : { ordinary: { ...current.ordinary, covered: '' } }),
+    })
   }
 
   /**

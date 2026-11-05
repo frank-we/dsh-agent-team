@@ -100,10 +100,30 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
     await ctx.agentTeam.postMainMessage({ requestId: requestId('beta-direct'), workspaceId,
       projectRef: beta.project.projectRef, body: '@reader Check Beta.' })
     await runTurn(agent, adapter, 5)
+    // The direct signals ride the timely lane alone: the notice names the new
+    // Beta direct first and keeps the already-presented Alpha direct as an
+    // identity, and no Project's ordinary backlog rides along.
     const notice = latestNotice(agent)
-    expect(notice.indexOf('Check Beta.')).toBeLessThan(notice.indexOf('Main stream: 1 unread update'))
-    expect(notice).toContain(`Main stream: 1 unread update · Project ${alpha.project.projectRef}`)
-    expect(notice).toContain(`Main stream: 2 unread updates · Project ${beta.project.projectRef}`)
+    expect(notice).toContain('Check Beta.')
+    // The already-presented Alpha direct rides as an identity behind the new one.
+    expect(notice.indexOf('Check Beta.')).toBeLessThan(notice.indexOf('Direct Main stream mention — already in current context'))
+    expect(notice).not.toMatch(/\d unread update/)
+    // The ordinary backlog of both Projects stays owed, attributed per Project.
+    expect(ctx.agentTeam.mainStreamHistoryForAgent(agent, { workspaceId, projectRef: alpha.project.projectRef }).standing)
+      .toMatchObject({ unreadCount: 2, directCount: 1 })
+    expect(ctx.agentTeam.mainStreamHistoryForAgent(agent, { workspaceId, projectRef: beta.project.projectRef }).standing)
+      .toMatchObject({ unreadCount: 3, directCount: 1 })
+
+    // The next ordinary commit rederives each Project's own count on the
+    // ordinary lane, never mixing the timely facts in.
+    adapter.enqueue(textResponse('Noted the second Alpha update.'))
+    await ctx.agentTeam.postMainMessage({ requestId: requestId('alpha-2'), workspaceId,
+      projectRef: alpha.project.projectRef, body: 'Second Alpha ordinary update' })
+    await runTurn(agent, adapter, 6)
+    const ordinaryNotice = latestNotice(agent)
+    expect(ordinaryNotice).toContain(`Main stream: 2 unread updates · Project ${alpha.project.projectRef}`)
+    expect(ordinaryNotice).toContain(`Main stream: 2 unread updates · Project ${beta.project.projectRef}`)
+    expect(ordinaryNotice).not.toContain('Check Beta.')
   })
 
   it('keeps Replies to when a Thread direct reply body is already on the surface', async () => {

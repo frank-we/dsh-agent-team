@@ -90,6 +90,7 @@ describe('post-commit delivery', () => {
     const { ctx } = await harness()
     const warn = vi.spyOn(ctx.logger, 'warn')
     const info = vi.spyOn(ctx.logger, 'info')
+    const debug = vi.spyOn(ctx.logger, 'debug')
     const project = await ctx.agentTeam.createProject({ requestId: requestId('wake-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
@@ -129,26 +130,36 @@ describe('post-commit delivery', () => {
     expect(lines(warn).some(line => line.includes('post-commit notification'))).toBe(false)
     expect(lines(info).some(line => line.includes('Team Inbox notice queued'))).toBe(false)
 
-    // The failed wake only cleared its own signature, so the next commit that
-    // touches the Member rederives the same durable Inbox facts and delivers.
+    // A failed delivery stops this Member's automatic notification retry: the
+    // next commit touches the Member but must not spin on the Session that
+    // could not take the last notice. The debt stands, named at diagnostic level.
     state.fail = false
     const second = await ctx.agentTeam.reply({ requestId: requestId('wake-recover'), workspaceId: alpha,
       threadRef: sent.thread.threadRef, body: `@${member.handle} following up`, baseRevision: sent.thread.revision })
     expect(second.kind).toBe('committed')
     if (second.kind !== 'committed') return
+    expect(state.calls).toHaveLength(0)
+    const stopped = lines(debug).find(line => line.includes('automatic notification retry is stopped'))
+    expect(stopped).toBeDefined()
+    expect(stopped).toContain(`memberId '${member.memberId}'`)
+    expect(stopped).toContain('stay owed for explicit recovery')
+
+    // Explicit recovery — here the Member's activation — re-arms the notice
+    // path: the same durable facts rederive as the next attempt over the same
+    // Member and Session. The attempt is not a second request.
+    ctx.agentTeam['notifyMember'](agent, { kind: 'activation', previousSessionId: agent.id })
     expect(state.calls).toHaveLength(1)
     expect(state.calls[0]?.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Team Inbox has unread work') })
 
-    // The retry is the next attempt over the same Member and Session, under the
-    // request that revealed the facts — the attempt is not a second request.
     const queued = lines(info).find(line => line.includes('Team Inbox notice queued'))
     expect(queued).toBeDefined()
     expect(queued).toContain('attempt 2')
     expect(queued).toContain(`memberId '${member.memberId}'`)
-    expect(queued).toContain(`requestId '${second.receipt.requestId}'`)
+    expect(queued).toContain('Member activation')
     expect(queued).toContain('not yet read by the model')
     info.mockRestore()
     warn.mockRestore()
+    debug.mockRestore()
   })
 
   it('retries a failed wake over ordinary Thread unread alone, which no marker explains', async () => {
@@ -177,7 +188,10 @@ describe('post-commit delivery', () => {
     expect(followed.committed).toBe(true)
     state.calls.length = 0
     // Everything so far — the grant, the Thread start, the follow — is setup;
-    // the notices this test counts start after it.
+    // the notices this test counts start after it. The owner drains its own
+    // Main stream standing (the grant's ownership marker) so the next wake
+    // carries ordinary Thread unread alone, which no marker explains.
+    await ledger.readMainStream({ requestId: requestId('ordinary-drain-owner'), actor: owner, workspaceId: alpha, projectRef })
     const baseline = info.mock.calls.length
 
     // The reader's reply carries no mention, so the owner's unread is ordinary
@@ -200,9 +214,9 @@ describe('post-commit delivery', () => {
     expect(state.calls).toHaveLength(2)
     const queued = lines(info).slice(baseline).filter(line => line.includes('Team Inbox notice queued'))
     expect(queued).toHaveLength(2)
-    // The attempt count is the Member's own, carried across every commit that
+    // The attempt count is the lane's own, carried across every commit that
     // touched it, so it keeps rising where the notice count starts fresh.
-    expect(queued.map(line => /attempt (\d+)/.exec(line)?.[1])).toEqual(['2', '3'])
+    expect(queued.map(line => /attempt (\d+)/.exec(line)?.[1])).toEqual(['1', '2'])
     // The reader is a Member who never followed the Thread, so nothing woke it.
     expect(ctx.agentTeam['handles'].get(reader.memberId)).toBeUndefined()
     expect(ledger.notificationFacts(reader.memberId)).toEqual([])
@@ -263,8 +277,9 @@ describe('post-commit delivery', () => {
     expect(members[1]!.state.calls).toHaveLength(0)
     expect(members.slice(2).every(member => member.state.calls.length === 1)).toBe(true)
     members[1]!.state.fail = false
-    await team.startThread({ kind: 'discussion', requestId: requestId('queued-generation-retry'), workspaceId: alpha,
-      projectRef: project.project.projectRef, body: `@${members[1]!.member.handle} retry` })
+    // The failed Member's automatic retry is stopped; an explicit activation
+    // re-arms it and delivers the same durable facts as its next attempt.
+    team['notifyMember'](members[1]!.agent, { kind: 'activation', previousSessionId: members[1]!.agent.id })
     expect(members[1]!.state.calls).toHaveLength(1)
     team.validateLedger()
   })
@@ -288,8 +303,8 @@ describe('post-commit delivery', () => {
     const delivered = state.calls.length
     expect(delivered).toBe(9)
     const delivery = ctx.agentTeam['inboxNoticeDeliveries'].get(member.memberId)
-    expect(delivery?.covered).not.toBe('')
-    expect(delivery?.undelivered.length).toBeGreaterThan(0)
+    expect(delivery?.timely?.covered).not.toBe('')
+    expect(delivery?.timely?.undelivered.length).toBeGreaterThan(0)
 
     // The Member's own turn start is not a stand-down here: facts the last
     // notice never named are still owed, so the running edge re-attempts them.
@@ -357,14 +372,19 @@ describe('post-commit delivery', () => {
     for (let index = 0; index < 9; index += 1) await team.startThread({ kind: 'discussion', requestId: requestId(`equivalence-thread-${index}`), workspaceId: alpha,
       projectRef: project.project.projectRef, body: `@${member.handle} item ${index}` })
     checkpoint('truncated')
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)?.undelivered.length).toBeGreaterThan(0)
+    expect(team['inboxNoticeDeliveries'].get(member.memberId)?.timely?.undelivered.length).toBeGreaterThan(0)
     seam.state.fail = true
     await team.postMainMessage({ requestId: requestId('equivalence-failure'), workspaceId: alpha,
       projectRef: project.project.projectRef, body: `@${member.handle} main update` })
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)?.covered).toBe('')
+    expect(team['inboxNoticeDeliveries'].get(member.memberId)?.timely?.covered).toBe('')
     checkpoint('steer-failure')
     seam.state.fail = false
+    // A stopped Member's automatic retry is off: a running edge stands down,
+    // and explicit recovery — the activation — re-arms the notice path.
+    const eventsBeforeRetry = events.length
     team['notifyMember'](agent, { kind: 'running' })
+    expect(events).toHaveLength(eventsBeforeRetry)
+    team['notifyMember'](agent, { kind: 'activation', previousSessionId: agent.id })
     checkpoint('retry')
     const facts = vi.spyOn(team['ledger']!, 'notificationFacts').mockImplementationOnce(() => { throw new Error('equivalence derivation failed') })
     await team.postMainMessage({ requestId: requestId('equivalence-derive-failure'), workspaceId: alpha,
@@ -382,11 +402,11 @@ describe('post-commit delivery', () => {
     checkpoint('replacement-activation')
     const first = team['ledger']!.notificationFacts(member.memberId)[0]!.item.thread
     await team.readThreadForAgent(agent, { requestId: requestId('equivalence-read'), workspaceId: alpha, threadRef: first.threadRef })
-    const attemptsBeforeRunning = team['inboxNoticeDeliveries'].get(member.memberId)!.attempt
+    const attemptsBeforeRunning = team['inboxNoticeDeliveries'].get(member.memberId)!.timely!.attempt
     const eventsBeforeRunning = events.length
     team['notifyMember'](agent, { kind: 'running' })
     checkpoint('read-then-running')
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)!.attempt).toBe(attemptsBeforeRunning + 1)
+    expect(team['inboxNoticeDeliveries'].get(member.memberId)!.timely!.attempt).toBe(attemptsBeforeRunning + 1)
     expect(events).toHaveLength(eventsBeforeRunning + 1)
     expect(events.length).toBeGreaterThan(before)
     const carried = createUserMessage({ content: [{ type: 'text', text: 'Carried user input' }], source: { kind: 'user' } })

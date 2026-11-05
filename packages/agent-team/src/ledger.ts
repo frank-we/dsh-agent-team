@@ -2376,6 +2376,8 @@ export class AgentTeamLedger {
     readonly item: AgentTeamInboxItem
     readonly facts: readonly AgentTeamThreadReadFact[]
     readonly reminders: readonly import('./types/requests-results.ts').AgentTeamInboxReminder[]
+    /** Activity refs of this reader's live control receipts in the Thread: the facts they name are the reader's own obligation. */
+    readonly controlActivityRefs: readonly AgentTeamActivityRef[]
   }[] {
     const member = this.requireMember(memberId)
     if (request !== undefined && !this.participatesIn(memberId, request.workspaceId)) throw new Error('Member cannot inspect another Workspace')
@@ -2383,7 +2385,9 @@ export class AgentTeamLedger {
     return this.withNotificationReadSet(memberId, () => {
       const inbox = request === undefined ? this.memberInbox(actor, {}) : this.inbox(actor, request)
       return Object.freeze(inbox.items.map(item => Object.freeze({ item,
-        facts: this.notificationReadSet?.facts.get(item.thread.threadRef) ?? this.unreadFor(memberId, item.thread.threadRef), reminders: item.reminders })))
+        facts: this.notificationReadSet?.facts.get(item.thread.threadRef) ?? this.unreadFor(memberId, item.thread.threadRef), reminders: item.reminders,
+        controlActivityRefs: Object.freeze(this.controlFactsForFrom(this.state, memberId, item.thread.threadRef)
+          .flatMap(fact => fact.activityRef === undefined ? [] : [fact.activityRef])) })))
     })
   }
 

@@ -31,25 +31,31 @@ Inbox 调用返回有界队列：最多 `limit` 个未读 Thread（1–100，默
 History paging 永远不确认新 work。Thread 打开期间到达的 updates 无论读者滚动位置一律自动确认。滚离底部的读者只会看到无读取语义的纯跳转提示。
 
 ## Agent 投递
-Host 根据当前 Inbox 计算投递等级。投递等级是运行时状态，不是写在 Message 或 Activity 上的 durable 事实。现在只有一个投递等级：每条未读事实都会打断。
+Host 根据当前 Inbox 计算投递等级。投递等级是运行时状态，不是写在 Message 或 Activity 上的 durable 事实。未读事实分成两条 lane，各自独立地规划、记录 covered 并计算尝试：timely lane 携带读者自己的义务或召唤，ordinary lane 承载其余一切。lane 从不写入 operation，因此 rules version 不动。
 
-| 未读事实 | Agent 接收者 | 投递等级 |
+| 未读事实 | Agent 接收者 | lane |
 | --- | --- | --- |
-| Thread mention 或回复、责任 Activity、Main stream marker、有效的 Task reminder | 任意 | immediate |
-| Thread ordinary fact | 该 Thread 的 follower | immediate |
-| Main stream ordinary fact，包括新讨论 | Attention 覆盖它的读者 | immediate |
+| Thread mention 或 linked reply、责任 Activity、live control receipt、有效的 Task reminder | 任意 | timely |
+| Thread ordinary fact | 该 Thread 的 follower | ordinary |
+| Main stream ordinary fact，包括新讨论 | Attention 覆盖它的读者 | ordinary |
 
 Attention 决定 ordinary 工作是否存在，不决定它传播得多快：Thread 的普通更新只因读者 follow 了该 Thread 才到达，Main stream 的普通更新只因读者对该 Main stream 的 Attention 仍有效才到达。Project owner 身份不再选择更慢的等级，因此 follow 了某 Thread 的读者会被它的第一条普通更新打断，而不再 follow 的读者不再在那里累积 ordinary 未读。
 
-`covered` 签名保证同一批 durable facts 的重复派生不会花掉第二次尝试。它只保存在进程内，因此 Host 重启后同一批 facts 可能再次送达——保证 at-least-once，而不是 durable 的投递记录。已入队但尚未被读取的通知会被替换而不是叠加，因此同一 Thread 上的一串提交只留下一条携带最新未读集合的通知。
+timely 触发只投递 timely lane，并撤回该 Member 自己仍在排队的 ordinary 通知；撤回保留 ordinary lane 的 covered 与尝试，而已被 Member 认领的通知无可撤回，其 covered 原样保留。ordinary 触发投递 ordinary lane，且不因 timely 通知在排队而退避——两者都排队，timely 在前。timely 通知只渲染 timely 事实；ordinary 事实留在自己 lane 之后保持未读。
+
+`covered` 签名保证同一批 durable facts 的重复派生不会花掉第二次尝试，每条 lane 一份。它只保存在进程内，因此 Host 重启后同一批 facts 可能再次送达——保证 at-least-once，而不是 durable 的投递记录。已入队但尚未被读取的通知会被替换而不是叠加，因此同一条 lane 上的一串提交只留下一条携带最新未读集合的通知。
+
+投递的 flush 失败——排队的通知既不能 steer 也不能 followup——时，该 Member 的自动重试停止：失败连同其 lane 与原因被记录，该 lane 的 covered 被丢弃，其 facts 保持待偿，等待显式恢复。transition 或 activation 清除该停止；其余任何路径都不会自行重试。
+
+每条已送达的通知把自己的投递契约绑定到自己的 Session surface 上——lane、batch 摘要、hint cutoff，以及它渲染或省略的 fact refs——因此 recovery 可以重新推导该通知回答过什么，而不需要新的 ledger 事实。
 
 Activity 通知渲染事件自身的不可变字段——actor、对象，以及记录的 Claim refs 或 transfer 两端——绝不用当前 Task/Claim 状态补写。送达或阅读它只是上下文，不是确认：未读状态要等显式 `team_thread read` 才改变。通知中完整渲染的 Message 正文或 Activity 事件，正好绑定那段文本供之后的写入使用；被截断的正文、只有身份的行和省略的事实都不增加绑定。只有身份的行，上下文检查用的是 surface 上先前那段完整文本。
 
-Direct 信号在所有 scope 之间排在普通工作之前。尚未完整出现在 Member Session 里的 direct Message、Task/Claim Activity，以及以读者为目标的 Project ownership Activity，最先出现，跨 Thread 与 Main stream 按最新优先。普通 Message 与以其他 Member 为目标的 Main ownership 变化只计入数量；每条 Main 计数标明所属 Project。
+Direct 信号在所有 scope 之间排在普通工作之前。timely 通知只渲染读者自己的信号——以读者为目标的 direct Message、Task/Claim Activity 或 Project ownership Activity，跨 Thread 与 Main stream 按最新优先，尚未完整出现在 Member Session 里的逐条完整渲染。普通 Message 与以其他 Member 为目标的 Main ownership 变化只计入 ordinary lane 的数量；每条 Main 计数标明所属 Project。
 
 已经完整出现在 Session surface 上的 direct 事实随后只显示一行身份，标记 `already in current context; still unread`，不再增加绑定。投递意图不是 Session 输出，已排队但尚未读取的通知不能让自身的事实变成可见。回复的身份信息仍保留回复对象与引用摘要。Task reminder 作为详细内容排在其后，被省略时计入明确的 direct 信号警告；普通计数与 Main stream Thread 卡片最后。
 
-八个 Thread scope 上限与二十条详细事实上限只在这个排序之后生效，所以较新的 direct 信号不会因较早的普通更新失去自己的 scope。Main stream scope 不占用 Thread 名额，普通计数行不占用详细事实名额。
+八个 Thread scope 上限与二十条详细事实上限只在这个排序之后生效，所以较新的信号不会因较早的信号失去自己的 scope。Main stream scope 不占用 Thread 名额，普通计数行不占用详细事实名额。
 
 整条通知连同 recovery 指令不超过 32,768 个 UTF-16 代码单元，其中预留 2,048 个给必有的省略说明与下一步入口。有 direct 信号被丢弃时，一条警告给出其总数、最多四个 scope 路由加上其余 scope 的数量，并指向 `team_inbox` 与 `team_thread read`；它不会展开全部路由。
 
