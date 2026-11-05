@@ -187,6 +187,15 @@ import type {
   AgentTeamUpdateProjectResult,
   AgentTeamUpdateMemberRequest,
   AgentTeamUpdateMemberResult,
+  AgentTeamMemberModelEchoState,
+  AgentTeamMemberModelApplicationState,
+  AgentTeamMemberModelIntent,
+  AgentTeamMemberModelSubmitRejection,
+  AgentTeamMemberModelTargetRequest,
+  AgentTeamMemberModelTargetResult,
+  AgentTeamSubmitMemberModelTargetRequest,
+  AgentTeamSubmitMemberModelTargetResult,
+  AgentTeamTargetVersion,
   AgentTeamView,
   AgentTeamViewRequest,
 } from './types.ts'
@@ -1019,12 +1028,15 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Route one Team Member's model submission to the Member's durable target.
+   * Route one Team Member's model submission to the Member's durable target —
+   * the same submission logic the edit entry uses.
    *
-   * This micro-task only proves the entry-point protection: the durable target
-   * write, its Session echo, and the request admission belong to later
-   * micro-tasks. Delegating here records the intent and refuses to touch the
-   * original method's Session selection or Host default.
+   * A legacy entry carries no requestId and no expected version, so none is
+   * invented for it: the Host mints the durable record's own identity and
+   * submits without a fence, and same-value suppression keeps repeats from
+   * moving the version. The returned shape is the one the original control
+   * already consumes, now backed by a durable acceptance; `applied` stays
+   * false because no real ordinary request has proven the route.
    *
    * @param request - the original submission request, carried through unchanged.
    * @param memberId - the Member the binding proved.
@@ -1036,9 +1048,25 @@ export default class AgentTeam extends TypertRemoteService {
     const selection = modelSelectionOf(request)
     if (selection === undefined) throw new Error('the model selection request carries no provider/model pair')
     await this.assertModelRoute(selection)
-    // The durable target write and its Session echo are later micro-tasks; this
-    // returns the intent that was accepted so a caller cannot mistake the call
-    // for a completed change.
+    const outcome = await this.enqueueLifecycle(member.memberId, async () => {
+      // The fence input reads inside the serialized chain, so a concurrent
+      // edit-entry acceptance cannot turn a fresh legacy submission into a
+      // conflict; legacy entries do not fence.
+      const { targetVersion } = this.requireLedger().modelTargetOf(member.memberId)
+      const result = await this.requireLedger().submitMemberModelTarget({
+        requestId: `agent-team:model-target:${randomUUID()}` as AgentTeamRequestId,
+        memberId: member.memberId,
+        model: selection,
+        expectedTargetVersion: targetVersion,
+        actor: agentTeamHumanActor(),
+      })
+      if (result.committed && (result.value.kind === 'accepted' || result.value.kind === 'unchanged')) {
+        this.writeModelEcho(member.memberId, selection)
+      }
+      if (result.committed && result.value.kind === 'accepted') this.emitCommitted(result.value.operationReceipt)
+      return result.value
+    })
+    if (outcome.kind === 'rejected') throw new Error(`the model selection submission was rejected: ${outcome.reason}`)
     return Object.freeze({
       memberId: member.memberId,
       accepted: Object.freeze({ ...selection }),
@@ -1583,6 +1611,125 @@ export default class AgentTeam extends TypertRemoteService {
       }
       return Object.freeze({ receipt: result.value.receipt, status: this.memberStatus(current), effect })
     })
+  }
+
+  /**
+   * Read one Member's model target projection. Everything but the durable
+   * target facts derives here: the echo from the Member's live Session
+   * binding, the application from a real assembled request, and `lastActual`
+   * from that same runtime proof.
+   */
+  @Remote('memberModelTarget')
+  memberModelTarget(request: AgentTeamMemberModelTargetRequest): AgentTeamMemberModelTargetResult {
+    this.requireWorkspace(request.workspaceId)
+    const ledger = this.requireLedger()
+    const member = ledger.getMember(request.memberId)
+    if (member === undefined) throw new Error(`unknown Agent Member '${request.memberId}'`)
+    const { target, targetVersion } = ledger.modelTargetOf(request.memberId)
+    return Object.freeze({
+      target,
+      targetVersion,
+      echo: this.deriveModelEcho(request.memberId, target),
+      application: this.deriveModelApplication(request.memberId, target),
+      lastActual: this.modelSelections.get(request.memberId)?.assembled ?? null,
+    })
+  }
+
+  /**
+   * Human-only narrow submission of one Member's persistent model target: the
+   * edit entry, and every legacy entry the Host delegates, land here. Business
+   * rejections ride the result variant; a thrown branded error means a
+   * transport-level failure only.
+   */
+  @Remote('submitMemberModelTarget')
+  async submitMemberModelTarget(request: AgentTeamSubmitMemberModelTargetRequest): Promise<AgentTeamSubmitMemberModelTargetResult> {
+    const refused = (reason: AgentTeamMemberModelSubmitRejection): AgentTeamSubmitMemberModelTargetResult =>
+      Object.freeze({ kind: 'rejected', reason })
+    try {
+      this.requireAccepting()
+      // Authorization rides the Member's durable workspace binding, not a
+      // client-supplied workspace claim: the request shape carries none.
+      const member = this.requireLedger().getMember(request.memberId)
+      if (member !== undefined) this.requireWorkspace(member.workspaceId)
+    } catch (error) {
+      this.ctx.logger.warn(`agent-team: model target submission refused '${request.requestId}': ${error instanceof Error ? error.message : String(error)}`)
+      return refused(this.accepting ? 'unauthorized' : 'host-not-ready')
+    }
+    if (request.model !== null) {
+      if (request.model.provider.trim() === '' || request.model.model.trim() === '') return refused('invalid-request')
+      try {
+        await this.assertModelRoute(request.model)
+      } catch (error) {
+        this.ctx.logger.warn(`agent-team: model target submission '${request.requestId}' failed its route check: ${error instanceof Error ? error.message : String(error)}`)
+        return refused('invalid-request')
+      }
+    }
+    const result = await this.enqueueLifecycle(request.memberId, async () => {
+      const outcome = await this.requireLedger().submitMemberModelTarget({ ...request, actor: agentTeamHumanActor() })
+      if (outcome.committed && (outcome.value.kind === 'accepted' || outcome.value.kind === 'unchanged')) {
+        // The echo write follows the durable answer inside the serialized
+        // lifecycle and before the invalidation, so no read can observe the
+        // commit without also observing the echo it produced. An unchanged
+        // answer writes the same value: an explicit resubmission heals a
+        // missed echo without moving the version.
+        this.writeModelEcho(request.memberId, request.model)
+      }
+      if (outcome.committed && outcome.value.kind === 'accepted') {
+        this.emitCommitted(outcome.value.operationReceipt)
+      }
+      return outcome.value
+    })
+    if (result.kind === 'accepted') {
+      const { kind, target, targetVersion, receipt } = result
+      return Object.freeze({ kind, target, targetVersion, receipt })
+    }
+    return result
+  }
+
+  /**
+   * Write the accepted target's echo onto the Member's live Session selection —
+   * the same live apply a config-path model edit performs, with no model
+   * request. A Member without a live binding skips it: its echo stays pending
+   * and rebuilds from durable facts at the next activation. The write itself
+   * cannot fail; the read derives `echo failed` from a selection the echo never
+   * reached, which a refused write leaves behind.
+   */
+  private writeModelEcho(memberId: AgentTeamMemberId, target: AgentTeamMemberModelIntent): void {
+    const selection = this.modelSelections.get(memberId)
+    if (selection === undefined) return
+    selection.current = target ?? this.ctx.agentDefaultModel.currentSelection()
+  }
+
+  /**
+   * Derive the echo of an accepted target onto the Member's current Session
+   * binding. Always from the newest accepted target: no live binding means the
+   * echo is not knowable yet (`pending`, rebuilt at activation), and a live
+   * binding whose selection does not reflect the target means the echo
+   * definitively failed — the target stays saved either way.
+   */
+  private deriveModelEcho(memberId: AgentTeamMemberId, target: AgentTeamMemberModelIntent): AgentTeamMemberModelEchoState {
+    if (target === null) return Object.freeze({ kind: 'confirmed' })
+    const selection = this.modelSelections.get(memberId)
+    if (selection?.current === undefined) return Object.freeze({ kind: 'pending' })
+    if (isDeepStrictEqual(selection.current, target)) return Object.freeze({ kind: 'confirmed' })
+    return Object.freeze({
+      kind: 'failed',
+      code: 'selection-echo-refused',
+      detail: `session selection '${selection.current.provider}/${selection.current.model}' does not reflect the accepted target '${target.provider}/${target.model}'`,
+    })
+  }
+
+  /**
+   * Derive how an accepted target has been applied. Only a real ordinary
+   * request proves `applied`: the route its assembly captured must be the
+   * target's. An echo or a selection read never does, and M04 reaches neither
+   * `preparing` nor `paused` — safe admission is a later package.
+   */
+  private deriveModelApplication(memberId: AgentTeamMemberId, target: AgentTeamMemberModelIntent): AgentTeamMemberModelApplicationState {
+    if (target === null) return Object.freeze({ kind: 'idle' })
+    const assembled = this.modelSelections.get(memberId)?.assembled
+    if (assembled === undefined) return Object.freeze({ kind: 'pending' })
+    return isDeepStrictEqual(assembled, target) ? Object.freeze({ kind: 'applied' }) : Object.freeze({ kind: 'pending' })
   }
 
   /**
