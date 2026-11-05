@@ -99,6 +99,19 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - `agent/error` 负责终止回合恢复及其连续错误上限。无论走哪条路，失败都保留已记录的 Member diagnostic。
 - 在任何 `turn/start` 之前被丢弃的 Team 唤醒，是唯一一类背后没有 `agent/error` 的 error diagnostic。当一条 Team 自己的 Inbox 或 recovery 通知在 Agent 开启回合前离开队列、且不是 Host 自己做的替换或 dispose 时，Host 记一条 `runtime` 类 diagnostic，带上 `source: 'agent/inbox/discarded'`、该 Member 的 `sessionId` 和 `occurredAt`。Host 有意替换或拆除的通知不触发任何东西，所以普通的通知替换从不显示 error。被取消的 splice 不带 durable 原因，因此它和所有 runtime diagnostic 一样只在进程内维护。重启后，在下一次唤醒真正运行或再次取消之前什么都不显示。
 
+### 从 Team Session 提交模型选择
+- Team Session 的模型选择只有一个持久目标：Team ledger 里的 Member 记录。Session 自己的 `model/selection` 日志只是派生的回显，绝不构成第二个权威。
+- 会话原模型控件、共享目录和已有的 `/model` 都通过同一个 Host 方法 `sessionController.selectModel` 提交。Host 用 `ctx.accessor` 保护这一个方法读取 seam，所以提交是在原方法执行前就被判定，而不是事后补写纠正。
+- 这个 seam 是**版本限定的低层适配**，不是声明过的委托接口：它依赖 Cordis 的 service-member 关联读取，绕过 Context 读取的调用（直接拿原始对象、或直接调用原型方法）不被拦截。认证按此对待（见 [DSH 发布兼容](../dsh-release-compatibility.zh.md)）。
+- 逐次判定的规则：Host 能明确判定在 Team 之外的 Session，用本次调用自己的 receiver 执行捕获的原方法，其校验、规范化、推理等级、错误身份与 Host 默认保存都保持原样。绑定到当前启用 Member 的 Session 绝不执行原方法，因此不会出现默认保存，也不会出现与 Member 目标竞争的 Session 选择。
+- 绑定成立的条件是：活 Agent 正好持有该 Session、该 Session 正是账本记录的这一代、且 Member 处于 enabled。handle 恰好同名、旧一代、仅运行 Team preset、账本尚未打开、以及账本有记录但无活 Agent 的情况，一律拒绝，不猜成普通。
+- 保护在任何 Team Session 操作被准入之前安装，归属于**加载 Host 的那个 Context**——即包住它的 Group scope——而不是 Host service 实例或某个被捕获的 service 值。
+- 该 Context 的 fiber 能跨越 Host entry 重载存活，所以 `sessionController.selectModel` 访问器在重载后仍在原位；完整 bundle 卸载会把它收掉，因此保护不会被永久留存。
+- 每次提交都按当前绑定的 Host 实例判定；两个实例之间没有任何绑定，因此落在重载窗口内的提交会被拒绝，而不是回落到原方法。重载后重新安装复用同一个访问器，不新增第二个；已被移除的适配器不可能再打开。
+- 完整卸载是有顺序的：Host 先停掉新准入，排空已接受的操作，释放其 Member Agents，最后才上报自己的 disposal 结局，访问器据此才会被移除。落在这个序列内的提交一律被拒绝——绝不会落到原方法——且 disposal 故障时访问器保留原位，不提前裸露原方法。
+- 以上已在真实 Cordis／Loader 重载（Group row 下挂 Host 子 row）与真实 Host 重启上验证：访问器跨越 Host entry 重载存活且恰一份注册，窗口内的提交在原方法执行前即被拒绝，卸载 group 会移除访问器。
+- 授权是分层的：Gateway 的 RemoteAccess 策略在任何方法被读取之前就拒绝非 owner Peer，适配器再重复一次 principal 校验，所以绕过 Gateway 的裸 Context 读取也不是缺口。
+
 ## 私有记忆、归档与身份效应
 - Member preset 根据当前 Host facts 与当前 Session surface 派生身份、Project ownership、Workspace 参与及私有记忆上下文。分类和记忆更新规则见 [Member 上下文注入](../team-collaboration/memory-and-context.zh.md#member-上下文注入)，不建立第二份持久状态。
 - `$DSH_HOME/agent-team/members/` 下的 private-memory directories 是 Member identity 的 Host-owned effects，不是第二权威。Member activation 确保 private-memory directory、`notes/` 和缺失的 `memory.md` 存在。startup 不会清理 ledger 不知道的 `member:` directories。显式 Member removal 会归档这个 Member 的 Session，并移除这个 Member 的 private-memory directory。Team removal path 之外的 entries 保持不动。

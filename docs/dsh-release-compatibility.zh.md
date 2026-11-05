@@ -193,6 +193,24 @@ Member 工具策略测试在 Member 激活前或激活后挂载真实 experiment
 
 其 `team:policy` 与必需的 `team:identity` 提示仍会进入 Member 上下文。完整混合 profile 的共存运行尚未认证，工具检查不代表通用插件兼容；本地过滤的限制见 [Tools and preset](architecture/tools-and-preset.zh.md)。
 
+### 3.8 版本限定的低层适配
+
+有些 Team 行为依赖 DSH/Cordis 公开 API 暴露、但没有声明为稳定委托契约的机制。会话模型选择的保护就是其中之一：它通过 Cordis 的 service-member 关联读取（`ctx.accessor`）读取 `sessionController.selectModel`，使 Team Session 的提交不会到达原方法。
+
+每次认证都要显式验证这类适配，并把结论记为**版本限定事实**，而不是契约：
+
+| 检查项 | 必须成立的结论 |
+| --- | --- |
+| 关联读取仍然解析 | 为 `sessionController.selectModel` 安装的 `ctx.accessor` 在 Gateway 的方法读取路径上被调用。 |
+| 调用身份仍然到达 | 访问器能看到本次调用的 invocation Peer；并发调用各自保持身份。 |
+| traceable 代理仍可解包 | 适配器能通过 traceable service 代理自带的 original target symbol 取到原方法；这同样是 Cordis 的实现细节，不是声明过的 API。 |
+| 绕过面未变 | 跳过 Context 读取的调用仍在承诺之外，与文档所述一致。 |
+| 拒绝仍然 fail-closed | 适配缺失或已 dispose 时拒绝，而不是回落到原方法。 |
+| 访问器生命周期与 bundle 一致 | 访问器安装在加载 Host 的那个 Context 上，因此 Host entry 重载后仍恰一份注册（窗口内 fail-closed），完整 bundle 卸载会移除它——不重复、也不会被永久留存。 |
+| 卸载顺序仍可观测 | 完整卸载先停准入、排空已接受操作、释放 Member Agents，最后移除访问器；disposal 故障时访问器保持 fail-closed，不提前裸露原方法。 |
+
+任一行被候选版本打破，都是该适配的认证阻塞项：报告它并保持原入口未适配，而不是发一个猜测。不要因为一次探针恰好通过，就把承诺扩大为「原始对象或原型调用也被拦截」。
+
 ## 4. 认证结果与发布门槛
 
 认证完成后，按以下结果处理：
