@@ -902,7 +902,8 @@ function controlReadLines(value: {
   readonly controls?: readonly ControlFactView[] | undefined
   readonly threadRef?: string | undefined; readonly taskRef?: string | undefined
   readonly reachable?: boolean | undefined; readonly access?: string | undefined
-}): string[] {  const controls = value.controls ?? []
+}): string[] {
+  const controls = value.controls ?? []
   const source = [`Workspace: ${value.workspaceId} · Project: ${value.projectRef}`,
     ...(value.threadRef === undefined ? [] : [`Thread: ${value.threadRef}`]),
     ...(value.taskRef === undefined ? [] : [`Task: ${value.taskRef}`])]
@@ -919,7 +920,8 @@ function controlReadLines(value: {
 }
 
 /** The Main stream reads of `team_thread`, rendered from the Host's timeline entries. */
-function mainStreamLines(action: string, value: {  readonly workspaceId: string; readonly projectRef: string; readonly kind: string
+function mainStreamLines(action: string, value: {
+  readonly workspaceId: string; readonly projectRef: string; readonly kind: string
   readonly entries?: readonly MainEntryView[] | undefined; readonly cursor?: number | undefined; readonly hasMore?: boolean | undefined
   readonly readThroughSequence?: number | undefined; readonly remainingUnreadCount?: number | undefined
   readonly messageParts?: readonly MessagePart[] | undefined; readonly continuation?: string | undefined
@@ -1091,7 +1093,8 @@ function controlReadValue(read: {
 }
 
 /** What a Message answers, as one bracketed clause: resolved context when the reader's window reaches it, otherwise the bare ref, which the reader can hand to `team_thread message` for the original text. */
-function repliesToClause(replyToMessageRef: string | undefined, replyTo: ReplyContextView | undefined): string {  if (replyToMessageRef === undefined) return ''
+function repliesToClause(replyToMessageRef: string | undefined, replyTo: ReplyContextView | undefined): string {
+  if (replyToMessageRef === undefined) return ''
   return replyTo === undefined
     ? ` (replies to ${replyToMessageRef})`
     : ` (replies to @${replyTo.sender} — "${replyTo.excerpt}")`

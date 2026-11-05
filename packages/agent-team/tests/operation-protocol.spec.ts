@@ -554,7 +554,8 @@ const controlRead: Op<'team/control-read'> = {
   },
 }
 
-const memberRemoved: Op<'team/member-removed'> = {  ...opBase('operation:protocol-27', 'request:protocol-member-removed', 27),
+const memberRemoved: Op<'team/member-removed'> = {
+  ...opBase('operation:protocol-27', 'request:protocol-member-removed', 27),
   previousOperationId,
   kind: 'team/member-removed',
   data: {
@@ -1381,7 +1382,8 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     intent: { scopes: 'no-op', inbox: 'delta' },
   },
   'team/member-removed': {
-    stored: memberRemoved,    legacyShapes: [],
+    stored: memberRemoved,
+    legacyShapes: [],
     retry: {
       same: async () => {
         const out = await ledger.removeMember({ requestId: memberRemoved.requestId, actor: human, memberId })
