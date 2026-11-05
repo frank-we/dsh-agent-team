@@ -59,6 +59,10 @@ import type {
   AgentTeamMainStreamReadResult,
   AgentTeamMainStreamHistoryRequest,
   AgentTeamMainStreamHistory,
+  AgentTeamMemberModelTargetRequest,
+  AgentTeamMemberModelTargetResult,
+  AgentTeamSubmitMemberModelTargetRequest,
+  AgentTeamSubmitMemberModelTargetResult,
   AgentTeamUpdateProjectRequest,
   AgentTeamUpdateProjectResult,
   AgentTeamUpdateMemberRequest,
@@ -126,6 +130,10 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     removeProjectOwner: (request: AgentTeamProjectOwnerRequest) => Promise<RemoteResult<AgentTeamProjectOwnerResult>>
     humanIdentity: TeamHumanIdentitySource
     updateMember: (request: AgentTeamUpdateMemberRequest) => Promise<RemoteResult<AgentTeamMemberResult>>
+    /** M04 read: the accepted model target with its derived echo and application states; a Workspace-scope wake re-reads it, because those states move without a payload. */
+    memberModelTarget: (request: AgentTeamMemberModelTargetRequest) => Promise<RemoteResult<AgentTeamMemberModelTargetResult>>
+    /** M04 write: the narrow target submission. It carries no handle or description override, and the answer is a result variant — a business refusal never arrives as a thrown error. */
+    submitMemberModelTarget: (request: AgentTeamSubmitMemberModelTargetRequest) => Promise<RemoteResult<AgentTeamSubmitMemberModelTargetResult>>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>

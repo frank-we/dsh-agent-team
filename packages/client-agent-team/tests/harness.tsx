@@ -337,12 +337,12 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     failures: [],
   } }))
 
-  // — M04 model target projection doubles (ft stub dev, v1.0 frozen) —
+  // — M04 model target projection doubles: the Host's frozen surface, doubled at the Remote boundary —
   type EchoKind = 'confirmed' | 'pending' | 'failed'
   type AppKind = 'idle' | 'pending' | 'preparing' | 'applied' | 'paused'
   const modelTargetSeed = {
     target: null as { provider: string; model: string } | null,
-    targetVersion: '0' as string,
+    targetVersion: 0,
     echo: 'pending' as EchoKind,
     echoCode: undefined as string | undefined,
     echoDetail: undefined as string | undefined,
@@ -353,15 +353,10 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   }
   const seedModelProjection = (seed: Partial<typeof modelTargetSeed>): void => {
     Object.assign(modelTargetSeed, seed)
-    if (seed.target !== undefined) {
-      // When target changes, bump version
-      const current = parseInt(modelTargetSeed.targetVersion, 10) || 0
-      modelTargetSeed.targetVersion = String(current + 1)
-    }
+    if (seed.target !== undefined) modelTargetSeed.targetVersion += 1
   }
   let modelTargetFailure: string | undefined
   const failModelTarget = (message?: string): void => { modelTargetFailure = message }
-  // The seed is per-bench, so the read ignores the request fields on purpose.
   const memberModelTarget = vi.fn(async (_request: { memberId: string; workspaceId: string }) => {
     if (modelTargetFailure !== undefined) return { ok: false as const, error: { message: modelTargetFailure } }
     return {
@@ -370,59 +365,49 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
         target: modelTargetSeed.target,
         targetVersion: modelTargetSeed.targetVersion,
         echo: modelTargetSeed.echo === 'failed'
-          ? { kind: 'failed', code: (modelTargetSeed.echoCode ?? 'unknown') as never, detail: modelTargetSeed.echoDetail }
+          ? { kind: 'failed', code: (modelTargetSeed.echoCode ?? 'selection-echo-refused') as never, detail: modelTargetSeed.echoDetail }
           : { kind: modelTargetSeed.echo } as never,
         application: modelTargetSeed.application === 'paused'
-          ? { kind: 'paused', code: (modelTargetSeed.appCode ?? 'unknown') as never, detail: modelTargetSeed.appDetail }
+          ? { kind: 'paused', code: (modelTargetSeed.appCode ?? 'preparation-failed') as never, detail: modelTargetSeed.appDetail }
           : { kind: modelTargetSeed.application } as never,
         lastActual: modelTargetSeed.lastActual,
       },
     }
   })
-  // Idempotency double: stores results by requestId for replay
-  const submitByRequestId = new Map<string, { target: { provider: string; model: string } | null; targetVersion: string; receipt: string }>()
+  // Identity check first, then the version fence, and the accepted target is durable: the same requestId with the same
+  // intent answers `unchanged`, the same requestId with a different intent conflicts, and a stale version never overwrites.
+  const submitByRequestId = new Map<string, { target: { provider: string; model: string } | null; targetVersion: number }>()
   let submitFailure: string | undefined
   const failModelSubmit = (message?: string): void => { submitFailure = message }
+  const submitRejections = { current: undefined as string | undefined }
+  const rejectModelSubmit = (reason?: string): void => { submitRejections.current = reason ?? 'host-not-ready' }
   const submitMemberModelTarget = vi.fn(async (request: {
     requestId: string
     memberId: string
     model: { provider: string; model: string } | null
-    expectedTargetVersion: string
+    expectedTargetVersion: number
   }) => {
     if (submitFailure !== undefined) return { ok: false as const, error: { message: submitFailure } }
-    // Idempotency: replay same requestId → same result
+    if (submitRejections.current !== undefined) return { ok: true as const, value: { kind: 'rejected' as const, reason: submitRejections.current } }
     const replayed = submitByRequestId.get(request.requestId)
     if (replayed !== undefined) {
       if (replayed.target === request.model) {
         return { ok: true as const, value: { kind: 'unchanged' as const, target: request.model, targetVersion: replayed.targetVersion } }
-      } else {
-        return {
-          ok: true as const,
-          value: {
-            kind: 'conflict' as const,
-            currentTarget: replayed.target,
-            currentTargetVersion: replayed.targetVersion,
-          },
-        }
+      }
+      return {
+        ok: true as const,
+        value: { kind: 'conflict' as const, currentTarget: replayed.target, currentTargetVersion: replayed.targetVersion },
       }
     }
-    // Priority 1: identity check (requestId already processed with different intent → reject)
-    // (this case handled above by replay check with different intent)
-    // Priority 2: version barrier
     if (request.expectedTargetVersion !== modelTargetSeed.targetVersion) {
       return {
         ok: true as const,
-        value: {
-          kind: 'conflict' as const,
-          currentTarget: modelTargetSeed.target,
-          currentTargetVersion: modelTargetSeed.targetVersion,
-        },
+        value: { kind: 'conflict' as const, currentTarget: modelTargetSeed.target, currentTargetVersion: modelTargetSeed.targetVersion },
       }
     }
-    // All other cases → accepted
-    const newVersion = String(parseInt(modelTargetSeed.targetVersion, 10) + 1)
+    const newVersion = modelTargetSeed.targetVersion + 1
     const receipt = `receipt:${request.requestId}`
-    submitByRequestId.set(request.requestId, { target: request.model, targetVersion: newVersion, receipt })
+    submitByRequestId.set(request.requestId, { target: request.model, targetVersion: newVersion })
     modelTargetSeed.target = request.model
     modelTargetSeed.targetVersion = newVersion
     modelTargetSeed.echo = 'confirmed'
@@ -976,5 +961,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, memberModelTarget, submitMemberModelTarget }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget }
 }
