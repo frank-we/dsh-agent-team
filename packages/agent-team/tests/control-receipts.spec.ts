@@ -242,4 +242,98 @@ describe('AgentTeam control receipts', () => {
     expect(reopened.status().rulesVersion).toBe(2)
     expect(() => reopened.validate()).not.toThrow()
   })
+
+  it('adopts the receipt rules before the first new operation, and back-fills nothing', async () => {
+    // A ledger an older build wrote: two owners, a Task, one handover, no receipts.
+    const { pool, projectRef, a, b, started } = await seedTwoTransfers(2)
+    const before = storedOperations(pool)
+    // The current build's own version: the one this ledger has not adopted yet.
+    const notYetAdopted = (operation: AgentTeamOperation): boolean =>
+      operation.kind === 'team/rules-version-adopted' && operation.data.version === AGENT_TEAM_RULES_VERSION
+    // The older build adopted its own rules version when it started; it has never
+    // seen the receipt rules.
+    expect(before.some(operation => operation.kind === 'team/rules-version-adopted')).toBe(true)
+    expect(before.some(notYetAdopted)).toBe(false)
+
+    // The current build opens it. The adoption is written by initialize's own
+    // queued task, so it is appended as the newest operation and nothing is
+    // rewritten behind it.
+    const ledger = new AgentTeamLedger(await tableAt(pool))
+    await ledger.initialize()
+    const after = storedOperations(pool)
+    const adopted = after.filter(notYetAdopted)
+    expect(adopted).toHaveLength(1)
+    expect(after.at(-1)).toBe(adopted[0])
+    expect(adopted[0]!.sequence).toBe(before.at(-1)!.sequence + 1)
+    expect(after.slice(0, before.length)).toEqual(before)
+
+    // The first business operation the adopted ledger writes carries receipts:
+    // the rules are in force from here on, and only from here on. B is the
+    // accountable the handover left behind, so B is the actor that hands on.
+    const c = await addLedgerMember(ledger, projectRef, 'member:adopt-c', 'Third owner', 'adopt-c')
+    await makeOwner(ledger, projectRef, c.member.memberId)
+    const bRead = await ledger.readThread({ requestId: requestId('adopt-b-read'), actor: b.actor,
+      workspaceId: alpha, taskRef: started.task.taskRef })
+    const toC = committed((await ledger.transferTask({ requestId: requestId('adopt-to-c'), actor: b.actor, workspaceId: alpha,
+      taskRef: started.task.taskRef, target: c.member.memberId, baseRevision: bRead.value.thread.revision })).value)
+    const transfer = transferOf(storedOperations(pool), c.member.memberId)
+    expect(transfer.sequence).toBeGreaterThan(adopted[0]!.sequence)
+    expect(transfer.sequence).toBe(toC.receipt.sequence)
+    expect(controlFactsOf(transfer).map(fact => [fact.memberId, fact.role]))
+      .toEqual([[c.member.memberId, 'accountable'], [b.member.memberId, 'previous-accountable']])
+    // The pre-adoption handovers still have no receipts of their own.
+    expect(controlFactsOf(transferOf(before, b.member.memberId))).toEqual([])
+    // The pre-adoption handover still has no receipt of its own.
+    expect(controlFactsOf(transferOf(before, b.member.memberId))).toEqual([])
+  })
+
+  it('refuses a receipt smuggled into an operation written before the rules existed', async () => {
+    const { pool, a } = await seedTwoTransfers(2)
+    const target = transferOf(storedOperations(pool), a.member.memberId)
+    const smuggled = {
+      memberId: a.member.memberId, activityRef: target.data.activity.activityRef,
+      operationId: target.operationId, sequence: target.sequence, order: 0, occurredAt: target.occurredAt,
+      kind: 'transfer' as const, role: 'accountable' as const, workspaceId: alpha,
+      projectRef: target.data.task.projectRef, threadRef: target.data.thread.threadRef, taskRef: target.data.task.taskRef,
+      claimRefs: Object.freeze([]), from: target.data.activity.from, to: target.data.activity.to,
+    }
+    const records = storedOperations(pool).map(operation => [operation.operationId, operation] as [string, unknown])
+    const tampered = records.map(([key, record]) => [key, record === target
+      ? Object.freeze({ ...structuredClone(target),
+        data: Object.freeze({ ...structuredClone(target.data),
+          inbox: Object.freeze({ ...structuredClone(target.data.inbox), control: Object.freeze({ added: Object.freeze([smuggled]), removed: Object.freeze([]) }) }) }) })
+      : record] as [string, unknown])
+    // The untouched records replay; the smuggled one is refused rather than
+    // read as a receipt the ledger never wrote.
+    const clean = await harness(poolOf(records))
+    await clean.fiber.dispose()
+    await expect(harness(poolOf(tampered))).rejects.toThrow(/control receipts/)
+  })
+
+  it('answers a repeated request from its first operation, so a retry mints no second receipt', async () => {
+    const { pool, ledger, a, b, started, toA } = await seedOwners()
+    const first = committed((await ledger.transferTask({ requestId: requestId('retry-transfer'), actor: agentTeamHumanActor(),
+      workspaceId: alpha, taskRef: started.task.taskRef, target: b.member.memberId, baseRevision: toA.thread.revision })).value)
+
+    // The same request and payload is answered from the stored operation: no
+    // second transfer, no second receipt set. The retry is resolved from the
+    // record, so it is not a commit and it writes nothing new.
+    const before = storedOperations(pool).length
+    const again = await ledger.transferTask({ requestId: requestId('retry-transfer'), actor: agentTeamHumanActor(),
+      workspaceId: alpha, taskRef: started.task.taskRef, target: b.member.memberId, baseRevision: toA.thread.revision })
+    expect(again.committed).toBe(false)
+    expect(again.value).toMatchObject({ task: { accountable: b.member.memberId } })
+    const transfers = storedOperations(pool).filter(operation => operation.requestId === requestId('retry-transfer'))
+    expect(storedOperations(pool)).toHaveLength(before)
+    expect(transfers).toHaveLength(1)
+    expect(transfers[0]!.sequence).toBe(first.receipt.sequence)
+    expect(controlFactsOf(transfers[0]!).map(fact => [fact.memberId, fact.role]))
+      .toEqual([[b.member.memberId, 'accountable'], [a.member.memberId, 'previous-accountable']])
+
+    // The same request id with a different intent is refused, not silently
+    // rewritten into the operation it already produced.
+    await expect(ledger.transferTask({ requestId: requestId('retry-transfer'), actor: agentTeamHumanActor(),
+      workspaceId: alpha, taskRef: started.task.taskRef, target: a.member.memberId, baseRevision: started.thread.revision }))
+      .rejects.toThrow(/request id .* was reused/)
+  })
 })
