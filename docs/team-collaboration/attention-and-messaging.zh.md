@@ -41,7 +41,7 @@ Host 根据当前 Inbox 计算投递等级。投递等级是运行时状态，�
 
 Attention 决定 ordinary 工作是否存在，不决定它传播得多快：Thread 的普通更新只因读者 follow 了该 Thread 才到达，Main stream 的普通更新只因读者对该 Main stream 的 Attention 仍有效才到达。Project owner 身份不再选择更慢的等级，因此 follow 了某 Thread 的读者会被它的第一条普通更新打断，而不再 follow 的读者不再在那里累积 ordinary 未读。
 
-timely 触发只投递 timely lane，并撤回该 Member 自己仍在排队的 ordinary 通知；撤回保留 ordinary lane 的 covered 与尝试，而已被 Member 认领的通知无可撤回，其 covered 原样保留。ordinary 触发投递 ordinary lane，且不因 timely 通知在排队而退避——两者都排队，timely 在前。timely 通知只渲染 timely 事实；ordinary 事实留在自己 lane 之后保持未读。
+timely 触发只投递 timely lane，并撤回该 Member 自己仍在排队的 ordinary 通知：撤回清空该 lane 的 covered、保留其尝试，撤下的事实保持待偿，在下一个 ordinary 投递窗口重新呈现。已被 Member 认领的通知无可撤回，其 covered 原样保留。ordinary 触发投递 ordinary lane，且不因 timely 通知在排队而退避——两者都排队，timely 在前。timely 通知只渲染 timely 事实；ordinary 事实留在自己 lane 之后保持未读。
 
 `covered` 签名保证同一批 durable facts 的重复派生不会花掉第二次尝试，每条 lane 一份。它只保存在进程内，因此 Host 重启后同一批 facts 可能再次送达——保证 at-least-once，而不是 durable 的投递记录。已入队但尚未被读取的通知会被替换而不是叠加，因此同一条 lane 上的一串提交只留下一条携带最新未读集合的通知。
 

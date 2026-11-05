@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { planTwoLaneInboxDelivery, splitInboxLanes, deliveryBatchId,
   type LaneThreadInput, type LaneThreadMaterial } from '../src/notification-lanes.ts'
 import { teamMessageSurface, visibleTeamSurface } from '../src/surface-visibility.ts'
+import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import type { AgentTeamActivityRef, AgentTeamMessageRef, AgentTeamProject, AgentTeamProjectRef,
   AgentTeamThreadReadFact, AgentTeamThreadRef } from '../src/types/entities.ts'
 import type { AgentTeamInboxItem, AgentTeamInboxReminder, AgentTeamMainTimelineEntry } from '../src/types/requests-results.ts'
@@ -135,20 +136,30 @@ describe('the notice source binds the delivery contract onto its own surface', (
     expect(plain).not.toHaveProperty('factRefs')
   })
 
-  it('a live projection reads the binding back only from a well-formed source', () => {
-    const good = { textDigest: 'a', messages: [], activities: [], lane: 'timely', batch: 'b', hintCutoff: 1, factRefs: [], omissions: [] }
-    const halfCopied = { ...good, hintCutoff: undefined }
-    const agent = {
+  it('reads the binding back from a well-formed notice source and refuses a half-copied one', () => {
+    const text = 'Direct Team mention — the mirror signed the wrong artifact'
+    const binding = { lane: 'timely' as const, batch: deliveryBatchId('x'), hintCutoff: 7, factRefs: ['message:1'], omissions: ['activity:9'] }
+    const noticeSession = (teamFacts: unknown) => ({
       session: {
-        surface: { nodes: [0, 1] },
-        snapshotEvents: (offset: number) => [{ type: 'user/message' }],
-        deriveEventMessage: (event: { type: string }) => event.type === 'user/message' ? null : null,
+        surface: { nodes: [0] },
+        snapshotEvents: (offset: number) => (offset === 0 ? [{ type: 'user/message' }] : []),
+        deriveEventMessage: (event: { type: string }) => event.type === 'user/message'
+          ? { role: 'user', source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', teamFacts },
+              content: [{ type: 'text', text }] }
+          : null,
       },
-    }
-    // Neither a well-formed nor a half-copied source attests anything here: the
-    // messages carry no Team text, so the projection yields no entries at all.
-    expect(visibleTeamSurface(agent as never)).toEqual([])
-    void good
-    void halfCopied
+    })
+    const wellFormed = visibleTeamSurface(noticeSession(teamMessageSurface(text, [], [], binding)) as never)
+    expect(wellFormed).toHaveLength(1)
+    expect(wellFormed[0]).toMatchObject({ lane: 'timely', batch: binding.batch, hintCutoff: 7,
+      factRefs: ['message:1'], omissions: ['activity:9'] })
+
+    // The delivery contract is all-or-nothing: a source that names a lane but
+    // drops one field attests nothing, and an unknown lane never passes.
+    const halfCopied = (field: 'batch' | 'hintCutoff' | 'lane') =>
+      visibleTeamSurface(noticeSession({ ...teamMessageSurface(text, [], [], binding), [field]: undefined }) as never)
+    expect(halfCopied('batch')).toEqual([])
+    expect(halfCopied('hintCutoff')).toEqual([])
+    expect(visibleTeamSurface(noticeSession({ ...teamMessageSurface(text, [], [], binding), lane: 'urgent' }) as never)).toEqual([])
   })
 })

@@ -322,6 +322,53 @@ describe('timely classification journeys', () => {
     expect(notice).toMatch(/close/i)
   })
 
+  it('re-presents the withdrawn ordinary facts at the next ordinary window without any new ordinary fact (T10)', async () => {
+    const adapter = new GatedAdapter(1)
+    const { ctx, workspaceId, projectRef } = await setup(adapter)
+    const { agent, memberId } = await addMember(ctx, workspaceId, projectRef, 'builder')
+    const started = await ctx.agentTeam.startThread({ requestId: requestId('anchor'), workspaceId,
+      projectRef, kind: 'discussion', body: `@builder own the mirror check` })
+    if (started.kind !== 'committed') throw new Error('anchor failed')
+    await waitFor(() => adapter.requests.length === 1 ? true : undefined)
+    // The mention alone does not start Attention: the builder follows so the
+    // ordinary follower fact below reaches it.
+    await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('follow'), workspaceId,
+      threadRef: started.thread.threadRef, action: 'follow' })
+
+    // An ordinary follower fact queues its ordinary notice while the builder is
+    // mid-turn; the timely mention then withdraws it successfully.
+    const ordinary = await ctx.agentTeam.reply({ requestId: requestId('ordinary'), workspaceId,
+      threadRef: started.thread.threadRef, body: 'Ordinary packaging update', baseRevision: started.thread.revision })
+    if (ordinary.kind !== 'committed') throw new Error('ordinary reply failed')
+    const mention = await ctx.agentTeam.reply({ requestId: requestId('mention'), workspaceId,
+      threadRef: started.thread.threadRef, body: `@builder the mirror signed the wrong artifact`, baseRevision: ordinary.thread.revision })
+    if (mention.kind !== 'committed') throw new Error('mention failed')
+
+    adapter.enqueue(textResponse('Reading the mention.'))
+    adapter.release.resolve()
+    await waitFor(() => adapter.requests.length === 2 ? true : undefined)
+    await waitForIdle(ctx, agent)
+    // The timely notice carries no ordinary backlog.
+    expect(JSON.stringify(adapter.requests[1]!.messages)).not.toContain('Ordinary packaging update')
+    // The withdrawal cleared the ordinary lane's coverage and kept its attempt.
+    const withdrawn = ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary
+    expect(withdrawn?.covered).toBe('')
+    expect(withdrawn?.attempt).toBe(1)
+
+    // No new ordinary fact is added: an explicit recovery re-derives the same
+    // durable ordinary facts — an ordinary notice is body-free, so the route
+    // with its unread count is the re-presentation. A kept signature would
+    // stand this window down and no third request would exist at all.
+    adapter.enqueue(textResponse('Reading the owed ordinary update.'))
+    ctx.agentTeam['notifyMember'](agent, { kind: 'activation', previousSessionId: agent.id })
+    await waitFor(() => adapter.requests.length === 3 ? true : undefined)
+    await waitForIdle(ctx, agent)
+    const rederived = JSON.stringify(adapter.requests[2]!.messages)
+    expect(rederived).toContain(`Thread ${started.thread.threadRef}: 1 unread update`)
+    expect(rederived).toContain('"lane":"ordinary"')
+    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary?.attempt).toBe(2)
+  })
+
   it('binds the delivery contract onto the notice surface for recovery rederivation (T16)', async () => {
     const adapter = new ScriptedAdapter()
     const { ctx, workspaceId, projectRef } = await setup(adapter)
