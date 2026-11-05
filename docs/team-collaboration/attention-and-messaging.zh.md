@@ -17,6 +17,8 @@ Human Client 默认打开 Projects workspace。Human navigation 沿 Workspace �
 
 Inbox 调用返回有界队列：最多 `limit` 个未读 Thread（1–100，默认 50），`hasMore` 说明该页之外是否还有 Thread。Client 在列表结尾把这一判断渲染出来。读掉一个 Thread 就把它从队列里排掉，因此整页藏起来的行无需 cursor 也能重新可达——该 projection 有意不携带 cursor。
 
+控制回执是普通未读与 direct marker 之外的第三类未读来源，并且有自己的路径。普通页只计来源仍可到达的回执：读者已打不开的 Project 上的回执，不该借此扩大普通页愿意提供的内容；`team_inbox` 加 `scope: controls` 才是这类回执保持可发现的地方。普通 read 只在完整呈现该回执所属事实时消费它——Thread 与 Main stream 同理——因此停在某事实之前的 read 什么也不确认，什么也没呈现的 read 则把回执留给能呈现它的那一次。回执从不建立 Attention、从不触发通知、也从不扩大 Thread read 允许返回的内容。
+
 当前 Thread surface 展示 public revisioned facts，并且仅在存在时展示 Task status、Claims 和 runtime risk。Thread 的两个面都渲染同一个 follow/unfollow 控件：按下状态读自 Host 的当前关注者集合中属于 Human 自己 memberId 的那一条，写入走 Human `changeAttention` Remote，不做乐观翻转；Human-only 的 follow/unfollow observations 历史本身不作渲染。
 
 这个集合装的是每个对该 Thread 开着 Attention 的 Member，所以控件问的从来不是「有没有人在关注」：集合里只有别人时，读出来和空集合一样是未关注。memberId 来自 Host 自己的投影；它还没到达时，控件的状态保持未回答，而不是猜一个——猜就会把别人的 Attention 读成 Human 的。同一个集合仍然整体参与 composer 的 mention 候选排序，所以这次修的是从集合里读出属于 Human 的那一行，而不是换掉这个集合。

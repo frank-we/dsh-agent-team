@@ -71,6 +71,25 @@ The other Member keeps working with its durable Session intact; one Member holdi
 
 These checks prove only what the public lifecycle Interface can express. L02's timer and re-verification are controllable probes standing in for a future scheduler, not production scheduling; a durable pending that survives a hard crash is N02's save-barrier evidence, reused rather than re-proven. This example exercises a clean unload only, not default `cancel`: re-deriving a new notice from still-unread ledger evidence is expected recovery of unread Team evidence, not a replay of cancelled user input, and production covered/read suppression stays out of this gate (N09).
 
+## Control receipt regression
+`packages/agent-team/tests/control-receipts.spec.ts` pins the durable half of the control-receipt contract and `packages/agent-team/tests/control-receipt-lifecycle.spec.ts` the lifecycle matrix; `packages/tool-agent-team/tests/team-tools-render.spec.ts` pins how the isolated listing renders. A control receipt records that one Member was the legitimate subject of a control fact when that fact's operation committed. It rides inside the same operation as the business change, in that operation's own `inbox` delta, so a receipt can never trail the change it describes.
+
+Recipients are event-time only. The derivation reads the operation's own committed fields and the projection as it stood immediately before that operation — never the current active Claims, the latest accountable, a fact's `direct` flag, Attention, or message text.
+
+A transfer names the new accountable and then the previous one, and the previous one receives its receipt even when it is also the actor. A close, an acceptance or a reopen names the event-time accountable plus the owners of the Claims that operation released or completed.
+
+A departure — a Project archived, a Workspace left, a Member archived or removed — names the released-Claim owners and the Members whose open Tasks returned to the Human. An ownership change names the one Member whose own owner standing moved, plus each handover it caused. The Human never receives a receipt: its Activity and Inbox contract is unchanged.
+
+A receipt is identified by the Activity it belongs to, or by its operation when the subject has no Activity of its own, so overlapping roles inside one operation merge into a single receipt while two distinct facts never do.
+
+The original read path consumes them. A `team_thread` read — of a Thread or of the Main stream — clears exactly the receipts whose fact identities it fully presented, so a read that stops short of a fact confirms nothing, another Member's read acknowledges nobody else, and a retried request id writes nothing new. `controlCount` counts the Member's own unread receipts. `totalUnreadCount` is the union of ordinary unread and receipt facts, counting an Activity marker or ordinary follow only once. The ordinary page counts only receipts whose source is still reachable.
+
+Discovery is a separate bounded listing, `team_inbox` with `scope: controls`. It holds every receipt the caller owns — including sources it can no longer open — with its own limit (1–100, default 50), its own whole-set count, `hasMore`, a sequence-plus-identity continuation, and a per-row `reachable` derived from today's access rather than stored. `controlSourceWorkspace` matches only the caller's own sources, by exact id or a unique prefix of at least six hex characters; an unknown or ambiguous argument is refused rather than answered as an empty page.
+
+Strict replay re-derives the whole receipt set from the pre-operation projection and compares it exactly, so a dropped, forged, re-addressed, cross-source, duplicated or extra-field receipt is refused on reopen — as is a receipt smuggled into an operation written before the rules existed. Rules version 3 is adopted inside `initialize`'s own queued task, ahead of every business operation including startup recovery; an older segment keeps its stored bytes, is never back-filled, and replays under the version that wrote it.
+
+These checks prove only what the public ledger and tools can express. A receipt whose subject has no Activity of its own is counted but cannot yet be confirmed by an ordinary read: the narrow read for a source the Member can no longer reach is N06, and losing access keeps the ordinary read's safe refusal — this gate claims no narrow read, no route, and no restored authority. A suspension writes no receipt, because it releases nothing. No notification, delivery-timing or timer behaviour is claimed here.
+
 ## Delivery checklist
 - No shipped DSH defaults were changed accidentally.
 - Package README, manifest, exports, and visible behavior agree.

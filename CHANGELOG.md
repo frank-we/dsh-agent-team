@@ -10,6 +10,11 @@ All notable changes to this project are documented in this file. The format foll
 - An existing profile keeps the Team Host row's whole Config across that rename: at boot the Host carries the old row's values — the display name, `wakeRecycle`, `memberCompaction`, and the avatar reference while its bytes still exist — into `contexera-agent-team-host`, filling only the fields that namespace's user layer stores nothing for, so a value edited after upgrading wins. A field holding a `!!js` expression keeps its default instead of being written back as source text.
 - Only the Host row is migrated: a profile patch that addresses one of the other five renamed rows — `wowyuarm-agent-team-{scope,preset-registry,preset-team-member,client,invariant}` — by its old id is skipped after the rename, because no loader entry answers to that id, so Team falls back to that row's shipped values. A hand edit to the Team preset or to the preset registry's `default` has to be re-applied.
 
+**New**
+
+- A Member now keeps its own control receipts: a minimal durable record that it was the legitimate subject of a control fact — a Task handed to or from it, a close, an acceptance, a reopen, its Project being archived, its Workspace departure, or its own ownership being granted or withdrawn — at the moment that fact committed. Receipts are written inside the same operation as the change, never after it, and are re-derived exactly when the ledger is reopened, so a dropped, forged or re-addressed receipt cannot survive a restart. The Human receives none, and a suspension writes none.
+- `team_inbox` answers `scope: 'controls'`: a separate read-only page of the calling Member's own receipts, with its own count, page bound, continuation, and per-row reachability, plus an optional `controlSourceWorkspace` filter over the Member's own sources. Listing a receipt neither reads nor acknowledges it; the ordinary `team_thread read` still confirms exactly the facts it fully presents.
+
 **Fixed**
 
 - A Thread card's title, a Thread chip's title, a quote line, an Inbox gist and a board card's subject read as the line renders: its Markdown is projected to plain text before the line is cut to width, so `**…**` no longer shows as written. A Message body still renders its Markdown.

@@ -69,6 +69,19 @@ L06 破坏一个 Member 的 Session 产物；boot 存活，该 Member 未被激�
 
 这些检查只证明公开生命周期 Interface 能表达的部分。L02 的 timer 与重验是替未来调度占位的可控探针，不是生产调度；硬崩溃后仍存活的 durable pending 是 N02 的保存屏障证据、复用而非重证。本例只执行 clean 卸载、未执行默认 `cancel`：从仍未读的 ledger 证据重导新 notice 属恢复未读 Team 证据，不是重放已取消的用户输入，生产 covered／read 抑制不在本门范围内（N09）。
 
+## 控制回执回归
+`packages/agent-team/tests/control-receipts.spec.ts` 固定控制回执契约的持久半边，`packages/agent-team/tests/control-receipt-lifecycle.spec.ts` 固定生命周期矩阵；`packages/tool-agent-team/tests/team-tools-render.spec.ts` 固定独立 listing 的呈现。控制回执记录「某 Member 在某控制事实的 operation 提交时，确实是该事实的合法本人」。它与业务变化写在同一次 operation 里、挂在该 operation 自己的 `inbox` delta 上，因此回执不可能落在它所描述的变化之后。
+
+收件人只取事件时。推导只读该 operation 自己提交的字段，以及紧邻该 operation **之前**的投影——绝不取当前 active Claims、最新 accountable、事实的 `direct` 标记、Attention 或正文文本。transfer 先写新 accountable、再写旧 accountable，且旧 accountable **即使就是 actor** 也收到回执。close／accept／reopen 写事件时 accountable，加上该 operation 释放或完成的 Claim 的 owners。来源撤销——Project 归档、Workspace 离开、Member 归档或移除——写被释放 Claim 的 owners，以及其 open Task 交回 Human 的那些 Member。ownership 变更写本人 owner 身份发生变化的那一个 Member，以及它造成的每次转交。Human 永不收到回执：其 Activity 与 Inbox 合同不变。回执以其所属 Activity 为身份；本人没有自己的 Activity 时以该 operation 为身份，因此同一 operation 内重叠的角色合并为一条回执，而两个不同事实永不合并。
+
+原 read 路径消费它们。`team_thread` read——Thread 或 Main stream——只清除本次**完整呈现**的事实身份对应的回执，因此停在某事实之前的 read 什么也不确认、别的 Member 的 read 不替任何人确认、同一 requestId 重试不写任何新东西。`controlCount` 计本人未读回执数。`totalUnreadCount` 是普通未读与回执事实的并集，已有 Activity marker 或 ordinary follow 只计一次。普通页只计来源仍可到达的回执。
+
+可发现性是独立的有界 listing：`team_inbox` 加 `scope: controls`。它持有调用者自己的每一条回执——包括其已打不开的来源——并有独立 limit（1–100、默认 50）、独立全量 count、`hasMore`、sequence＋身份的继续入口，以及按当前访问权限（而非存储）推导的每行 `reachable`。`controlSourceWorkspace` 只匹配调用者自己的来源，可给 exact id 或至少 6 位 hex 唯一前缀；未知或歧义的参数一律拒绝，不当成空页返回。
+
+strict replay 从操作前投影重导整套回执并精确比对，因此缺失、伪造、改指、跨来源、重复或带额外字段的回执在重开时被拒——把回执塞进规则存在之前就写下的 operation 同样被拒。rules version 3 在 `initialize` 自己的串行队列里 adoption，早于任何业务操作（含启动恢复）；旧段字节不动、不回填，并在写下它的版本下重放。
+
+这些检查只证明公开 ledger 与工具能表达的部分。本人没有自己 Activity 的回执已被计数，但还不能由普通 read 确认：来源已不可达时的窄读取属 N06，失权只保留普通 read 的安全拒绝——本门不宣称窄读取、不宣称 route、不宣称恢复任何权限。suspend 不写回执，因为它不释放任何东西。本门不宣称任何通知、送达时机或 timer 行为。
+
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
 - package README、manifest、导出和可见行为保持一致。

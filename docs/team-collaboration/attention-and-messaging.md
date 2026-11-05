@@ -17,6 +17,10 @@ Opening a Thread performs durable Human read and scrolls to the latest fact; a b
 
 An Inbox call answers a bounded queue: at most `limit` unread Threads (1–100, default 50), with `hasMore` stating whether Threads remain beyond that page, and the Client prints that verdict where its list ends. Reading a Thread drains it from the queue, so the rows a full page hid become reachable without a cursor — which the projection deliberately does not carry.
 
+A control receipt is a third unread source beside ordinary unread and direct markers, and it has its own route. The ordinary page counts only receipts whose source is still reachable, because a receipt about a Project the reader can no longer open must not widen what that page will serve; `team_inbox` with `scope: controls` is where such a receipt stays discoverable.
+
+The ordinary read consumes a receipt exactly when it fully presents the fact that receipt belongs to — of a Thread or of the Main stream alike — so a read that stops short of a fact confirms nothing, and a read that presents nothing leaves the receipt for the read that does. Receipts never create Attention, never notify, and never change what a Thread read is allowed to return.
+
 Both Thread faces render one follow control: its pressed state is read from the Host's current follower set asked about the Human's own Member id, the write goes through the Human `changeAttention` Remote, and the control never optimistically flips, so a refused write leaves the previous standing on screen with its failure beside the control. The Human-only follow/unfollow observations themselves are not rendered as history.
 
 That set is every Member whose Attention is on the Thread, so the control's question is never "is anyone following?": a set holding other Members reads as not followed exactly as an empty one does. The id comes from the Host's own projection, and until it arrives the control's standing stays unanswered rather than guessing one — a guess would let another Member's Attention be read as the Human's. The same set still ranks the composer's mention candidates whole, which is why the fix reads one row out of it instead of replacing it.

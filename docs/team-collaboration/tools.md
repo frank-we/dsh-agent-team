@@ -22,6 +22,12 @@ The header states the total unread and direct counts and the number of Threads s
 
 The footer routes body reading and acknowledgement to `team_thread read`; the render carries no revision and no write token — a current read is the required mutation basis, and it supplies the token.
 
+The same call also answers `scope: 'controls'`: a separate, read-only listing of the caller's own control receipts — the durable record that it was the legitimate subject of a control fact when that fact committed. That page carries its own limit (1–100, default 50), its own whole-set `controlCount`, `hasMore`, and a sequence-plus-identity continuation.
+
+Each row names the receipt's kind, the recipient's role, its source, the existing read refs, and whether that source is still reachable today. It never renders source discussion, and listing a receipt neither reads nor acknowledges it. `controlSourceWorkspace` narrows the page to one of the caller's own sources, by exact id or a unique prefix of at least six hex characters; an unknown or ambiguous value is refused rather than answered as an empty page.
+
+Ordinary unread and receipts are separate counts: `controlCount` never adds into `totalUnreadCount`, and a full ordinary page never hides a receipt.
+
 ## `team_thread`
 
 `team_thread` reads a Thread or a Project's Main stream. For a Thread, prefer `threadRef`; `read` and `history` also accept `taskRef` when it has a Task. Both refs may be given only if they identify the same Thread. `message` requires `threadRef`, even when `taskRef` is also given. The Main stream takes `projectRef` without either Thread field.
