@@ -43,6 +43,22 @@ describe('edit-Agent model target', () => {
     await b.runtime.dispose()
   })
 
+  it('says what the projection read is doing instead of rendering a silent blank', async () => {
+    // The loading face is transient, so this holds it open: a read that has not landed yet must name itself while it
+    // runs, and the state region must not present a target that no read has answered for.
+    let release!: (result: Awaited<ReturnType<Bench['memberModelTarget']>>) => void
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.memberModelTarget.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+    const dialog = await openEditor(b)
+    await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('正在读取模型目标…') })
+    expect(targetRegion(dialog).textContent).not.toContain('尚未实际应用')
+    release({ ok: true, value: {
+      target: null, targetVersion: 0, echo: { kind: 'pending' }, application: { kind: 'idle' }, lastActual: null,
+    } } as never)
+    await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('尚未实际应用') })
+    await b.runtime.dispose()
+  })
+
   it('shows a retryable read failure and withholds a model save that has no version to fence with', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     b.failModelTarget('projection read lost')
@@ -105,6 +121,29 @@ describe('edit-Agent model target', () => {
     expect(alert.textContent).toContain('没有权限完成这次保存')
     expect(targetRegion(dialog).textContent).not.toContain('目标已保存')
     await b.runtime.dispose()
+  })
+
+  it('holds the other fields back when a target save was refused or fenced, even when they were edited too', async () => {
+    // This exercises the outcome gate directly: the existing conflict and refusal cases leave the fields untouched, so
+    // their "updateMember was not called" outcome could also come from the no-fields shortcut. Editing the name first
+    // forces the submission past the gate, and a refused target must still be the reason no member write follows.
+    for (const outcome of ['reject', 'conflict'] as const) {
+      const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+      const dialog = await openEditor(b)
+      await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('尚未实际应用') })
+      fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: `builder-${outcome}` } })
+      await pickModel(dialog, 'DeepSeek Chat')
+      if (outcome === 'reject') b.rejectModelSubmit('unauthorized')
+      else b.seedModelProjection({ target: { provider: 'deepseek-official', model: 'deepseek-reasoner' } })
+      fireEvent.click(saveButton(dialog))
+      await waitFor(() => { expect(b.submitMemberModelTarget).toHaveBeenCalledTimes(1) })
+      await waitFor(() => { expect(targetRegion(dialog).textContent).toContain(outcome === 'reject' ? '没有权限完成这次保存' : '目标已被另一次保存改动') })
+      expect(targetRegion(dialog).textContent).not.toContain('目标已保存')
+      // The refused target holds the whole submission: no member write rides behind it, and the dialog stays open.
+      expect(b.updateMember).not.toHaveBeenCalled()
+      expect(b.view.getByRole('dialog', { name: '编辑 Agent' })).toBeTruthy()
+      await b.runtime.dispose()
+    }
   })
 
   it('re-reads the projection on a Workspace wake, so a pending echo turns confirmed without a new save', async () => {
