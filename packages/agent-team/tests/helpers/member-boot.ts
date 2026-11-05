@@ -212,7 +212,12 @@ export async function bootMemberHarness(
   reopen?: { readonly root: string },
   realCompaction = false,
   storageBackend: 'memory' | 'sqlite' = 'memory',
-  options?: { readonly checkpointPolicy?: boolean; readonly seamPersistence?: boolean },
+  options?: {
+    readonly checkpointPolicy?: boolean
+    readonly seamPersistence?: boolean
+    /** Ordinary-lane clock override: a spec that tests delivery mechanics, not the shipped 5s/60s windows, collapses both to zero. */
+    readonly ordinaryDelivery?: { readonly windowMs: number; readonly cooldownMs: number }
+  },
 ): Promise<MemberBootResult> {
   const root = reopen?.root ?? await mkdtemp(join(tmpdir(), 'dsh-agent-team-member-'))
   const checkout = join(root, 'checkout')
@@ -332,7 +337,8 @@ export async function bootMemberHarness(
       archived.push(sessionId)
     },
   })
-  const teamFiber = await ctx.plugin(AgentTeam)
+  const teamFiber = await ctx.plugin(AgentTeam,
+    options?.ordinaryDelivery === undefined ? undefined : { ordinaryDelivery: options.ordinaryDelivery } as never)
   // Explicit, caller-owned normal cleanup. No automatic Vitest lifecycle or
   // medium deletion happens here; whoever boots decides when to dispose.
   const dispose = async () => {

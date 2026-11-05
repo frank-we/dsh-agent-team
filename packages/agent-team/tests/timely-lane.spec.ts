@@ -24,8 +24,8 @@ function latestNotice(agent: Agent): string {
   return notices(agent).at(-1)!
 }
 
-async function setup(adapter: ScriptedAdapter) {
-  const { ctx, workspaceId } = await realHarness(adapter)
+async function setup(adapter: ScriptedAdapter, options?: { readonly ordinaryDelivery?: { readonly windowMs: number; readonly cooldownMs: number } }) {
+  const { ctx, workspaceId } = await realHarness(adapter, 'jsonl', undefined, false, 'memory', options)
   const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
     name: 'Packaging', description: 'Release verification' })
   const projectRef = project.project.projectRef
@@ -121,7 +121,10 @@ describe('timely classification journeys', () => {
 
   it('keeps an observer of another Member\'s claim work on the ordinary lane (T05)', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId, projectRef } = await setup(adapter)
+    // The observer's ordinary notice travels through the N08 arm → release
+    // clock instead of the commit itself; this journey tests lane placement,
+    // so both windows collapse to zero and the release lands one tick later.
+    const { ctx, workspaceId, projectRef } = await setup(adapter, { ordinaryDelivery: { windowMs: 0, cooldownMs: 0 } })
     const watcher = await addMember(ctx, workspaceId, projectRef, 'watcher')
     const worker = await addMember(ctx, workspaceId, projectRef, 'worker')
     adapter.enqueue(textResponse('Building the gateway.'))
@@ -139,7 +142,8 @@ describe('timely classification journeys', () => {
     await ctx.agentTeam.readThreadForAgent(worker.agent, { requestId: requestId('worker-read'), workspaceId,
       taskRef: started.task.taskRef })
     // The claim is the worker's own act: no self-notice fires for it, while the
-    // following observer learns of it through its ordinary lane only.
+    // following observer learns of it through its ordinary lane only — armed at
+    // the commit, released at the watcher's next qualified boundary.
     adapter.enqueue(textResponse('Watching the claim as an observer.'))
     const claimed = await ctx.agentTeam.changeClaimForAgent(worker.agent, { requestId: requestId('claim'), workspaceId,
       taskRef: started.task.taskRef, action: 'claim', direction: 'Build the gateway end to end.',
@@ -147,6 +151,9 @@ describe('timely classification journeys', () => {
     if (claimed.kind !== 'committed') throw new Error('claim failed')
     await waitFor(() => adapter.requests.length >= 2 ? true : undefined)
     await waitForIdle(ctx, watcher.agent)
+    await vi.waitFor(() => {
+      if (notices(watcher.agent).length === 0) throw new Error('the watcher ordinary notice has not been released yet')
+    })
 
     const watcherNotices = notices(watcher.agent)
     const lastWatcher = watcherNotices.at(-1)!
@@ -322,9 +329,12 @@ describe('timely classification journeys', () => {
     expect(notice).toMatch(/close/i)
   })
 
-  it('re-presents the withdrawn ordinary facts at the next ordinary window without any new ordinary fact (T10)', async () => {
+  it('releases the armed ordinary batch at the completed turn without any new ordinary fact (T10)', async () => {
     const adapter = new GatedAdapter(1)
-    const { ctx, workspaceId, projectRef } = await setup(adapter)
+    // The release journey itself is under test, not the shipped 5s/60s windows:
+    // both collapse to zero, so the armed batch releases at the first qualified
+    // boundary after the window would have elapsed.
+    const { ctx, workspaceId, projectRef } = await setup(adapter, { ordinaryDelivery: { windowMs: 0, cooldownMs: 0 } })
     const { agent, memberId } = await addMember(ctx, workspaceId, projectRef, 'builder')
     const started = await ctx.agentTeam.startThread({ requestId: requestId('anchor'), workspaceId,
       projectRef, kind: 'discussion', body: `@builder own the mirror check` })
@@ -335,38 +345,39 @@ describe('timely classification journeys', () => {
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('follow'), workspaceId,
       threadRef: started.thread.threadRef, action: 'follow' })
 
-    // An ordinary follower fact queues its ordinary notice while the builder is
-    // mid-turn; the timely mention then withdraws it successfully.
+    // An ordinary follower fact lands while the builder is mid-turn: the
+    // running Member is never interrupted, so nothing is queued — the batch
+    // only arms. The timely mention then delivers at the next pre-step while
+    // the ordinary facts keep their debt.
     const ordinary = await ctx.agentTeam.reply({ requestId: requestId('ordinary'), workspaceId,
       threadRef: started.thread.threadRef, body: 'Ordinary packaging update', baseRevision: started.thread.revision })
     if (ordinary.kind !== 'committed') throw new Error('ordinary reply failed')
+    // Running Member, mid-turn: nothing is queued and no lane delivery state
+    // exists — armed is deferred intent, never a covered answer.
+    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary).toBeUndefined()
+    expect(ctx.agentTeam['ordinaryScheduler'].stateOf(memberId).armedSinceMs).toBeDefined()
     const mention = await ctx.agentTeam.reply({ requestId: requestId('mention'), workspaceId,
       threadRef: started.thread.threadRef, body: `@builder the mirror signed the wrong artifact`, baseRevision: ordinary.thread.revision })
     if (mention.kind !== 'committed') throw new Error('mention failed')
 
     adapter.enqueue(textResponse('Reading the mention.'))
+    // The completed turn releases the armed batch, which wakes one more turn.
+    adapter.enqueue(textResponse('Reading the armed ordinary batch.'))
     adapter.release.resolve()
-    await waitFor(() => adapter.requests.length === 2 ? true : undefined)
+    await waitFor(() => adapter.requests.length >= 2 ? true : undefined)
     await waitForIdle(ctx, agent)
-    // The timely notice carries no ordinary backlog.
+    // The mention turn carried no ordinary backlog.
     expect(JSON.stringify(adapter.requests[1]!.messages)).not.toContain('Ordinary packaging update')
-    // The withdrawal cleared the ordinary lane's coverage and kept its attempt.
-    const withdrawn = ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary
-    expect(withdrawn?.covered).toBe('')
-    expect(withdrawn?.attempt).toBe(1)
 
-    // No new ordinary fact is added: an explicit recovery re-derives the same
-    // durable ordinary facts — an ordinary notice is body-free, so the route
-    // with its unread count is the re-presentation. A kept signature would
-    // stand this window down and no third request would exist at all.
-    adapter.enqueue(textResponse('Reading the owed ordinary update.'))
-    ctx.agentTeam['notifyMember'](agent, { kind: 'activation', previousSessionId: agent.id })
-    await waitFor(() => adapter.requests.length === 3 ? true : undefined)
+    // The turn ends completed, and that alone releases the armed batch: no new
+    // ordinary fact is added. An ordinary notice is body-free, so the route
+    // with its unread count is the re-presentation.
+    await waitFor(() => adapter.requests.length >= 3 ? true : undefined)
     await waitForIdle(ctx, agent)
     const rederived = JSON.stringify(adapter.requests[2]!.messages)
     expect(rederived).toContain(`Thread ${started.thread.threadRef}: 1 unread update`)
     expect(rederived).toContain('"lane":"ordinary"')
-    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary?.attempt).toBe(2)
+    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary?.attempt).toBe(1)
   })
 
   it('binds the delivery contract onto the notice surface for recovery rederivation (T16)', async () => {
@@ -452,7 +463,7 @@ describe('the pending-notice race over a scripted inbox', () => {
 
   it('keeps the claimed ordinary notice covered when a timely trigger cannot withdraw it (T10)', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId, projectRef } = await setup(adapter)
+    const { ctx, workspaceId, projectRef } = await setup(adapter, { ordinaryDelivery: { windowMs: 0, cooldownMs: 0 } })
     const member = await addMember(ctx, workspaceId, projectRef, 'builder')
     const started = await ctx.agentTeam.startThread({ requestId: requestId('anchor'), workspaceId,
       projectRef, kind: 'discussion', body: 'Routine packaging notes' })
@@ -463,11 +474,14 @@ describe('the pending-notice race over a scripted inbox', () => {
     ctx.agentTeam['handles'].set(member.memberId, { agent: seam.agent, dispose: async () => {} })
 
     // An ordinary fact first: the following builder learns of it on the
-    // ordinary lane, and the model claims that pending notice.
+    // ordinary lane — armed at the commit, released one tick later — and the
+    // model claims that pending notice.
     const ordinary = await ctx.agentTeam.reply({ requestId: requestId('ordinary'), workspaceId,
       threadRef: started.thread.threadRef, body: 'Ordinary packaging update', baseRevision: started.thread.revision })
     if (ordinary.kind !== 'committed') throw new Error('ordinary reply failed')
-    expect(seam.calls).toHaveLength(1)
+    await vi.waitFor(() => {
+      if (seam.calls.length !== 1) throw new Error('the armed ordinary batch has not been released yet')
+    })
     const claimed = seam.inbox.nextStep.splice(0).at(-1)!
     seam.inbox.claimed.add(claimed.id)
     ctx.emit('agent/inbox/claimed', { agent: seam.agent, message: claimed, turn: 0 })

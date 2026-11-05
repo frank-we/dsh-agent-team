@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
-import { cleanups, GatedAdapter, realHarness, ScriptedAdapter, textResponse, requestId, waitFor, waitForIdle } from './helpers/member-harness.ts'
+import { realHarnessFastRelease, cleanups, GatedAdapter, realHarness, ScriptedAdapter, textResponse, requestId, waitFor, waitForIdle } from './helpers/member-harness.ts'
 
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
 
@@ -18,7 +18,7 @@ function latestNotice(agent: Agent): string {
 describe('Inbox notices present direct signals before ordinary work', () => {
   it('does not repeat a direct Message already on the Session surface and leaves both unread', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
       name: 'Packaging', description: 'Release verification' })
     const projectRef = project.project.projectRef
@@ -52,7 +52,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
 
   it('puts the newest missing Main direct before a Thread identity and its ordinary count', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
       name: 'Packaging', description: 'Release verification' })
     const projectRef = project.project.projectRef
@@ -124,7 +124,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
 
   it('selects the eight Thread scopes after ranking missing direct facts', async () => {
     const adapter = new GatedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
       name: 'Packaging', description: 'Release verification' })
     const projectRef = project.project.projectRef
@@ -152,7 +152,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
 
   it('keeps the direct omission warning when many scope routes would exceed the footer', async () => {
     const adapter = new GatedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
       name: 'Packaging', description: 'Release verification' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
@@ -178,7 +178,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
 
   it('bounds the whole notice by characters before the 20-fact cap', async () => {
     const adapter = new GatedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
       name: 'Packaging', description: 'Release verification' })
     const projectRef = project.project.projectRef

@@ -43,6 +43,12 @@ Attention 决定 ordinary 工作是否存在，不决定它传播得多快：Thr
 
 timely 触发只投递 timely lane，并撤回该 Member 自己仍在排队的 ordinary 通知：撤回清空该 lane 的 covered、保留其尝试，撤下的事实保持待偿，在下一个 ordinary 投递窗口重新呈现。已被 Member 认领的通知无可撤回，其 covered 原样保留。ordinary 触发投递 ordinary lane，且不因 timely 通知在排队而退避——两者都排队，timely 在前。timely 通知只渲染 timely 事实；ordinary 事实留在自己 lane 之后保持未读。
 
+ordinary 投递是有界的，执行中的 Member 永远不会被它打断：turn 运行期间，commit 只武装批次——没有任何东西进入 Agent 的 Inbox，最新事实只能通过它自己执行的 read 到达模型。第一个未呈现的外部 ordinary 事实开启固定的五秒窗口，后到的事实加入而不延长它。
+
+被武装的批次在本 Member 下一个真正的 completed turn 上作为一条通知释放，或在其空闲时由窗口自己的 deadline 释放——每个 completed turn 至多一批；deadline 发现 Member 正在运行、正在 transition 或排着非 Team 的排队工作时，只复核一次，然后等待下一次完成，绝不轮询。
+
+两个 ordinary 自动唤醒之间有六十秒限频。Member 自己的 read、presence 与 query 边缘、仅通知的 turn 结束以及 running 边缘都不武装；cutoff 是提示范围而不是已读覆盖，其后新出现的外部事实武装下一批。两个时长都是 `ordinaryDelivery` Config group 的 volatile 字段，默认 5000/60000 ms。显式恢复——activation、transition、失败 reissue——仍然立即投递重新派生的 lane；无法恢复上次唤醒的重启从第一次武装起开始限频。
+
 `covered` 签名保证同一批 durable facts 的重复派生不会花掉第二次尝试，每条 lane 一份。它只保存在进程内，因此 Host 重启后同一批 facts 可能再次送达——保证 at-least-once，而不是 durable 的投递记录。已入队但尚未被读取的通知会被替换而不是叠加，因此同一条 lane 上的一串提交只留下一条携带最新未读集合的通知。
 
 投递的 flush 失败——排队的通知既不能 steer 也不能 followup——时，该 Member 的自动重试停止：失败连同其 lane 与原因被记录，该 lane 的 covered 被丢弃，其 facts 保持待偿，等待显式恢复。transition 或 activation 清除该停止；其余任何路径都不会自行重试。

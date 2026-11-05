@@ -32,7 +32,7 @@ const requestId = (value: string): AgentTeamRequestId => value as AgentTeamReque
 
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
 
-async function harness(): Promise<{ readonly ctx: Context }> {
+async function harness(ordinaryDelivery?: { readonly windowMs: number; readonly cooldownMs: number }): Promise<{ readonly ctx: Context }> {
   const ctx = new Context()
   await ctx.plugin(Storage)
   ctx.storage.backend.register('memory', new MemoryStorageBackend(new MemoryMediaPool()))
@@ -51,7 +51,8 @@ async function harness(): Promise<{ readonly ctx: Context }> {
   ctx.provide('sessionPersistence', { list: async () => [] })
   provideQuietTokenMeter(ctx)
   await ctx.plugin(SessionProjectionRegistry)
-  const fiber = await ctx.plugin(AgentTeam)
+  const fiber = await ctx.plugin(AgentTeam,
+    ordinaryDelivery === undefined ? undefined : { ordinaryDelivery } as never)
   cleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })
   return { ctx }
 }
@@ -109,7 +110,8 @@ describe('the Host notice rendering and the probe agree on the same bytes', () =
   })
 
   it('an ordinary notice carries no body, so its own fact stays unexempt', async () => {
-    const { ctx } = await harness()
+    // Delivery mechanics, not the shipped windows: the armed batch releases one tick after its arm.
+    const { ctx } = await harness({ windowMs: 0, cooldownMs: 0 })
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
@@ -132,6 +134,8 @@ describe('the Host notice rendering and the probe agree on the same bytes', () =
       threadRef: anchor.thread.threadRef, body, baseRevision: anchor.thread.revision })
     expect(sent.kind).toBe('committed')
     if (sent.kind !== 'committed') return
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setTimeout(resolve, 0))
     expect(state.calls).toHaveLength(1)
 
     // The Member holds one unread fact: the ordinary reply that named nobody.

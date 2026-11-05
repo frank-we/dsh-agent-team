@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { isFactOnSurface, visibleTeamSurface } from '../src/surface-visibility.ts'
-import { cleanups, realHarness, ScriptedAdapter, textResponse, toolCallResponse, requestId, waitFor } from './helpers/member-harness.ts'
+import { realHarnessFastRelease, cleanups, realHarness, ScriptedAdapter, textResponse, toolCallResponse, requestId, waitFor } from './helpers/member-harness.ts'
 
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
 
 async function discussion(kind: 'discussion' | 'task' = 'discussion') {
   const adapter = new ScriptedAdapter()
-  const test = await realHarness(adapter)
+  const test = await realHarnessFastRelease(adapter)
   const project = await test.ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId: test.workspaceId,
     name: 'Install checks', description: 'Reproduce an installation failure' })
   const member = await test.ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId: test.workspaceId,

@@ -4,7 +4,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
-import { cleanups, realHarness, requestId, ScriptedAdapter, textResponse, toolCallResponse, waitFor } from './helpers/member-harness.ts'
+import { realHarnessFastRelease, cleanups, realHarness, requestId, ScriptedAdapter, textResponse, toolCallResponse, waitFor } from './helpers/member-harness.ts'
 
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
 
@@ -24,7 +24,7 @@ async function runTurn(agent: Agent, adapter: ScriptedAdapter, requests: number)
 describe('Main notices attribute ordinary facts and keep the reader relation', () => {
   it('counts a non-target ownership change as an ordinary update instead of telling the follower it owns the Project', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
       name: 'Packaging', description: 'Release verification' })
     const projectRef = project.project.projectRef
@@ -67,7 +67,7 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
 
   it('names each Project on its own ordinary Main stream count when two Projects differ', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const alpha = await ctx.agentTeam.createProject({ requestId: requestId('alpha'), workspaceId,
       name: 'Alpha', description: 'First Project' })
     const beta = await ctx.agentTeam.createProject({ requestId: requestId('beta'), workspaceId,
@@ -128,7 +128,7 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
 
   it('keeps Replies to when a Thread direct reply body is already on the surface', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
       name: 'Packaging', description: 'Release verification' })
     const projectRef = project.project.projectRef
@@ -177,7 +177,7 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
 
   it('keeps Replies to when a Main direct reply body is already on the surface', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId,
       name: 'Packaging', description: 'Release verification' })
     const projectRef = project.project.projectRef

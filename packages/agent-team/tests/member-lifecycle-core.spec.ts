@@ -25,7 +25,7 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import AgentTeam from '../src/index.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
-import { EmptyAdapter, GatedAdapter, realHarness, ScriptedAdapter, textResponse, toolCallResponse, waitFor, waitForIdle, requestId, persistenceRaceError } from './helpers/member-harness.ts'
+import { realHarnessFastRelease, EmptyAdapter, GatedAdapter, realHarness, ScriptedAdapter, textResponse, toolCallResponse, waitFor, waitForIdle, requestId, persistenceRaceError } from './helpers/member-harness.ts'
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, basename, sep } from 'node:path'
@@ -44,7 +44,7 @@ import type { AgentTeamProjectRef, AgentTeamClaimRef, AgentTeamMemberId, AgentTe
 describe('Agent Team Member lifecycle', () => {
   it('works in a joined Workspace through the existing live Session and withdraws without disposing it', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId, checkout, root, workspaces, archived } = await realHarness(adapter)
+    const { ctx, workspaceId, checkout, root, workspaces, archived } = await realHarnessFastRelease(adapter)
     const otherId = WorkspaceId('workspace:joined')
     workspaces.set(otherId, { id: otherId, path: join(root, 'other-checkout'), attachSession: async () => {} })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('global-add'), workspaceId,
@@ -100,7 +100,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('speaks, reads and starts through the Main stream tools', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('main-project'), workspaceId, name: 'work', description: '', memberIds: [] })
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('main-add'), workspaceId, handle: 'builder', description: '', presetId: 'team-member', projectRefs: [projectRef] })
@@ -128,7 +128,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('accepts a unique Workspace id abbreviation and points at the fix when the abbreviation is not unique', async () => {
-    const { ctx, workspaces } = await realHarness()
+    const { ctx, workspaces } = await realHarnessFastRelease()
     const homeId = WorkspaceId('workspace:1a2b3c4d-0000-4000-8000-000000000001')
     const otherId = WorkspaceId('workspace:1a2b3c4d-0000-4000-8000-000000000002')
     workspaces.set(homeId, { id: homeId, path: '/tmp/other-checkout', attachSession: async () => {} })
@@ -163,7 +163,7 @@ describe('Agent Team Member lifecycle', () => {
     try {
       vi.setSystemTime(new Date('2026-10-25T08:00:00Z'))
       const adapter = new ScriptedAdapter()
-      const { ctx, workspaceId } = await realHarness(adapter)
+      const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const project = await ctx.agentTeam.createProject({ requestId: requestId('reminder-project'), workspaceId, name: 'engineering', description: '' })
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('reminder-add'), workspaceId, handle: 'builder', description: '', presetId: 'team-member', projectRefs: [projectRef] })
@@ -217,7 +217,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('every argument-shape rejection names the next action', async () => {
-    const { ctx, workspaceId } = await realHarness()
+    const { ctx, workspaceId } = await realHarnessFastRelease()
     const project = await ctx.agentTeam.createProject({ requestId: requestId('shape-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('shape-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(added.status.member.sessionId)!
@@ -274,7 +274,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('archives a Member: session disposed and archived, private memory kept, claims released', async () => {
-    const { ctx, workspaceId, archived } = await realHarness()
+    const { ctx, workspaceId, archived } = await realHarnessFastRelease()
     const project = await ctx.agentTeam.createProject({ requestId: requestId('archive-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('archive-add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const memberId = added.status.member.memberId
@@ -319,7 +319,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('retries an archive after the post-commit Session archive fails', async () => {
-    const { ctx, workspaceId, archived, archiveFailures } = await realHarness()
+    const { ctx, workspaceId, archived, archiveFailures } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('archive-retry-add'), workspaceId,
       handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
     const memberId = added.status.member.memberId
@@ -336,7 +336,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('converges an archive interrupted after its commit during startup', async () => {
-    const { ctx, workspaceId, archived, archiveFailures, teamFiber } = await realHarness()
+    const { ctx, workspaceId, archived, archiveFailures, teamFiber } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('arch-boot-add'), workspaceId,
       handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
     const memberId = added.status.member.memberId
@@ -370,7 +370,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('converges an archive whose Agent disposal failed during startup', async () => {
-    const { ctx, workspaceId, archived, teamFiber } = await realHarness()
+    const { ctx, workspaceId, archived, teamFiber } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('arch-dispose-add'), workspaceId,
       handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
     const memberId = added.status.member.memberId
@@ -398,7 +398,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('finishes a removal whose private-memory cleanup failed when the Host restarts', async () => {
-    const { ctx, workspaceId, archived, teamFiber } = await realHarness()
+    const { ctx, workspaceId, archived, teamFiber } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('remove-fs-add'), workspaceId,
       handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
     const memberId = added.status.member.memberId
@@ -425,7 +425,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('keeps a failing private-memory cleanup from failing startup and retries it at the next boot', async () => {
-    const { ctx, workspaceId, archived, teamFiber } = await realHarness()
+    const { ctx, workspaceId, archived, teamFiber } = await realHarnessFastRelease()
     const removed = await ctx.agentTeam.addMember({ requestId: requestId('boot-fs-remove'), workspaceId,
       handle: 'victim', description: '', presetId: 'team-member', projectRefs: [] })
     const keeper = await ctx.agentTeam.addMember({ requestId: requestId('boot-fs-keep'), workspaceId,
@@ -458,7 +458,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('keeps a suspended Member suspended across startup and finishes a disposal-failed suspension on retry', async () => {
-    const { ctx, workspaceId, archived, teamFiber } = await realHarness()
+    const { ctx, workspaceId, archived, teamFiber } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('susp-boot-add'), workspaceId,
       handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
     const memberId = added.status.member.memberId
@@ -493,7 +493,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('finishes an interrupted suspension through explicit recovery instead of steering the stray generation', async () => {
-    const { ctx, workspaceId, archived } = await realHarness()
+    const { ctx, workspaceId, archived } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('susp-recover-add'), workspaceId,
       handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
     const memberId = added.status.member.memberId
@@ -514,7 +514,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('creates, suspends, resumes, and removes an exact Team-owned Agent session', async () => {
-    const { ctx, workspaceId, root, checkout } = await realHarness()
+    const { ctx, workspaceId, root, checkout } = await realHarnessFastRelease()
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     expect(added.status.availability).toBe('active')
@@ -553,7 +553,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('surfaces an orphaned preset composition and rebuilds the Member on resume', async () => {
-    const { ctx, workspaceId, presets } = await realHarness()
+    const { ctx, workspaceId, presets } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [] })
     expect(added.status.presence).toBe('available')
     const live = ctx.agents.get(added.status.member.sessionId)!
@@ -582,7 +582,7 @@ describe('Agent Team Member lifecycle', () => {
     // Member reports the same failure again from the same durable origin.
     const adapter = new ScriptedAdapter()
     adapter.failWith = new LlmError('gateway answered 401', 'AUTH')
-    const { ctx, workspaceId, teamFiber } = await realHarness(adapter)
+    const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('restart-project'), workspaceId, name: 'engineering', description: '' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('restart-add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const memberId = added.status.member.memberId
@@ -611,7 +611,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('reports an unexpected Team wake cancellation before turn start without blaming ordinary notice replacement', async () => {
     const adapter = new EmptyAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('pre-turn-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('pre-turn-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(added.status.member.sessionId)!
@@ -648,7 +648,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('restarts a Member whose activation failed and rejects restart for suspended Members', async () => {
-    const { ctx, workspaceId, presets } = await realHarness()
+    const { ctx, workspaceId, presets } = await realHarnessFastRelease()
     presets.failingMount = true
     const added = await ctx.agentTeam.addMember({ requestId: requestId('add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [] })
     expect(added.status.availability).toBe('unavailable')
@@ -672,7 +672,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('resumes a suspended Member without consulting the persistence tree walk', async () => {
-    const { ctx, workspaceId } = await realHarness()
+    const { ctx, workspaceId } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('resume-add'), workspaceId, handle: 'restorer', description: 'Restores the exact session', presetId: 'team-member', projectRefs: [] })
     expect(added.status.availability).toBe('active')
     const memberId = added.status.member.memberId
@@ -690,7 +690,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('retries a transient persistence walk failure while restarting a Member', async () => {
-    const { ctx, workspaceId, teamFiber } = await realHarness()
+    const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease()
     await ctx.agentTeam.addMember({ requestId: requestId('retry-add'), workspaceId, handle: 'retrier', description: 'Survives a transient walk failure', presetId: 'team-member', projectRefs: [] })
 
     // Host restart remounts the plugin and the startup restore walks the
@@ -718,7 +718,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('creates a Member with no description and no Projects and lights delivery on mention', async () => {
-    const { ctx, workspaceId, teamFiber } = await realHarness()
+    const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease()
     const bare = await ctx.agentTeam.addMember({ requestId: requestId('bare'), workspaceId, handle: 'bare', description: '', presetId: 'team-member', projectRefs: [] })
     expect(bare.status.availability).toBe('active')
     expect(bare.status.member.description).toBe('')
@@ -748,7 +748,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('requires referenced Project authority and rejects an incomplete Team preset before publication', async () => {
-    const { ctx, workspaceId } = await realHarness()
+    const { ctx, workspaceId } = await realHarnessFastRelease()
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     await expect(ctx.agentTeam.addMember({ requestId: requestId('wrong-workspace'), workspaceId, handle: 'wrong', description: 'Wrong project', presetId: 'team-member', projectRefs: ['project:missing' as AgentTeamProjectRef] })).rejects.toThrow(/unknown Project/)
     const first = await ctx.agentTeam.addMember({ requestId: requestId('first'), workspaceId, handle: 'first', description: 'First', presetId: 'team-member', projectRefs: [project.project.projectRef] })
@@ -757,7 +757,7 @@ describe('Agent Team Member lifecycle', () => {
   })
 
   it('runs the five-tool pull protocol through one live Team Member', async () => {
-    const { ctx, workspaceId } = await realHarness()
+    const { ctx, workspaceId } = await realHarnessFastRelease()
     const project = await ctx.agentTeam.createProject({ requestId: requestId('protocol-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('protocol-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const reviewer = await ctx.agentTeam.addMember({ requestId: requestId('protocol-reviewer'), workspaceId, handle: 'reviewer', description: 'Reviews changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
@@ -939,7 +939,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('delivers a direct message through the tool and injects it into the live recipient session', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('dm-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('dm-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const reviewer = await ctx.agentTeam.addMember({ requestId: requestId('dm-reviewer'), workspaceId, handle: 'reviewer', description: 'Reviews changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
@@ -1045,7 +1045,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('injects one durable clock snapshot at turn start and stays quiet within the refresh interval', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('clock-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('clock-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1091,7 +1091,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('returns a rejected Team result to the next model step without ending the turn', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('loop-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('loop-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1110,10 +1110,10 @@ describe('Agent Team Member lifecycle', () => {
       taskRef: started.task!.taskRef, body: 'Premature reply', baseRevision: update.thread.revision }))
     adapter.enqueue(textResponse('I will read the Thread before replying.'))
 
-    // The committed Human update leaves durable unread work, so its pending
-    // hint wakes the idle Member; that wake carries the model steps under test.
-    const idle = waitForIdle(ctx, agent)
-    await idle
+    // The committed Human update leaves durable unread work, so its armed
+    // batch releases one tick after the commit; that release wake carries the
+    // model steps under test.
+    await waitFor(() => adapter.requests.length === 3 ? true : undefined)
 
     expect(adapter.requests).toHaveLength(3)
     const afterRejection = JSON.stringify(adapter.requests[2]!.messages)
@@ -1125,9 +1125,9 @@ describe('Agent Team Member lifecycle', () => {
     expect(results.map(result => (result.data.message as { isError?: boolean }).isError)).toEqual([false, false])
   })
 
-  it('coalesces updates and delivers a running Member hint only at the next step boundary', async () => {
+  it('coalesces updates and releases one ordinary batch after the completed turn', async () => {
     const adapter = new GatedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('safe-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('safe-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1147,6 +1147,9 @@ describe('Agent Team Member lifecycle', () => {
     adapter.enqueue(textResponse('I will triage Team Inbox next.'))
     adapter.release.resolve()
     await agent.whenIdle()
+    // Running Members are never interrupted: the two updates armed one batch,
+    // which releases after the turn ends completed.
+    await waitFor(() => adapter.requests.length === 2 ? true : undefined)
 
     expect(adapter.requests).toHaveLength(2)
     const safeBoundaryRequest = JSON.stringify(adapter.requests[1]!.messages)
@@ -1162,7 +1165,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('wakes an idle Member with a direct mention body and source', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('top-level-wake-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('top-level-wake-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1190,7 +1193,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('delivers a mention in an owner-started Thread to the mentioned Member', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('peer-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const starter = await ctx.agentTeam.addMember({ requestId: requestId('peer-starter'), workspaceId, handle: 'starter', description: 'Starts work', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const peer = await ctx.agentTeam.addMember({ requestId: requestId('peer-peer'), workspaceId, handle: 'peer', description: 'Peers in', presetId: 'team-member', projectRefs: [project.project.projectRef] })
@@ -1231,7 +1234,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('resolves what replies answer once per read, including restored background', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('reply-window-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('reply-window-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1279,7 +1282,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('names what a reply answers in the mention notice, with the ref it hands back', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('replies-to-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('replies-to-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1309,7 +1312,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('bounds automatic direct context while retaining omitted Messages in durable Inbox', async () => {
     const adapter = new GatedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('bounded-project'), workspaceId,
       name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('bounded-builder'), workspaceId, handle: 'builder',
@@ -1344,7 +1347,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('wakes an affected Member with a Task close and released Claim summary', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('task-update-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('task-update-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1380,7 +1383,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('wakes an idle Member from durable Inbox state without injecting Thread bodies', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('wake-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('wake-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1391,7 +1394,7 @@ describe('Agent Team Member lifecycle', () => {
     adapter.enqueue(textResponse('I will inspect Team Inbox.'))
     const first = await ctx.agentTeam.reply({ requestId: requestId('wake-reply-1'), workspaceId, taskRef: started.task!.taskRef, body: 'Please inspect the durable wake.', baseRevision: humanRead.thread.revision })
     if (first.kind !== 'committed') throw new Error(`expected committed reply, received ${first.kind}`)
-    await agent.whenIdle()
+    await waitFor(() => adapter.requests.length === 1 ? true : undefined)
     expect(adapter.requests).toHaveLength(1)
     expect(JSON.stringify(adapter.requests[0]!.messages)).toContain('Team Inbox has unread work')
     expect(JSON.stringify(adapter.requests[0]!.messages)).not.toContain('Please inspect the durable wake.')
@@ -1399,14 +1402,14 @@ describe('Agent Team Member lifecycle', () => {
     adapter.enqueue(textResponse('I will triage both updates.'))
     const second = await ctx.agentTeam.reply({ requestId: requestId('wake-reply-2'), workspaceId, taskRef: started.task!.taskRef, body: 'A second update should coalesce.', baseRevision: first.thread.revision })
     if (second.kind !== 'committed') throw new Error(`expected committed reply, received ${second.kind}`)
-    await agent.whenIdle()
+    await waitFor(() => adapter.requests.length === 2 ? true : undefined)
     expect(adapter.requests).toHaveLength(2)
     expect(JSON.stringify(adapter.requests[1]!.messages)).not.toContain('A second update should coalesce.')
   })
 
   it('recovers a needed hint from durable unread state on Member resume', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('resume-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('resume-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1432,7 +1435,7 @@ describe('Agent Team Member lifecycle', () => {
     vi.useFakeTimers()
     try {
       const adapter = new ScriptedAdapter()
-      const { ctx, workspaceId } = await realHarness(adapter)
+      const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const project = await ctx.agentTeam.createProject({ requestId: requestId('automatic-recovery-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('automatic-recovery-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1465,7 +1468,7 @@ describe('Agent Team Member lifecycle', () => {
     vi.useFakeTimers()
     try {
       const adapter = new ScriptedAdapter()
-      const { ctx, workspaceId } = await realHarness(adapter)
+      const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('recovery-trace-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const memberId = builder.status.member.memberId
       const sessionId = builder.status.member.sessionId
@@ -1517,7 +1520,7 @@ describe('Agent Team Member lifecycle', () => {
     vi.useFakeTimers()
     try {
       const adapter = new ScriptedAdapter()
-      const { ctx, workspaceId } = await realHarness(adapter)
+      const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('suspend-recovery-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const agent = ctx.agents.get(builder.status.member.sessionId)!
 
@@ -1535,7 +1538,7 @@ describe('Agent Team Member lifecycle', () => {
     vi.useFakeTimers()
     try {
       const adapter = new ScriptedAdapter()
-      const { ctx, workspaceId } = await realHarness(adapter)
+      const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('structured-transport-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const agent = ctx.agents.get(builder.status.member.sessionId)!
 
@@ -1556,7 +1559,7 @@ describe('Agent Team Member lifecycle', () => {
     vi.useFakeTimers()
     try {
       const adapter = new ScriptedAdapter()
-      const { ctx, workspaceId } = await realHarness(adapter)
+      const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('structured-terminal-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const agent = ctx.agents.get(builder.status.member.sessionId)!
 
@@ -1577,7 +1580,7 @@ describe('Agent Team Member lifecycle', () => {
     vi.useFakeTimers()
     try {
       const adapter = new ScriptedAdapter()
-      const { ctx, workspaceId } = await realHarness(adapter)
+      const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const project = await ctx.agentTeam.createProject({ requestId: requestId('manual-recovery-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('manual-recovery-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1605,7 +1608,10 @@ describe('Agent Team Member lifecycle', () => {
       expect(steered).toContain('not yet read by the model')
       info.mockRestore()
 
-      expect(adapter.requests).toHaveLength(2)
+      // The armed ordinary batch never ran on its own: the operator's
+      // recovery continuation carries the durable Inbox with it, so the turn
+      // under test is the recovery turn itself.
+      expect(adapter.requests).toHaveLength(1)
       const request = JSON.stringify(adapter.requests.at(-1)!.messages)
       expect(request).toContain('The operator asked you to resume after the previous turn ended early.')
       expect(request).not.toContain('temporary service error')
@@ -1621,7 +1627,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('reissues a durable hint when a failed Member starts recovery work', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('error-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('error-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1631,7 +1637,7 @@ describe('Agent Team Member lifecycle', () => {
     const humanRead = await ctx.agentTeam.readThread({ requestId: requestId('error-human-read'), workspaceId, taskRef: started.task!.taskRef })
     const update = await ctx.agentTeam.reply({ requestId: requestId('error-update'), workspaceId, taskRef: started.task!.taskRef, body: 'Unread through runtime error', baseRevision: humanRead.thread.revision })
     if (update.kind !== 'committed') throw new Error(`expected committed reply, received ${update.kind}`)
-    await agent.whenIdle()
+    await waitFor(() => adapter.requests.length === 1 ? true : undefined)
     expect(ctx.agentTeam.members().find(status => status.member.memberId === builder.status.member.memberId)?.presence).toBe('error')
 
     adapter.enqueue(textResponse('I will recover by inspecting Team Inbox.'))
@@ -1644,7 +1650,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('reissues a needed hint from durable unread state after Host remount', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId, teamFiber } = await realHarness(adapter)
+    const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('remount-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('remount-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const agent = ctx.agents.get(builder.status.member.sessionId)!
@@ -1690,7 +1696,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('keeps a persisted Member session active after switching its model and restarting', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId, teamFiber } = await realHarness(adapter)
+    const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease(adapter)
     const added = await ctx.agentTeam.addMember({
       requestId: requestId('persisted-model-add'), workspaceId, handle: 'builder',
       description: 'Builds the implementation', presetId: 'team-member', projectRefs: [],
@@ -1728,7 +1734,7 @@ describe('Agent Team Member lifecycle', () => {
 
   it('applies Member model edits to a live Agent immediately and keeps pinned selections across restarts', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId } = await realHarness(adapter)
+    const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const createSpy = vi.spyOn(ctx.agents, 'create')
     const resumeSpy = vi.spyOn(ctx.agents, 'resume')
     // Activation goes through create or resume depending on whether the

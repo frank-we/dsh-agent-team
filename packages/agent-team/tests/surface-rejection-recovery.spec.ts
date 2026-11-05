@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanups, realHarness, ScriptedAdapter, textResponse, toolCallResponse, requestId, waitFor } from './helpers/member-harness.ts'
+import { realHarnessFastRelease, cleanups, realHarness, ScriptedAdapter, textResponse, toolCallResponse, requestId, waitFor } from './helpers/member-harness.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 vi.setConfig({ testTimeout: 60_000 })
@@ -9,7 +9,7 @@ afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => clea
 /** One real Member and a Thread they follow, with one ordinary Human reply waiting unread. */
 async function waitingThread(body: string) {
   const adapter = new ScriptedAdapter()
-  const test = await realHarness(adapter)
+  const test = await realHarnessFastRelease(adapter)
   const project = await test.ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId: test.workspaceId,
     name: 'engineering', description: 'Engineering work' })
   const member = await test.ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId: test.workspaceId,

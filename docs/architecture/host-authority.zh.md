@@ -22,7 +22,7 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - 它的地址是 `activityRef`（一个事件）或 `operationId`（本人同一次 operation 的完整原子事件组，按该 operation 自己的顺序），两者恰取其一，且记录不得点名其他 Member。未知 ref、别人的回执、读者在其中并不持有回执的来源，是同一种拒绝，因为被寻址的集合是从操作前投影里本人自己的回执照出来的。
 - 答案只带本人最小事件、来源地址与当前访问说明——绝不是来源讨论、附件、其他人的 history、内部路径、write token，也不是恢复的权限。replay 重导被寻址集合并精确比对被移除的回执，所以消费了伪造、多带或跨来源回执的记录在重开时被拒。
 - 容量判断在 ledger 队列里、记录存在之前渲染：模型的读取容量与固定输出上限都装不下的结果什么也不消费，原子整组要么全确认、要么不确认；相同重试从已存记录自己的 delta 回答，而不是第二次消费。这个 kind 不改任何 Thread scope，也不唤醒任何其他参与者，因此它不观察 Attention，也不修订 Thread、Task 或 Project。
-- Agent 通过与 Thread marker 相同的 direct 通知路径被 Main stream marker 唤醒；Attention 覆盖的普通 Main stream 更新同样立即投递。未读事实分成两条独立规划的 lane——timely 承载读者自己的义务或召唤，ordinary 承载其余——lane 从不写入 operation。Thread 的普通更新只因读者 follow 了该 Thread 才到达。`covered` 是每条 lane 一份的进程内签名，阻止对同一批未变 facts 的第二次尝试；已入队但尚未读取的通知会被替换，而不是叠加。
+- Agent 通过与 Thread marker 相同的 direct 通知路径被 Main stream marker 唤醒；Attention 覆盖的普通 Main stream 更新走 ordinary lane 的有界释放：commit 只武装批次，在本 Member 自己的 turn 结束后才投递。未读事实分成两条 lane——timely 承载读者自己的义务或召唤，ordinary 承载其余——lane 从不写入 operation。`covered` 是每条 lane 一份的进程内签名，阻止对同一批未变 facts 的第二次尝试；已入队但尚未读取的通知会被替换，而不是叠加。
 - 回复把被回答的 Message 记为自身 Message 上的 `replyToMessageRef`，Host 在提交前用 ledger 解析这个 ref：未知的 ref、或属于别的 Thread 的 ref 一律拒绝，不会被存下。父消息作者在提交时加入收件人，与 mention 走同一套解析、拿同一个 direct marker 被送达——全程没有任何邀请环节。规则版本 2 下 `undeliveredMentions` 永远不会被填上：每个可寻址的收件人都会送达，不论该 Thread 是否曾经承载过它，也不因此开始任何 Attention。报告未送达的残余只属于版本 1 兼容路径。被引用的画面 —— 父消息作者与其正文一行 —— 是读取期派生（`replyTo`），绝不是第二份存储副本。因此它不可能与父消息不一致，父消息不在本次读取这一页里时也照样填得上。ref 不再可解析时只留裸 ref。引用不是可选项：这个参数属于回复契约的一部分，携带 ref 的回复只按 ref 本身被接受或拒绝。
 - Projections、Inbox results、tools、commands、Remote responses 和 UI 都从已提交的 operations 派生。
 - Client code 不得解释 ledger records，也不得创建 parallel authority。

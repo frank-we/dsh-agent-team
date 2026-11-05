@@ -8,6 +8,7 @@
 import z from '@deepseek-ai/schemastery'
 import type { Volatile } from '@deepseek-ai/cordis'
 import { DEFAULT_MEMBER_COMPACTION, type MemberCompactionConfig } from './member-compaction.ts'
+import { DEFAULT_ORDINARY_DELIVERY, type OrdinaryDeliveryConfig } from './ordinary-schedule.ts'
 import { DEFAULT_WAKE_RECYCLE, type WakeRecycleConfig } from './wake-recycle.ts'
 import { HUMAN_PROFILE_DEFAULT_NAME, HUMAN_PROFILE_SETTINGS_SCHEMA, assertValidHumanName } from './human-profile.ts'
 
@@ -21,6 +22,7 @@ export interface Config {
   avatarRef: Volatile<string | undefined>
   wakeRecycle: Volatile<WakeRecycleConfig>
   memberCompaction: Volatile<MemberCompactionConfig>
+  ordinaryDelivery: Volatile<OrdinaryDeliveryConfig>
 }
 
 /**
@@ -40,11 +42,24 @@ const MEMBER_COMPACTION_VALUE = z.object({
   tokens: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_MEMBER_COMPACTION.tokens),
 })
 
+/**
+ * The ordinary lane's delivery clock as one volatile group: both windows are
+ * bounded non-negative integers, so no deployment value can make the schedule
+ * unbounded or negative.
+ */
+const ORDINARY_DELIVERY_VALUE = z.object({
+  windowMs: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_ORDINARY_DELIVERY.windowMs),
+  cooldownMs: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_ORDINARY_DELIVERY.cooldownMs),
+})
+
 /** The wake-swap thresholds as one volatile group, with its own defaults so an unwritten profile still resolves a complete config. */
 export const WAKE_RECYCLE_SETTINGS_SCHEMA = WAKE_RECYCLE_VALUE.default({}).volatile()
 
 /** The Member input budget as one volatile group. */
 export const MEMBER_COMPACTION_SETTINGS_SCHEMA = MEMBER_COMPACTION_VALUE.default({}).volatile()
+
+/** The ordinary lane's delivery clock as one volatile group. */
+export const ORDINARY_DELIVERY_SETTINGS_SCHEMA = ORDINARY_DELIVERY_VALUE.default({}).volatile()
 
 /**
  * The Host row's whole schema: the profile fields verbatim, so {@link HUMAN_PROFILE_SETTINGS_SCHEMA} keeps owning their volatility and defaults.
@@ -54,9 +69,14 @@ export const TEAM_HOST_ROW_SETTINGS_SCHEMA = z.object({
   ...HUMAN_PROFILE_SETTINGS_SCHEMA.dict,
   wakeRecycle: WAKE_RECYCLE_SETTINGS_SCHEMA,
   memberCompaction: MEMBER_COMPACTION_SETTINGS_SCHEMA,
+  ordinaryDelivery: ORDINARY_DELIVERY_SETTINGS_SCHEMA,
 })
 
-/** Every field the row stores, in the order a migration writes them. */
+/**
+ * The fields the rename migration may write, in the order it writes them. The
+ * ordinary delivery group is deliberately absent: it postdates the rename and
+ * has no pre-rename source, so it always resolves from its schema defaults.
+ */
 export const HOST_ROW_FIELDS = ['name', 'avatarRef', 'wakeRecycle', 'memberCompaction'] as const
 
 export type HostRowField = typeof HOST_ROW_FIELDS[number]

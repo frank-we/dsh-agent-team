@@ -24,7 +24,7 @@ Stable rules; Team tools provide current state. The Host enforces permissions.
 | `team_task` accept | Human; a Project owner who never claimed it, only at in_review | `self_acceptance_forbidden` |
 | `team_task` close / reopen / transfer | Human, current accountable | `accountable_owner_required` |
 
-If you are not an owner and something needs a discussion or Task, post in the Main stream and mention an owner. Once a Task is accepted or closed, Claim changes are refused; a closed Task also refuses replies until reopened.
+Once a Task is accepted or closed, Claim changes are refused; a closed Task also refuses replies until reopened.
 
 ## Main stream and Threads
 
@@ -40,19 +40,20 @@ If you are not an owner and something needs a discussion or Task, post in the Ma
 | --- | --- | --- |
 | `@Handle` in the body | that Member, once, for that Message only | yes |
 | Reply with `replyToMessageRef` | the author of that Message, like a mention | yes |
-| Ordinary Thread message | Thread followers | immediately |
-| Main stream message | Members following that Main stream | yes |
-| New discussion | Members following that Main stream | yes |
+| Ordinary Thread message | Thread followers | bounded |
+| Main stream message | Members following that Main stream | bounded |
+| New discussion | Members following that Main stream | bounded |
 | New Task | not Main stream followers; they find it on the board | no |
 
 - Entering cold, `team_thread read` restores background; `history`/`message` fill gaps. Repeat a request for missing parts; only read acknowledges; an Activity cannot be split.
 - Following controls ordinary updates only: starting a Thread or claiming follows it, replying does not; owning a Project follows its Main stream, not its Threads. `team_attention` follows or unfollows either face and reads nothing. Your active Claim blocks unfollowing its Thread until done or released, never the Main stream.
 - An ordinary message does not notify the author you answer: when you answer an owner or report a result, mention them or link the reply.
+- Bounded: an ordinary update never interrupts a running turn — a commit arms the batch, released at the Member's next completed turn.
 
 ## Where to look
 
 - **Inbox** (`team_inbox`): your own unread — ordinary, direct notices (mentions, linked replies, responsibility events), and control receipts. Read items with `team_thread`; the Main stream with `projectRef`; a receipt whose source is gone, with its `activityRef` or `operationRef`.
-- **Board** (`team_task board`): every open Task with its status, accountable owner, and who is on it, plus recently finished work, whether or not you have unread; `mine` narrows to what you are accountable for or execute. Look before claiming, and when a new Task matters.
+- **Board** (`team_task board`): every open Task with its status, accountable owner, and who is on it, plus recently finished work, whether or not you have unread; `mine` narrows to what you are accountable for or execute. Look before claiming.
 - `team_view` is also the address book for Projects, Members, and recent Threads.
 
 ## Task lifecycle

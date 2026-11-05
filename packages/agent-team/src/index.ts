@@ -47,6 +47,7 @@ import { installMemberCompaction, type MemberCompactionConfig } from './member-c
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
 import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
+import { OrdinaryScheduler, type OrdinaryReleaseVia } from './ordinary-schedule.ts'
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
 import { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
@@ -196,7 +197,7 @@ export { agentTeamDomainSpec, agentTeamOperationSchema } from './spec.ts'
 export type * from './types.ts'
 export { AGENT_TEAM_HUMAN_HANDLE, AGENT_TEAM_HUMAN_MEMBER_ID, AGENT_TEAM_INITIALIZE_REQUEST_ID } from './ledger.ts'
 export { HUMAN_PROFILE_DEFAULT_NAME, HUMAN_PROFILE_REPO_URL, HUMAN_PROFILE_SETTINGS_SCHEMA, HUMAN_PROFILE_VERSION, assertValidHumanName, normalizeHumanName } from './human-profile.ts'
-export { HOST_ROW_FIELDS, MEMBER_COMPACTION_SETTINGS_SCHEMA, TEAM_HOST_ROW_SETTINGS_SCHEMA, WAKE_RECYCLE_SETTINGS_SCHEMA, planHostRowWrite, type Config, type HostRowField, type HostRowWrite } from './host-row-settings.ts'
+export { HOST_ROW_FIELDS, MEMBER_COMPACTION_SETTINGS_SCHEMA, ORDINARY_DELIVERY_SETTINGS_SCHEMA, TEAM_HOST_ROW_SETTINGS_SCHEMA, WAKE_RECYCLE_SETTINGS_SCHEMA, planHostRowWrite, type Config, type HostRowField, type HostRowWrite } from './host-row-settings.ts'
 export { HUMAN_PROFILE_SETTINGS_NAMESPACE, LEGACY_HUMAN_PROFILE_SETTINGS_NAMESPACE } from './human-settings.ts'
 export { humanAvatarsRoot } from './human-avatar.ts'
 export { AGENT_TEAM_TOOL_NAMES } from './member-runtime.ts'
@@ -235,14 +236,24 @@ interface ChangeWaiter {
 }
 
 /**
- * Why one Inbox wake ran: the committed operation (with its request id) or the lifecycle step rederiving the same durable facts.
- * A retry after a failed wake is a new attempt over the same facts, never a new request.
+ * Why one Inbox wake ran: the committed operation (with its request id), the lifecycle step rederiving the same durable facts,
+ * or the bounded ordinary release an armed batch earned. A retry after a failed wake is a new attempt over the same facts, never a new request.
  */
 type NotificationCause =
   | { readonly kind: 'commit'; readonly receipt: AgentTeamOperationReceipt; readonly operationKind: AgentTeamOperation['kind'] }
   | { readonly kind: 'transition'; readonly requestId: AgentTeamRequestId; readonly previousSessionId: SessionId }
   | { readonly kind: 'activation'; readonly previousSessionId?: SessionId }
-  | { readonly kind: 'running' }
+  | { readonly kind: 'running'; readonly recoveryReissue?: true }
+  | { readonly kind: 'release'; readonly via: OrdinaryReleaseVia }
+
+/**
+ * The commit kinds that are the reader's own read of already-presented facts.
+ * Their edge never arms the ordinary window — the presented cutoff keeps its
+ * self-read route — while a new external fact still arms the next batch.
+ */
+const ORDINARY_READ_OPERATION_KINDS: ReadonlySet<AgentTeamOperation['kind']> = new Set<AgentTeamOperation['kind']>([
+  'team/thread-read', 'team/main-stream-read', 'team/control-read',
+])
 
 /**
  * One Member's Inbox notice delivery state. `covered` is the durable fact set the queued notice answers;
@@ -432,6 +443,21 @@ export default class AgentTeam extends TypertRemoteService {
    * diagnostic is kept; explicit recovery (activation, session transition, new generation) is the way back in.
    */
   private readonly notificationStops = new Map<AgentTeamMemberId, NotificationStop>()
+  /**
+   * The ordinary lane's delivery clock: per-Member armed batch, first-fact
+   * window, cooldown anchor and the one owned deadline timer. Delivery-period
+   * state like `covered` — never ledger state; a release rederives through
+   * `planInboxDelivery`, which stays the only coverage authority, so armed is
+   * never mistaken for presented.
+   */
+  private readonly ordinaryScheduler = new OrdinaryScheduler({
+    config: () => this.config.ordinaryDelivery.get(),
+    now: () => Date.now(),
+    isRunning: memberId => this.handles.get(memberId)?.agent.status !== 'idle',
+    isStopped: memberId => this.notificationStops.has(memberId),
+    release: (memberId, via) => this.attemptOrdinaryRelease(memberId, via),
+    debug: message => { this.ctx.logger.debug(message) },
+  })
   private attachmentGcTimer?: ReturnType<typeof setInterval> | undefined
   /**
    * New-release check behind the settings footnote. Memory-only and background-refreshed,
@@ -844,7 +870,12 @@ export default class AgentTeam extends TypertRemoteService {
         this.emitMemberPresenceChanged(member)
         // A transition in flight delivers its own sequenced rederived Inbox
         // after any carried input; a status-driven steer would leapfrog it.
-        if (!this.contextManagement.isTransitioning(member.memberId)) this.notifyMember(agent, { kind: 'running' })
+        // A Member that failed and now starts work again rederives its durable
+        // Inbox as it enters recovery — N08's zero-push governs ordinary
+        // running edges, not this failure-recovery reissue.
+        if (!this.contextManagement.isTransitioning(member.memberId)) {
+          this.notifyMember(agent, { kind: 'running', ...(recovered || preTurnRecovered ? { recoveryReissue: true as const } : {}) })
+        }
       }
       // A turn that ends without an error closes any automatic recovery episode.
       // The idle transition is presence-affecting (working → available), so it wakes presence watchers like the running transition; otherwise cached Client rows keep showing the Member as working.
@@ -876,6 +907,18 @@ export default class AgentTeam extends TypertRemoteService {
       this.setPreTurnCancellation(member.memberId, pending.sessionId)
       this.emitMemberPresenceChanged(member)
     })
+    // One actual completed turn is the only ordinary release candidate. Every
+    // other end reason — step boundaries, tool returns, error, blocked,
+    // aborted, max-tokens — neither releases nor arms. The attempt runs from a
+    // fresh stack so the observer never blocks or awaits the Agent loop.
+    this.ctx.on('session/event', (session, event) => {
+      if (event.type !== 'turn/end' || event.data.reason.kind !== 'completed') return
+      for (const [memberId, handle] of this.handles) {
+        if (handle.agent.session !== session) continue
+        this.ordinaryScheduler.onCompletedTurn(memberId)
+        return
+      }
+    })
     const storageDomain = this.openTeamStorage()
     const domain = await storageDomain.open(agentTeamDomainSpec)
     this.ctx.effect(() => async () => {
@@ -889,6 +932,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.shutdownController.abort({ kind: 'disposed' })
         this.memberRuntime.releaseTurnWaits()
         this.recovery.dispose()
+        this.ordinaryScheduler.disposeAll()
         this.contextManagement.dispose()
         if (this.attachmentGcTimer !== undefined) clearInterval(this.attachmentGcTimer)
         this.attachmentGcTimer = undefined
@@ -1403,6 +1447,9 @@ export default class AgentTeam extends TypertRemoteService {
     this.memberRuntime.forgetMember(memberId)
     this.clearMemberFailure(memberId, 'activation')
     this.dropInboxCoverage(memberId)
+    // The successor rederives the same durable facts through its own explicit
+    // recovery delivery; nothing armed is inherited across the generation.
+    this.ordinaryScheduler.forget(memberId)
     // The previous log survives on disk; archiving hides it from every
     // grouping surface so one Member keeps exactly one visible Session.
     await this.waitLogged('wait-external', { label: this.memberLabel(memberId), sessionId: previousSessionId },
@@ -1553,6 +1600,10 @@ export default class AgentTeam extends TypertRemoteService {
     }
     this.trackTeamWake(handle.agent, hint)
     handle.agent.steer(hint)
+    // The recovery continuation carries the durable Inbox with it, so an armed
+    // ordinary batch is presented by it: consume the batch, and leave the
+    // cooldown alone — another's wake is not an ordinary automatic wake.
+    this.ordinaryScheduler.consume(member.memberId)
     this.ctx.logger.info(`agent-team: ${trigger} continuation steered for ${this.memberScope(member.memberId, handle.agent.session.id)}${notifications.length === 0 && mainNotifications.length === 0 ? '' : ` carrying ${this.notificationIdentity(notifications, mainNotifications)}`}: it is queued for the Member's next step, not yet read by the model`)
   }
 
@@ -3045,6 +3096,9 @@ export default class AgentTeam extends TypertRemoteService {
         ? 'Member activation'
         : `Member activation previousSession '${cause.previousSessionId}'`
     }
+    if (cause.kind === 'release') {
+      return `ordinary release via ${cause.via}`
+    }
     return 'running transition'
   }
 
@@ -3123,6 +3177,8 @@ export default class AgentTeam extends TypertRemoteService {
     if (cause.kind === 'transition' || cause.kind === 'activation') this.notificationStops.delete(member.memberId)
     if (notifications.length === 0 && mainNotifications.length === 0) {
       this.dropInboxCoverage(member.memberId)
+      // Nothing unread anywhere: an armed batch would have nothing to release.
+      this.ordinaryScheduler.forget(member.memberId)
       this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the Member has no unread Team facts`)
       return
     }
@@ -3151,18 +3207,93 @@ export default class AgentTeam extends TypertRemoteService {
     // The reader's own summons goes first, alone: the timely notice carries no
     // ordinary backlog, and it withdraws the stale ordinary notice it supersedes
     // while the ordinary facts keep their debt.
+    let ordinaryPlan = plans.ordinary
     if (plans.timely.trigger !== undefined) {
       this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
+      // The timely delivery may have withdrawn the stale ordinary notice and
+      // dropped that lane's coverage, so the ordinary plan rederives against
+      // the post-delivery state instead of the snapshot taken above.
+      const after = this.inboxNoticeDeliveries.get(member.memberId)
+      ordinaryPlan = this.inboxDeliveryPlan(lanes.ordinary.threads, mainNotifications, {
+        covered: after?.ordinary?.covered,
+        undelivered: after?.ordinary?.undelivered,
+      })
+    }
+    if (ordinaryPlan.trigger === undefined) {
+      // Every unread fact the pending notice already presents, so an armed
+      // batch would have nothing new to release: its window is dropped with
+      // the coverage it can no longer answer.
+      this.ordinaryScheduler.forget(member.memberId)
+      if (plans.timely.trigger === undefined) {
+        const facts = this.notificationIdentity(notifications, mainNotifications)
+        this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: ${plans.timely.signature === '' && plans.ordinary.signature === ''
+          ? 'the Member has no unread Team facts'
+          : `the same unread facts (${facts}) already have a delivery attempt`}`)
+      } else {
+        this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: lane 'ordinary' has no un-presented facts after the timely delivery`)
+      }
       return
     }
-    if (plans.ordinary.trigger === undefined) {
-      const facts = this.notificationIdentity(notifications, mainNotifications)
-      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: ${plans.timely.signature === '' && plans.ordinary.signature === ''
-        ? 'the Member has no unread Team facts'
-        : `the same unread facts (${facts}) already have a delivery attempt`}`)
+    // Explicit recovery delivers the rederived ordinary lane immediately — it
+    // is the way back in for a stopped Member, and a swap's successor must
+    // carry its durable facts. So does a Member that failed and starts its
+    // recovery work: the reissue is the failure-recovery path, not an ordinary
+    // running edge. A bounded release delivers the armed batch.
+    if (cause.kind === 'release' || cause.kind === 'activation' || cause.kind === 'transition'
+      || (cause.kind === 'running' && cause.recoveryReissue === true)) {
+      this.deliverLaneNotice(agent, member, cause, 'ordinary', lanes.ordinary, ordinaryPlan, sequenced)
       return
     }
-    this.deliverLaneNotice(agent, member, cause, 'ordinary', lanes.ordinary, plans.ordinary, sequenced)
+    // A commit only arms the batch — the first un-presented external ordinary
+    // fact starts the window; later arrivals join it without extending the
+    // deadline. The reader's own read edges and the running status edge
+    // neither deliver nor arm, so a presented cutoff keeps its self-read
+    // route and an executing Member is never interrupted by ordinary work.
+    if (cause.kind === 'commit' && !ORDINARY_READ_OPERATION_KINDS.has(cause.operationKind)) {
+      this.ordinaryScheduler.arm(member.memberId)
+    }
+  }
+
+  /**
+   * One bounded release attempt for the armed ordinary batch, always invoked
+   * from a fresh stack by the scheduler. The attempt re-verifies the Member's
+   * state synchronously — exact handle identity, enabled, accepting Host, no
+   * transition in flight, no queued non-Team work — and a qualified attempt
+   * always consumes the armed batch: the facts are either presented or stay
+   * owed behind the stop, and the next first fact arms a fresh window. An
+   * unqualified attempt keeps the batch and waits for the next actual
+   * completed turn instead of polling.
+   */
+  private attemptOrdinaryRelease(memberId: AgentTeamMemberId, via: OrdinaryReleaseVia): void {
+    const handle = this.handles.get(memberId)
+    const agent = handle?.agent
+    const member = agent === undefined ? undefined : this.memberForAgent(agent)
+    if (agent === undefined || member === undefined) {
+      this.ctx.logger.debug(`agent-team: ordinary release skipped for member '${memberId}' via ${via}: the Member has no live Agent`)
+      return
+    }
+    const scope = this.memberScope(memberId, agent.id)
+    if (member.state !== 'enabled') {
+      this.ctx.logger.debug(`agent-team: ordinary release skipped for ${scope} via ${via}: the Member is ${member.state}`)
+      return
+    }
+    if (!this.accepting || this.contextManagement.isTransitioning(memberId)) {
+      this.ctx.logger.debug(`agent-team: ordinary release skipped for ${scope} via ${via}: ${this.accepting ? 'a session transition is in flight' : 'the Host is shutting down'}; the armed batch waits for the next qualified boundary`)
+      return
+    }
+    if (this.notificationStops.has(memberId)) {
+      // The stopped Member's automatic retry never returns on its own: the
+      // debt and the diagnostic stand, and explicit recovery is the way back.
+      this.ordinaryScheduler.consume(memberId)
+      this.ctx.logger.debug(`agent-team: ordinary release skipped for ${scope} via ${via}: the automatic notification retry is stopped by an earlier failed delivery; the durable unread facts stay owed for explicit recovery`)
+      return
+    }
+    if ([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => this.isOrdinaryInput(message))) {
+      this.ctx.logger.debug(`agent-team: ordinary release skipped for ${scope} via ${via}: new non-Team work is queued and wins; the armed batch waits for the next qualified completion`)
+      return
+    }
+    this.deliverInboxNotice(agent, member, { kind: 'release', via }, false)
+    this.ordinaryScheduler.consume(memberId)
   }
 
   /**
@@ -3182,6 +3313,10 @@ export default class AgentTeam extends TypertRemoteService {
     // facts. Its synchronous running transition must not replace that notice.
     if (pending.some(message => this.isRecoveryNotice(message))) {
       this.coverLaneFacts(member.memberId, lane, plan)
+      // The recovery instruction already carries these durable facts, so an
+      // armed ordinary batch is presented with them even though no new wake
+      // runs: consume it, but do not restart the cooldown on another's wake.
+      if (lane === 'ordinary') this.ordinaryScheduler.consume(member.memberId)
       this.ctx.logger.info(`agent-team: Team Inbox notice carried by the queued recovery instruction for ${scope} cause ${causeText} lane '${lane}' (${facts}): queued with that recovery instruction, not yet read by the model`)
       return
     }
@@ -3226,6 +3361,13 @@ export default class AgentTeam extends TypertRemoteService {
       return
     }
     this.ctx.logger.info(`agent-team: Team Inbox notice queued for ${scope} cause ${causeText} attempt ${attempt} delivery ${plan.trigger} lane '${lane}' queue '${sequenced ? 'follow-up turn' : 'next step'}' (${facts}): queued for the Member's next step, not yet read by the model`)
+    if (lane === 'ordinary') {
+      // This wake is the ordinary lane's own: the 60-second cooldown restarts
+      // from it, and the armed batch it presented is consumed — the next
+      // batch arms from the next first fact.
+      this.ordinaryScheduler.noteWake(member.memberId, Date.now())
+      this.ordinaryScheduler.consume(member.memberId)
+    }
   }
 
   /** Which lane a queued Inbox notice belongs to, from the wake tracked when it was queued. */
@@ -3615,6 +3757,7 @@ export default class AgentTeam extends TypertRemoteService {
   private clearMemberNotificationState(memberId: AgentTeamMemberId): void {
     this.inboxNoticeDeliveries.delete(memberId)
     this.notificationStops.delete(memberId)
+    this.ordinaryScheduler.forget(memberId)
   }
 
   /** Record that the queued lane notice now answers these facts, keeping the lane's attempt count. */

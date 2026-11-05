@@ -50,8 +50,25 @@ export async function realHarness(
   reopen?: { readonly root: string },
   realCompaction = false,
   storageBackend: 'memory' | 'sqlite' = 'memory',
+  options?: { readonly ordinaryDelivery?: { readonly windowMs: number; readonly cooldownMs: number } },
 ): Promise<MemberBootResult> {
-  const result = await bootMemberHarness(adapter, persistenceBackend, reopen, realCompaction, storageBackend)
+  const result = await bootMemberHarness(adapter, persistenceBackend, reopen, realCompaction, storageBackend, options)
   cleanups.push(() => result.dispose())
   return result
+}
+
+/**
+ * `realHarness` with the ordinary lane's windows collapsed to zero: a spec
+ * that tests delivery mechanics, not the shipped 5s/60s windows, boots with
+ * this so an armed batch releases one tick after its arm.
+ */
+export async function realHarnessFastRelease(
+  adapter: LlmAdapter = new EmptyAdapter(),
+  persistenceBackend: PersistenceBackend = 'jsonl',
+  reopen?: { readonly root: string },
+  realCompaction = false,
+  storageBackend: 'memory' | 'sqlite' = 'memory',
+): Promise<MemberBootResult> {
+  return realHarness(adapter, persistenceBackend, reopen, realCompaction, storageBackend,
+    { ordinaryDelivery: { windowMs: 0, cooldownMs: 0 } })
 }

@@ -24,7 +24,7 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
 })
 
-async function harness(): Promise<{ readonly ctx: Context }> {
+async function harness(ordinaryDelivery?: { readonly windowMs: number; readonly cooldownMs: number }): Promise<{ readonly ctx: Context }> {
   const ctx = new Context()
   await ctx.plugin(Storage)
   ctx.storage.backend.register('memory', new MemoryStorageBackend(new MemoryMediaPool()))
@@ -44,9 +44,21 @@ async function harness(): Promise<{ readonly ctx: Context }> {
   provideQuietTokenMeter(ctx)
   await ctx.plugin(agentTeamInvariant)
   await ctx.plugin(SessionProjectionRegistry)
-  const fiber = await ctx.plugin(AgentTeam)
+  const fiber = await ctx.plugin(AgentTeam,
+    ordinaryDelivery === undefined ? undefined : { ordinaryDelivery } as never)
   cleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })
   return { ctx }
+}
+
+/**
+ * The ordinary lane no longer delivers inside the commit: a commit arms the
+ * batch and the release runs one tick later. A spec that tests delivery
+ * mechanics, not the shipped 5s/60s windows, boots with both windows at zero
+ * and flushes that tick before it counts notices.
+ */
+async function flushOrdinaryRelease(): Promise<void> {
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setTimeout(resolve, 0))
 }
 
 /** One durable, enabled Member in the project, added through the live ledger so the Host's own state carries it. */
@@ -163,7 +175,7 @@ describe('post-commit delivery', () => {
   })
 
   it('retries a failed wake over ordinary Thread unread alone, which no marker explains', async () => {
-    const { ctx } = await harness()
+    const { ctx } = await harness({ windowMs: 0, cooldownMs: 0 })
     const info = vi.spyOn(ctx.logger, 'info')
     const project = await ctx.agentTeam.createProject({ requestId: requestId('ordinary-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const projectRef = project.project.projectRef
@@ -199,6 +211,7 @@ describe('post-commit delivery', () => {
     const replied = await ctx.agentTeam.reply({ requestId: requestId('ordinary-reply'), workspaceId: alpha,
       threadRef: started.thread.threadRef, baseRevision: started.thread.revision, body: 'First ordinary update' })
     if (replied.kind !== 'committed') throw new Error('expected a committed reply')
+    await flushOrdinaryRelease()
     expect(state.calls).toHaveLength(1)
     const notice = state.calls[0]!.content[0]
     expect(notice).toMatchObject({ type: 'text', text: expect.stringContaining('1 unread update') })
@@ -211,6 +224,7 @@ describe('post-commit delivery', () => {
     const again = await ctx.agentTeam.reply({ requestId: requestId('ordinary-reply-2'), workspaceId: alpha,
       threadRef: started.thread.threadRef, baseRevision: replied.thread.revision, body: 'Second ordinary update' })
     if (again.kind !== 'committed') throw new Error('expected a committed reply')
+    await flushOrdinaryRelease()
     expect(state.calls).toHaveLength(2)
     const queued = lines(info).slice(baseline).filter(line => line.includes('Team Inbox notice queued'))
     expect(queued).toHaveLength(2)
@@ -432,7 +446,7 @@ describe('post-commit delivery', () => {
   })
 
   it('wakes a non-owner Main stream follower for ordinary updates', async () => {
-    const { ctx } = await harness()
+    const { ctx } = await harness({ windowMs: 0, cooldownMs: 0 })
     const project = await ctx.agentTeam.createProject({ requestId: requestId('main-wake-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const follower = await addLiveMember(ctx, project.project.projectRef, 'follower')
     const ledger = ctx.agentTeam['ledger']!
@@ -446,6 +460,7 @@ describe('post-commit delivery', () => {
     const posted = await ctx.agentTeam.postMainMessage({ requestId: requestId('main-wake-post'), workspaceId: alpha,
       projectRef: project.project.projectRef, body: 'Ordinary Main update' })
     if (posted.kind !== 'committed') throw new Error('expected a committed Main stream post')
+    await flushOrdinaryRelease()
     expect(state.calls).toHaveLength(1)
     expect(state.calls[0]!.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Main stream: 1 unread update') })
   })
@@ -473,10 +488,14 @@ describe('post-commit delivery', () => {
     ctx.emit('agent/status', { agent, status: 'running' })
     expect(state.calls).toHaveLength(1)
     expect(lines(info).filter(line => line.includes('Team Inbox notice queued'))).toHaveLength(1)
-    const skipped = lines(debug).find(line => line.includes('Team Inbox notice not attempted'))
+    // The running edge spends no attempt; the commit wake's own stand-down names
+    // the ordinary lane's empty material after the timely delivery, and the
+    // running edge names the facts a pending notice already presents.
+    const commitStandDown = lines(debug).find(line => line.includes('lane \'ordinary\' has no un-presented facts after the timely delivery'))
+    expect(commitStandDown).toBeDefined()
+    const skipped = lines(debug).find(line => line.includes('running transition') && line.includes('already have a delivery attempt'))
     expect(skipped).toBeDefined()
     expect(skipped).toContain(`memberId '${member.memberId}'`)
-    expect(skipped).toContain('already have a delivery attempt')
     info.mockRestore()
     debug.mockRestore()
   })
@@ -552,7 +571,7 @@ describe('post-commit delivery', () => {
     expect(mention).toMatchObject({ text: expect.stringContaining(`team_thread read with the relevant workspace and projectRef`) })
   })
   it('wakes the other owners for an ordinary Main stream post and a new discussion, never a new Task', async () => {
-    const { ctx } = await harness()
+    const { ctx } = await harness({ windowMs: 0, cooldownMs: 0 })
     const project = await ctx.agentTeam.createProject({ requestId: requestId('owner-wake-project'), workspaceId: alpha, name: 'platform', description: 'Owner wake' })
     const projectRef = project.project.projectRef
     const member = await addLiveMember(ctx, projectRef)
@@ -564,21 +583,28 @@ describe('post-commit delivery', () => {
 
     const posted = await ctx.agentTeam.postMainMessage({ requestId: requestId('owner-wake-post'), workspaceId: alpha, projectRef, body: 'Ordinary owner-facing note' })
     expect(posted.kind).toBe('committed')
-    const post = state.calls.at(-1)?.content[0]
-    expect(post).toMatchObject({ type: 'text', text: expect.stringContaining('platform') })
-    expect(post).toMatchObject({ text: expect.stringContaining('Main stream') })
+    await flushOrdinaryRelease()
+    // The grant's ownership marker was never presented (no live handle at its
+    // commit), so it rides the timely lane first and names the Project; the
+    // ordinary post notice is the armed batch's own release.
+    expect(state.calls).toHaveLength(2)
+    expect(state.calls[0]!.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('made you an owner of Project platform') })
+    const post = state.calls.at(-1)!.content[0]
+    expect(post).toMatchObject({ type: 'text', text: expect.stringContaining('Main stream') })
 
     await ctx.agentTeam.startThread({ requestId: requestId('owner-wake-discussion'), workspaceId: alpha, projectRef, kind: 'discussion', body: 'Plan the retro' })
-    const discussion = state.calls.at(-1)?.content[0]
+    await flushOrdinaryRelease()
+    const discussion = state.calls.at(-1)!.content[0]
     expect(discussion).toMatchObject({ type: 'text', text: expect.stringContaining('Plan the retro') })
 
     state.calls.length = 0
     await ctx.agentTeam.startThread({ requestId: requestId('owner-wake-task'), workspaceId: alpha, projectRef, kind: 'task', body: 'Build the gateway' })
+    await flushOrdinaryRelease()
     expect(state.calls).toEqual([])
   })
 
   it('wakes an owner for its own Thread\'s first ordinary update, because it follows the Thread it started', async () => {
-    const { ctx } = await harness()
+    const { ctx } = await harness({ windowMs: 0, cooldownMs: 0 })
     const project = await ctx.agentTeam.createProject({ requestId: requestId('threshold-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const projectRef = project.project.projectRef
     const member = await addLiveMember(ctx, projectRef)
@@ -599,9 +625,11 @@ describe('post-commit delivery', () => {
       revision = result.thread.revision
     }
     await reply(1)
+    await flushOrdinaryRelease()
     expect(state.calls).toHaveLength(1)
     expect(state.calls[0]!.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Your role: follower of this Thread') })
     await reply(2)
+    await flushOrdinaryRelease()
     expect(state.calls).toHaveLength(2)
   })
 })
