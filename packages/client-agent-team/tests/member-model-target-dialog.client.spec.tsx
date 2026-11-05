@@ -50,6 +50,11 @@ describe('edit-Agent model target', () => {
     expect((await within(dialog).findByRole('alert')).textContent).toContain('projection read lost')
     await pickModel(dialog, 'DeepSeek Chat')
     await waitFor(() => { expect(saveButton(dialog).hasAttribute('disabled')).toBe(true) })
+    // A read that was rejected outright (a transport that died mid-call) reaches the same face and the same retry.
+    b.memberModelTarget.mockRejectedValueOnce(new Error('transport died mid-call'))
+    fireEvent.click(within(dialog).getByRole('button', { name: '重试' }))
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('transport died mid-call')
+    await waitFor(() => { expect(saveButton(dialog).hasAttribute('disabled')).toBe(true) })
     await b.runtime.dispose()
   })
 

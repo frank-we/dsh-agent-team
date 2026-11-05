@@ -243,8 +243,14 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
   const settledOutcome = (): AgentTeamSubmitMemberModelTargetResult | undefined => lastOutcome.current
 
   const readTarget = useCallback(async (): Promise<void> => {
-    const result = await memberModelTarget({ memberId, workspaceId })
-    setProjection(result.ok ? { kind: 'ready', value: result.value } : { kind: 'failed', message: result.error.message })
+    try {
+      const result = await memberModelTarget({ memberId, workspaceId })
+      setProjection(result.ok ? { kind: 'ready', value: result.value } : { kind: 'failed', message: result.error.message })
+    } catch (cause) {
+      // A rejected read (a transport that died mid-call) is the same retryable failure as an answered one: the field
+      // must not stay on "loading" for either, and the version it never read is what the save button waits for.
+      setProjection({ kind: 'failed', message: cause instanceof Error ? cause.message : String(cause) })
+    }
   }, [memberModelTarget, memberId, workspaceId])
   useEffect(() => { void readTarget() }, [readTarget])
   // The echo and the application state move with the Workspace-scope invalidation stream and carry no payload, so a
