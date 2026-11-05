@@ -28,6 +28,19 @@
  * of delegating. Installing once (remembered per parent Context) also means a
  * reload never leaves a duplicate accessor behind.
  *
+ * ## Unload order
+ *
+ * A full bundle unload must remove the accessor last. The parent Context's
+ * fiber unwinds its disposables newest-first and concurrently, so an eager
+ * accessor cleanup would delete the entry before the Host instance's own
+ * disposal sequence (drain accepted operations, release Member Agents) has
+ * run — opening a window where a Team Session submission reaches the original
+ * method. The accessor's cleanup therefore waits for the current Host
+ * instance to report its disposal outcome, and only then removes the entry;
+ * a faulted disposal keeps the accessor instead of exposing the original
+ * method. {@link SessionModelSubmissionAdapter.settleHostDisposal} is the one
+ * signal the Host's disposal sequence must deliver.
+ *
  * @module
  */
 
@@ -117,6 +130,13 @@ export interface SessionModelSubmissionAdapterOptions {
   readonly log?: (message: string) => void
 }
 
+/** How the current Host instance's disposal sequence ended, as the accessor removal must observe it. */
+export type SessionModelSubmissionDisposalOutcome =
+  /** The Host drained its accepted operations and released its Member Agents: the accessor may leave. */
+  | 'released'
+  /** The disposal sequence faulted: the accessor stays so no submission reaches the original method. */
+  | 'faulted'
+
 /**
  * The persistent seam for one parent Context: the accessor is installed once,
  * and it dispatches to whichever adapter the current Host instance bound here.
@@ -127,6 +147,8 @@ export interface SessionModelSubmissionAdapterOptions {
 interface SessionModelSubmissionSeam {
   /** The adapter of the current Host instance, or undefined while it is reloading. */
   adapter?: SessionModelSubmissionAdapter | undefined
+  /** The current Host instance's disposal outcome; the accessor removal waits for it. */
+  hostDisposal?: Promise<SessionModelSubmissionDisposalOutcome> | undefined
 }
 
 /** One seam per parent Context; keyed by the Context that loads the Host. */
@@ -159,6 +181,7 @@ export function installSessionModelSubmissionAdapter(
   // Bind eagerly so the seam admits as soon as the Host opens the adapter; the
   // accessor itself already exists, so a reload leaves no unguarded window.
   seam.adapter = adapter
+  seam.hostDisposal = adapter.hostDisposal
   return adapter
 }
 
@@ -169,51 +192,79 @@ function seamFor(parent: Context): SessionModelSubmissionSeam {
     seam = {}
     seams.set(parent, seam)
   }
+  const boundSeam: SessionModelSubmissionSeam = seam
   // Re-arm the accessor if this Context's fiber was unloaded and re-mounted
   // (disable → re-enable). A live seam keeps its one accessor; a reload never
   // reaches here twice because the same parent Context is reused.
   if (!Object.hasOwn(parent.reflect.props, ACCESSOR_KEY)) {
-    parent.accessor(ACCESSOR_KEY, {
-      get(this: Context, receiver: unknown) {
-        // `this` is the accessing Context, which carries `invocation`; the
-        // receiver is the traceable service view the caller will bind to.
-        const invocation = (this as Context & { invocation?: { peer?: { principal?: { kind?: string } } } }).invocation
-        const principalKind = invocation?.peer?.principal?.kind
-        const original = originalOf(receiver)
-        const originalMethod = Reflect.get(original as object, SESSION_SELECT_MODEL_METHOD)
-        if (typeof originalMethod !== 'function') return originalMethod
-        return (request: unknown): Promise<unknown> => {
-          // Resolve the adapter at call time, not read time: a call during the
-          // reload gap finds no adapter and is refused rather than delegated.
-          const adapter = seam!.adapter
-          if (adapter === undefined) {
-            return Promise.reject(new SessionModelSubmissionRefusal(
-              SESSION_MODEL_SUBMISSION_REFUSALS.notReady,
-              'Team model selection protection is between Host instances; retry once the Team Host is ready',
-            ))
+    // Registered as a raw fiber effect rather than `parent.accessor()` so the
+    // cleanup decides *when* the entry leaves: `accessor()` deletes it eagerly
+    // at the start of the parent fiber's unwind, before the Host instance has
+    // drained and released — the window the unload order must close.
+    parent.fiber.effect(() => {
+      const declared = parent.reflect.props[ACCESSOR_KEY]
+      if (declared !== undefined) {
+        throw new Error(`property "${ACCESSOR_KEY}" is already declared as ${declared.type}`)
+      }
+      parent.reflect.props[ACCESSOR_KEY] = {
+        type: 'accessor',
+        get(this: Context, receiver: unknown) {
+          // `this` is the accessing Context, which carries `invocation`; the
+          // receiver is the traceable service view the caller will bind to.
+          const invocation = (this as Context & { invocation?: { peer?: { principal?: { kind?: string } } } }).invocation
+          const principalKind = invocation?.peer?.principal?.kind
+          const original = originalOf(receiver)
+          const originalMethod = Reflect.get(original as object, SESSION_SELECT_MODEL_METHOD)
+          if (typeof originalMethod !== 'function') return originalMethod
+          return (request: unknown): Promise<unknown> => {
+            // Resolve the adapter at call time, not read time: a call during the
+            // reload gap finds no adapter and is refused rather than delegated.
+            const adapter = boundSeam.adapter
+            if (adapter === undefined) {
+              return Promise.reject(new SessionModelSubmissionRefusal(
+                SESSION_MODEL_SUBMISSION_REFUSALS.notReady,
+                'Team model selection protection is between Host instances; retry once the Team Host is ready',
+              ))
+            }
+            return adapter.dispatch(receiver, originalMethod as (request: unknown) => Promise<unknown>, principalKind, request)
           }
-          return adapter.dispatch(receiver, originalMethod as (request: unknown) => Promise<unknown>, principalKind, request)
-        }
-      },
-    })
+        },
+      }
+      return async () => {
+        // The accessor is the last protection to leave a full unload: it waits
+        // for the Host instance's disposal sequence (drain, then Agent release)
+        // and stays when that sequence faulted, so no submission reaches the
+        // original method while the Team is still unwinding.
+        const outcome = await boundSeam.hostDisposal
+        if (outcome === 'released') delete parent.reflect.props[ACCESSOR_KEY]
+      }
+    }, 'agentTeam.sessionModelSubmission.seam')
   }
-  return seam
+  return boundSeam
 }
 
 /**
  * One Host instance's participation in the seam: it decides per call, binds
  * into the seam when opened, and detaches on disposal so a reload gap fails
  * closed. It never removes the seam itself; only the parent Context's unload
- * does.
+ * does, after this instance's disposal sequence settles.
  */
 export class SessionModelSubmissionAdapter {
   private ready = false
   private disposed = false
+  /** The disposal outcome this instance reports to the seam; the accessor removal waits for it. */
+  private readonly settleOutcome: (outcome: SessionModelSubmissionDisposalOutcome) => void
+  /** Resolves when this Host instance's disposal sequence has drained and released (or faulted). */
+  readonly hostDisposal: Promise<SessionModelSubmissionDisposalOutcome>
 
   constructor(
     private readonly options: SessionModelSubmissionAdapterOptions,
     private readonly seam: SessionModelSubmissionSeam,
-  ) {}
+  ) {
+    const gate = Promise.withResolvers<SessionModelSubmissionDisposalOutcome>()
+    this.hostDisposal = gate.promise
+    this.settleOutcome = gate.resolve
+  }
 
   /** Mark the adapter as admitting submissions. Call only after the classifier is usable. */
   open(): void {
@@ -241,6 +292,19 @@ export class SessionModelSubmissionAdapter {
     this.disposed = true
     this.ready = false
     if (this.seam.adapter === this) this.seam.adapter = undefined
+  }
+
+  /**
+   * Report how this Host instance's disposal sequence ended; the parent
+   * Context's accessor cleanup waits for this before removing the accessor.
+   *
+   * The Host's disposal effect calls this exactly once, after it has drained
+   * its accepted operations and released its Member Agents — with `'faulted'`
+   * when that sequence failed, which keeps the accessor instead of exposing
+   * the original method. The first call wins; later calls are no-ops.
+   */
+  settleHostDisposal(outcome: SessionModelSubmissionDisposalOutcome): void {
+    this.settleOutcome(outcome)
   }
 
   /** The support statement a compatibility record cites. */

@@ -216,11 +216,19 @@ describe('micro-task 02: the seam lives on the Group scope, not the Host fiber',
     class FixtureHost {
       constructor(public hostCtx: Context) {
         parentFiberName = this.hostCtx.fiber.parent.fiber.name
-        installSessionModelSubmissionAdapter(this.hostCtx, {
+        const adapter = installSessionModelSubmissionAdapter(this.hostCtx, {
           classifier: () => ({ classify: () => ({ kind: 'ordinary' }) }),
           delegateTeamMember: async () => ({}),
           log: () => {},
-        }).open()
+        })
+        adapter.open()
+        // The real Host's disposal sequence reports its outcome to the seam;
+        // the fixture mirrors that contract, so the accessor leaves only after
+        // this row has unwound.
+        this.hostCtx.effect(() => () => {
+          adapter.markDisposed()
+          adapter.settleHostDisposal('released')
+        }, 'fixtureHost.dispose')
       }
     }
     modules.set('fixture-host', { default: FixtureHost })
@@ -252,9 +260,9 @@ describe('micro-task 02: the seam lives on the Group scope, not the Host fiber',
     expect(Object.hasOwn(ctx.reflect.props, KEY)).toBe(true)
 
     // A full bundle unload disposes the group fiber, and the seam goes with it —
-    // it is not immortal.
-    groupEntry!.fiber?.dispose()
-    await Promise.resolve()
+    // it is not immortal. The accessor leaves after the Host row's disposal
+    // sequence settles, so the unload itself is what the assertion awaits.
+    await groupEntry!.fiber?.dispose()
     expect(Object.hasOwn(ctx.reflect.props, KEY)).toBe(false)
   })
 

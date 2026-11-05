@@ -844,30 +844,41 @@ export default class AgentTeam extends TypertRemoteService {
     const storageDomain = this.openTeamStorage()
     const domain = await storageDomain.open(agentTeamDomainSpec)
     this.ctx.effect(() => async () => {
-      this.accepting = false
-      // Host shutdown must not depend on a turn that may never end: release
-      // every wait (in-chain idle waits through the gate, boundary waits
-      // through the runtime), so the chains below can drain to zero first.
-      this.shutdown.resolve()
-      this.shutdownController.abort({ kind: 'disposed' })
-      this.memberRuntime.releaseTurnWaits()
-      this.recovery.dispose()
-      this.contextManagement.dispose()
-      if (this.attachmentGcTimer !== undefined) clearInterval(this.attachmentGcTimer)
-      this.attachmentGcTimer = undefined
-      this.emitChanged()
-      // Every lifecycle operation enqueued before `accepting` flipped is in
-      // one of the two maps (new ones reject at enqueue), so this snapshot
-      // drains them all.
-      await Promise.all([...this.memberLifecycleTails.values(), ...this.additionLifecycleTails.values()])
-      await this.reminderEvaluationTail
-      await Promise.all([...this.handles.values()].map(handle => this.disposeWithWakeGuard(handle)))
-      this.handles.clear()
-      this.modelSelections.clear()
-      this.memberRuntime.disposeAll()
-      this.runningAgents.clear()
-      await domain.close()
-      await this.backend?.close()
+      let faulted = false
+      try {
+        this.accepting = false
+        // Host shutdown must not depend on a turn that may never end: release
+        // every wait (in-chain idle waits through the gate, boundary waits
+        // through the runtime), so the chains below can drain to zero first.
+        this.shutdown.resolve()
+        this.shutdownController.abort({ kind: 'disposed' })
+        this.memberRuntime.releaseTurnWaits()
+        this.recovery.dispose()
+        this.contextManagement.dispose()
+        if (this.attachmentGcTimer !== undefined) clearInterval(this.attachmentGcTimer)
+        this.attachmentGcTimer = undefined
+        this.emitChanged()
+        // Every lifecycle operation enqueued before `accepting` flipped is in
+        // one of the two maps (new ones reject at enqueue), so this snapshot
+        // drains them all.
+        await Promise.all([...this.memberLifecycleTails.values(), ...this.additionLifecycleTails.values()])
+        await this.reminderEvaluationTail
+        await Promise.all([...this.handles.values()].map(handle => this.disposeWithWakeGuard(handle)))
+        this.handles.clear()
+        this.modelSelections.clear()
+        this.memberRuntime.disposeAll()
+        this.runningAgents.clear()
+        await domain.close()
+        await this.backend?.close()
+      } catch (error) {
+        faulted = true
+        throw error
+      } finally {
+        // The unload order ends here: the seam's accessor is removed only after
+        // this sequence drained and released, and a fault keeps it instead of
+        // exposing the original method while the Team is still unwinding.
+        this.sessionModelSubmission?.settleHostDisposal(faulted ? 'faulted' : 'released')
+      }
     }, 'agentTeam.dispose')
     this.domain = domain
     const ledger = new AgentTeamLedger(domain.table('operations'), {

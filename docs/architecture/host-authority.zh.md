@@ -101,6 +101,7 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 保护在任何 Team Session 操作被准入之前安装，归属于**加载 Host 的那个 Context**——即包住它的 Group scope——而不是 Host service 实例或某个被捕获的 service 值。
 - 该 Context 的 fiber 能跨越 Host entry 重载存活，所以 `sessionController.selectModel` 访问器在重载后仍在原位；完整 bundle 卸载会把它收掉，因此保护不会被永久留存。
 - 每次提交都按当前绑定的 Host 实例判定；两个实例之间没有任何绑定，因此落在重载窗口内的提交会被拒绝，而不是回落到原方法。重载后重新安装复用同一个访问器，不新增第二个；已被移除的适配器不可能再打开。
+- 完整卸载是有顺序的：Host 先停掉新准入，排空已接受的操作，释放其 Member Agents，最后才上报自己的 disposal 结局，访问器据此才会被移除。落在这个序列内的提交一律被拒绝——绝不会落到原方法——且 disposal 故障时访问器保留原位，不提前裸露原方法。
 - 以上已在真实 Cordis／Loader 重载（Group row 下挂 Host 子 row）与真实 Host 重启上验证：访问器跨越 Host entry 重载存活且恰一份注册，窗口内的提交在原方法执行前即被拒绝，卸载 group 会移除访问器。
 - 授权是分层的：Gateway 的 RemoteAccess 策略在任何方法被读取之前就拒绝非 owner Peer，适配器再重复一次 principal 校验，所以绕过 Gateway 的裸 Context 读取也不是缺口。
 

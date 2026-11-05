@@ -161,6 +161,7 @@ Certify this adaptation explicitly on every candidate, and record the outcome as
 | Bypass surface unchanged | Calls that skip a Context read are still outside the promise, exactly as documented. |
 | Refusal is still fail-closed | A missing or disposed adaptation refuses instead of falling back to the original method. |
 | Accessor lifetime matches the bundle | The accessor is installed on the Context that loads the Host, so a Host-entry reload keeps exactly one registration (fail-closed in the gap) and a full bundle unload removes it — never a duplicate, never left installed forever. |
+| Unload order stays observable | A full unload stops admission, drains the accepted operations, releases the Member Agents, and removes the accessor last; a disposal fault keeps the accessor fail-closed instead of exposing the original method. |
 
 A candidate that breaks any row is a certification blocker for that adaptation: report it and keep the original entry point unadapted rather than shipping a guess. Never widen the promise to "raw object or prototype calls are intercepted" because a probe happened to pass.
 
