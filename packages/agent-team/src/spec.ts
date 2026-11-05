@@ -727,6 +727,17 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
   z.object({
     ...operationBase,
     previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/control-read'),
+    data: z.object({
+      memberId: memberIdSchema,
+      activityRef: activityRefSchema.optional(),
+      operationId: operationIdSchema.optional(),
+      inbox: inboxDeltaSchema,
+    }).strict().transform(omitUndefined),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-removed'),
     data: z.object({
       member: memberSchema,

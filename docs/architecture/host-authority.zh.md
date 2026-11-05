@@ -17,7 +17,11 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - inbox delta 可带可选的 `mainMarkers` 列表，使用独立的 marker 形状（`projectRef` 加 `messageRef` 或 `activityRef`）。它只在确有变化时出现，所以版本 1 的记录保持存储字节不变；离开的 Member 的 Main stream marker 随同一 operation 与其他 inbox 状态一起清除。
 - inbox delta 也可带可选的 `control` 列表——`added` 的回执与 `removed` 的回执——同样遵循「只在确有变化时出现」，所以控制回执存在之前写下的每个 delta 都保持存储字节不变。
 - 回执记录「某 Member 在某控制事实的 operation 提交时确实是该事实的合法本人」。其收件人只由该 operation 自己提交的字段与紧邻其前的投影推导——绝不取当前 active Claims、最新 accountable、事实的 `direct` 标记、Attention 或正文文本；Human 永不收到回执，因此 Human 的 Activity 与 Inbox 合同不变。
-- 回执以其所属 Activity 为身份，本人没有自己的 Activity 时以该 operation 为身份，因此同一 operation 内重叠角色合并、不同事实永不合并。rules version 3 才写回执；replay 从操作前投影重导整套集合并精确比对，缺失、伪造、改指、重复、跨来源或带额外字段的回执一律拒绝。独立的控制 listing 按当前访问权限推导每行的可达性，自身不是权威。
+- 回执以其所属 Activity 为身份，本人没有自己的 Activity 时以该 operation 为身份，因此同一 operation 内重叠角色合并、不同事实永不合并。rules version 3 才写回执；replay 从操作前投影重导整套集合并精确比对，缺失、伪造、改指、重复、跨来源或带额外字段的回执一律拒绝。独立的控制 listing 按当前访问权限推导每行的可达性，自身不是权威；同一个推导正是窄控制读取的访问说明，所以 listing 行与窄读对同一个来源的答案永远不会不一致。
+- 窄控制读取是 `team/control-read`，由 `readControlFactForAgent` 从 `memberActor`——即 exact live Agent → enabled Member 那一对——写下，因此它不解析任何 Workspace 参与：它要的正是读者可能已经失去的那个来源。来源已打不开的回执，只有这一条路径能确认。
+- 它的地址是 `activityRef`（一个事件）或 `operationId`（本人同一次 operation 的完整原子事件组，按该 operation 自己的顺序），两者恰取其一，且记录不得点名其他 Member。未知 ref、别人的回执、读者在其中并不持有回执的来源，是同一种拒绝，因为被寻址的集合是从操作前投影里本人自己的回执照出来的。
+- 答案只带本人最小事件、来源地址与当前访问说明——绝不是来源讨论、附件、其他人的 history、内部路径、write token，也不是恢复的权限。replay 重导被寻址集合并精确比对被移除的回执，所以消费了伪造、多带或跨来源回执的记录在重开时被拒。
+- 容量判断在 ledger 队列里、记录存在之前渲染：模型的读取容量与固定输出上限都装不下的结果什么也不消费，原子整组要么全确认、要么不确认；相同重试从已存记录自己的 delta 回答，而不是第二次消费。这个 kind 不改任何 Thread scope，也不唤醒任何其他参与者，因此它不观察 Attention，也不修订 Thread、Task 或 Project。
 - Agent 通过与 Thread marker 相同的 direct 通知路径被 Main stream marker 唤醒；Attention 覆盖的普通 Main stream 更新同样立即投递。每条未读事实都会打断，因此 Thread 的普通更新只因读者 follow 了该 Thread 才到达：没有任何身份——owner 或 accountable——被放进更慢的等级，也没有任何东西在通知发出前先累积计数。`covered` 是保存在进程内的签名，用于阻止同一批 durable facts 的重复派生花掉第二次尝试；已入队但尚未读取的通知会被替换，而不是叠加。
 - 回复把被回答的 Message 记为自身 Message 上的 `replyToMessageRef`，Host 在提交前用 ledger 解析这个 ref：未知的 ref、或属于别的 Thread 的 ref 一律拒绝，不会被存下。父消息作者在提交时加入收件人，与 mention 走同一套解析、拿同一个 direct marker 被送达——全程没有任何邀请环节。规则版本 2 下 `undeliveredMentions` 永远不会被填上：每个可寻址的收件人都会送达，不论该 Thread 是否曾经承载过它，也不因此开始任何 Attention。报告未送达的残余只属于版本 1 兼容路径。被引用的画面 —— 父消息作者与其正文一行 —— 是读取期派生（`replyTo`），绝不是第二份存储副本。因此它不可能与父消息不一致，父消息不在本次读取这一页里时也照样填得上。ref 不再可解析时只留裸 ref。引用不是可选项：这个参数属于回复契约的一部分，携带 ref 的回复只按 ref 本身被接受或拒绝。
 - Projections、Inbox results、tools、commands、Remote responses 和 UI 都从已提交的 operations 派生。

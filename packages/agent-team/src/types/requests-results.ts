@@ -11,6 +11,7 @@ import type {
   AgentTeamClaim,
   AgentTeamClaimActivity,
   AgentTeamClaimRef,
+  AgentTeamControlFact,
   AgentTeamControlKind,
   AgentTeamControlRole,
   AgentTeamDirectMarker,
@@ -874,6 +875,48 @@ export interface AgentTeamControlInboxRequest {
    * source this reader holds a receipt in, including archived and departed ones.
    */
   readonly controlSourceWorkspace?: string
+}
+
+/**
+ * Address of one narrow control read. Exactly one of the two identity forms is
+ * given: an Activity names one event, an operation names this reader's own
+ * atomic group of facts from that operation. Neither is a Workspace
+ * authorization scope.
+ */
+export interface AgentTeamControlReadRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly activityRef?: AgentTeamActivityRef | undefined
+  readonly operationId?: AgentTeamOperationId | undefined
+  /**
+   * One of this reader's own receipt sources, as an exact Workspace id or a
+   * unique prefix of at least six hex characters. It only disambiguates which of
+   * the reader's own sources is meant — never an authorization scope — so a
+   * source the reader has lost access to stays addressable.
+   */
+  readonly controlSourceWorkspace?: string
+}
+
+/**
+ * What one narrow control read answers with: this reader's own minimal
+ * immutable events, the source address that routes them back, and today's
+ * access statement. It carries no discussion, no other Member's history, no
+ * attachment, no internal path and no write token, and confirming it restores
+ * no access.
+ */
+export interface AgentTeamControlReadResult {
+  /** Receipt of the durable read this response committed; absent when nothing was confirmed. */
+  readonly receipt?: AgentTeamOperationReceipt
+  /** This reader's own events, in the operation's original order. */
+  readonly facts: readonly AgentTeamControlFact[]
+  readonly workspaceId: WorkspaceId
+  readonly projectRef: AgentTeamProjectRef
+  /** Absent for a fact that lives in the Project's Main stream rather than in a Thread. */
+  readonly threadRef?: AgentTeamThreadRef | undefined
+  readonly taskRef?: AgentTeamTaskRef | undefined
+  /** Whether the source can still be opened through an ordinary read, derived now and never stored. */
+  readonly reachable: boolean
+  /** Today's access statement for the source, in the words the read renders. */
+  readonly access: string
 }
 
 export interface AgentTeamInbox {

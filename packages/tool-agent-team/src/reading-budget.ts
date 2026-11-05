@@ -2,7 +2,13 @@ import { missingMessageRange, teamMessageSurface, visibleTeamSurface } from '@co
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 
-const READ_MAX_CHARACTERS = 32 * 1024
+/** The fixed reading output budget, framing included. */
+export const READING_OUTPUT_BUDGET = 32 * 1024
+
+/** Whether one rendered reading fits that budget, framing included. */
+export function fitsReadingBudget(rendered: string): boolean {
+  return rendered.length <= READING_OUTPUT_BUDGET - 64
+}
 
 export async function readingCapacity(agent: Agent, signal: AbortSignal): Promise<number> {
   const { provider, model } = agent.session.requestHeader()?.config ?? agent.options
@@ -69,7 +75,7 @@ export function budgetReading<V extends Reading>(agent: Agent, value: V, render:
   const continuation = value.kind === 'message'
     ? 'Continue: repeat team_thread message with the same address and messageRef. Missing parts are recovered from current context; this query never acknowledges.'
     : 'Continue: repeat team_thread read with the same address. Missing parts are recovered from current context; incomplete Messages stay unread.'
-  const fits = (candidate: V) => render(candidate).length <= READ_MAX_CHARACTERS - 64
+  const fits = (candidate: V) => fitsReadingBudget(render(candidate))
   const make = (entries: readonly Entry[], parts: readonly MessagePart[] = [], override: Partial<V> = {}): V => {
     const acknowledged = entries.filter(entry => entry.unread && !parts.some(part => part.messageRef === entry.messageRef && !part.complete)).length
     return { ...value, ...override, ...(value.kind === 'message' ? {} : { [key]: entries }), messageParts: parts,
@@ -108,7 +114,7 @@ export function budgetReading<V extends Reading>(agent: Agent, value: V, render:
       const complete = (end: number) => missingMessageRange([
         ...surface, teamMessageSurface('', [{ ...target, part: { start, end } }]),
       ], target) === undefined
-      let low = start, high = Math.min(gapEnd, start + READ_MAX_CHARACTERS)
+      let low = start, high = Math.min(gapEnd, start + READING_OUTPUT_BUDGET)
       while (low < high) {
         const end = Math.ceil((low + high) / 2)
         if (fits(make(selected, [{ messageRef: first.messageRef, start, end, complete: complete(end) }]))) low = end

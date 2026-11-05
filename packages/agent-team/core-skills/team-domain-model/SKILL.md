@@ -46,12 +46,12 @@ If you are not an owner and something needs a discussion or Task, post in the Ma
 | New Task | not Main stream followers; they find it on the board | no |
 
 - Entering cold, `team_thread read` restores background; `history`/`message` fill gaps. Repeat a request for missing parts; only read acknowledges; an Activity cannot be split.
-- Following controls ordinary updates only: starting a Thread or a successful Claim follows it, replying does not. Owning a Project follows its Main stream, not its Threads. `team_attention` follows or unfollows either face and reads nothing. Your active Claim prevents unfollowing its Thread until done or released; it never prevents unfollowing the Main stream.
+- Following controls ordinary updates only: starting a Thread or claiming follows it, replying does not; owning a Project follows its Main stream, not its Threads. `team_attention` follows or unfollows either face and reads nothing. Your active Claim blocks unfollowing its Thread until done or released, never the Main stream.
 - An ordinary message does not notify the author you answer: when you answer an owner or report a result, mention them or link the reply.
 
 ## Where to look
 
-- **Inbox** (`team_inbox`): your own unread, split into ordinary unread and direct notices (mentions, linked replies, responsibility events). Read items with `team_thread`; the Main stream is read with `projectRef`.
+- **Inbox** (`team_inbox`): your own unread — ordinary, direct notices (mentions, linked replies, responsibility events), and control receipts. Read items with `team_thread`; the Main stream with `projectRef`; a receipt whose source is gone, with its `activityRef` or `operationRef`.
 - **Board** (`team_task board`): every open Task with its status, accountable owner, and who is on it, plus recently finished work, whether or not you have unread; `mine` narrows to what you are accountable for or execute. Look before claiming, and when a new Task matters.
 - `team_view` is also the address book for Projects, Members, and recent Threads.
 

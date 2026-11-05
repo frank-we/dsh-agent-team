@@ -51,6 +51,7 @@ import { activityFact, activityText, type ActivityFact } from './activity-facts.
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 import { CONTEXT_CONTINUITY_PROJECTION_KEY, carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY } from './context-projection.ts'
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from './ledger.ts'
+import type { AgentTeamLedgerResult } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
 import { classifyRecoverableError, failureDetail, RecoveryCoordinator, type RecoveryFact } from './recovery.ts'
 import { StoredSessionReadError, StoredSessionReader, sessionFailureOf, type StoredSessionInspection } from './stored-session-reader.ts'
@@ -77,6 +78,8 @@ import type {
   AgentTeamClaimRequest,
   AgentTeamControlInbox,
   AgentTeamControlInboxRequest,
+  AgentTeamControlReadRequest,
+  AgentTeamControlReadResult,
   AgentTeamClaimResult,
   AgentTeamClientMemberStatus,
   AgentTeamAttachmentId,
@@ -1940,6 +1943,21 @@ export default class AgentTeam extends TypertRemoteService {
    */
   controlInboxForAgent(agent: Agent, request: AgentTeamControlInboxRequest = {}): AgentTeamControlInbox {
     return this.requireLedger().memberControlInbox(this.memberActor(agent), request)
+  }
+
+  /**
+   * One narrow control read. `select` runs inside the ledger's queue, against
+   * the state the write will see, and decides whether the result fits the
+   * reading budget: a refusal leaves every marker unread, so a capacity failure
+   * consumes nothing. The Human never reads a receipt, and no Agent reads
+   * another's.
+   */
+  async readControlFactForAgent(agent: Agent, request: AgentTeamControlReadRequest,
+    select?: (preview: AgentTeamControlReadResult) => boolean): Promise<AgentTeamLedgerResult<AgentTeamControlReadResult>> {
+    const actor = this.memberActor(agent)
+    const result = await this.requireLedger().readControlFact({ ...request, actor }, select)
+    if (result.committed) this.emitCommitted(result.value.receipt!)
+    return result
   }
 
   async readThreadForAgent(agent: Agent, request: AgentTeamThreadReadRequest,

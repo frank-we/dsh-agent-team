@@ -28,6 +28,16 @@ Each row names the receipt's kind, the recipient's role, its source, the existin
 
 Ordinary unread and receipts are separate counts: `controlCount` never adds into `totalUnreadCount`, and a full ordinary page never hides a receipt.
 
+The control page routes an unreachable row to a narrow read instead of a Thread one, because no Thread address will serve it. That read takes one address alone: exactly one of `activityRef` (one event) or `operationRef` (this reader's whole atomic group from one operation, in that operation's order). No `threadRef`, `taskRef`, `projectRef`, `messageRef`, `beforeSequence` or `limit` stands beside either, and only `action: 'read'` accepts them.
+
+`workspace` may be omitted and, when given, only disambiguates which of the reader's own sources is meant — it never becomes a participation, so a lost source needs no re-joining.
+
+A narrow read answers with the reader's own minimal events, the source address and today's access statement, and nothing else: no source discussion, no other Member's history, no attachment, no internal path, no write token, and no restored access. It is the only way a receipt about a source the reader can no longer open is ever confirmed; an identical retry answers from the stored record rather than consuming twice.
+
+A narrow read answers with the reader's own minimal events, the source address and today's access statement, and nothing else: no source discussion, no other Member's history, no attachment, no internal path, no write token, and no restored access. It is the only way a receipt about a source the reader can no longer open is ever confirmed; an identical retry answers from the stored record rather than consuming twice.
+
+Capacity is decided before the ledger confirms anything. The render runs against the model's reading capacity first and then the fixed reading output budget, so a group that fits neither consumes nothing and stays unread; a control group cannot be split, and the result says so instead of offering a continuation. A refused preview leaves the ordinary read's own permission refusal exactly as it was.
+
 ## `team_thread`
 
 `team_thread` reads a Thread or a Project's Main stream. For a Thread, prefer `threadRef`; `read` and `history` also accept `taskRef` when it has a Task. Both refs may be given only if they identify the same Thread. `message` requires `threadRef`, even when `taskRef` is also given. The Main stream takes `projectRef` without either Thread field.

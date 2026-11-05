@@ -88,7 +88,20 @@ Discovery is a separate bounded listing, `team_inbox` with `scope: controls`. It
 
 Strict replay re-derives the whole receipt set from the pre-operation projection and compares it exactly, so a dropped, forged, re-addressed, cross-source, duplicated or extra-field receipt is refused on reopen — as is a receipt smuggled into an operation written before the rules existed. Rules version 3 is adopted inside `initialize`'s own queued task, ahead of every business operation including startup recovery; an older segment keeps its stored bytes, is never back-filled, and replays under the version that wrote it.
 
-These checks prove only what the public ledger and tools can express. A receipt whose subject has no Activity of its own is counted but cannot yet be confirmed by an ordinary read: the narrow read for a source the Member can no longer reach is N06, and losing access keeps the ordinary read's safe refusal — this gate claims no narrow read, no route, and no restored authority. A suspension writes no receipt, because it releases nothing. No notification, delivery-timing or timer behaviour is claimed here.
+These checks prove only what the public ledger and tools can express. A receipt whose subject has no Activity of its own is counted, and no ordinary read can confirm it: losing access keeps the ordinary read's safe refusal, and the confirmation path itself is [Narrow control read](#narrow-control-read). A suspension writes no receipt, because it releases nothing. No notification, delivery-timing or timer behaviour is claimed here.
+
+## Narrow control read
+`packages/agent-team/tests/control-narrow-read.spec.ts` closes the path a control receipt leaves open: a receipt whose source the reader can no longer open has no ordinary read to confirm it, and `team_thread` read answers that case by carrying `activityRef` or `operationId` instead of a Thread or Main stream address. `activityRef` names one event; `operationId` names the reader's whole atomic group from one operation, in that operation's own order, so the group is confirmed whole or not at all.
+
+`packages/tool-agent-team/tests/team-tools-render.spec.ts` and `reading-budget.spec.ts` pin the render shape and the shared budget: the budget is 32 * 1024 characters, a result at the budget minus 64 is accepted, one character more is refused, and a group is never split to fit.
+
+Authentication is the exact live Agent → enabled Member pair and precedes any source ref, so the narrow read resolves no Workspace participation at all: the source it addresses is exactly the one the reader may have lost. An unknown ref, another Member's receipt and a source the reader holds no receipt in are one denial, and a swapped identity reads exactly the same.
+
+The answer carries the reader's own minimal events, the source address and today's access statement — no source discussion, no attachment, no other Member's history, no internal path, no write token, no restored authority.
+
+Capacity is decided before the ledger writes anything: the render is measured inside the ledger queue against the model's reading capacity and the fixed 32,768 UTF-16 output budget, so a group that does not fit consumes nothing and stays unread, and a refused preview leaves the ordinary read's own permission refusal untouched. The fixture drives discovery, read, confirmation, and then an ordinary read and a write that are still refused; restart parity keeps the same answers after the ledger is reopened.
+
+These checks prove only what the public ledger and tools can express. A narrow read confirms a record and never restores a permission: a source that is gone stays gone for every other purpose, and a receipt whose subject has no Activity of its own is confirmable here and by nothing else. No source discussion is widened into view, and the access statement is derived when asked rather than stored, so a later change in access reaches this read and the listing row alike.
 
 ## Delivery checklist
 - No shipped DSH defaults were changed accidentally.

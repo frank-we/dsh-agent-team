@@ -49,6 +49,8 @@ const PRODUCED_KINDS: readonly string[] = Object.freeze([
   'workspace_required',
   'workspace_ambiguous',
   'workspace_not_participating',
+  'control_read_address',
+  'control_read_unknown',
 ])
 
 describe('the registry covers exactly the situations the Team produces', () => {

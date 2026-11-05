@@ -70,6 +70,8 @@ import type {
   AgentTeamControlInbox,
   AgentTeamControlInboxRequest,
   AgentTeamControlItem,
+  AgentTeamControlReadRequest,
+  AgentTeamControlReadResult,
   AgentTeamMainInboxItem,
   AgentTeamTaskBoard,
   AgentTeamTaskBoardItem,
@@ -154,6 +156,8 @@ import type {
   AgentTeamThreadReadRequest,
   AgentTeamThreadReadResult,
   AgentTeamThreadReadSnapshot,
+  AgentTeamControlReadReceipt,
+  AgentTeamControlReadOperation,
   AgentTeamThreadObservations,
   AgentTeamThreadObservationsRequest,
   AgentTeamThreadRef,
@@ -318,6 +322,11 @@ export interface AgentTeamAuthorizedThreadReadRequest extends AgentTeamThreadRea
    * stored receipt without the field keeps that same meaning on replay.
    */
   readonly selectedThroughSequence?: number | undefined
+}
+
+/** A narrow control read, with the Member authority it acts for. Only an enabled Member reads its own receipts. */
+export interface AgentTeamAuthorizedControlReadRequest extends AgentTeamControlReadRequest {
+  readonly actor: AgentTeamMemberActor
 }
 
 export interface AgentTeamAuthorizedRemoveMemberRequest extends AgentTeamRemoveMemberRequest {
@@ -2053,15 +2062,27 @@ export class AgentTeamLedger {
    * never be used to learn whether some other source exists.
    */
   private matchControlSourceWorkspaces(facts: readonly AgentTeamControlFact[], requested: string | undefined): Set<WorkspaceId> | undefined {
+    const matched = this.controlSourceWorkspacesOf(facts, requested)
+    if (matched === undefined) return undefined
+    if (requested !== undefined && matched.size === 0) throw new Error(`unknown control source Workspace '${requested}'`)
+    if (matched.size > 1) throw new Error(`control source Workspace '${requested}' is ambiguous`)
+    return matched
+  }
+
+  /**
+   * The same match without a verdict: an exact id, or a unique prefix of at
+   * least six hex characters, resolved against this reader's own receipts only.
+   * Nothing matched is an empty set and an ambiguous prefix keeps both, so the
+   * caller decides whether that is a refusal or a denial.
+   */
+  private controlSourceWorkspacesOf(facts: readonly AgentTeamControlFact[], requested: string | undefined): Set<WorkspaceId> | undefined {
     if (requested === undefined) return undefined
     const exact = facts.find(fact => fact.workspaceId === requested)
     if (exact !== undefined) return new Set([exact.workspaceId])
     const prefix = requested.toLowerCase()
-    if (!/^[0-9a-f]{6,}$/.test(prefix)) throw new Error(`unknown control source Workspace '${requested}'`)
-    const matched = [...new Set(facts.map(fact => fact.workspaceId).filter(workspaceId => workspaceId.slice('workspace:'.length).startsWith(prefix)))]
-    if (matched.length === 0) throw new Error(`unknown control source Workspace '${requested}'`)
-    if (matched.length > 1) throw new Error(`control source Workspace '${requested}' is ambiguous`)
-    return new Set(matched)
+    if (!/^[0-9a-f]{6,}$/.test(prefix)) return new Set()
+    return new Set(facts.map(fact => fact.workspaceId)
+      .filter(workspaceId => workspaceId.slice('workspace:'.length).startsWith(prefix)))
   }
 
   /**
@@ -2071,10 +2092,28 @@ export class AgentTeamLedger {
    * A Main stream fact lives in its Project's stream rather than in a Thread, so
    * its Project is the source that has to be open.
    */
-  private controlItemFor(memberId: AgentTeamMemberId, fact: AgentTeamControlFact): AgentTeamControlItem {
+  /**
+   * Today's access statement for one receipt's source, derived when it is asked
+   * for and never stored: access is today's state, while the fact's content is
+   * the past's. It is the single authority both the listing row and the narrow
+   * read answer from, so the two can never disagree about a source. A Main
+   * stream fact lives in its Project's stream rather than in a Thread, so the
+   * Project is the source that has to be open.
+   */
+  private controlAccessOf(memberId: AgentTeamMemberId, fact: AgentTeamControlFact): { readonly reachable: boolean; readonly access: string } {
     const project = this.visibleProject(this.state.projects.get(fact.projectRef))
-    const source = fact.threadRef === undefined || this.state.threads.get(fact.threadRef) !== undefined
-    const reachable = project !== undefined && source && this.participatesIn(memberId, project.workspaceId)
+    if (project === undefined) return Object.freeze({ reachable: false, access: 'the source Project is archived or gone' })
+    if (fact.threadRef !== undefined && this.state.threads.get(fact.threadRef) === undefined) {
+      return Object.freeze({ reachable: false, access: 'the source Thread is gone' })
+    }
+    if (!this.participatesIn(memberId, project.workspaceId)) {
+      return Object.freeze({ reachable: false, access: 'you no longer take part in the source Workspace' })
+    }
+    return Object.freeze({ reachable: true, access: 'the source is still reachable through an ordinary read' })
+  }
+
+  private controlItemFor(memberId: AgentTeamMemberId, fact: AgentTeamControlFact): AgentTeamControlItem {
+    const reachable = this.controlAccessOf(memberId, fact).reachable
     return Object.freeze({ ...(fact.activityRef === undefined ? {} : { activityRef: fact.activityRef }),
       operationId: fact.operationId, sequence: fact.sequence, occurredAt: fact.occurredAt, kind: fact.kind, role: fact.role,
       workspaceId: fact.workspaceId, projectRef: fact.projectRef,
@@ -2423,6 +2462,97 @@ export class AgentTeamLedger {
       this.applyAndAdvanceProjectionVersion(operation)
       return Object.freeze({ value: Object.freeze({ receipt: this.receipt(operation), ...this.readPicture(prepared) }), committed: true })
     })
+  }
+
+  /**
+   * One narrow control read: this reader's own receipts, confirmed whole or not
+   * at all. It is the only way a receipt whose source the reader can no longer
+   * open is ever confirmed — the ordinary read keeps its permission refusal, and
+   * this read never widens what that refusal covers.
+   *
+   * The capacity decision runs inside the queue, against the state the write
+   * will see and before the record exists: a result that does not fit the fixed
+   * reading budget consumes nothing, exactly as a read that never happened.
+   */
+  readControlFact(request: AgentTeamAuthorizedControlReadRequest,
+    select?: (preview: AgentTeamControlReadResult) => boolean): Promise<AgentTeamLedgerResult<AgentTeamControlReadResult>> {
+    return this.enqueue(async () => {
+      const member = this.assertMemberActor(request.actor)
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameControlRead(existing, request)
+        // A retry answers with the very facts this read confirmed, read back out
+        // of the record's own delta: they are no longer in the projection, and
+        // the reader is owed that same answer rather than a second consumption.
+        const facts = (existing.data as AgentTeamControlReadReceipt).inbox.control?.removed ?? []
+        return this.resolved(Object.freeze({ receipt: this.receipt(existing), ...this.controlReadPicture(member.memberId, facts) }))
+      }
+      const prepared = this.controlFactsAddressedFrom(this.state, member.memberId, request)
+      // An unknown ref, another Member's receipt and a source the reader holds no
+      // receipt in are one answer: this reader has no such receipt. Nothing here
+      // says whether the ref exists for somebody else.
+      if (prepared.length === 0) {
+        const addressed = request.activityRef ?? request.operationId ?? ''
+        throw new Error(`no control receipt of Member '${member.memberId}' is named by '${addressed}' — ${recoveryFor('control_read_unknown').sentence({ refused: `'${addressed}'` })}`)
+      }
+      if (select !== undefined && !select(this.controlReadPicture(member.memberId, prepared))) {
+        return this.resolved(this.controlReadPicture(member.memberId, prepared))
+      }
+      const data: AgentTeamControlReadReceipt = Object.freeze({
+        memberId: member.memberId,
+        ...(request.activityRef === undefined ? {} : { activityRef: request.activityRef }),
+        ...(request.operationId === undefined ? {} : { operationId: request.operationId }),
+        inbox: this.inboxDelta([], [], [], [], [], [], [], [], [], [], [], [], [], prepared),
+      })
+      const operation: AgentTeamControlReadOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/control-read', data,
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(Object.freeze({ receipt: this.receipt(operation), ...this.controlReadPicture(member.memberId, prepared) }))
+    })
+  }
+
+  /**
+   * Resolve one narrow control read against a prior projection: this reader's
+   * own receipts, addressed either by the original Activity or by the operation
+   * that committed them. The two forms answer different questions — one event,
+   * or this reader's whole atomic group from one operation — and neither may
+   * name another Member's receipt. An empty answer is not an error here: the
+   * write path refuses it with a way out, and replay judges it as a forgery.
+   */
+  private controlFactsAddressedFrom(projection: Projection, memberId: AgentTeamMemberId,
+    request: AgentTeamControlReadRequest): readonly AgentTeamControlFact[] {
+    if ((request.activityRef === undefined) === (request.operationId === undefined)) {
+      throw new Error(`a control read takes exactly one of activityRef or operationId — ${recoveryFor('control_read_address').sentence({ action: 'read' })}`)
+    }
+    const owned = [...projection.controlFacts.values()].filter(fact => fact.memberId === memberId)
+    const addressed = request.activityRef === undefined
+      ? owned.filter(fact => fact.operationId === request.operationId).sort((left, right) => left.order - right.order)
+      : owned.filter(fact => fact.activityRef === request.activityRef)
+    // A source argument only disambiguates which of this reader's own sources is
+    // meant, so it is matched the same way the control listing matches one — and
+    // a value that names none of them addresses nothing.
+    const sources = this.controlSourceWorkspacesOf(owned, request.controlSourceWorkspace)
+    return Object.freeze(sources === undefined ? addressed : addressed.filter(fact => sources.has(fact.workspaceId)))
+  }
+
+  /**
+   * The picture one narrow control read answers with: the reader's own events in
+   * the operation's original order, the source address that routes them back,
+   * and today's access statement. `receipt` is absent when this read confirmed
+   * nothing.
+   */
+  private controlReadPicture(memberId: AgentTeamMemberId, facts: readonly AgentTeamControlFact[]): AgentTeamControlReadResult {
+    const first = facts[0]
+    // Both callers reach this with a non-empty set: the resolution refuses an
+    // empty one and a stored record always consumed at least one receipt.
+    if (first === undefined) throw new Error('a control read confirms at least one receipt')
+    const access = this.controlAccessOf(memberId, first)
+    return Object.freeze({ facts: Object.freeze([...facts]), workspaceId: first.workspaceId, projectRef: first.projectRef,
+      ...(first.threadRef === undefined ? {} : { threadRef: first.threadRef }),
+      ...(first.taskRef === undefined ? {} : { taskRef: first.taskRef }),
+      reachable: access.reachable, access: access.access })
   }
 
   threadObservations(actor: AgentTeamHumanActor, request: AgentTeamThreadObservationsRequest): AgentTeamThreadObservations {
@@ -2961,6 +3091,11 @@ export class AgentTeamLedger {
         // A read advances only the reader's private watermark; no projection
         // visible to other participants changes, so nobody is woken.
         return []
+      case 'team/control-read':
+        // Confirming one's own receipt is as private as the receipt: it moves no
+        // projection another participant reads, so no waiter has anything to
+        // refetch.
+        return []
       case 'team/dm-sent':
         // A DM changes no shared projection: delivery is a session-level
         // runtime effect, so no change waiter has anything to refetch.
@@ -3065,6 +3200,7 @@ export class AgentTeamLedger {
       case 'team/member-updated':
       case 'team/project-member-added':
       case 'team/thread-read':
+      case 'team/control-read':
       case 'team/reminder-raised':
       case 'team/main-message-posted':
       case 'team/main-stream-read':
@@ -3424,6 +3560,24 @@ export class AgentTeamLedger {
       const target = threadReadTargetOf(data)
       if (isThreadReadSnapshot(data)) this.validateLegacyThreadReadSnapshot(data, projection, target)
       else this.validateThreadReadReceipt(data, projection, target)
+      this.validateInboxDelta(data.inbox, projection, refs)
+      return
+    }
+    if (operation.kind === 'team/control-read') {
+      // Only an enabled Member reads its own receipts, and the record may name
+      // no other Member: the Human has no receipt and no Agent reads another's.
+      assertMember()
+      const data = operation.data
+      if (data.memberId !== actorMemberId()) throw new Error('control read has wrong actor')
+      const addressed = this.controlFactsAddressedFrom(projection, data.memberId, {
+        requestId: operation.requestId,
+        ...(data.activityRef === undefined ? {} : { activityRef: data.activityRef }),
+        ...(data.operationId === undefined ? {} : { operationId: data.operationId }),
+      })
+      // A record whose address resolves to nothing consumed nothing, which is a
+      // shape this build never writes; anything else has to match exactly.
+      if (addressed.length === 0 || !isDeepStrictEqual(data.inbox,
+        this.inboxDelta([], [], [], [], [], [], [], [], [], [], [], [], [], addressed))) throw new Error('invalid control read receipt')
       this.validateInboxDelta(data.inbox, projection, refs)
       return
     }
@@ -4286,6 +4440,12 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/reminder-raised') {
       const key = reminderEpisodeKey(operation.data.taskRef, operation.data.kind, operation.data.recipient, operation.data.baselineSequence)
       target.reminderEpisodes.set(key, operation)
+      this.applyInboxDelta(target, operation.data.inbox)
+      return
+    }
+    if (operation.kind === 'team/control-read') {
+      // A narrow control read moves only the reader's own receipts: it observes
+      // no Attention and revises no Thread, Task or Project.
       this.applyInboxDelta(target, operation.data.inbox)
       return
     }
@@ -6522,6 +6682,17 @@ export class AgentTeamLedger {
       || (request.selectedThroughSequence !== undefined
         && request.selectedThroughSequence !== (isThreadReadSnapshot(operation.data) ? undefined : operation.data.selectedThroughSequence))
       || (request.threadRef === undefined && request.taskRef === undefined)) this.throwRequestCollision(request.requestId)
+  }
+
+  /**
+   * A replayed control read must address the same receipt it first confirmed.
+   * The two identity forms are not interchangeable, so a retry that switches
+   * form is a different payload on a spent request id rather than a retry.
+   */
+  private assertSameControlRead(operation: AgentTeamOperation, request: AgentTeamAuthorizedControlReadRequest): asserts operation is AgentTeamControlReadOperation {
+    if (operation.kind !== 'team/control-read' || !this.sameActor(operation.actor, request.actor)
+      || (request.activityRef !== undefined && operation.data.activityRef !== request.activityRef)
+      || (request.operationId !== undefined && operation.data.operationId !== request.operationId)) this.throwRequestCollision(request.requestId)
   }
 
   private sameTask(left: AgentTeamTask, right: AgentTeamTask): boolean {
