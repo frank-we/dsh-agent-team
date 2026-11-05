@@ -198,6 +198,45 @@ describe('team_inbox renders triage, not a read', () => {
     expect(text).not.toContain('baseRevision')
     expect(text).not.toContain('Subject')
   })
+
+  it('renders the control page on its own terms, confirming nothing', () => {
+    // The control listing is a different answer, not a second section of the
+    // unread queue: its header counts receipts, its rows name the fact, and it
+    // says plainly that listing acknowledges nothing.
+    const text = renderText(teamTools().get('team_inbox')!, { scope: 'controls' }, {
+      totalUnreadCount: 0, totalDirectCount: 0, hasMore: false, controlCount: 3, main: [], items: [],
+      controls: [
+        { operationId: 'operation:aaaa', sequence: 12, occurredAt: '2026-09-08T08:58:41.000Z', kind: 'transfer', role: 'previous-accountable',
+          workspaceId: 'ws1', projectRef: PROJECT, threadRef: 'thread:aaaa1111-0000-4000-8000-000000000001', claimRefs: [], reachable: true },
+        { operationId: 'operation:bbbb', sequence: 20, occurredAt: '2026-09-09T08:58:41.000Z', kind: 'close', role: 'claim-owner',
+          workspaceId: 'ws1', projectRef: PROJECT, threadRef: 'thread:aaaa1111-0000-4000-8000-000000000001', claimRefs: ['claim:cccc'], reachable: false },
+      ],
+    })
+    expect(text).toContain('Control receipts — 3 held, 2 shown')
+    expect(text).toContain('transfer as previous-accountable')
+    expect(text).toContain('claims claim:cccc')
+    expect(text).toContain('source not reachable — this listing is where it is discoverable')
+    // The route depends on the row: a reachable source is confirmed by the
+    // ordinary read, and a source the reader can no longer open only by the
+    // narrow read this listing hands the ref to.
+    expect(text).toContain('Listing confirms nothing')
+    expect(text).toContain('team_thread read (activityRef or operationRef)')
+    expect(text).not.toContain('Inbox —')
+  })
+
+  it('says when the reader holds no control receipt at all', () => {
+    const text = renderText(teamTools().get('team_inbox')!, { scope: 'controls' }, {
+      totalUnreadCount: 0, totalDirectCount: 0, hasMore: false, controlCount: 0, main: [], items: [], controls: [],
+    })
+    expect(text).toContain('Control receipts — none')
+    expect(text).not.toContain('Inbox empty')
+  })
+
+  it('names the control scope in the tool description so the model can reach it', () => {
+    const description = teamTools().get('team_inbox')!.description
+    expect(description).toContain('scope: controls')
+    expect(description).toContain('never by listing it')
+  })
 })
 
 describe('team_attention renders Attention only', () => {
@@ -929,5 +968,101 @@ describe('every declared output shape accepts what its tool returns', () => {
     const tool = teamTools().get('team_message')!
     validate(tool, { kind: 'committed', action: 'start', threadRef: THREAD, messageRef: 'message:1', revision: 12, source: 'thread-author' })
     validate(tool, { kind: 'committed', action: 'reply', threadRef: THREAD, messageRef: 'message:2', revision: 13 })
+  })
+})
+
+describe('team_thread renders one narrow control read', () => {
+  const ACTIVITY = 'activity:9d4e1c62-4a1f-4a0d-8f1e-2b7c5a19d0e3'
+  const OPERATION = 'operation:7b2f55a1-9c8e-4a17-9d3b-1e6f4c8a2b05'
+  const CLAIM_A = 'claim:326f0b21-a41c-4c47-be18-ad0d4ecfc139'
+  const CLAIM_B = 'claim:aaaa2222-4c47-4c47-be18-ad0d4ecfc139'
+
+  /** One confirmed receipt: the reader's own minimal record, plus its source address. */
+  const receipt = {
+    activityRef: ACTIVITY, operationId: OPERATION, sequence: 42, order: 0,
+    occurredAt: '2026-09-08T08:58:41.000Z', kind: 'transfer', role: 'previous-accountable',
+    workspaceId: 'workspace:alpha', projectRef: PROJECT, threadRef: THREAD, taskRef: TASK,
+    claimRefs: [CLAIM_A], from: 'member:me', to: 'member:them',
+  }
+
+  it('renders the reader\'s own event, the source address and today\'s access statement', () => {
+    const text = renderText(teamTools().get('team_thread')!, { action: 'read', activityRef: ACTIVITY }, {
+      kind: 'read', scope: 'control', workspaceId: 'workspace:alpha', projectRef: PROJECT,
+      threadRef: THREAD, taskRef: TASK, reachable: true, access: 'the source is still reachable through an ordinary read',
+      controls: [receipt],
+    })
+    expect(text).toBe([
+      'Workspace: workspace:alpha · Project: ' + PROJECT,
+      `Thread: ${THREAD}`,
+      `Task: ${TASK}`,
+      'Control read — confirmed one control receipt',
+      `transfer as previous-accountable · from member:me to member:them · 2026-09-08T16:58:41+08:00 · sequence 42 · ${ACTIVITY} · claims ${CLAIM_A}`,
+      'Access: the source is still reachable through an ordinary read',
+      'This confirms your own receipt and nothing else: no source discussion, no other Member\'s history, no attachment, no internal path, no write token, and no access restored.',
+    ].join('\n'))
+  })
+
+  it('renders a whole atomic group from one operation, in order, and says it is one confirmation', () => {
+    const text = renderText(teamTools().get('team_thread')!, { action: 'read', operationRef: OPERATION }, {
+      kind: 'read', scope: 'control', workspaceId: 'workspace:alpha', projectRef: PROJECT,
+      reachable: false, access: 'the source Project is archived or gone',
+      controls: [receipt, { ...receipt, activityRef: 'activity:bbbb3333-4a17-9d3b-1e6f4c8a2b05', order: 1,
+        kind: 'owner-removed', role: 'owner', threadRef: undefined, taskRef: undefined, claimRefs: [], from: undefined, to: undefined }],
+    })
+    expect(text).toContain('Control read — confirmed 2 control receipts from one operation')
+    // The Thread and Task lines are per-fact, so a Main stream receipt adds none.
+    expect(text).not.toContain('Thread:')
+    expect(text).not.toContain('Task:')
+    expect(text).toContain('owner-removed as owner')
+    expect(text).toContain('Access: the source Project is archived or gone')
+  })
+
+  it('renders no Thread, no anchor, no revision and no write token, whatever it confirms', () => {
+    const text = renderText(teamTools().get('team_thread')!, { action: 'read', activityRef: ACTIVITY }, {
+      kind: 'read', scope: 'control', workspaceId: 'workspace:alpha', projectRef: PROJECT,
+      threadRef: THREAD, reachable: false, access: 'the source Thread is gone', controls: [receipt],
+    })
+    for (const forbidden of ['revision', 'baseRevision', 'Read committed', 'Not following', 'anchor', 'Anchor']) {
+      expect(text, forbidden).not.toContain(forbidden)
+    }
+    // The render states plainly that it hands over no write token, and that is
+    // the only form the phrase may take: no token value, ever.
+    expect(text).toContain('no write token')
+    expect(text).not.toMatch(/token[:\s]/i)
+    // An empty answer is still an answer, not a crash: the render names what the
+    // address resolved to rather than pretending a receipt was confirmed.
+    const empty = renderText(teamTools().get('team_thread')!, { action: 'read', activityRef: ACTIVITY }, {
+      kind: 'read', scope: 'control', workspaceId: 'workspace:alpha', projectRef: PROJECT,
+      reachable: true, access: 'the source is still reachable through an ordinary read', controls: [],
+    })
+    expect(empty).toContain('Control read — nothing confirmed')
+  })
+
+  it('names both address forms and their exclusivity in the tool description', () => {
+    const description = teamTools().get('team_thread')!.description
+    expect(description).toContain('activityRef or operationRef')
+    expect(description).toContain('no source discussion, no other Member\'s history')
+    // The control branch is reachable from the tool's own words, and it promises
+    // no permission of any kind.
+    expect(description).toContain('no write token and no access')
+  })
+
+  /** Every shape this tool may return must satisfy its own declared output schema. */
+  const validate = (tool: Parameters<typeof renderText>[0], value: unknown): void => {
+    // The Host throws on any violation, so the assertion is on the returned list.
+    expect(validateJsonSchemaValue(tool.output.schema as never, value as never)).toEqual([])
+  }
+
+  it('accepts one confirmed receipt, with and without its optional endpoints', () => {
+    const tool = teamTools().get('team_thread')!
+    validate(tool, { kind: 'read', scope: 'control', workspaceId: 'workspace:alpha', projectRef: PROJECT,
+      threadRef: THREAD, taskRef: TASK, reachable: true, access: 'the source is still reachable through an ordinary read',
+      controls: [receipt] })
+    // A Main stream fact has no Thread or Task of its own.
+    validate(tool, { kind: 'read', scope: 'control', workspaceId: 'workspace:alpha', projectRef: PROJECT,
+      reachable: false, access: 'the source Project is archived or gone',
+      controls: [{ activityRef: ACTIVITY, operationId: OPERATION, sequence: 42, order: 0,
+        occurredAt: '2026-09-08T08:58:41.000Z', kind: 'owner-removed', role: 'owner',
+        workspaceId: 'workspace:alpha', projectRef: PROJECT, claimRefs: [CLAIM_B] }] })
   })
 })

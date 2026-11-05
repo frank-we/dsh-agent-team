@@ -244,6 +244,25 @@ const mainAttentionKeySchema = z.object({
   projectRef: projectRefSchema,
 }).strict()
 
+const controlFactSchema = z.object({
+  memberId: memberIdSchema,
+  activityRef: activityRefSchema.optional(),
+  operationId: operationIdSchema,
+  sequence: z.number().int().positive(),
+  order: z.number().int().nonnegative(),
+  occurredAt: z.string().datetime(),
+  kind: z.enum(['transfer', 'close', 'accept', 'reopen', 'project-archived', 'workspace-left',
+    'owner-added', 'owner-removed', 'member-suspended', 'member-archived', 'member-removed']),
+  workspaceId: workspaceIdSchema,
+  projectRef: projectRefSchema,
+  threadRef: threadRefSchema.optional(),
+  taskRef: taskRefSchema.optional(),
+  role: z.enum(['accountable', 'previous-accountable', 'claim-owner', 'owner', 'member']),
+  claimRefs: z.array(claimRefSchema),
+  from: memberIdSchema.optional(),
+  to: memberIdSchema.optional(),
+}).strict()
+
 const inboxDeltaSchema = z.object({
   attention: z.object({
     set: z.array(attentionSchema),
@@ -268,6 +287,10 @@ const inboxDeltaSchema = z.object({
   mainAttention: z.object({
     set: z.array(mainAttentionSchema),
     removed: z.array(mainAttentionKeySchema),
+  }).strict().optional(),
+  control: z.object({
+    added: z.array(controlFactSchema),
+    removed: z.array(controlFactSchema),
   }).strict().optional(),
 }).strict()
 
@@ -700,6 +723,17 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/thread-read'),
     data: z.union([threadReadReceiptDataSchema, threadReadSnapshotDataSchema]),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/control-read'),
+    data: z.object({
+      memberId: memberIdSchema,
+      activityRef: activityRefSchema.optional(),
+      operationId: operationIdSchema.optional(),
+      inbox: inboxDeltaSchema,
+    }).strict().transform(omitUndefined),
   }).strict(),
   z.object({
     ...operationBase,

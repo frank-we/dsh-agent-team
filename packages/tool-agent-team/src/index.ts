@@ -5,10 +5,13 @@ import { projectRefOf, service, workspaceOf, workspaceParam } from './host-acces
 import { recoveryFor } from '@contexera/dsh-agent-team/recovery-hints'
 import type {
   AgentTeamActivity,
+  AgentTeamActivityRef,
   AgentTeamAttentionSource,
   AgentTeamClaimRef,
+  AgentTeamControlFact,
   AgentTeamInboxReminder,
   AgentTeamMemberId,
+  AgentTeamOperationId,
   AgentTeamRequestId,
   AgentTeamMessageRef,
   AgentTeamProjectRef,
@@ -20,7 +23,7 @@ import type {
 } from '@contexera/dsh-agent-team/types'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { MAIN_ENTRY_SCHEMA, MAIN_STANDING_SCHEMA, mainEntryLine, mainEntryView, standingView } from './main-stream.ts'
-import { budgetReading, readingCapacity, messagePartText, MESSAGE_PART_SCHEMA, type MessagePart } from './reading-budget.ts'
+import { budgetReading, fitsReadingBudget, readingCapacity, messagePartText, MESSAGE_PART_SCHEMA, type MessagePart } from './reading-budget.ts'
 import type { MainEntryView } from './main-stream.ts'
 import { activityFromView } from './activity-view.ts'
 
@@ -88,6 +91,41 @@ interface ReplyContextView {
 }
 
 type FactView = MessageFactView | ActivityFactView
+
+/**
+ * One confirmed control receipt, as the narrow read answers it. It carries the
+ * same minimal immutable record the ledger committed and nothing else: no
+ * discussion body, no other Member's facts, and nothing a write could address.
+ */
+interface ControlFactView {
+  readonly activityRef?: string
+  readonly operationId: string
+  readonly sequence: number
+  readonly order: number
+  readonly occurredAt: string
+  readonly kind: string
+  readonly role: string
+  readonly workspaceId: string
+  readonly projectRef: string
+  readonly threadRef?: string
+  readonly taskRef?: string
+  readonly claimRefs: string[]
+  readonly from?: string
+  readonly to?: string
+}
+
+/** One narrow control read as the tool answers it. No field here can address a write. */
+interface ControlReadView {
+  readonly kind: 'read'
+  readonly scope: 'control'
+  readonly workspaceId: string
+  readonly projectRef: string
+  readonly threadRef?: string
+  readonly taskRef?: string
+  readonly reachable: boolean
+  readonly access: string
+  readonly controls: ControlFactView[]
+}
 
 /** Model-facing view of one Claim, shared by the read collision surface and claim outcomes. */
 interface ClaimView {
@@ -233,7 +271,8 @@ function blankToAbsent<T extends { readonly [key: string]: unknown }>(args: T, k
 
 /** The address/selection parameters every Team tool treats as optional presence. */
 const OPTIONAL_ADDRESS_KEYS = ['workspace', 'projectRef', 'threadRef', 'taskRef', 'messageRef', 'replyToMessageRef',
-  'claimRef', 'memberRef', 'accountable', 'target', 'beforeSequence', 'limit', 'cursor', 'mine', 'baseRevision'] as const
+  'claimRef', 'memberRef', 'accountable', 'target', 'beforeSequence', 'limit', 'cursor', 'mine', 'baseRevision',
+  'scope', 'controlSourceWorkspace', 'activityRef', 'operationRef'] as const
 
 /** Optional collection parameters where `[]` names nothing and must not be read as a real argument. */
 const OPTIONAL_COLLECTION_KEYS = ['attachments', 'sourceThreadRefs'] as const
@@ -368,14 +407,41 @@ const REMINDER_SCHEMA = { type: 'object', additionalProperties: false, propertie
   baselineSequence: { type: 'number', required: true }, sequence: { type: 'number', required: true }, occurredAt: { type: 'string', required: true },
 } } as const
 
+const CONTROL_ITEM_SCHEMA = { type: 'object', additionalProperties: false, properties: {
+  activityRef: { type: 'string' }, operationId: { type: 'string', required: true }, sequence: { type: 'number', required: true },
+  occurredAt: { type: 'string', required: true }, kind: { type: 'string', required: true }, role: { type: 'string', required: true },
+  workspaceId: { type: 'string', required: true }, projectRef: { type: 'string', required: true },
+  threadRef: { type: 'string' }, taskRef: { type: 'string' }, claimRefs: { type: 'array', required: true, items: { type: 'string' } },
+  reachable: { type: 'boolean', required: true },
+} } as const
+
+/** One confirmed receipt as the narrow read answers it: the same minimal record, plus the endpoints a transfer names. */
+const CONTROL_FACT_SCHEMA = { type: 'object', additionalProperties: false, properties: {
+  activityRef: { type: 'string' }, operationId: { type: 'string', required: true }, sequence: { type: 'number', required: true },
+  order: { type: 'number', required: true }, occurredAt: { type: 'string', required: true }, kind: { type: 'string', required: true },
+  role: { type: 'string', required: true }, workspaceId: { type: 'string', required: true }, projectRef: { type: 'string', required: true },
+  threadRef: { type: 'string' }, taskRef: { type: 'string' }, claimRefs: { type: 'array', required: true, items: { type: 'string' } },
+  from: { type: 'string' }, to: { type: 'string' },
+} } as const
+
 const teamInbox = defineTool({
   name: 'team_inbox',
-  description: 'List your bounded Team Inbox across all joined Workspaces for triage: unread Thread summaries and one row per Project Main stream with unread for you, with counts, without message bodies and without marking anything read. Read a selected Thread with team_thread read; the inbox itself authorizes no mutation. This is your own unread queue; to see work in flight (whether or not you have unread on it), use team_task board.',
-  parameters: { limit: { type: 'number' }, workspace: workspaceParam },
+  description: 'List your bounded Team Inbox across all joined Workspaces for triage: unread Thread summaries and one row per Project Main stream with unread for you, with counts, without message bodies and without marking anything read. Read a selected Thread with team_thread read; the inbox itself authorizes no mutation. This is your own unread queue; to see work in flight (whether or not you have unread on it), use team_task board. `scope: controls` answers your own control receipts instead — the record that a transfer, close, acceptance, reopen or lifecycle event named you — on their own bounded page, including sources you can no longer open. A receipt is confirmed only by the ordinary read that presents its fact, never by listing it.',
+  parameters: {
+    scope: { type: 'string', enum: ['unread', 'controls'], description: "unread (default) is the ordinary unread queue; controls lists your own control receipts on their own page, which a full unread page cannot hide." },
+    limit: { type: 'number', description: 'unread: unread Threads to return; controls: receipt rows to return. An integer from 1 to 100, default 50.' },
+    controlSourceWorkspace: { type: 'string', description: 'controls only: match one exact Workspace id, or a unique prefix of at least six hex characters, against your own receipts. Absent lists every source you hold a receipt in, including archived and departed ones.' },
+    workspace: workspaceParam,
+  },
   output: {
     schema: { type: 'object', additionalProperties: false, properties: {
       totalUnreadCount: { type: 'number', required: true }, totalDirectCount: { type: 'number', required: true },
       hasMore: { type: 'boolean', required: true },
+      controlCount: { type: 'number', required: true },
+      controls: { type: 'array', items: CONTROL_ITEM_SCHEMA },
+      controlContinueAfter: { type: 'object', additionalProperties: false, properties: {
+        sequence: { type: 'number', required: true }, activityRef: { type: 'string' }, operationId: { type: 'string', required: true },
+      } },
       items: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         workspaceId: { type: 'string', required: true }, threadRef: { type: 'string', required: true }, projectRef: { type: 'string', required: true },
         taskRef: { type: 'string' }, status: { type: 'string' }, accountable: { type: 'string' }, revision: { type: 'number', required: true }, unreadCount: { type: 'number', required: true }, directCount: { type: 'number', required: true },
@@ -388,6 +454,25 @@ const teamInbox = defineTool({
     } },
         // Triage surface only: totals, both counters per row (direct renders even when zero), a bounded-list conclusion so truncation never reads as drained, and one route to the tool that acknowledges work. No subject, body, revision label, or write token: the required current read supplies the write basis.
     render: (_args, value) => {
+      // The control page is the one answer that carries `controls`, empty or not;
+      // it renders on its own terms rather than borrowing the unread wording.
+      if (value.controls !== undefined) {
+        const controls = value.controls ?? []
+        if (controls.length === 0) return [{ type: 'text', text: value.controlCount > 0
+          ? `Control receipts — ${value.controlCount} held, none on this page.`
+          : 'Control receipts — none: no transfer, close, acceptance, reopen or lifecycle event has named you.' }]
+        const more = value.hasMore
+          ? '; more receipts sit beyond this page — ask for up to 100 rows or continue from the last one.'
+          : '.'
+        return [{ type: 'text', text: [
+          `Control receipts — ${value.controlCount} held, ${controls.length} shown${more}`,
+          ...controls.map(item => `${item.workspaceId} · ${item.threadRef ?? item.projectRef} · ${item.kind} as ${item.role}${item.claimRefs.length === 0 ? '' : ` · claims ${item.claimRefs.join(', ')}`} · ${formatTeamTimestamp(item.occurredAt)}${item.reachable ? '' : ' · source not reachable — this listing is where it is discoverable'}`),
+          // The route depends on the row: a reachable source is confirmed by the
+          // ordinary read that presents its fact, and a source the reader can no
+          // longer open only by the narrow read this listing hands the ref to.
+          'Listing confirms nothing. Read a reachable source with team_thread read (threadRef or projectRef); read a source you can no longer open with team_thread read (activityRef or operationRef), which returns only your own receipt.',
+        ].join('\n') }]
+      }
       if (value.items.length === 0 && value.main.length === 0) {
         return [{ type: 'text', text: value.totalUnreadCount > 0
           ? `Inbox — ${value.totalUnreadCount} unread update(s) on Threads beyond this bounded page — read these Threads to drain the queue.`
@@ -409,9 +494,26 @@ const teamInbox = defineTool({
     const agent = exec.agent
     if (agent === undefined) throw new Error('team_inbox requires an Agent session')
     const host = service(agent)
+    if (args.scope === 'controls') {
+      // The control listing answers on its own terms: it addresses sources by the
+      // reader's own receipts, so `workspace` (an ordinary authorization scope)
+      // is not consulted and cannot turn a lost source into a refusal.
+      if (args.workspace !== undefined) throw new Error('team_inbox scope: controls does not take workspace; use controlSourceWorkspace to match one of your own receipt sources')
+      const controls = host.controlInboxForAgent(agent, {
+        ...(args.limit === undefined ? {} : { limit: args.limit }),
+        ...(args.controlSourceWorkspace === undefined ? {} : { controlSourceWorkspace: args.controlSourceWorkspace }),
+      })
+      return {
+        totalUnreadCount: 0, totalDirectCount: 0, hasMore: controls.hasMore, controlCount: controls.controlCount,
+        controls: controls.items.map(item => ({ ...item, claimRefs: [...item.claimRefs] })),
+        ...(controls.continueAfter === undefined ? {} : { controlContinueAfter: { ...controls.continueAfter } }),
+        main: [], items: [],
+      }
+    }
     const inbox = host.inboxForAgent(agent, { ...(args.workspace === undefined ? {} : { workspaceId: workspaceOf(args, agent) }), ...(args.limit === undefined ? {} : { limit: args.limit }) })
     return {
       totalUnreadCount: inbox.totalUnreadCount, totalDirectCount: inbox.totalDirectCount, hasMore: inbox.hasMore,
+      controlCount: inbox.controlCount,
       main: inbox.main.map(row => ({ workspaceId: row.workspaceId, projectRef: row.projectRef, projectName: row.projectName,
         unreadCount: row.unreadCount, directCount: row.directCount, newestOccurredAt: row.newestOccurredAt })),
       items: inbox.items.map(item => {
@@ -556,13 +658,15 @@ function attentionResult(
 
 const teamThread = defineTool({
   name: 'team_thread',
-  description: `Read one Thread's facts, or a Project's Main stream (pass projectRef and omit Thread refs — a call addresses one or the other, never both). read acknowledges one chronological batch of unread facts and is the only read-side source of a next-write token — and only once no unread remains; your own committed public mutations hand off the token as well. Thread/Main read restores missing recent originals plus the Thread anchor, including after compaction with no unread. Complete Message bodies and Activity events already visible in context are acknowledged by identity only; missing facts are supplied. history pages older facts without changing read state. read/message output is capped at 32768 UTF-16 units including framing: a long Message returns ordered parts, and repeating the same request fills the first gap in current context. read confirms only after every part is present; message never confirms. A Message capacity error needs shorter Messages or a larger-context model, not retries. An Activity event cannot be split; a fixed output-limit error needs Human inspection. [attachment] paths are reading locators, not attachment contents. message reads one Message by ref to answer a \`Replies to:\` line; for a Thread it requires threadRef (if taskRef is also given, it must identify the same Thread), while projectRef addresses the Main stream. beforeSequence and limit page history: read ignores them, whose batch is bounded by design and names how much remains; message rejects them — ${recoveryFor('history_only_arguments').sentence({ action: 'message' })} For read/history, prefer threadRef; taskRef is a Task alias when both identify the same Thread. Attention is team_attention and never changes here. On the Main stream, read returns the oldest pending entries and missing recent background; it acknowledges only the delivered prefix — ordinary entries covered by your Main stream Attention and your direct markers — and a backlog is read oldest first, one page per read, until none remains; history pages older entries; Thread cards name the Thread to read.`,
+  description: `Read one Thread's facts, or a Project's Main stream (pass projectRef and omit Thread refs — a call addresses one or the other, never both). read acknowledges one chronological batch of unread facts and is the only read-side source of a next-write token — and only once no unread remains; your own committed public mutations hand off the token as well. Thread/Main read restores missing recent originals plus the Thread anchor, including after compaction with no unread. Complete Message bodies and Activity events already visible in context are acknowledged by identity only; missing facts are supplied. history pages older facts without changing read state. read/message output is capped at 32768 UTF-16 units including framing: a long Message returns ordered parts, and repeating the same request fills the first gap in current context. read confirms only after every part is present; message never confirms. A Message capacity error needs shorter Messages or a larger-context model, not retries. An Activity event cannot be split; a fixed output-limit error needs Human inspection. [attachment] paths are reading locators, not attachment contents. message reads one Message by ref to answer a \`Replies to:\` line; for a Thread it requires threadRef (if taskRef is also given, it must identify the same Thread), while projectRef addresses the Main stream. beforeSequence and limit page history: read ignores them, whose batch is bounded by design and names how much remains; message rejects them — ${recoveryFor('history_only_arguments').sentence({ action: 'message' })} For read/history, prefer threadRef; taskRef is a Task alias when both identify the same Thread. Attention is team_attention and never changes here. On the Main stream, read returns the oldest pending entries and missing recent background; it acknowledges only the delivered prefix — ordinary entries covered by your Main stream Attention and your direct markers — and a backlog is read oldest first, one page per read, until none remains; history pages older entries; Thread cards name the Thread to read. A control receipt whose source you can no longer open is read with activityRef or operationRef instead: exactly one of the two, with no Thread, Task, Main stream, messageRef, beforeSequence or limit. That narrow read confirms your own receipt — your own minimal immutable event, the source address and today's access statement — and returns no source discussion, no other Member's history, no attachment, no internal path, no write token and no access; a capacity failure leaves it unread.`,
   parameters: {
     action: { type: 'string', required: true, enum: ['read', 'history', 'message'] },
     threadRef: { type: 'string', description: "Full branded Thread ref exactly as returned by Team tools, including the 'thread:' prefix. An unambiguous abbreviation of the first 6+ UUID hex characters also resolves." },
     projectRef: { type: 'string', description: "Full branded Project ref: reads that Project's Main stream instead of a Thread. Never with threadRef or taskRef." },
     taskRef: { type: 'string', description: "Optional Task ref alias for read and history when this Thread has a Task. Prefer threadRef; if both are given they must identify the same Thread. For message on a Thread, pass threadRef; taskRef alone does not address a Message. projectRef addresses the Main stream." },
     messageRef: { type: 'string', description: "For action `message`: the full branded Message ref to read back, exactly as rendered by this tool or by an inbox notice — including the `message:` prefix. An unambiguous abbreviation of the first 6+ UUID hex characters also resolves." },
+    activityRef: { type: 'string', description: "read only, and only for a control receipt: the original Activity this receipt was minted for, as the control listing rendered it. Takes exactly one of activityRef or operationRef, and no Thread, Task, Main stream, messageRef, beforeSequence or limit. The narrow read it opens returns only your own receipt and never the source discussion, so a source you can no longer open is confirmable without regaining access." },
+    operationRef: { type: 'string', description: "read only, and only for a control receipt: the operation that committed it, as the control listing rendered it. Addresses your own whole atomic group of receipts from that one operation, in the operation's original order. Takes exactly one of activityRef or operationRef, and no Thread, Task, Main stream, messageRef, beforeSequence or limit." },
     beforeSequence: { type: 'number', description: 'history only: the oldest fact sequence to page before (exclusive). message rejects it; read ignores it, since a read batch is bounded by design.' }, limit: { type: 'number', description: 'history only: max older facts to return, 1–100, default 20. message rejects it; read ignores it, since a read batch is bounded by design.' }, workspace: workspaceParam,
   },
   output: {
@@ -587,10 +691,15 @@ const teamThread = defineTool({
         claimRef: { type: 'string', required: true }, direction: { type: 'string', required: true }, state: { type: 'string', required: true }, owner: { type: 'string', required: true },
       } } },
       facts: { type: 'array', items: FACT_SCHEMA },
+      controls: { type: 'array', items: CONTROL_FACT_SCHEMA },
+      reachable: { type: 'boolean' }, access: { type: 'string' },
     } },
         // Renders are the only channel a tool result reaches the model through. read renders outcome → context → orientation → active collision surface → facts → watermark, handing off the next-write token only when no unread remains. history renders deep orientation and never the collision surface or a write token.
     render: (args, raw) => {
       if (raw.scope === 'main') return [{ type: 'text', text: mainStreamLines(args.action, raw).join('\n') }]
+      // The narrow control read answers on its own terms: no Thread, no anchor,
+      // no revision and above all no write token, because it opens no Thread.
+      if (raw.scope === 'control') return [{ type: 'text', text: controlReadLines(raw).join('\n') }]
       const value = asThreadValue(raw)
       const standing = taskStanding(value)
       const source = `Workspace: ${value.workspaceId} · Project: ${value.projectRef}`
@@ -708,6 +817,11 @@ const teamThread = defineTool({
     // count under its own bound, so it never resolves model info.
     const capacity = args.action === 'history' ? Number.POSITIVE_INFINITY : await readingCapacity(agent, exec.signal)
     if (args.projectRef !== undefined) return mainStreamOutcome(host, agent, args, requestId(agent.id, exec.callId), capacity)
+    // A control address is its own branch: it resolves no Workspace participation,
+    // because the source it addresses is exactly the one the reader may have lost.
+    if (args.activityRef !== undefined || args.operationRef !== undefined) {
+      return controlReadOutcome(host, agent, args, requestId(agent.id, exec.callId), capacity)
+    }
     if (args.threadRef === undefined && args.taskRef === undefined) throw new Error(`team_thread needs threadRef (or taskRef on a Taskful Thread) — ${recoveryFor('missing_thread_identity').sentence({})}`)
     const base = { workspaceId: workspaceOf(args, agent), ...(args.threadRef === undefined ? {} : { threadRef: args.threadRef as AgentTeamThreadRef }), ...(args.taskRef === undefined ? {} : { taskRef: args.taskRef as AgentTeamTaskRef }) }
     const taskNumberOf = (task: { taskRef: AgentTeamTaskRef } | undefined): { taskNumber?: number } => {
@@ -775,6 +889,34 @@ function asThreadValue<V extends { anchor?: unknown; claims?: unknown; facts?: u
   anchor: NonNullable<V['anchor']>; claims: NonNullable<V['claims']>; facts: NonNullable<V['facts']>; revision: number; threadRef: string; following: boolean
 } {
   return value as never
+}
+
+/**
+ * One narrow control read, rendered as what it is: the reader's own minimal
+ * immutable events, the source address, and today's access statement. It never
+ * renders the source discussion, another Member's facts, an attachment, an
+ * internal path or a write token, because it carries none of them.
+ */
+function controlReadLines(value: {
+  readonly workspaceId: string; readonly projectRef: string; readonly kind: string
+  readonly controls?: readonly ControlFactView[] | undefined
+  readonly threadRef?: string | undefined; readonly taskRef?: string | undefined
+  readonly reachable?: boolean | undefined; readonly access?: string | undefined
+}): string[] {
+  const controls = value.controls ?? []
+  const source = [`Workspace: ${value.workspaceId} · Project: ${value.projectRef}`,
+    ...(value.threadRef === undefined ? [] : [`Thread: ${value.threadRef}`]),
+    ...(value.taskRef === undefined ? [] : [`Task: ${value.taskRef}`])]
+  if (controls.length === 0) {
+    return [...source, 'Control read — nothing confirmed: no receipt of yours was named by that ref.']
+  }
+  const group = controls.length === 1 ? 'one control receipt' : `${controls.length} control receipts from one operation`
+  return [...source,
+    `Control read — confirmed ${group}`,
+    ...controls.map(control => `${control.kind} as ${control.role}${control.from === undefined ? '' : ` · from ${control.from}`}${control.to === undefined ? '' : ` to ${control.to}`} · ${formatTeamTimestamp(control.occurredAt)} · sequence ${control.sequence}${control.activityRef === undefined ? '' : ` · ${control.activityRef}`}${control.claimRefs.length === 0 ? '' : ` · claims ${control.claimRefs.join(', ')}`}`),
+    `Access: ${value.access ?? ''}`,
+    'This confirms your own receipt and nothing else: no source discussion, no other Member\'s history, no attachment, no internal path, no write token, and no access restored.',
+  ]
 }
 
 /** The Main stream reads of `team_thread`, rendered from the Host's timeline entries. */
@@ -869,6 +1011,85 @@ async function mainStreamOutcome(
   })
   return selected === undefined ? budgetReading(agent, view(read), candidate => mainStreamLines(args.action, candidate).join('\n'), capacity).value
     : { ...selected, readThroughSequence: read.readThroughSequence, remainingUnreadCount: read.standing.unreadCount, standing: standingView(read.standing) }
+}
+
+/**
+ * The recipient-private narrow read. It addresses one of the reader's own
+ * receipts — or that reader's whole atomic group from one operation — and opens
+ * nothing else: no Workspace participation is resolved, because the source it
+ * addresses is exactly the one the reader may have lost, and every other address
+ * is refused here rather than silently ignored.
+ *
+ * The capacity decision is rendered before the ledger confirms anything, and it
+ * runs inside the ledger's queue: an atomic group is confirmed whole or not at
+ * all, so a result that does not fit the fixed reading budget leaves the receipt
+ * unread rather than half-acknowledged.
+ */
+async function controlReadOutcome(
+  host: AgentTeam,
+  agent: Parameters<typeof workspaceOf>[1],
+  args: { readonly action: string; readonly activityRef?: string | undefined; readonly operationRef?: string | undefined
+    readonly threadRef?: string | undefined; readonly taskRef?: string | undefined; readonly projectRef?: string | undefined
+    readonly messageRef?: string | undefined; readonly beforeSequence?: number | undefined; readonly limit?: number | undefined
+    readonly workspace?: string | undefined },
+  readRequestId: AgentTeamRequestId,
+  capacity: number,
+) {
+  if (args.action !== 'read') {
+    throw new Error(recoveryFor('action_only_arguments').sentence({ action: args.action,
+      parameter: args.activityRef === undefined ? 'operationRef' : 'activityRef', owner: 'read' }))
+  }
+  const carried = (['threadRef', 'taskRef', 'projectRef', 'messageRef', 'beforeSequence', 'limit'] as const)
+    .filter(key => args[key] !== undefined)
+  if ((args.activityRef === undefined) === (args.operationRef === undefined) || carried.length > 0) {
+    throw new Error(recoveryFor('control_read_address').sentence({ action: 'read',
+      ...(carried.length === 0 ? {} : { refused: carried.join(', ') }) }))
+  }
+  const addressed = args.activityRef === undefined
+    ? { operationId: args.operationRef as AgentTeamOperationId }
+    : { activityRef: args.activityRef as AgentTeamActivityRef }
+  const read = await host.readControlFactForAgent(agent, {
+    requestId: readRequestId, ...addressed,
+    ...(args.workspace === undefined ? {} : { controlSourceWorkspace: args.workspace }),
+  }, preview => {
+    const text = controlReadLines(controlReadValue(preview)).join('\n')
+    // Both budgets are checked before the ledger confirms anything: the model's
+    // own capacity first, then the fixed output budget the framing shares.
+    if (text.length > capacity) {
+      throw new Error(`Control reading exceeds the reading capacity (${text.length} > ${capacity} UTF-16 units). Nothing acknowledged — this receipt stays unread and an ordinary read of a reachable source still applies. A control group cannot be split, so this call cannot complete it; ask the Human to inspect the event and decide how to continue.`)
+    }
+    if (!fitsReadingBudget(text)) {
+      throw new Error('The control result exceeds the fixed reading output budget, so nothing was acknowledged and the receipt stays unread. A control group is confirmed whole or not at all and cannot be split; ask the Human to inspect the event and decide how to continue.')
+    }
+    return true
+  })
+  return controlReadValue(read.value)
+}
+
+/** One narrow control read as the tool answers it. `scope` is what routes the render, and no field here can address a write. */
+function controlFactView(fact: AgentTeamControlFact): ControlFactView {
+  return { operationId: fact.operationId, sequence: fact.sequence, order: fact.order, occurredAt: fact.occurredAt,
+    kind: fact.kind, role: fact.role, workspaceId: fact.workspaceId, projectRef: fact.projectRef, claimRefs: [...fact.claimRefs],
+    ...(fact.activityRef === undefined ? {} : { activityRef: fact.activityRef }),
+    ...(fact.threadRef === undefined ? {} : { threadRef: fact.threadRef }),
+    ...(fact.taskRef === undefined ? {} : { taskRef: fact.taskRef }),
+    ...(fact.from === undefined ? {} : { from: fact.from }),
+    ...(fact.to === undefined ? {} : { to: fact.to }) }
+}
+
+function controlReadValue(read: {
+  readonly facts: readonly AgentTeamControlFact[]
+  readonly workspaceId: string; readonly projectRef: string
+  readonly threadRef?: string | undefined; readonly taskRef?: string | undefined
+  readonly reachable: boolean; readonly access: string
+}): ControlReadView {
+  return {
+    kind: 'read', scope: 'control', workspaceId: read.workspaceId, projectRef: read.projectRef,
+    ...(read.threadRef === undefined ? {} : { threadRef: read.threadRef }),
+    ...(read.taskRef === undefined ? {} : { taskRef: read.taskRef }),
+    reachable: read.reachable, access: read.access,
+    controls: read.facts.map(controlFactView),
+  }
 }
 
 /** What a Message answers, as one bracketed clause: resolved context when the reader's window reaches it, otherwise the bare ref, which the reader can hand to `team_thread message` for the original text. */

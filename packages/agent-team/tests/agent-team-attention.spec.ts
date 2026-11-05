@@ -151,10 +151,10 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     ledgerAtBoot(test).validate()
   })
 
-  it('boots an empty Team on rules version 2 and rejects old ledger media', async () => {
+  it('boots an empty Team on the current rules version and rejects old ledger media', async () => {
     const pool = new MemoryMediaPool()
     const first = await harness(pool)
-    expect(first.ctx.agentTeam.status()).toEqual({ initialized: true, sequence: 2, operationCount: 2, projectCount: 0, agentMemberCount: 0, humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, rulesVersion: 2 })
+    expect(first.ctx.agentTeam.status()).toEqual({ initialized: true, sequence: 2, operationCount: 2, projectCount: 0, agentMemberCount: 0, humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, rulesVersion: 3 })
     const records = [...pool.media.get('agent_team')!.tables.get('operations')!.values()]
     await first.fiber.dispose()
     const replay = await first.ctx.plugin(AgentTeam)
@@ -355,8 +355,8 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     expect(revivedLedger.inbox(actor, { workspaceId: alpha }).totalUnreadCount).toBe(0)
     // Adopting a later rules version afterwards must not re-judge the legacy accept recorded before it.
     const table = revived.facility.get('agent_team')!.table('operations') as unknown as KvTable<AgentTeamOperationId, AgentTeamOperation>
-    await new AgentTeamLedger(table, { rulesVersion: 2 }).initialize()
-    const upgraded = new AgentTeamLedger(table, { rulesVersion: 2 })
+    await new AgentTeamLedger(table).initialize()
+    const upgraded = new AgentTeamLedger(table)
     expect(() => upgraded.validate()).not.toThrow()
     expect(upgraded.inbox(actor, { workspaceId: alpha }).totalUnreadCount).toBe(0)
   })
@@ -431,7 +431,7 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     expect(after.claims).toHaveLength(before.claims.length)
     // No Inbox semantics: unread/direct counts stay untouched for both sides.
     expect(ledger.inbox(receiver.actor, { workspaceId: alpha })).toEqual(beforeInbox)
-    expect(ledger.inbox(sender.actor, { workspaceId: alpha })).toEqual({ humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, items: [], main: [], recent: [], hasMore: false, totalUnreadCount: 0, totalDirectCount: 0 })
+    expect(ledger.inbox(sender.actor, { workspaceId: alpha })).toEqual({ humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, items: [], main: [], recent: [], hasMore: false, controlCount: 0, totalUnreadCount: 0, totalDirectCount: 0 })
 
     // Idempotent retry: same requestId resolves the same receipt, no second append.
     const retry = (await ledger.sendDm({ requestId: requestId('dm-1'), workspaceId: alpha,
@@ -871,11 +871,11 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     expect(read.consumedDirectMarkers).toEqual([expect.objectContaining({ messageRef: mentioned.message.messageRef })])
     expect(ledger.inbox(agentTeamHumanActor(), { workspaceId: alpha })).toEqual({ humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, items: [], main: [],
       recent: [expect.objectContaining({ thread: expect.objectContaining({ threadRef: started.task.threadRef }), unreadCount: 0, directCount: 0 })],
-      hasMore: false, totalUnreadCount: 0, totalDirectCount: 0 })
+      hasMore: false, controlCount: 0, totalUnreadCount: 0, totalDirectCount: 0 })
     const replay = ledgerAtBoot(test)
     expect(replay.inbox(agentTeamHumanActor(), { workspaceId: alpha })).toEqual({ humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, items: [], main: [],
       recent: [expect.objectContaining({ thread: expect.objectContaining({ threadRef: started.task.threadRef }), unreadCount: 0, directCount: 0 })],
-      hasMore: false, totalUnreadCount: 0, totalDirectCount: 0 })
+      hasMore: false, controlCount: 0, totalUnreadCount: 0, totalDirectCount: 0 })
   })
 
   it('moves a participated Thread from the unread queue into the Human recent slice once it is read', async () => {
@@ -1637,7 +1637,7 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     const second = await sqliteHarness(path)
     harnesses.push(second)
     const replay = ledgerAtBoot(second)
-    expect(replay.inbox(actor, { workspaceId: alpha })).toEqual({ humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, items: [], main: [], recent: [], hasMore: false, totalUnreadCount: 0, totalDirectCount: 0 })
+    expect(replay.inbox(actor, { workspaceId: alpha })).toEqual({ humanMemberId: AGENT_TEAM_HUMAN_MEMBER_ID, items: [], main: [], recent: [], hasMore: false, controlCount: 0, totalUnreadCount: 0, totalDirectCount: 0 })
     expect(second.ctx.agentTeam.view({ workspaceId: alpha, threadRef: started.thread.threadRef }).items.map(item => item.message.body)).toEqual(['Persistent task', 'Persistent update'])
     expect(replay.attentionStatus(actor, { workspaceId: alpha, taskRef: started.task.taskRef }).attention).toMatchObject({ readThroughSequence: update.thread.revision })
     replay.validate()

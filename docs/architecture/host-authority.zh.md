@@ -15,6 +15,13 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - 规则版本 2 起，Host 还会提交 `team/main-message-posted`、`team/main-stream-read` 和 `team/thread-started`，它们在版本 1 的记录段内会被拒绝，而 `team/message-sent` 在版本 2 的记录段内被拒绝。Host 不再写 `team/message-sent`（开 Thread 用 `startThread`），它只在版本 1 的记录段内重放。
 - 0.2.5 预览开关打开过的 ledger 正是落在这条拒绝上：它带版本 2 标记，而它当年开 Thread 走的 `sendMessage` 仍无守卫地写版本 1 的 `team/message-sent`，因此只有当该段内没有这条记录时才能打开。该开关本就只用于一次性的 `DSH_HOME`。
 - inbox delta 可带可选的 `mainMarkers` 列表，使用独立的 marker 形状（`projectRef` 加 `messageRef` 或 `activityRef`）。它只在确有变化时出现，所以版本 1 的记录保持存储字节不变；离开的 Member 的 Main stream marker 随同一 operation 与其他 inbox 状态一起清除。
+- inbox delta 也可带可选的 `control` 列表——`added` 的回执与 `removed` 的回执——同样遵循「只在确有变化时出现」，所以控制回执存在之前写下的每个 delta 都保持存储字节不变。
+- 回执记录「某 Member 在某控制事实的 operation 提交时确实是该事实的合法本人」。其收件人只由该 operation 自己提交的字段与紧邻其前的投影推导——绝不取当前 active Claims、最新 accountable、事实的 `direct` 标记、Attention 或正文文本；Human 永不收到回执，因此 Human 的 Activity 与 Inbox 合同不变。
+- 回执以其所属 Activity 为身份，本人没有自己的 Activity 时以该 operation 为身份，因此同一 operation 内重叠角色合并、不同事实永不合并。rules version 3 才写回执；replay 从操作前投影重导整套集合并精确比对，缺失、伪造、改指、重复、跨来源或带额外字段的回执一律拒绝。独立的控制 listing 按当前访问权限推导每行的可达性，自身不是权威；同一个推导正是窄控制读取的访问说明，所以 listing 行与窄读对同一个来源的答案永远不会不一致。
+- 窄控制读取是 `team/control-read`，由 `readControlFactForAgent` 从 `memberActor`——即 exact live Agent → enabled Member 那一对——写下，因此它不解析任何 Workspace 参与：它要的正是读者可能已经失去的那个来源。来源已打不开的回执，只有这一条路径能确认。
+- 它的地址是 `activityRef`（一个事件）或 `operationId`（本人同一次 operation 的完整原子事件组，按该 operation 自己的顺序），两者恰取其一，且记录不得点名其他 Member。未知 ref、别人的回执、读者在其中并不持有回执的来源，是同一种拒绝，因为被寻址的集合是从操作前投影里本人自己的回执照出来的。
+- 答案只带本人最小事件、来源地址与当前访问说明——绝不是来源讨论、附件、其他人的 history、内部路径、write token，也不是恢复的权限。replay 重导被寻址集合并精确比对被移除的回执，所以消费了伪造、多带或跨来源回执的记录在重开时被拒。
+- 容量判断在 ledger 队列里、记录存在之前渲染：模型的读取容量与固定输出上限都装不下的结果什么也不消费，原子整组要么全确认、要么不确认；相同重试从已存记录自己的 delta 回答，而不是第二次消费。这个 kind 不改任何 Thread scope，也不唤醒任何其他参与者，因此它不观察 Attention，也不修订 Thread、Task 或 Project。
 - Agent 通过与 Thread marker 相同的 direct 通知路径被 Main stream marker 唤醒；Attention 覆盖的普通 Main stream 更新同样立即投递。每条未读事实都会打断，因此 Thread 的普通更新只因读者 follow 了该 Thread 才到达：没有任何身份——owner 或 accountable——被放进更慢的等级，也没有任何东西在通知发出前先累积计数。`covered` 是保存在进程内的签名，用于阻止同一批 durable facts 的重复派生花掉第二次尝试；已入队但尚未读取的通知会被替换，而不是叠加。
 - 回复把被回答的 Message 记为自身 Message 上的 `replyToMessageRef`，Host 在提交前用 ledger 解析这个 ref：未知的 ref、或属于别的 Thread 的 ref 一律拒绝，不会被存下。父消息作者在提交时加入收件人，与 mention 走同一套解析、拿同一个 direct marker 被送达——全程没有任何邀请环节。规则版本 2 下 `undeliveredMentions` 永远不会被填上：每个可寻址的收件人都会送达，不论该 Thread 是否曾经承载过它，也不因此开始任何 Attention。报告未送达的残余只属于版本 1 兼容路径。被引用的画面 —— 父消息作者与其正文一行 —— 是读取期派生（`replyTo`），绝不是第二份存储副本。因此它不可能与父消息不一致，父消息不在本次读取这一页里时也照样填得上。ref 不再可解析时只留裸 ref。引用不是可选项：这个参数属于回复契约的一部分，携带 ref 的回复只按 ref 本身被接受或拒绝。
 - Projections、Inbox results、tools、commands、Remote responses 和 UI 都从已提交的 operations 派生。
@@ -91,6 +98,19 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 终止回合的恢复先读 Harness 的结构化失败，再看措辞。稳定的 code 单独决定结果。`RATE_LIMIT` 是 rate limiting，`TRANSPORT`/`TIMEOUT` 是 transient network，显式 429/503 响应是 rate limiting。其他任何 code（quota、auth、context、请求状态）无论 message 写什么都保持 manual。只有无 code 可用的错误才回落到窄 message 签名。
 - `agent/error` 负责终止回合恢复及其连续错误上限。无论走哪条路，失败都保留已记录的 Member diagnostic。
 - 在任何 `turn/start` 之前被丢弃的 Team 唤醒，是唯一一类背后没有 `agent/error` 的 error diagnostic。当一条 Team 自己的 Inbox 或 recovery 通知在 Agent 开启回合前离开队列、且不是 Host 自己做的替换或 dispose 时，Host 记一条 `runtime` 类 diagnostic，带上 `source: 'agent/inbox/discarded'`、该 Member 的 `sessionId` 和 `occurredAt`。Host 有意替换或拆除的通知不触发任何东西，所以普通的通知替换从不显示 error。被取消的 splice 不带 durable 原因，因此它和所有 runtime diagnostic 一样只在进程内维护。重启后，在下一次唤醒真正运行或再次取消之前什么都不显示。
+
+### 从 Team Session 提交模型选择
+- Team Session 的模型选择只有一个持久目标：Team ledger 里的 Member 记录。Session 自己的 `model/selection` 日志只是派生的回显，绝不构成第二个权威。
+- 会话原模型控件、共享目录和已有的 `/model` 都通过同一个 Host 方法 `sessionController.selectModel` 提交。Host 用 `ctx.accessor` 保护这一个方法读取 seam，所以提交是在原方法执行前就被判定，而不是事后补写纠正。
+- 这个 seam 是**版本限定的低层适配**，不是声明过的委托接口：它依赖 Cordis 的 service-member 关联读取，绕过 Context 读取的调用（直接拿原始对象、或直接调用原型方法）不被拦截。认证按此对待（见 [DSH 发布兼容](../dsh-release-compatibility.zh.md)）。
+- 逐次判定的规则：Host 能明确判定在 Team 之外的 Session，用本次调用自己的 receiver 执行捕获的原方法，其校验、规范化、推理等级、错误身份与 Host 默认保存都保持原样。绑定到当前启用 Member 的 Session 绝不执行原方法，因此不会出现默认保存，也不会出现与 Member 目标竞争的 Session 选择。
+- 绑定成立的条件是：活 Agent 正好持有该 Session、该 Session 正是账本记录的这一代、且 Member 处于 enabled。handle 恰好同名、旧一代、仅运行 Team preset、账本尚未打开、以及账本有记录但无活 Agent 的情况，一律拒绝，不猜成普通。
+- 保护在任何 Team Session 操作被准入之前安装，归属于**加载 Host 的那个 Context**——即包住它的 Group scope——而不是 Host service 实例或某个被捕获的 service 值。
+- 该 Context 的 fiber 能跨越 Host entry 重载存活，所以 `sessionController.selectModel` 访问器在重载后仍在原位；完整 bundle 卸载会把它收掉，因此保护不会被永久留存。
+- 每次提交都按当前绑定的 Host 实例判定；两个实例之间没有任何绑定，因此落在重载窗口内的提交会被拒绝，而不是回落到原方法。重载后重新安装复用同一个访问器，不新增第二个；已被移除的适配器不可能再打开。
+- 完整卸载是有顺序的：Host 先停掉新准入，排空已接受的操作，释放其 Member Agents，最后才上报自己的 disposal 结局，访问器据此才会被移除。落在这个序列内的提交一律被拒绝——绝不会落到原方法——且 disposal 故障时访问器保留原位，不提前裸露原方法。
+- 以上已在真实 Cordis／Loader 重载（Group row 下挂 Host 子 row）与真实 Host 重启上验证：访问器跨越 Host entry 重载存活且恰一份注册，窗口内的提交在原方法执行前即被拒绝，卸载 group 会移除访问器。
+- 授权是分层的：Gateway 的 RemoteAccess 策略在任何方法被读取之前就拒绝非 owner Peer，适配器再重复一次 principal 校验，所以绕过 Gateway 的裸 Context 读取也不是缺口。
 
 ## 私有记忆、归档与身份效应
 - Member preset 根据当前 Host facts 与当前 Session surface 派生身份、Project ownership、Workspace 参与及私有记忆上下文。分类和记忆更新规则见 [Member 上下文注入](../team-collaboration/memory-and-context.zh.md#member-上下文注入)，不建立第二份持久状态。

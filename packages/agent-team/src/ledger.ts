@@ -66,6 +66,12 @@ import type {
   AgentTeamInboxRequest,
   AgentTeamInboxDelta,
   AgentTeamInboxItem,
+  AgentTeamControlFact,
+  AgentTeamControlInbox,
+  AgentTeamControlInboxRequest,
+  AgentTeamControlItem,
+  AgentTeamControlReadRequest,
+  AgentTeamControlReadResult,
   AgentTeamMainInboxItem,
   AgentTeamTaskBoard,
   AgentTeamTaskBoardItem,
@@ -150,6 +156,8 @@ import type {
   AgentTeamThreadReadRequest,
   AgentTeamThreadReadResult,
   AgentTeamThreadReadSnapshot,
+  AgentTeamControlReadReceipt,
+  AgentTeamControlReadOperation,
   AgentTeamThreadObservations,
   AgentTeamThreadObservationsRequest,
   AgentTeamThreadRef,
@@ -171,6 +179,8 @@ import { formatTeamTimestamp } from './time-format.ts'
 import { resolveBodyMentions } from './mentions.ts'
 import { recoveryFor } from './recovery-hints.ts'
 import { planTaskReminders, reviewReminderRecipient } from './task-reminders.ts'
+import { affectedClaims, controlFactsFor, controlSourcesOf, ownerRecipients, taskFactRecipients, transferRecipients } from './control-receipts.ts'
+import type { ControlFactSource, ControlSource } from './control-receipts.ts'
 import type { AgentTeamBodyMentionCandidate } from './mentions.ts'
 
 /** Stable Human Member identity shared by every replay of one dshHome Team. */
@@ -203,7 +213,7 @@ const HOST_ACTOR: AgentTeamHostActor = Object.freeze({ kind: 'host', handle: 'ag
 export const TASK_BOARD_FINISHED_PER_PROJECT = 5
 
 /** Highest validation-rules version this build implements; a ledger segment without a marker is version 1. */
-export const AGENT_TEAM_RULES_VERSION = 2
+export const AGENT_TEAM_RULES_VERSION = 3
 
 function freezeActor(actor: AgentTeamActor): AgentTeamActor {
   if (actor.kind === 'host') return Object.freeze({ kind: 'host', handle: actor.handle })
@@ -312,6 +322,11 @@ export interface AgentTeamAuthorizedThreadReadRequest extends AgentTeamThreadRea
    * stored receipt without the field keeps that same meaning on replay.
    */
   readonly selectedThroughSequence?: number | undefined
+}
+
+/** A narrow control read, with the Member authority it acts for. Only an enabled Member reads its own receipts. */
+export interface AgentTeamAuthorizedControlReadRequest extends AgentTeamControlReadRequest {
+  readonly actor: AgentTeamMemberActor
 }
 
 export interface AgentTeamAuthorizedRemoveMemberRequest extends AgentTeamRemoveMemberRequest {
@@ -487,6 +502,10 @@ interface Projection {
   readonly mainAttention: Map<string, AgentTeamMainAttention>
   /** The Human's own Main stream read watermark per Project. The Human's attention is derived, so its read state is the one piece that must be stored. */
   readonly humanMainWatermarks: Map<AgentTeamProjectRef, number>
+  /** Live recipient-private control receipts, keyed by Member and original fact identity. */
+  readonly controlFacts: Map<string, AgentTeamControlFact>
+  /** Control receipts bucketed per Member and Thread, kept sorted by sequence for stable ordering. */
+  readonly controlFactsByMember: Map<AgentTeamMemberId, Map<AgentTeamThreadRef, AgentTeamControlFact[]>>
 }
 
 /** Kinds a rules-version-1 segment rejects (owner operations carry their own check), and the one kind version 2 stops writing. */
@@ -542,7 +561,8 @@ function emptyProjection(): Projection {
     anchorByThread: new Map(), taskNumberByTask: new Map(), taskCountByProject: new Map(), attentionThreadsByMember: new Map(),
     threadsByWriter: new Map(),
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
-    mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map() }
+    mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
+    controlFacts: new Map(), controlFactsByMember: new Map() }
 }
 
 /** Exhaustiveness guard for the closed operation union: adding a kind must update every dispatch. */
@@ -589,6 +609,7 @@ function isEmptyInboxDelta(delta: AgentTeamInboxDelta): boolean {
     && delta.activityMarkers.added.length === 0 && delta.activityMarkers.removed.length === 0
     && (delta.reminderMarkers === undefined || (delta.reminderMarkers.added.length === 0 && delta.reminderMarkers.removed.length === 0))
     && (delta.mainMarkers === undefined || (delta.mainMarkers.added.length === 0 && delta.mainMarkers.removed.length === 0))
+    && (delta.control === undefined || (delta.control.added.length === 0 && delta.control.removed.length === 0))
 }
 
 function reminderMarkerKey(marker: AgentTeamReminderMarker): string {
@@ -601,6 +622,20 @@ function reminderEpisodeKey(taskRef: AgentTeamTaskRef, kind: AgentTeamReminderMa
 
 function mainMarkerKey(marker: AgentTeamMainMarker): string {
   return `${marker.memberId}|${marker.projectRef}|${'messageRef' in marker ? marker.messageRef : marker.activityRef}`
+}
+
+/**
+ * Identity of one control receipt inside its owner's private set: the Member and
+ * the original fact identity — its Activity when it has one, its operation
+ * otherwise. Two roles on the same fact merge; different facts never do.
+ */
+function controlFactKey(fact: Pick<AgentTeamControlFact, 'memberId' | 'activityRef' | 'operationId'>): string {
+  return controlReceiptKey(fact.memberId, fact.activityRef, fact.operationId)
+}
+
+/** The same identity from its parts, so a read can address a receipt it has not loaded yet. */
+function controlReceiptKey(memberId: string, activityRef: string | undefined, operationId: string | undefined): string {
+  return `${memberId}|${activityRef ?? operationId}`
 }
 
 /** One Main stream Attention period's identity, as the projection's flat key. */
@@ -906,7 +941,14 @@ export class AgentTeamLedger {
         && this.mainAttentionForFrom(this.state, request.memberId, request.projectRef) === undefined
         ? [this.startMainAttention(request.memberId, request.projectRef, sequence, 'project-owner')] : []
       const inbox = this.inboxDelta([], [], [], [], returned.markers, [], ownerInbox.mainMarkers?.added ?? [], [], [], [], grantedMainAttention)
-      const data = Object.freeze({ ...base, activity, inbox,
+      // The receipt derivation reads only this operation's own committed bytes —
+      // the Activity, the handovers it wrote against the pre-operation projection
+      // and the Workspace — so deriving it from that projection of the data and
+      // storing the data gives a replay identical sources, and the receipts ride
+      // inside the same operation.
+      const controlFacts = this.controlReceiptsForWrite(this.state, kind,
+        { ...base, activity, ...(kind === 'team/project-owner-removed' ? { transfers: returned.transfers } : {}) }, envelope)
+      const data = Object.freeze({ ...base, activity, inbox: this.mergeControlFacts(inbox, controlFacts),
         ...(kind === 'team/project-owner-removed' ? { transfers: returned.transfers, tasks: returned.tasks, threads: returned.threads } : {}) })
       const operation: AgentTeamProjectOwnerAddedOperation | AgentTeamProjectOwnerRemovedOperation = Object.freeze({
         ...envelope, kind, data,
@@ -1147,9 +1189,14 @@ export class AgentTeamLedger {
         projectRefs: this.workspaceProjectRefsFrom(this.state, request.workspaceId), sequence,
         cleanup: this.removeMemberThreadInbox(member.memberId, threadRefs, this.workspaceProjectRefsFrom(this.state, request.workspaceId)),
       })
+      // Leaving a Workspace releases this Member's Claims there and returns the
+      // Tasks it was accountable for: each released Activity and each
+      // responsibility transfer names its own subject, and gets its own receipt.
+      const envelope = this.operationBase(request, sequence)
       const operation: AgentTeamMemberWorkspaceLeftOperation = Object.freeze({
-        ...this.operationBase(request, sequence), kind: 'team/member-workspace-left',
-        data: Object.freeze({ workspaceId: request.workspaceId, memberId: member.memberId, ...snapshot }),
+        ...envelope, kind: 'team/member-workspace-left',
+        data: Object.freeze({ workspaceId: request.workspaceId, memberId: member.memberId, ...snapshot,
+          inbox: this.departureInbox(snapshot.inbox, 'team/member-workspace-left', envelope, { ...snapshot, workspaceId: request.workspaceId }) }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1192,9 +1239,14 @@ export class AgentTeamLedger {
         memberId: undefined, projectRefs: new Set([project.projectRef]), sequence,
         cleanup: this.projectArchivalInbox(threadRefs, project.projectRef),
       })
+      // Archiving hides the Project from every surface and releases its Claims:
+      // every released owner, and every Member whose open Task returns to the
+      // Human, gets a receipt for the Activity that records it.
+      const envelope = this.operationBase(request, sequence)
       const operation: AgentTeamProjectArchivedOperation = Object.freeze({
-        ...this.operationBase(request, sequence), kind: 'team/project-archived',
-        data: Object.freeze({ workspaceId: request.workspaceId, project: nextProject, ...snapshot }),
+        ...envelope, kind: 'team/project-archived',
+        data: Object.freeze({ workspaceId: request.workspaceId, project: nextProject, ...snapshot,
+          inbox: this.departureInbox(snapshot.inbox, 'team/project-archived', envelope, { ...snapshot, workspaceId: request.workspaceId }) }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1598,9 +1650,18 @@ export class AgentTeamLedger {
         threadRef: thread.threadRef, actor: actor.memberId, from: task.accountable, to: target, sequence })
       const attention = target === actor.memberId || this.isFollowing(thread.threadRef, target) ? []
         : [this.followAttention(target, thread.threadRef, 'accountable')]
-      const inbox = this.inboxDelta(attention, [], [], [], [{ memberId: target, threadRef: thread.threadRef, activityRef: activity.activityRef, sequence }])
-      const operation: AgentTeamTaskAccountableChangedOperation = Object.freeze({ ...this.operationBase(request, sequence), kind: 'team/task-accountable-changed',
-        data: Object.freeze({ workspaceId: request.workspaceId, baseRevision: request.baseRevision, activity, task: nextTask, thread: nextThread, inbox }) })
+      const operationId = this.createOperationId()
+      const occurredAt = this.createOccurredAt()
+      const data = Object.freeze({ workspaceId: request.workspaceId, baseRevision: request.baseRevision, activity, task: nextTask, thread: nextThread })
+      // Control receipts are version 3 semantics: derived from the operation's own
+      // fields plus the projection as it stood before it, then committed inside
+      // the very same operation as the transfer they describe.
+      const controlFacts = this.controlReceiptsForWrite(this.state, 'team/task-accountable-changed', data, { operationId, sequence, occurredAt })
+      const inbox = this.inboxDelta(attention, [], [], [], [{ memberId: target, threadRef: thread.threadRef, activityRef: activity.activityRef, sequence }], [], [], [], [], [], [], [], controlFacts, [])
+      const operation: AgentTeamTaskAccountableChangedOperation = Object.freeze({
+        sequence, operationId, requestId: request.requestId, occurredAt,
+        actor: freezeActor(request.actor), previousOperationId: this.state.ordered.at(-1)?.operationId ?? null,
+        kind: 'team/task-accountable-changed', data: Object.freeze({ ...data, inbox }) })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.transferTaskResult(operation))
@@ -1678,10 +1739,16 @@ export class AgentTeamLedger {
         : request.action === 'reopen'
           ? this.reopenThreadInbox(activity, thread.threadRef)
           : this.withReminderCleanup(this.acceptThreadInbox(activity, thread.threadRef, acceptedClaims.map(claim => claim.owner)), this.state, thread.threadRef)
+      // Closing, accepting or reopening ends or moves this Task's responsibility:
+      // the event-time accountable and the owners of the Claims this operation
+      // released or completed each get their own receipt, inside this operation.
+      const envelope = this.operationBase(request, sequence)
+      const data = Object.freeze({ workspaceId: request.workspaceId, baseRevision: request.baseRevision,
+        activity, task: nextTask, thread: nextThread, claims: Object.freeze(claims),
+        inbox: this.mergeControlFacts(inbox, this.controlReceiptsForWrite(this.state, 'team/task-changed',
+          { workspaceId: request.workspaceId, activity, task: nextTask, thread: nextThread }, envelope)) })
       const operation: AgentTeamTaskChangedOperation = Object.freeze({
-        ...this.operationBase(request, sequence), kind: 'team/task-changed',
-        data: Object.freeze({ workspaceId: request.workspaceId, baseRevision: request.baseRevision,
-          activity, task: nextTask, thread: nextThread, claims: Object.freeze(claims), inbox }),
+        ...envelope, kind: 'team/task-changed', data,
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1711,9 +1778,13 @@ export class AgentTeamLedger {
         memberId: member.memberId, projectRefs: undefined, sequence,
         cleanup: this.removeMemberThreadInbox(member.memberId, new Set(this.state.threads.keys())),
       })
+      // Archiving or removing a Member releases its Claims and returns the open
+      // Tasks it was accountable for: those Activities keep their own subjects.
+      const envelope = this.operationBase(request, sequence)
       const operation: AgentTeamMemberRemovedOperation = Object.freeze({
-        ...this.operationBase(request, sequence), kind: 'team/member-removed',
-        data: Object.freeze({ member: nextMember, ...snapshot }),
+        ...envelope, kind: 'team/member-removed',
+        data: Object.freeze({ member: nextMember, ...snapshot,
+          inbox: this.departureInbox(snapshot.inbox, 'team/member-removed', envelope, { ...snapshot }) }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1750,9 +1821,13 @@ export class AgentTeamLedger {
         memberId: member.memberId, projectRefs: undefined, sequence,
         cleanup: this.removeMemberThreadInbox(member.memberId, new Set(this.state.threads.keys())),
       })
+      // Archiving or removing a Member releases its Claims and returns the open
+      // Tasks it was accountable for: those Activities keep their own subjects.
+      const envelope = this.operationBase(request, sequence)
       const operation: AgentTeamMemberArchivedOperation = Object.freeze({
-        ...this.operationBase(request, sequence), kind: 'team/member-archived',
-        data: Object.freeze({ member: nextMember, ...snapshot }),
+        ...envelope, kind: 'team/member-archived',
+        data: Object.freeze({ member: nextMember, ...snapshot,
+          inbox: this.departureInbox(snapshot.inbox, 'team/member-archived', envelope, { ...snapshot }) }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1952,6 +2027,101 @@ export class AgentTeamLedger {
     return this.inboxForWorkspaces(actor, workspaces, request.limit)
   }
 
+  /**
+   * One Member's receipts, on their own page. The ordinary Inbox answers "what
+   * should this reader look at next", and a receipt whose source it can no longer
+   * reach has no row there; this listing answers "what control facts named this
+   * reader", which is the one place such a receipt can be discovered. It is
+   * deliberately separate from the ordinary page in both directions: a full
+   * ordinary page never hides it, and it never widens what an ordinary read may
+   * open.
+   */
+  memberControlInbox(actor: AgentTeamMemberActor, request: AgentTeamControlInboxRequest = {}): AgentTeamControlInbox {
+    const member = this.assertMemberActor(actor)
+    const limit = request.limit ?? 50
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('control inbox limit must be an integer between 1 and 100')
+    // The reader's own receipts decide the sources, so a departed or archived
+    // Workspace is matched without consulting a participation list that no
+    // longer holds it — and no other Member's source can be enumerated through
+    // a guessed ref.
+    const owned = [...this.state.controlFacts.values()].filter(fact => fact.memberId === member.memberId)
+    const workspaceIds = this.matchControlSourceWorkspaces(owned, request.controlSourceWorkspace)
+    const facts = owned.filter(fact => workspaceIds === undefined || workspaceIds.has(fact.workspaceId))
+      .sort((left, right) => right.sequence - left.sequence || right.order - left.order)
+    const rows = facts.slice(0, limit).map(fact => this.controlItemFor(member.memberId, fact))
+    const last = facts[limit - 1]
+    return Object.freeze({ controlCount: facts.length, items: Object.freeze(rows), hasMore: facts.length > rows.length,
+      ...(facts.length > rows.length && last !== undefined ? { continueAfter: Object.freeze({ sequence: last.sequence,
+        ...(last.activityRef === undefined ? {} : { activityRef: last.activityRef }), operationId: last.operationId }) } : {}) })
+  }
+
+  /**
+   * The Workspaces one `controlSourceWorkspace` argument names, or undefined when
+   * the argument is absent (every source). Only ids this reader really holds a
+   * receipt in can match, so the argument narrows a reader's own page and can
+   * never be used to learn whether some other source exists.
+   */
+  private matchControlSourceWorkspaces(facts: readonly AgentTeamControlFact[], requested: string | undefined): Set<WorkspaceId> | undefined {
+    const matched = this.controlSourceWorkspacesOf(facts, requested)
+    if (matched === undefined) return undefined
+    if (requested !== undefined && matched.size === 0) throw new Error(`unknown control source Workspace '${requested}'`)
+    if (matched.size > 1) throw new Error(`control source Workspace '${requested}' is ambiguous`)
+    return matched
+  }
+
+  /**
+   * The same match without a verdict: an exact id, or a unique prefix of at
+   * least six hex characters, resolved against this reader's own receipts only.
+   * Nothing matched is an empty set and an ambiguous prefix keeps both, so the
+   * caller decides whether that is a refusal or a denial.
+   */
+  private controlSourceWorkspacesOf(facts: readonly AgentTeamControlFact[], requested: string | undefined): Set<WorkspaceId> | undefined {
+    if (requested === undefined) return undefined
+    const exact = facts.find(fact => fact.workspaceId === requested)
+    if (exact !== undefined) return new Set([exact.workspaceId])
+    const prefix = requested.toLowerCase()
+    if (!/^[0-9a-f]{6,}$/.test(prefix)) return new Set()
+    return new Set(facts.map(fact => fact.workspaceId)
+      .filter(workspaceId => workspaceId.slice('workspace:'.length).startsWith(prefix)))
+  }
+
+  /**
+   * One receipt as a listing row. `reachable` is derived now, from whether the
+   * source is still visible and still readable by this Member — it is never
+   * stored, because access is today's state and the fact's content is the past's.
+   * A Main stream fact lives in its Project's stream rather than in a Thread, so
+   * its Project is the source that has to be open.
+   */
+  /**
+   * Today's access statement for one receipt's source, derived when it is asked
+   * for and never stored: access is today's state, while the fact's content is
+   * the past's. It is the single authority both the listing row and the narrow
+   * read answer from, so the two can never disagree about a source. A Main
+   * stream fact lives in its Project's stream rather than in a Thread, so the
+   * Project is the source that has to be open.
+   */
+  private controlAccessOf(memberId: AgentTeamMemberId, fact: AgentTeamControlFact): { readonly reachable: boolean; readonly access: string } {
+    const project = this.visibleProject(this.state.projects.get(fact.projectRef))
+    if (project === undefined) return Object.freeze({ reachable: false, access: 'the source Project is archived or gone' })
+    if (fact.threadRef !== undefined && this.state.threads.get(fact.threadRef) === undefined) {
+      return Object.freeze({ reachable: false, access: 'the source Thread is gone' })
+    }
+    if (!this.participatesIn(memberId, project.workspaceId)) {
+      return Object.freeze({ reachable: false, access: 'you no longer take part in the source Workspace' })
+    }
+    return Object.freeze({ reachable: true, access: 'the source is still reachable through an ordinary read' })
+  }
+
+  private controlItemFor(memberId: AgentTeamMemberId, fact: AgentTeamControlFact): AgentTeamControlItem {
+    const reachable = this.controlAccessOf(memberId, fact).reachable
+    return Object.freeze({ ...(fact.activityRef === undefined ? {} : { activityRef: fact.activityRef }),
+      operationId: fact.operationId, sequence: fact.sequence, occurredAt: fact.occurredAt, kind: fact.kind, role: fact.role,
+      workspaceId: fact.workspaceId, projectRef: fact.projectRef,
+      ...(fact.threadRef === undefined ? {} : { threadRef: fact.threadRef }),
+      ...(fact.taskRef === undefined ? {} : { taskRef: fact.taskRef }),
+      claimRefs: fact.claimRefs, reachable })
+  }
+
   private inboxForWorkspaces(authorized: AgentTeamHumanActor | AgentTeamMemberActor, workspaceIds: readonly WorkspaceId[], requestedLimit?: number): AgentTeamInbox {
     const limit = requestedLimit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('inbox limit must be an integer between 1 and 100')
@@ -2010,9 +2180,22 @@ export class AgentTeamLedger {
       ? this.recentInboxItems(authorized.memberId, workspaceIds[0]!, unreadThreads, taskNumbers)
       : Object.freeze([] as AgentTeamInboxItem[])
     const main = this.mainInboxItems(authorized.memberId, workspaceIds)
+    // Control receipts. A receipt whose Activity this reader can be shown is
+    // already one of that Thread's unread facts, so it is counted exactly once —
+    // never once as ordinary unread and again as a receipt. Only a receipt with
+    // no presentable Activity at all is added, because nothing else carries it.
+    // A receipt in a source this reader can no longer reach is not part of this
+    // page at all: it belongs to the isolated control listing, which is the one
+    // place such a fact stays discoverable.
+    const controlFacts = authorized.kind === 'member'
+      ? [...this.state.controlFacts.values()].filter(fact => fact.memberId === authorized.memberId
+        && workspaceIds.includes(fact.workspaceId) && this.controlItemFor(authorized.memberId, fact).reachable)
+      : []
+    const unpresentableControlCount = controlFacts.filter(fact => fact.activityRef === undefined).length
     return Object.freeze({ humanMemberId: this.initialization().data.humanMemberId,
       items: Object.freeze(selected), hasMore: candidates.length > selected.length, main, recent,
-      totalUnreadCount: [...candidates, ...main].reduce((sum, item) => sum + item.unreadCount, 0),
+      controlCount: controlFacts.length,
+      totalUnreadCount: [...candidates, ...main].reduce((sum, item) => sum + item.unreadCount, 0) + unpresentableControlCount,
       totalDirectCount: [...candidates, ...main].reduce((sum, item) => sum + item.directCount, 0) })
   }
 
@@ -2182,7 +2365,7 @@ export class AgentTeamLedger {
    */
   private inboxCandidateThreads(memberId: AgentTeamMemberId): Iterable<AgentTeamThreadRef> {
     const refs = new Set<AgentTeamThreadRef>()
-    for (const source of [this.state.attentionThreadsByMember.get(memberId), this.state.directMarkersByMember.get(memberId), this.state.activityMarkersByMember.get(memberId), this.state.reminderMarkersByMember.get(memberId)]) {
+    for (const source of [this.state.attentionThreadsByMember.get(memberId), this.state.directMarkersByMember.get(memberId), this.state.activityMarkersByMember.get(memberId), this.state.reminderMarkersByMember.get(memberId), this.state.controlFactsByMember.get(memberId)]) {
       for (const threadRef of source?.keys() ?? []) refs.add(threadRef)
     }
     return refs
@@ -2281,6 +2464,97 @@ export class AgentTeamLedger {
     })
   }
 
+  /**
+   * One narrow control read: this reader's own receipts, confirmed whole or not
+   * at all. It is the only way a receipt whose source the reader can no longer
+   * open is ever confirmed — the ordinary read keeps its permission refusal, and
+   * this read never widens what that refusal covers.
+   *
+   * The capacity decision runs inside the queue, against the state the write
+   * will see and before the record exists: a result that does not fit the fixed
+   * reading budget consumes nothing, exactly as a read that never happened.
+   */
+  readControlFact(request: AgentTeamAuthorizedControlReadRequest,
+    select?: (preview: AgentTeamControlReadResult) => boolean): Promise<AgentTeamLedgerResult<AgentTeamControlReadResult>> {
+    return this.enqueue(async () => {
+      const member = this.assertMemberActor(request.actor)
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameControlRead(existing, request)
+        // A retry answers with the very facts this read confirmed, read back out
+        // of the record's own delta: they are no longer in the projection, and
+        // the reader is owed that same answer rather than a second consumption.
+        const facts = (existing.data as AgentTeamControlReadReceipt).inbox.control?.removed ?? []
+        return this.resolved(Object.freeze({ receipt: this.receipt(existing), ...this.controlReadPicture(member.memberId, facts) }))
+      }
+      const prepared = this.controlFactsAddressedFrom(this.state, member.memberId, request)
+      // An unknown ref, another Member's receipt and a source the reader holds no
+      // receipt in are one answer: this reader has no such receipt. Nothing here
+      // says whether the ref exists for somebody else.
+      if (prepared.length === 0) {
+        const addressed = request.activityRef ?? request.operationId ?? ''
+        throw new Error(`no control receipt of Member '${member.memberId}' is named by '${addressed}' — ${recoveryFor('control_read_unknown').sentence({ refused: `'${addressed}'` })}`)
+      }
+      if (select !== undefined && !select(this.controlReadPicture(member.memberId, prepared))) {
+        return this.resolved(this.controlReadPicture(member.memberId, prepared))
+      }
+      const data: AgentTeamControlReadReceipt = Object.freeze({
+        memberId: member.memberId,
+        ...(request.activityRef === undefined ? {} : { activityRef: request.activityRef }),
+        ...(request.operationId === undefined ? {} : { operationId: request.operationId }),
+        inbox: this.inboxDelta([], [], [], [], [], [], [], [], [], [], [], [], [], prepared),
+      })
+      const operation: AgentTeamControlReadOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/control-read', data,
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(Object.freeze({ receipt: this.receipt(operation), ...this.controlReadPicture(member.memberId, prepared) }))
+    })
+  }
+
+  /**
+   * Resolve one narrow control read against a prior projection: this reader's
+   * own receipts, addressed either by the original Activity or by the operation
+   * that committed them. The two forms answer different questions — one event,
+   * or this reader's whole atomic group from one operation — and neither may
+   * name another Member's receipt. An empty answer is not an error here: the
+   * write path refuses it with a way out, and replay judges it as a forgery.
+   */
+  private controlFactsAddressedFrom(projection: Projection, memberId: AgentTeamMemberId,
+    request: AgentTeamControlReadRequest): readonly AgentTeamControlFact[] {
+    if ((request.activityRef === undefined) === (request.operationId === undefined)) {
+      throw new Error(`a control read takes exactly one of activityRef or operationId — ${recoveryFor('control_read_address').sentence({ action: 'read' })}`)
+    }
+    const owned = [...projection.controlFacts.values()].filter(fact => fact.memberId === memberId)
+    const addressed = request.activityRef === undefined
+      ? owned.filter(fact => fact.operationId === request.operationId).sort((left, right) => left.order - right.order)
+      : owned.filter(fact => fact.activityRef === request.activityRef)
+    // A source argument only disambiguates which of this reader's own sources is
+    // meant, so it is matched the same way the control listing matches one — and
+    // a value that names none of them addresses nothing.
+    const sources = this.controlSourceWorkspacesOf(owned, request.controlSourceWorkspace)
+    return Object.freeze(sources === undefined ? addressed : addressed.filter(fact => sources.has(fact.workspaceId)))
+  }
+
+  /**
+   * The picture one narrow control read answers with: the reader's own events in
+   * the operation's original order, the source address that routes them back,
+   * and today's access statement. `receipt` is absent when this read confirmed
+   * nothing.
+   */
+  private controlReadPicture(memberId: AgentTeamMemberId, facts: readonly AgentTeamControlFact[]): AgentTeamControlReadResult {
+    const first = facts[0]
+    // Both callers reach this with a non-empty set: the resolution refuses an
+    // empty one and a stored record always consumed at least one receipt.
+    if (first === undefined) throw new Error('a control read confirms at least one receipt')
+    const access = this.controlAccessOf(memberId, first)
+    return Object.freeze({ facts: Object.freeze([...facts]), workspaceId: first.workspaceId, projectRef: first.projectRef,
+      ...(first.threadRef === undefined ? {} : { threadRef: first.threadRef }),
+      ...(first.taskRef === undefined ? {} : { taskRef: first.taskRef }),
+      reachable: access.reachable, access: access.access })
+  }
+
   threadObservations(actor: AgentTeamHumanActor, request: AgentTeamThreadObservationsRequest): AgentTeamThreadObservations {
     this.assertHumanActor(actor)
     const { task, thread } = this.threadContextForActor(actor, request.workspaceId, request)
@@ -2301,6 +2575,23 @@ export class AgentTeamLedger {
   /** Every operation carrying an inbox delta drives the Inbox projection; the payload shape decides, not a per-kind list. */
   private attentionDelta(operation: AgentTeamOperation): AgentTeamInboxDelta | undefined {
     return 'inbox' in operation.data ? operation.data.inbox : undefined
+  }
+
+  /**
+   * Every Activity the operation itself commits, whichever field carries it.
+   * Control-receipt validation needs them as one set: a receipt may name an
+   * Activity that this very operation appends and the projection has not yet
+   * seen.
+   */
+  private activitiesOfOperation(operation: AgentTeamOperation): readonly AgentTeamActivity[] {
+    const data = operation.data as unknown as Record<string, unknown>
+    const found: AgentTeamActivity[] = []
+    if (data['activity'] !== undefined) found.push(data['activity'] as AgentTeamActivity)
+    for (const key of ['activities', 'transfers'] as const) {
+      const list = data[key]
+      if (Array.isArray(list)) found.push(...list as AgentTeamActivity[])
+    }
+    return found
   }
 
   /** Attachment ids referenced by any stored Message — the GC's keep-set oracle. */
@@ -2800,6 +3091,11 @@ export class AgentTeamLedger {
         // A read advances only the reader's private watermark; no projection
         // visible to other participants changes, so nobody is woken.
         return []
+      case 'team/control-read':
+        // Confirming one's own receipt is as private as the receipt: it moves no
+        // projection another participant reads, so no waiter has anything to
+        // refetch.
+        return []
       case 'team/dm-sent':
         // A DM changes no shared projection: delivery is a session-level
         // runtime effect, so no change waiter has anything to refetch.
@@ -2838,6 +3134,8 @@ export class AgentTeamLedger {
       for (const marker of delta.reminderMarkers?.removed ?? []) members.add(marker.memberId)
       for (const marker of delta.mainMarkers?.added ?? []) members.add(marker.memberId)
       for (const marker of delta.mainMarkers?.removed ?? []) members.add(marker.memberId)
+      for (const fact of delta.control?.added ?? []) members.add(fact.memberId)
+      for (const fact of delta.control?.removed ?? []) members.add(fact.memberId)
     }
     for (const threadRef of this.touchedThreadRefs(operation)) {
       for (const follower of this.state.attentionByThread.get(threadRef) ?? []) members.add(follower)
@@ -2902,6 +3200,7 @@ export class AgentTeamLedger {
       case 'team/member-updated':
       case 'team/project-member-added':
       case 'team/thread-read':
+      case 'team/control-read':
       case 'team/reminder-raised':
       case 'team/main-message-posted':
       case 'team/main-stream-read':
@@ -2935,7 +3234,26 @@ export class AgentTeamLedger {
       if (operationIds.has(operation.operationId)) throw new Error(`agent-team ledger repeats operation id '${operation.operationId}'`)
       if (requestIds.has(operation.requestId)) throw new Error(`agent-team ledger repeats request id '${operation.requestId}'`)
       if (sequence === 1) this.assertInitializationRecord(operation)
-      else this.validateOperation(operation, projection, refs)
+      else {
+        this.validateOperation(operation, projection, refs)
+        // Recipient-private receipts are validated against the projection as it
+        // stood before their own operation, so a later state can never justify
+        // a receipt the operation did not derive. The set the operation had to
+        // write is re-derived here, once, for every kind that can carry one —
+        // by the same walk the write path ran.
+        const delta = this.attentionDelta(operation)
+        if (delta !== undefined) {
+          const expected = this.controlReceiptsFor(projection, operation)
+          if (expected.length > 0) {
+            if (delta.control === undefined || !isDeepStrictEqual(delta.control.added, expected)) {
+              throw new Error('invalid control receipts for this operation')
+            }
+          } else if (delta.control !== undefined && delta.control.added.length > 0) {
+            throw new Error('control receipts need a control fact to record')
+          }
+          this.validateControlDelta(delta, projection, operation, this.activitiesOfOperation(operation))
+        }
+      }
       this.applyTo(projection, operation)
       operationIds.add(operation.operationId)
       requestIds.add(operation.requestId)
@@ -3245,6 +3563,24 @@ export class AgentTeamLedger {
       this.validateInboxDelta(data.inbox, projection, refs)
       return
     }
+    if (operation.kind === 'team/control-read') {
+      // Only an enabled Member reads its own receipts, and the record may name
+      // no other Member: the Human has no receipt and no Agent reads another's.
+      assertMember()
+      const data = operation.data
+      if (data.memberId !== actorMemberId()) throw new Error('control read has wrong actor')
+      const addressed = this.controlFactsAddressedFrom(projection, data.memberId, {
+        requestId: operation.requestId,
+        ...(data.activityRef === undefined ? {} : { activityRef: data.activityRef }),
+        ...(data.operationId === undefined ? {} : { operationId: data.operationId }),
+      })
+      // A record whose address resolves to nothing consumed nothing, which is a
+      // shape this build never writes; anything else has to match exactly.
+      if (addressed.length === 0 || !isDeepStrictEqual(data.inbox,
+        this.inboxDelta([], [], [], [], [], [], [], [], [], [], [], [], [], addressed))) throw new Error('invalid control read receipt')
+      this.validateInboxDelta(data.inbox, projection, refs)
+      return
+    }
     if (operation.kind === 'team/thread-promoted') {
       const promoter = operation.actor.kind === 'member' && projection.rulesVersion >= 2 ? assertMember() : (assertHuman(), undefined)
       const { activity, task, thread } = operation.data
@@ -3440,8 +3776,12 @@ export class AgentTeamLedger {
       this.addRef(refs, activity.activityRef)
       const attention = task.accountable === actorMemberId() || this.isFollowingFrom(projection, thread.threadRef, task.accountable) ? []
         : [this.followAttentionFrom(projection, task.accountable, thread.threadRef, 'accountable')]
-      const expected = this.inboxDelta(attention, [], [], [], [{ memberId: task.accountable, threadRef: thread.threadRef, activityRef: activity.activityRef, sequence: operation.sequence }])
-      if (!isDeepStrictEqual(operation.data.inbox, expected)) throw new Error('invalid Task transfer inbox')
+      // Version-3 receipts are re-derived for every kind by `validateRecords`,
+      // which runs before this branch and against the same prior projection.
+      if (!this.sameStoredInbox(operation.data.inbox, this.inboxDelta(attention, [], [], [],
+        [{ memberId: task.accountable, threadRef: thread.threadRef, activityRef: activity.activityRef, sequence: operation.sequence }]))) {
+        throw new Error('invalid Task transfer inbox')
+      }
       this.validateInboxDelta(operation.data.inbox, projection, refs, [], [], [activity])
       return
     }
@@ -3510,7 +3850,7 @@ export class AgentTeamLedger {
           ? this.reopenThreadInboxFrom(projection, activity, thread.threadRef)
           : this.withReminderCleanup(this.acceptThreadInboxFrom(projection, activity, thread.threadRef,
             activity.acceptedClaimRefs !== undefined ? activity.acceptedClaimRefs : expectedCompletedClaimRefs), projection, thread.threadRef)
-      if (!isDeepStrictEqual(operation.data.inbox, expectedInbox)) throw new Error('invalid Task inbox projection')
+      if (!this.sameStoredInbox(operation.data.inbox, expectedInbox)) throw new Error('invalid Task inbox projection')
       this.validateInboxDelta(operation.data.inbox, projection, refs, [], [], [activity])
       return
     }
@@ -3756,7 +4096,7 @@ export class AgentTeamLedger {
       .filter(marker => (memberId === undefined || marker.memberId === memberId) && threadRefs.has(marker.threadRef))
     if (projection.rulesVersion < 2) {
       const expectedInbox = this.inboxDelta([], expectedAttention, [], expectedMarkers, [], expectedActivityMarkers, [], this.mainMarkersToClear(projection, memberId, projectRefs), [], [])
-      if (!isDeepStrictEqual(data.inbox, expectedInbox)) throw new Error('invalid Member inbox cleanup')
+      if (!this.sameStoredInbox(data.inbox, expectedInbox)) throw new Error('invalid Member inbox cleanup')
       this.validateInboxDelta(data.inbox, projection, refs)
       return
     }
@@ -3773,20 +4113,26 @@ export class AgentTeamLedger {
   }
 
   /**
-   * Inbox deltas minted by a departure carry the freshly generated activity
-   * refs of its transfer Activities, so replay compares business fields and
-   * matches each such marker's ref against the transfer recorded beside it.
+   * Whether a departure's stored Inbox delta is the one replay derives. Two
+   * things keep this from being a plain comparison: the delta carries the
+   * freshly generated activity refs of its transfer Activities, so those marker
+   * refs are normalized and then checked against the transfers recorded beside
+   * them; and it carries this operation's own control receipts, which replay
+   * validates on its own against the same Activity identities.
    */
   private sameInboxDelta(actual: AgentTeamInboxDelta, expected: AgentTeamInboxDelta, transfers: readonly AgentTeamActivity[]): boolean {
     const byKey = new Map(transfers.map(activity => [`${activity.threadRef}:${activity.sequence}`, activity]))
-    const normalize = (delta: AgentTeamInboxDelta): AgentTeamInboxDelta => ({
-      ...delta,
-      activityMarkers: {
-        ...delta.activityMarkers,
-        added: delta.activityMarkers.added.map(marker => byKey.has(`${marker.threadRef}:${marker.sequence}`)
-          ? { ...marker, activityRef: `transfer:${marker.threadRef}:${marker.sequence}` as AgentTeamActivityRef } : marker),
-      },
-    })
+    const normalize = (delta: AgentTeamInboxDelta): AgentTeamInboxDelta => {
+      const { control: _control, ...rest } = delta
+      return {
+        ...rest,
+        activityMarkers: {
+          ...delta.activityMarkers,
+          added: delta.activityMarkers.added.map(marker => byKey.has(`${marker.threadRef}:${marker.sequence}`)
+            ? { ...marker, activityRef: `transfer:${marker.threadRef}:${marker.sequence}` as AgentTeamActivityRef } : marker),
+        },
+      }
+    }
     if (!isDeepStrictEqual(normalize(actual), normalize(expected))) return false
     for (const marker of actual.activityMarkers.added) {
       const transfer = byKey.get(`${marker.threadRef}:${marker.sequence}`)
@@ -4097,6 +4443,12 @@ export class AgentTeamLedger {
       this.applyInboxDelta(target, operation.data.inbox)
       return
     }
+    if (operation.kind === 'team/control-read') {
+      // A narrow control read moves only the reader's own receipts: it observes
+      // no Attention and revises no Thread, Task or Project.
+      this.applyInboxDelta(target, operation.data.inbox)
+      return
+    }
     if (operation.kind === 'team/thread-attention-changed' || operation.kind === 'team/thread-read') {
       this.recordAttentionObservations(target, operation, operation.data.inbox)
       this.applyInboxDelta(target, operation.data.inbox)
@@ -4317,6 +4669,19 @@ export class AgentTeamLedger {
     for (const attention of delta.mainAttention?.set ?? []) {
       target.mainAttention.set(mainAttentionKey(attention.memberId, attention.projectRef), attention)
     }
+    for (const fact of delta.control?.removed ?? []) {
+      target.controlFacts.delete(controlFactKey(fact))
+      if (fact.threadRef !== undefined) {
+        this.removeBucketedMarker(target.controlFactsByMember, fact.memberId, fact.threadRef, controlFactKey(fact), controlFactKey)
+      }
+    }
+    for (const fact of delta.control?.added ?? []) {
+      target.controlFacts.set(controlFactKey(fact), fact)
+      // Only a Thread-scoped fact belongs in the per-Thread bucket the Thread
+      // read and the Inbox candidate walk consult; a Main stream fact is found
+      // through the flat map alone.
+      if (fact.threadRef !== undefined) this.insertBucketedMarker(target.controlFactsByMember, fact.memberId, fact.threadRef, fact)
+    }
   }
 
   /** Structured mentions per Message, and the Project-wide set that feeds rules-version-2 membership. */
@@ -4444,12 +4809,19 @@ export class AgentTeamLedger {
       .filter(marker => consumedDirectMarkers.has(this.directMarkerKey(marker)))
     const activityMarkers = this.activityMarkersForFrom(projection, memberId, thread.threadRef)
       .filter(marker => batch.some(item => item.fact.kind === 'activity' && item.fact.activity.activityRef === marker.activityRef))
+    // A receipt is consumed by the same rule that consumes its Activity marker:
+    // only when this read actually presented that Activity. A receipt whose fact
+    // this read never reached — a truncated batch, another Thread, a Main read of
+    // an unrelated Thread — stays unread.
+    const consumedControlFacts = this.controlFactsForFrom(projection, memberId, thread.threadRef)
+      .filter(fact => fact.activityRef !== undefined
+        && batch.some(item => item.fact.kind === 'activity' && item.fact.activity.activityRef === fact.activityRef))
     // A selection that confirms no fact must not spend a Task reminder it never
     // reached. An unread-free read still confirms reminders as before, and a
     // selection that reaches at least one fact confirms them normally.
     const withholdsMarkers = selectedThroughSequence !== undefined && batch.length === 0 && unread.length > 0
     const reminderMarkers = withholdsMarkers ? [] : this.reminderMarkersForFrom(projection, memberId, thread.threadRef)
-    const inbox = this.inboxDelta(nextAttention, [], [], consumed, [], activityMarkers, [], [], [], reminderMarkers)
+    const inbox = this.inboxDelta(nextAttention, [], [], consumed, [], activityMarkers, [], [], [], reminderMarkers, [], [], [], consumedControlFacts)
     return Object.freeze({ ...(task === undefined ? {} : { task }), thread, unread, batch,
       ...(selectedThroughSequence === undefined ? {} : { selectedThroughSequence }),
       reminders: this.remindersFor(memberId, thread.threadRef),
@@ -4520,13 +4892,32 @@ export class AgentTeamLedger {
     const attention = this.attentionForFrom(projection, memberId, threadRef)
     const directKeys = new Set(this.frozenMarkerSnapshot(projection, memberId, threadRef).map(marker => this.directMarkerKey(marker)))
     const activityKeys = new Set(this.activityMarkersForFrom(projection, memberId, threadRef).map(marker => this.activityMarkerKey(marker)))
+    const controlKeys = new Set(this.controlFactsForFrom(projection, memberId, threadRef).flatMap(fact => fact.activityRef === undefined ? [] : [fact.activityRef]))
     const result: AgentTeamThreadReadFact[] = []
     for (const fact of this.threadFactsFrom(projection, threadRef)) {
-      if (this.isUnreadFact(fact, memberId, threadRef, attention, directKeys, activityKeys)) {
+      if (this.isUnreadFact(fact, memberId, threadRef, attention, directKeys, activityKeys, controlKeys)) {
         result.push(this.readFactFrom(projection, memberId, fact, true))
       }
     }
     return Object.freeze(result)
+  }
+
+  /**
+   * Whether a stored Inbox delta is the one a derivation produces, ignoring the
+   * control receipts it may carry: those are re-derived and compared on their
+   * own, ahead of every per-kind Inbox check, so each rule is stated once. A
+   * delta that never carried receipts passes through unchanged.
+   */
+  private sameStoredInbox(actual: AgentTeamInboxDelta, expected: AgentTeamInboxDelta): boolean {
+    if (actual.control === undefined) return isDeepStrictEqual(actual, expected)
+    const { control: _control, ...rest } = actual
+    return isDeepStrictEqual(rest, expected)
+  }
+
+  /** This reader's live control receipts in one Thread, in sequence order. */
+  private controlFactsForFrom(projection: Projection, memberId: AgentTeamMemberId, threadRef: AgentTeamThreadRef): readonly AgentTeamControlFact[] {
+    const facts = projection.controlFactsByMember.get(memberId)?.get(threadRef)
+    return facts === undefined ? [] : Object.freeze([...facts])
   }
 
   /**
@@ -4543,14 +4934,21 @@ export class AgentTeamLedger {
     attention: AgentTeamThreadAttention | undefined,
     directKeys: ReadonlySet<string>,
     activityKeys: ReadonlySet<string>,
+    controlKeys: ReadonlySet<string> = new Set<string>(),
   ): boolean {
     const marker = fact.kind === 'message' && directKeys.has(this.directMarkerKey({ memberId, threadRef,
       messageRef: fact.message.messageRef, sequence: fact.sequence }))
     const activityMarker = fact.kind === 'activity' && activityKeys.has(this.activityMarkerKey({ memberId, threadRef,
       activityRef: fact.activity.activityRef, sequence: fact.sequence }))
+    // A control receipt is its own claim on the fact: the Member owed this
+    // Activity even when it does not follow the Thread, and even when it caused
+    // it. It never invents a second fact — one Activity is one unread fact
+    // however many ways its reader is owed it, so a receipt that overlaps an
+    // Activity marker is not counted twice.
+    const control = fact.kind === 'activity' && controlKeys.has(fact.activity.activityRef)
     const ordinary = attention !== undefined && fact.sequence >= attention.startSequence
       && fact.sequence > attention.readThroughSequence && this.visibleToFollower(fact, memberId)
-    return marker || activityMarker || ordinary
+    return marker || activityMarker || control || ordinary
   }
 
   /**
@@ -4570,13 +4968,16 @@ export class AgentTeamLedger {
     const activityKeys = new Set(this.activityMarkersForFrom(projection, memberId, threadRef).map(marker => this.activityMarkerKey(marker)))
     for (const marker of receipt.inbox.activityMarkers.removed) activityKeys.delete(this.activityMarkerKey(marker))
     for (const marker of receipt.inbox.activityMarkers.added) activityKeys.add(this.activityMarkerKey(marker))
+    const controlKeys = new Set(this.controlFactsForFrom(projection, memberId, threadRef).flatMap(fact => fact.activityRef === undefined ? [] : [fact.activityRef]))
+    for (const fact of receipt.inbox.control?.removed ?? []) if (fact.activityRef !== undefined) controlKeys.delete(fact.activityRef)
+    for (const fact of receipt.inbox.control?.added ?? []) if (fact.activityRef !== undefined) controlKeys.add(fact.activityRef)
     let count = this.liveReminderMarkersFrom(projection, memberId, threadRef)
       .filter(marker => !receipt.inbox.reminderMarkers?.removed.some(removed => reminderMarkerKey(removed) === reminderMarkerKey(marker))).length
     for (const marker of receipt.inbox.reminderMarkers?.added ?? []) {
       if (!this.reminderMarkersForFrom(projection, memberId, threadRef).some(current => reminderMarkerKey(current) === reminderMarkerKey(marker))) count += 1
     }
     for (const fact of this.threadFactsFrom(projection, threadRef)) {
-      if (this.isUnreadFact(fact, memberId, threadRef, receipt.attention, directKeys, activityKeys)) count += 1
+      if (this.isUnreadFact(fact, memberId, threadRef, receipt.attention, directKeys, activityKeys, controlKeys)) count += 1
     }
     return count
   }
@@ -4786,6 +5187,30 @@ export class AgentTeamLedger {
     return this.inboxDelta([], removed, [], markers, [], activityMarkers, [], this.mainMarkersToClear(projection, undefined, new Set([projectRef])), [], reminders)
   }
 
+  /**
+   * Attach one operation's control receipts to the Inbox delta it already built.
+   * A write whose delta comes from a `…Inbox` derivation adds its receipts here,
+   * so the business delta stays exactly what it was and the receipts ride inside
+   * the same committed operation. An empty set changes no byte.
+   */
+  private mergeControlFacts(delta: AgentTeamInboxDelta, added: readonly AgentTeamControlFact[]): AgentTeamInboxDelta {
+    if (added.length === 0) return delta
+    return Object.freeze({ ...delta, control: Object.freeze({ added: Object.freeze([...added]),
+      removed: Object.freeze(delta.control?.removed ?? []) }) })
+  }
+
+  /**
+   * A departure's Inbox delta — the Attention and marker cleanup it writes — plus
+   * the receipts its own released-Claim Activities and responsibility transfers
+   * commit. The receipts are derived from the snapshot that is about to be
+   * stored, so they name exactly the subjects those Activities record.
+   */
+  private departureInbox(inbox: AgentTeamInboxDelta, kind: AgentTeamOperation['kind'],
+    envelope: { readonly operationId: AgentTeamOperationId; readonly sequence: number; readonly occurredAt: string },
+    data: unknown): AgentTeamInboxDelta {
+    return this.mergeControlFacts(inbox, this.controlReceiptsForWrite(this.state, kind, data, envelope))
+  }
+
   private inboxDelta(
     set: readonly AgentTeamThreadAttention[] = [],
     removed: readonly AgentTeamThreadAttentionKey[] = [],
@@ -4799,6 +5224,8 @@ export class AgentTeamLedger {
     removedReminderMarkers: readonly AgentTeamReminderMarker[] = [],
     setMainAttention: readonly AgentTeamMainAttention[] = [],
     removedMainAttention: readonly AgentTeamMainAttentionKey[] = [],
+    addedControlFacts: readonly AgentTeamControlFact[] = [],
+    removedControlFacts: readonly AgentTeamControlFact[] = [],
   ): AgentTeamInboxDelta {
     return Object.freeze({
       attention: Object.freeze({ set: Object.freeze(set), removed: Object.freeze(removed) }),
@@ -4812,6 +5239,9 @@ export class AgentTeamLedger {
       // Absent unless it changes something, so every delta written before Main stream Attention existed keeps its stored bytes.
       ...(setMainAttention.length === 0 && removedMainAttention.length === 0 ? {}
         : { mainAttention: Object.freeze({ set: Object.freeze(setMainAttention), removed: Object.freeze(removedMainAttention) }) }),
+      // Absent unless it changes something, so every delta written before control receipts existed keeps its stored bytes.
+      ...(addedControlFacts.length === 0 && removedControlFacts.length === 0 ? {}
+        : { control: Object.freeze({ added: Object.freeze(addedControlFacts), removed: Object.freeze(removedControlFacts) }) }),
     })
   }
 
@@ -5148,6 +5578,10 @@ export class AgentTeamLedger {
    * The only legal durable result of reading through `readThrough`: the markers it consumes, and whether the
    * reader's own Main stream Attention watermark moves. The watermark itself is replayed from the operation,
    * so the delta carries the Attention row and the markers alone.
+   *
+   * A Main stream Activity that is also this reader's control receipt is consumed by the same rule as its
+   * marker: the read presented the fact, so the receipt for it has arrived. A receipt whose Activity this
+   * read did not present — because the bound stops short of it — is left for the read that does.
    */
   private prepareMainReadFrom(projection: Projection, memberId: AgentTeamMemberId, projectRef: AgentTeamProjectRef, readThrough: number): {
     readonly advances: boolean
@@ -5159,15 +5593,33 @@ export class AgentTeamLedger {
     const advances = attention !== undefined && readThrough > attention.readThroughSequence
       && unread.some(item => item.ordinary && item.source.sequence <= readThrough)
     const consumed = Object.freeze((projection.mainMarkersByMember.get(memberId)?.get(projectRef) ?? []).filter(marker => marker.sequence <= readThrough))
+    const consumedControlFacts = this.consumedControlFactsFor(projection, memberId, consumed)
     // The Human's Attention is derived rather than stored, so its read advances
     // the stored watermark instead of a delta row; every other Member's row is
     // carried by the delta so replay re-derives the same standing.
     const inbox = memberId === AGENT_TEAM_HUMAN_MEMBER_ID
       ? this.inboxDelta([], [], [], [], [], [], [], consumed)
       : advances && attention !== undefined
-        ? this.inboxDelta([], [], [], [], [], [], [], consumed, [], [], [Object.freeze({ ...attention, readThroughSequence: readThrough })])
-        : this.inboxDelta([], [], [], [], [], [], [], consumed)
+        ? this.inboxDelta([], [], [], [], [], [], [], consumed, [], [], [Object.freeze({ ...attention, readThroughSequence: readThrough })], [], [], consumedControlFacts)
+        : this.inboxDelta([], [], [], [], [], [], [], consumed, [], [], [], [], [], consumedControlFacts)
     return Object.freeze({ advances, consumed, inbox })
+  }
+
+  /**
+   * This reader's Main stream receipts whose Activity the read is consuming. The
+   * lookup goes through the receipt identity the projection stores, so a Main
+   * fact is found by the very Activity that presented it and a Thread fact —
+   * which no Main marker names — can never be caught by this rule.
+   */
+  private consumedControlFactsFor(projection: Projection, memberId: AgentTeamMemberId,
+    consumed: readonly AgentTeamMainMarker[]): readonly AgentTeamControlFact[] {
+    const facts: AgentTeamControlFact[] = []
+    for (const marker of consumed) {
+      if (!('activityRef' in marker)) continue
+      const fact = projection.controlFacts.get(controlReceiptKey(memberId, marker.activityRef, ''))
+      if (fact !== undefined) facts.push(fact)
+    }
+    return Object.freeze(facts)
   }
 
   /** The newest page through `readThrough` a read answers with, plus any older entry whose marker the read consumes, so no marker is cleared unseen. */
@@ -6232,6 +6684,17 @@ export class AgentTeamLedger {
       || (request.threadRef === undefined && request.taskRef === undefined)) this.throwRequestCollision(request.requestId)
   }
 
+  /**
+   * A replayed control read must address the same receipt it first confirmed.
+   * The two identity forms are not interchangeable, so a retry that switches
+   * form is a different payload on a spent request id rather than a retry.
+   */
+  private assertSameControlRead(operation: AgentTeamOperation, request: AgentTeamAuthorizedControlReadRequest): asserts operation is AgentTeamControlReadOperation {
+    if (operation.kind !== 'team/control-read' || !this.sameActor(operation.actor, request.actor)
+      || (request.activityRef !== undefined && operation.data.activityRef !== request.activityRef)
+      || (request.operationId !== undefined && operation.data.operationId !== request.operationId)) this.throwRequestCollision(request.requestId)
+  }
+
   private sameTask(left: AgentTeamTask, right: AgentTeamTask): boolean {
     return this.sameTaskIdentity(left, right) && left.status === right.status && left.resolution === right.resolution
       && (left.accountable ?? AGENT_TEAM_HUMAN_MEMBER_ID) === (right.accountable ?? AGENT_TEAM_HUMAN_MEMBER_ID)
@@ -6286,6 +6749,38 @@ export class AgentTeamLedger {
 
   private activityMarkerKey(marker: Pick<AgentTeamActivityMarker, 'memberId' | 'threadRef' | 'activityRef'> & Partial<Pick<AgentTeamActivityMarker, 'sequence'>>): string {
     return `${marker.memberId}\u0000${marker.threadRef}\u0000${marker.activityRef}`
+  }
+
+  /**
+   * Validate one operation's control receipts where the derivation cannot: what
+   * an operation may ADD is compared as a whole set against the same derivation
+   * the write ran (`validateRecords`), so only the consumed half is judged here.
+   * A removal must name a receipt its own reader really holds, exactly as it was
+   * committed, and no operation may add and remove one identity at once.
+   */
+  private validateControlDelta(
+    delta: AgentTeamInboxDelta,
+    projection: Projection,
+    operation: AgentTeamOperation,
+    additionalActivities: readonly AgentTeamActivity[],
+  ): void {
+    const added = delta.control?.added ?? []
+    const removed = delta.control?.removed ?? []
+    if (added.length === 0 && removed.length === 0) {
+      if (delta.control !== undefined) throw new Error('empty control delta')
+      return
+    }
+    if (projection.rulesVersion < 3) throw new Error('control receipts need rules version 3')
+    const seenRemoved = new Set<string>()
+    for (const fact of removed) {
+      const key = controlFactKey(fact)
+      if (seenRemoved.has(key) || !projection.controlFacts.has(key)) throw new Error('invalid control receipt removal')
+      if (added.some(candidate => controlFactKey(candidate) === key)) throw new Error('conflicting control receipt delta')
+      seenRemoved.add(key)
+      // A removal is the consumed receipt itself, whole: a Member's read takes
+      // back the fact it was shown and cannot rewrite it on the way out.
+      if (!isDeepStrictEqual(projection.controlFacts.get(key), fact)) throw new Error('control receipt removal does not match the stored receipt')
+    }
   }
 
   private addMembership(target: Pick<Projection, 'memberships'>, projectRef: AgentTeamProjectRef, memberId: AgentTeamMemberId): void {
@@ -6361,6 +6856,95 @@ export class AgentTeamLedger {
   private transferTaskResult(operation: AgentTeamTaskAccountableChangedOperation): AgentTeamTransferTaskResult {
     return Object.freeze({ kind: 'committed', receipt: this.receipt(operation), activity: operation.data.activity,
       task: operation.data.task, thread: operation.data.thread })
+  }
+
+  /**
+   * The receipts one operation commits, derived before the operation is applied
+   * and re-derived identically during strict replay. Both callers read the same
+   * walk over the operation's own committed fields (`controlSourcesOf`) and the
+   * same recipient rules, so a receipt can never describe a state the operation
+   * did not commit.
+   */
+  private controlReceiptsFor(projection: Projection, operation: AgentTeamOperation): readonly AgentTeamControlFact[] {
+    if (projection.rulesVersion < 3) return Object.freeze([])
+    return this.controlReceiptsForSources(projection, controlSourcesOf(operation.kind, operation.data,
+      { operationId: operation.operationId, sequence: operation.sequence, occurredAt: operation.occurredAt }))
+  }
+
+  /**
+   * The same derivation for a write that has not built its operation record yet:
+   * the source walk runs over the data it is about to commit, so the delta it
+   * writes is byte-identical to the one replay re-derives from the record.
+   */
+  private controlReceiptsForWrite(projection: Projection, kind: AgentTeamOperation['kind'], data: unknown,
+    envelope: { readonly operationId: AgentTeamOperationId; readonly sequence: number; readonly occurredAt: string }): readonly AgentTeamControlFact[] {
+    if (projection.rulesVersion < 3) return Object.freeze([])
+    return this.controlReceiptsForSources(projection, controlSourcesOf(kind, data, envelope))
+  }
+
+  private controlReceiptsForSources(projection: Projection, sources: readonly ControlSource[]): readonly AgentTeamControlFact[] {
+    const facts: AgentTeamControlFact[] = []
+    for (const source of sources) {
+      const addressed = this.addressedControlSource(projection, source)
+      if (addressed === undefined) continue
+      // An Activity that records a handover has endpoints and takes the transfer
+      // rule; one that records a released Claim or a stopped responsibility has
+      // none and takes the affected-owner rule. The distinction is the fact's
+      // own committed shape, not the operation kind that carried it.
+      const recipients = source.from !== undefined && source.to !== undefined
+        ? transferRecipients({ from: source.from, to: source.to,
+          activityRef: addressed.activityRef, isReceivable: memberId => this.hasPrivateInboxFrom(projection, memberId) })
+        // An ownership change names one subject: the Member whose own owner
+        // standing moved. A withdrawal's handovers were walked as separate
+        // sources, so this rule never has to reach for their endpoints.
+        : source.subject !== undefined
+          ? ownerRecipients({ memberId: source.subject, activityRef: addressed.activityRef,
+            isReceivable: memberId => this.hasPrivateInboxFrom(projection, memberId) })
+          // A close or an acceptance ends the accountable's Task; a reopen hands
+          // it back. A departure that released Claims does not touch another
+          // Task's accountable, so only the released owners are its subjects.
+          : taskFactRecipients({
+            accountable: (addressed.kind === 'close' || addressed.kind === 'accept' || addressed.kind === 'reopen') && addressed.taskRef !== undefined
+              ? projection.tasks.get(addressed.taskRef)?.accountable : undefined,
+            affected: affectedClaims(source.claimRefs, claimRef => projection.claims.get(claimRef)?.owner),
+            activityRef: addressed.activityRef,
+            isReceivable: memberId => this.hasPrivateInboxFrom(projection, memberId),
+          })
+      facts.push(...controlFactsFor(addressed, recipients))
+    }
+    // One operation's facts share one positional order, so replay compares the
+    // whole added set positionally rather than per source.
+    return Object.freeze(facts.map((fact, order) => fact.order === order ? fact : Object.freeze({ ...fact, order })))
+  }
+
+  /**
+   * Resolve the source address a fact needs to be routable from the projection
+   * the operation was derived against: the Thread names its Project, the Project
+   * names its Workspace, and the Task names the Thread. A Main stream fact has no
+   * Thread, so it is addressed by the Project its Activity names. A source whose
+   * address cannot be resolved is not a fact this ledger can hand anyone a route
+   * to, so it is dropped rather than written with a half address.
+   */
+  private addressedControlSource(projection: Projection, source: ControlSource): (ControlFactSource & { readonly activityRef: AgentTeamActivityRef }) | undefined {
+    // A handover that names only one endpoint is not a fact anyone can be routed
+    // to; every other kind is identified by its Activity alone.
+    if ((source.from === undefined) !== (source.to === undefined)) return undefined
+    const threadRef = source.threadRef ?? (source.taskRef === undefined ? undefined : projection.tasks.get(source.taskRef)?.threadRef)
+    const projectRef = threadRef === undefined ? source.projectRef : source.projectRef ?? this.projectRefForThreadFrom(projection, threadRef)
+    if (projectRef === undefined) return undefined
+    const workspaceId = source.workspaceId ?? projection.projects.get(projectRef)?.workspaceId
+    if (workspaceId === undefined || source.activityRef === undefined) return undefined
+    return Object.freeze({ kind: source.kind, operationId: source.operationId, sequence: source.sequence, occurredAt: source.occurredAt,
+      workspaceId, projectRef, ...(threadRef === undefined ? {} : { threadRef }), ...(source.taskRef === undefined ? {} : { taskRef: source.taskRef }),
+      activityRef: source.activityRef })
+  }
+
+  /**
+   * Whether an identity has a private Agent Inbox that can hold a receipt. The
+   * Human's Activity and Inbox contract is unchanged, so the Human never is one.
+   */
+  private hasPrivateInboxFrom(projection: Projection, memberId: AgentTeamMemberId): boolean {
+    return memberId !== AGENT_TEAM_HUMAN_MEMBER_ID && projection.members.has(memberId)
   }
 
   private attentionResult(operation: AgentTeamThreadAttentionChangedOperation): AgentTeamThreadAttentionResult {

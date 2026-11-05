@@ -87,7 +87,7 @@ describe('replaying a rules version 1 ledger', () => {
 
     const v2 = await adopt()
     expect(storedKinds(pool).slice(-2)).toEqual(['team/member-added', 'team/rules-version-adopted'])
-    expect(v2.status().rulesVersion).toBe(2)
+    expect(v2.status().rulesVersion).toBe(3)
     expect(() => v2.validate()).not.toThrow()
     for (const handle of handles) expect(standing(v2, handle, threadRefs), `${handle} after adoption`).toEqual(before[handle])
 

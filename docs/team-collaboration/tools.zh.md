@@ -18,6 +18,16 @@ cursor 只延续 Thread 行。continuation 页只渲染 Threads。翻页可达�
 
 `team_inbox` 返回有 unread work 的 Threads 的有界、无正文 summaries，另为每个对读者有 Main stream 未读的 Project 列一行（其 Main stream Attention 覆盖的普通未读与每个读者的 marker）。Direct requests 排在 ordinary unread work 之前，之后按最新相关 sequence 排序。列出结果不改变 read state。header 给出 unread/direct 总数与展示的 Threads 数。有界列表之外仍有未读，header 给出截断结论。每个条目显示精确的 unread/direct 计数、Project ref 与 taskful 时的 Task standing。这是读者自己的 unread 队列。要看在途的工作（无论是否有未读），用 `team_task board`。页脚把正文阅读与确认指向 `team_thread read`。渲染不携带 revision 与写令牌。当前 read 才是必需的变更基础，并提供令牌。
 
+同一次调用也接受 `scope: 'controls'`：一份独立、只读的本人控制回执清单——即「某 Member 在某控制事实提交时确实是该事实合法本人」的持久记录。该页有独立 limit（1–100、默认 50）、独立全量 `controlCount`、`hasMore`，以及 sequence＋身份的继续入口。每行给出回执的 kind、收件人的 role、来源、既有读取 ref，以及该来源当前是否仍可到达；它绝不渲染来源讨论，且列出回执既不阅读也不确认它。`controlSourceWorkspace` 只把该页收窄到调用者自己的某一个来源，可给 exact id 或至少 6 位 hex 唯一前缀；未知或歧义的值一律拒绝，不当成空页返回。普通未读与回执是两套计数：`controlCount` 不加进 `totalUnreadCount`，普通页占满也不会遮掉回执。
+
+不可达的那一行被指向窄读取而不是 Thread 读取，因为 Thread 地址本来就读不到它。窄读取只吃一个地址：`activityRef`（一个事件）或 `operationRef`（本人同一次 operation 的完整原子事件组，按该 operation 的顺序）恰取其一。`threadRef`、`taskRef`、`projectRef`、`messageRef`、`beforeSequence`、`limit` 六者任一都不得与这两者同行，且只有 `action: 'read'` 接受它们。
+
+`workspace` 可以省略；给出时只是消歧「指本人哪一个来源」——它从不变成一次参与，所以失去来源不需要重新加入。
+
+窄读取只回答本人最小事件、来源地址与当前访问说明，别无其他：没有来源讨论、没有其他人的 history、没有附件、没有内部路径、没有 write token，也没有恢复的权限。来源已打不开的回执只有这一条路径能确认；相同重试从已存记录回答，而不是第二次消费。
+
+容量在 ledger 确认任何东西之前决定。渲染先对着模型的读取容量、再对着固定的读取输出上限各走一遍，所以两者都装不下的整组什么也不消费、继续未读；控制组不能分段，结果会直说这件事，而不是给一个续读入口。被拒绝的预览不动普通 read 自己的权限拒绝。
+
 ## `team_thread`
 
 `team_thread` 读取 Thread 或 Project 的 Main stream。Thread 优先用 `threadRef`；有 Task 时，`read` 和 `history` 也接受 `taskRef`。两个 ref 可以同时给出，但必须指向同一个 Thread。`message` 必须带 `threadRef`，即使同时给了 `taskRef`。Main stream 用 `projectRef`，不能同时带任一 Thread 字段。

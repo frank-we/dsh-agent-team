@@ -1,7 +1,9 @@
 import type { SessionId, SessionLogOffset, SessionSeq } from "@deepseek-ai/dsh-session"
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
 import type {
+  AgentTeamActivityRef,
   AgentTeamAgentMember,
+  AgentTeamOperationId,
   AgentTeamProject,
   AgentTeamProjectRef,
   AgentTeamContextCheckpointRef,
@@ -451,6 +453,27 @@ export interface AgentTeamThreadReadOperation extends AgentTeamOperationBase {
   readonly data: AgentTeamThreadReadData
 }
 
+/**
+ * Durable confirmation of one Member's own control receipts, addressed by the
+ * original Activity or by the operation that committed them. The receipts it
+ * consumed ride in the delta, so the answer is re-derivable and a retry of the
+ * same request repeats it rather than consuming a second time.
+ */
+export interface AgentTeamControlReadReceipt {
+  readonly memberId: AgentTeamMemberId
+  /** The Activity this read addressed, when it named one. */
+  readonly activityRef?: AgentTeamActivityRef | undefined
+  /** The operation this read addressed, when it named one. */
+  readonly operationId?: AgentTeamOperationId | undefined
+  readonly inbox: AgentTeamInboxDelta
+}
+
+/** Durable recipient-private confirmation of control receipts. It revises no Thread, Task or Project. */
+export interface AgentTeamControlReadOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/control-read'
+  readonly data: AgentTeamControlReadReceipt
+}
+
 /** Durable irreversible Member removal and global inbox cleanup. */
 export interface AgentTeamMemberRemovedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-removed'
@@ -505,6 +528,7 @@ export type AgentTeamOperation =
   | AgentTeamThreadAttentionChangedOperation
   | AgentTeamMainAttentionChangedOperation
   | AgentTeamThreadReadOperation
+  | AgentTeamControlReadOperation
   | AgentTeamReminderRaisedOperation
   | AgentTeamMemberRemovedOperation
   | AgentTeamDmSentOperation

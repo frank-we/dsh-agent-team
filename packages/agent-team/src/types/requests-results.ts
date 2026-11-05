@@ -1,6 +1,7 @@
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
 import type {
   AgentTeamActivity,
+  AgentTeamActivityRef,
   AgentTeamAgentMember,
   AgentTeamAgentMemberStatus,
   AgentTeamAttachmentId,
@@ -10,6 +11,9 @@ import type {
   AgentTeamClaim,
   AgentTeamClaimActivity,
   AgentTeamClaimRef,
+  AgentTeamControlFact,
+  AgentTeamControlKind,
+  AgentTeamControlRole,
   AgentTeamDirectMarker,
   AgentTeamMainActivity,
   AgentTeamMainMarker,
@@ -820,10 +824,107 @@ export interface AgentTeamMainInboxItem {
   readonly newestActor: AgentTeamInboxActor
 }
 
+/**
+ * One row of a Member's isolated control listing: the smallest address a reader
+ * needs to route a receipt back to its source, plus whether that source is
+ * reachable right now. It carries no discussion content — only the fact.
+ */
+export interface AgentTeamControlItem {
+  /** The original Activity when the fact has one; otherwise the operation that committed it. */
+  readonly activityRef?: AgentTeamActivityRef
+  readonly operationId: AgentTeamOperationId
+  readonly sequence: number
+  readonly occurredAt: string
+  readonly kind: AgentTeamControlKind
+  readonly role: AgentTeamControlRole
+  readonly workspaceId: WorkspaceId
+  readonly projectRef: AgentTeamProjectRef
+  readonly threadRef?: AgentTeamThreadRef
+  readonly taskRef?: AgentTeamTaskRef
+  readonly claimRefs: readonly AgentTeamClaimRef[]
+  /** Whether the source can still be opened through an ordinary read; a fact that cannot is discoverable here and only here. */
+  readonly reachable: boolean
+}
+
+/**
+ * The isolated control listing: a Member's receipts, independent of the ordinary
+ * Inbox page. It answers with its own bounded rows, its own whole count and its
+ * own continuation entry, so a full ordinary page never hides a control fact and
+ * a source the reader has lost access to is still discoverable.
+ */
+export interface AgentTeamControlInbox {
+  /** Every live receipt this reader holds in the matched sources. */
+  readonly controlCount: number
+  /** The newest rows, at most the requested limit. */
+  readonly items: readonly AgentTeamControlItem[]
+  readonly hasMore: boolean
+  /** Sequence and original fact identity of the last row, for continuing past this page. */
+  readonly continueAfter?: {
+    readonly sequence: number
+    readonly activityRef?: AgentTeamActivityRef
+    readonly operationId: AgentTeamOperationId
+  }
+}
+
+export interface AgentTeamControlInboxRequest {
+  /** Receipts to return: an integer from 1 to 100, default 50. */
+  readonly limit?: number
+  /**
+   * Match one exact Workspace id, or a unique prefix of at least six hex
+   * characters, against this reader's own receipts only. Absent means every
+   * source this reader holds a receipt in, including archived and departed ones.
+   */
+  readonly controlSourceWorkspace?: string
+}
+
+/**
+ * Address of one narrow control read. Exactly one of the two identity forms is
+ * given: an Activity names one event, an operation names this reader's own
+ * atomic group of facts from that operation. Neither is a Workspace
+ * authorization scope.
+ */
+export interface AgentTeamControlReadRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly activityRef?: AgentTeamActivityRef | undefined
+  readonly operationId?: AgentTeamOperationId | undefined
+  /**
+   * One of this reader's own receipt sources, as an exact Workspace id or a
+   * unique prefix of at least six hex characters. It only disambiguates which of
+   * the reader's own sources is meant — never an authorization scope — so a
+   * source the reader has lost access to stays addressable.
+   */
+  readonly controlSourceWorkspace?: string
+}
+
+/**
+ * What one narrow control read answers with: this reader's own minimal
+ * immutable events, the source address that routes them back, and today's
+ * access statement. It carries no discussion, no other Member's history, no
+ * attachment, no internal path and no write token, and confirming it restores
+ * no access.
+ */
+export interface AgentTeamControlReadResult {
+  /** Receipt of the durable read this response committed; absent when nothing was confirmed. */
+  readonly receipt?: AgentTeamOperationReceipt
+  /** This reader's own events, in the operation's original order. */
+  readonly facts: readonly AgentTeamControlFact[]
+  readonly workspaceId: WorkspaceId
+  readonly projectRef: AgentTeamProjectRef
+  /** Absent for a fact that lives in the Project's Main stream rather than in a Thread. */
+  readonly threadRef?: AgentTeamThreadRef | undefined
+  readonly taskRef?: AgentTeamTaskRef | undefined
+  /** Whether the source can still be opened through an ordinary read, derived now and never stored. */
+  readonly reachable: boolean
+  /** Today's access statement for the source, in the words the read renders. */
+  readonly access: string
+}
+
 export interface AgentTeamInbox {
   readonly humanMemberId: AgentTeamMemberId
   readonly items: readonly AgentTeamInboxItem[]
   readonly hasMore: boolean
+  /** Every live control receipt this reader holds in the requested Workspaces. A receipt is counted once however many roles named the reader, and it is never a second unread fact when its Activity is already in the ordinary queue. */
+  readonly controlCount: number
   /** Every Project whose Main stream holds unread for the reader, direct first, then newest first; never paged. */
   readonly main: readonly AgentTeamMainInboxItem[]
   /** Human readers only: the 「最近活跃」 slice, Threads this reader took part in, newest activity first, at most ten, excluding Threads the unread queue carries. Agent readers get an empty slice, so the model-facing Inbox stays exactly the unread queue. */

@@ -154,7 +154,7 @@ describe('Agent Team real composition', () => {
         operationCount: 2,
         projectCount: 0,
         agentMemberCount: 0,
-        rulesVersion: 2,
+        rulesVersion: 3,
       }))
     } finally {
       if (previous === undefined) delete process.env.DSH_HOME
@@ -168,7 +168,7 @@ describe('Agent Team real composition', () => {
     const reopened = second.agentTeam
     const storageDomain = second.get('storageDomain')
     if (reopened === undefined || storageDomain === undefined) throw new Error('the reopened composition lost a service under test')
-    expect(reopened.status()).toEqual(expect.objectContaining({ sequence: 2, operationCount: 2, rulesVersion: 2 }))
+    expect(reopened.status()).toEqual(expect.objectContaining({ sequence: 2, operationCount: 2, rulesVersion: 3 }))
     expect(storageDomain.get('agent_team')).toBeUndefined()
     expect(pool.media.size).toBe(0)
   })

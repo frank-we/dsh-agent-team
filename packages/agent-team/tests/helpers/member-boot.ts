@@ -149,6 +149,10 @@ export type PersistenceBackend = 'jsonl'
 export class TestablePresets extends AgentPresetRegistry {
   readonly orphaned = new WeakSet<Context>()
   failingMount = false
+  /** When set, every `mount` awaits it first: a lifecycle operation can be held mid-activation. */
+  holdMount: Promise<void> | undefined
+  /** How many `mount` calls are currently parked on `holdMount`. */
+  heldMounts = 0
 
   override composedPreset(agentCtx: Context): string | undefined {
     if (this.orphaned.has(agentCtx)) return undefined
@@ -156,6 +160,14 @@ export class TestablePresets extends AgentPresetRegistry {
   }
 
   override async mount(agentCtx: Context, id?: string): Promise<AgentPreset> {
+    if (this.holdMount !== undefined) {
+      this.heldMounts += 1
+      try {
+        await this.holdMount
+      } finally {
+        this.heldMounts -= 1
+      }
+    }
     if (this.failingMount) throw new Error(`preset '${id ?? 'default'}' failed to load (test seam)`)
     return super.mount(agentCtx, id)
   }

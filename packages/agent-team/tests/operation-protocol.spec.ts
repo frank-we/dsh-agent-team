@@ -41,6 +41,7 @@ import type {
   AgentTeamActivityRef,
   AgentTeamActor,
   AgentTeamAgentMember,
+  AgentTeamControlFact,
   AgentTeamProject,
   AgentTeamProjectRef,
   AgentTeamChangeScope,
@@ -515,6 +516,41 @@ const threadReadSnapshot: Op<'team/thread-read'> = {
     readThroughSequence: 3,
     remainingUnreadCount: 0,
     inbox: emptyInbox,
+  },
+}
+
+/**
+ * One narrow control read: the reader's own receipt, confirmed through the
+ * original Activity that named it. The delta carries the receipt it consumed, so
+ * a retry of the same request answers with the same facts instead of consuming
+ * a second time — which is what makes the record's own delta the answer.
+ */
+const controlReceipt: AgentTeamControlFact = {
+  memberId,
+  activityRef: 'activity:protocol-control' as AgentTeamActivityRef,
+  operationId: 'operation:protocol-control' as AgentTeamOperationId,
+  sequence: 26,
+  order: 0,
+  occurredAt: instant,
+  kind: 'transfer',
+  workspaceId: alpha,
+  projectRef,
+  threadRef: humanThread,
+  taskRef: fixtureTask.taskRef,
+  role: 'previous-accountable',
+  claimRefs: [],
+  from: human.memberId,
+  to: memberId,
+}
+
+const controlRead: Op<'team/control-read'> = {
+  ...opBase('operation:protocol-control-read', 'request:protocol-control-read', 26, memberActor),
+  previousOperationId,
+  kind: 'team/control-read',
+  data: {
+    memberId,
+    activityRef: controlReceipt.activityRef,
+    inbox: { ...emptyInbox, control: { added: [], removed: [controlReceipt] } },
   },
 }
 
@@ -1319,6 +1355,30 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
       }),
     },
     legacy: { normalize: 'pre-receipt-stamp', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'delta' },
+  },
+  'team/control-read': {
+    stored: controlRead,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.readControlFact({
+          requestId: controlRead.requestId,
+          actor: memberActor,
+          activityRef: controlRead.data.activityRef,
+        })
+        expect(out.value.facts, 'the read mapping answers with the facts the stored record consumed')
+          .toEqual([controlReceipt])
+        expect(out.value.access, 'the access statement is derived from today, never stored').toBeTypeOf('string')
+        return out
+      },
+      changed: () => ledger.readControlFact({
+        requestId: controlRead.requestId,
+        actor: memberActor,
+        activityRef: 'activity:protocol-other' as AgentTeamActivityRef,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'no-op', inbox: 'delta' },
   },
   'team/member-removed': {

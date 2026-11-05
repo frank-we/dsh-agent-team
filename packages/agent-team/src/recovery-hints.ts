@@ -201,6 +201,25 @@ export const RECOVERY_REGISTRY: readonly RecoveryEntry[] = Object.freeze([
     kind: 'workspace_not_participating',
     sentence: ({ refused }: RecoveryContext) => `Not participating in Workspace ${refused ?? ''} — copy a full id from team_view, or a unique prefix of at least 6 hex characters.`,
   },
+  {
+    // A control read addresses one receipt of the reader's own. Two identity
+    // forms at once name nothing, and a Thread, Main stream, Message or history
+    // address answers a different question, so neither rides along.
+    kind: 'control_read_address',
+    sentence: ({ action, refused }: RecoveryContext) => [
+      `${action ?? 'read'} takes exactly one of activityRef or operationRef${refused === undefined ? '' : ` (${refused})`}, and no Thread, Task, Main stream, messageRef, beforeSequence or limit.`,
+      'List your own receipts with team_inbox scope: controls and read one of the refs it returns.',
+    ].join(' '),
+  },
+  {
+    // An unknown ref, another Member's receipt and a source this reader holds no
+    // receipt in are one answer, so the line never says which one it was.
+    kind: 'control_read_unknown',
+    sentence: ({ refused }: RecoveryContext) => [
+      `No control receipt of yours is named by ${refused ?? 'that ref'}.`,
+      'List your own receipts with team_inbox scope: controls and read one of the refs it returns.',
+    ].join(' '),
+  },
 ])
 
 /** Every kind the registry answers, for the coverage check below. */
