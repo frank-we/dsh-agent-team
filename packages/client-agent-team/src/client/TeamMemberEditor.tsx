@@ -1,9 +1,17 @@
-import { useEffect, useState } from 'react'
-import type { AgentTeamClientMemberStatus, AgentTeamModelSelection } from '@contexera/dsh-agent-team/types'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type {
+  AgentTeamClientMemberStatus,
+  AgentTeamMemberModelTargetResult,
+  AgentTeamModelSelection,
+  AgentTeamSubmitMemberModelTargetRequest,
+  AgentTeamSubmitMemberModelTargetResult,
+} from '@contexera/dsh-agent-team/types'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { TeamModelCatalog, TeamModelEffortOption, TeamModelProviderGroup, TeamSidebarProps } from './slots.ts'
 import { Button, IconChevronDownOutlineRegular, Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
+import { applicationLocaleKey, echoLocaleKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
 import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
 import createCss from './create.module.css'
@@ -203,9 +211,19 @@ export function ModelPickerField({ model, onModelChange, loadModels, disabled, t
   </div>
 }
 
-export function AgentEditorDialog({ status, updateMember, loadModels, onCommitted, onClose, t }: {
+/** The target projection the open dialog holds: still reading, the accepted facts, or the read's own failure. */
+type TargetProjection =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'ready'; readonly value: AgentTeamMemberModelTargetResult }
+  | { readonly kind: 'failed'; readonly message: string }
+
+export function AgentEditorDialog({ status, workspaceId, updateMember, memberModelTarget, submitMemberModelTarget, subscribeChanges, loadModels, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
+  readonly workspaceId: WorkspaceId
   readonly updateMember: TeamSidebarProps['updateMember']
+  readonly memberModelTarget: TeamSidebarProps['memberModelTarget']
+  readonly submitMemberModelTarget: TeamSidebarProps['submitMemberModelTarget']
+  readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly onCommitted: () => Promise<void> | void
   readonly onClose: () => void
@@ -215,31 +233,97 @@ export function AgentEditorDialog({ status, updateMember, loadModels, onCommitte
   const [handle, setHandle] = useState(status.member.handle)
   const [description, setDescription] = useState(status.member.description)
   const [model, setModel] = useState<AgentTeamModelSelection | undefined>(status.member.model)
-  const { saving, error, save, invalidate } = useEditDialogSave({
+  /** Whether the Human has taken the model field over; until then it follows the accepted target. */
+  const [modelTouched, setModelTouched] = useState(false)
+  const [projection, setProjection] = useState<TargetProjection>({ kind: 'loading' })
+  const [feedback, setFeedback] = useState<SubmitFeedback>()
+  const [notice, setNotice] = useState<string>()
+  const lastOutcome = useRef<AgentTeamSubmitMemberModelTargetResult>()
+  /** The outcome the wrapped submission last recorded. Read through a call: the ref is written inside that callback, which this flow cannot see. */
+  const settledOutcome = (): AgentTeamSubmitMemberModelTargetResult | undefined => lastOutcome.current
+
+  const readTarget = useCallback(async (): Promise<void> => {
+    const result = await memberModelTarget({ memberId, workspaceId })
+    setProjection(result.ok ? { kind: 'ready', value: result.value } : { kind: 'failed', message: result.error.message })
+  }, [memberModelTarget, memberId, workspaceId])
+  useEffect(() => { void readTarget() }, [readTarget])
+  // The echo and the application state move with the Workspace-scope invalidation stream and carry no payload, so a
+  // wake means re-read: no other channel can turn a pending echo into a confirmed one.
+  useEffect(() => subscribeChanges({ kind: 'workspace', workspaceId }, update => {
+    if (update.type === 'failed') {
+      setNotice(update.message)
+      return
+    }
+    setNotice(undefined)
+    void readTarget()
+  }), [subscribeChanges, readTarget, workspaceId])
+  // Only a read retires an echo: the field follows the accepted target until the Human edits it, and follows again
+  // after every completed submission (so a later accepted target is shown, never an optimistic guess).
+  useEffect(() => {
+    if (!modelTouched && projection.kind === 'ready') setModel(projection.value.target ?? undefined)
+  }, [projection, modelTouched])
+
+  /** Whether this submission wrote a target; a submission that did keeps the dialog open on the target's own states. */
+  const targetWritten = useRef(false)
+  const fieldSave = useEditDialogSave({
     save: updateMember,
     onCommitted,
-    onClose,
+    onClose: () => { if (!targetWritten.current) onClose() },
   })
-  const dirty = handle.trim() !== status.member.handle || description.trim() !== status.member.description
-    || !sameModel(model, status.member.model)
+  const targetSave = useEditDialogSave<AgentTeamSubmitMemberModelTargetRequest>({
+    save: async request => {
+      const result = await submitMemberModelTarget(request)
+      lastOutcome.current = result.ok ? result.value : undefined
+      // A business refusal rides the result variant, so it is feedback; only a thrown error reaches the hook's own
+      // transport-error line. Neither branch is optimistic: what the projection says next is what the dialog shows.
+      setFeedback(result.ok ? submitFeedback(result.value) : undefined)
+      setModelTouched(false)
+      await readTarget()
+      return result
+    },
+    onCommitted,
+  })
+
+  const baselineModel = projection.kind === 'ready' ? projection.value.target ?? undefined : status.member.model
+  const fieldsDirty = handle.trim() !== status.member.handle || description.trim() !== status.member.description
+  const modelDirty = !sameModel(model, baselineModel)
+  const saving = fieldSave.saving || targetSave.saving
+  // A model change with no readable version has nothing to fence with, so it is not submittable while the read stands failed.
+  const targetUnavailable = modelDirty && projection.kind !== 'ready'
+  const dirty = fieldsDirty || modelDirty
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const normalizedHandle = handle.trim()
     const normalizedDescription = description.trim()
-    if (saving || !dirty || normalizedHandle.length === 0) return
-    const payload = {
+    if (saving || !dirty || normalizedHandle.length === 0 || targetUnavailable) return
+    targetWritten.current = false
+    if (modelDirty && projection.kind === 'ready') {
+      const expectedTargetVersion = projection.value.targetVersion
+      targetWritten.current = true
+      lastOutcome.current = undefined
+      await targetSave.save(previous => previous !== undefined && previous.memberId === memberId
+        && sameModel(previous.model, model)
+        && previous.expectedTargetVersion === expectedTargetVersion ? previous : {
+        requestId: mintRequestId(),
+        memberId,
+        // The narrow interface carries the target and the version it was read at — never a handle or description.
+        // Following the Host default is a target too, so it says `null` rather than omitting the field.
+        model: model ?? null,
+        expectedTargetVersion,
+      })
+      // A refused or conflicted target keeps the dialog on its own feedback; the other fields wait for that to settle.
+      const outcome = settledOutcome()
+      if (outcome === undefined || outcome.kind === 'conflict' || outcome.kind === 'rejected') return
+    }
+    if (!fieldsDirty) return
+    await fieldSave.save(previous => previous !== undefined && previous.memberId === memberId
+      && previous.handle === normalizedHandle && previous.description === normalizedDescription ? previous : {
+      requestId: mintRequestId(),
       memberId,
       handle: normalizedHandle,
       description: normalizedDescription,
-      // An absent model would keep the stored override, so following the Host default must say `null` explicitly.
-      // Capabilities stay out of the payload so a Remote-written override is left alone.
-      model: model ?? null,
-    }
-    await save(previous => previous !== undefined && previous.memberId === payload.memberId
-      && previous.handle === payload.handle && previous.description === payload.description
-      && sameModel(previous.model, model) ? previous : {
-      requestId: mintRequestId(),
-      ...payload,
+      // The target is written only through the narrow submission above, so this payload never carries a model;
+      // capabilities stay absent so a Remote-written override is left alone.
     })
   }
 
@@ -251,19 +335,52 @@ export function AgentEditorDialog({ status, updateMember, loadModels, onCommitte
       description={`@${status.member.handle}`}
       closeLabel={t('close')}
       contentClassName={createCss.dialogContent!}
-      footer={<><Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button><Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0}>{saving ? t('editSaving') : t('editSave')}</Button></>}
+      footer={<><Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button><Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0 || targetUnavailable}>{saving ? t('editSaving') : t('editSave')}</Button></>}
     >
       <form id="team-agent-edit-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
         <label className={createCss.field}>
           <span>{t('agentName')}</span>
-          <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); invalidate() }} disabled={saving} autoFocus />
+          <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} autoFocus />
         </label>
         <label className={createCss.field}>
           <span>{t('agentDescription')}{t('optionalSuffix')}</span>
-          <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); invalidate() }} disabled={saving} />
+          <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
         </label>
-        <ModelPickerField model={model} onModelChange={choice => { invalidate(); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
-        {error !== undefined && <p className={createCss.error} role="alert">{error}</p>}
+        <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
+        {/*
+          The target's own states, under the picker. `saved`, `echoed onto the current Session binding`, and `applied`
+          are three different facts and are rendered as three: the echo is about the Session, not about the pending
+          submission, and neither of them claims the model has been used. The Member's capability state is a fourth
+          fact this dialog does not speak about, so the two vocabularies never merge.
+        */}
+        <div className={createCss.field} data-team-model-target>
+          {projection.kind === 'loading' && <small className={css.editHint}>{t('targetLoading')}</small>}
+          {projection.kind === 'failed' && (
+            <p className={css.editHint}>
+              <span role="alert">{t('targetLoadFailed', { message: projection.message })}</span>
+              {' '}
+              <Button size="sm" variant="outline" disabled={saving} onClick={() => { void readTarget() }}>{t('retry')}</Button>
+            </p>
+          )}
+          {projection.kind === 'ready' && <>
+            <small className={css.editHint}>{t(applicationLocaleKey(projection.value.application))}</small>
+            <small className={css.editHint}>{t(echoLocaleKey(projection.value.echo))}</small>
+          </>}
+          {feedback !== undefined && feedback.severity === 'success' && <p role="status" className={css.editHint}>{t(feedback.key)}</p>}
+          {feedback !== undefined && feedback.severity === 'conflict' && <>
+            <p role="status" className={css.editHint}>{t(feedback.key)}</p>
+            <p className={css.editHint}>{t('targetConflictCurrent', {
+              target: feedback.currentTarget === null || feedback.currentTarget === undefined
+                ? t('modelFollowDefault')
+                : `${feedback.currentTarget.provider} / ${feedback.currentTarget.model}`,
+              version: String(feedback.currentTargetVersion ?? ''),
+            })}</p>
+          </>}
+          {feedback !== undefined && feedback.severity === 'rejection' && <p role="alert" className={createCss.error}>{t(feedback.key)}</p>}
+          {notice !== undefined && <p role="alert" className={createCss.error}>{notice}</p>}
+        </div>
+        {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
+        {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
       </form>
     </Modal>
   )

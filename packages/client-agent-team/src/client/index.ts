@@ -10,6 +10,7 @@ import type {
   AgentTeamTaskBoardRequest,
   AgentTeamProjectOwnerRequest,
   AgentTeamStartThreadRequest,
+  AgentTeamSubmitMemberModelTargetRequest,
   AgentTeamPostMainMessageRequest,
   AgentTeamMainStreamReadRequest,
   AgentTeamMainStreamHistoryRequest,
@@ -21,6 +22,8 @@ import type {
   AgentTeamJoinWorkspaceRequest,
   AgentTeamLeaveWorkspaceRequest,
   AgentTeamMembersRequest,
+  AgentTeamMemberModelTargetRequest,
+  AgentTeamMemberModelTargetResult,
   AgentTeamPromoteThreadRequest,
   AgentTeamPutAttachmentRequest,
   AgentTeamRecoverMemberRequest,
@@ -183,6 +186,18 @@ function inboxQuery(request: AgentTeamInboxRequest): TeamQueryIdentity<RemoteRes
   }
 }
 
+/**
+ * One Member's model target projection. The echo and application states move with the Workspace-scope invalidation
+ * stream (invalidation-only: the version carries no payload), and a presence commit never touches the durable target,
+ * so this rule admits exactly that scope.
+ */
+function memberModelTargetQuery(request: AgentTeamMemberModelTargetRequest): TeamQueryIdentity<RemoteResult<AgentTeamMemberModelTargetResult>> {
+  return {
+    key: teamQueryKey<RemoteResult<AgentTeamMemberModelTargetResult>>(`memberTarget:${request.workspaceId}:${request.memberId}`),
+    rule: { kinds: ['workspace'], workspaceId: request.workspaceId },
+  }
+}
+
 function teamSharedRemotes(
   ctx: ClientContext,
   navigation: TeamNavigation,
@@ -205,6 +220,8 @@ function teamSharedRemotes(
     addProjectOwner: (request: AgentTeamProjectOwnerRequest) => ctx.remote.agentTeam.addProjectOwner(request),
     removeProjectOwner: (request: AgentTeamProjectOwnerRequest) => ctx.remote.agentTeam.removeProjectOwner(request),
     updateMember: (request: AgentTeamUpdateMemberRequest) => ctx.remote.agentTeam.updateMember(request),
+    memberModelTarget: (request: AgentTeamMemberModelTargetRequest) => queries.read(memberModelTargetQuery(request), () => ctx.remote.agentTeam.memberModelTarget(request)),
+    submitMemberModelTarget: (request: AgentTeamSubmitMemberModelTargetRequest) => ctx.remote.agentTeam.submitMemberModelTarget(request),
     recoverMember: (request: AgentTeamRecoverMemberRequest) => ctx.remote.agentTeam.recoverMember(request),
     archiveMember: (request: AgentTeamArchiveMemberRequest) => ctx.remote.agentTeam.archiveMember(request),
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => ctx.remote.agentTeam.joinWorkspace(request),

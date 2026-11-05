@@ -4,7 +4,11 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 export function useEditDialogSave<Request>({ save, onCommitted, onClose }: {
   readonly save: (request: Request) => Promise<RemoteResult<unknown>>
   readonly onCommitted: () => Promise<void> | void
-  readonly onClose: () => void
+  /**
+   * Closing is the caller's policy, not this hook's: a save whose outcome the dialog still has to show (a target whose
+   * echo and application states are the point) leaves this out and stays open.
+   */
+  readonly onClose?: () => void
 }): {
   readonly saving: boolean
   readonly error: string | undefined
@@ -25,7 +29,7 @@ export function useEditDialogSave<Request>({ save, onCommitted, onClose }: {
       if (result.ok) {
         pendingRequest.current = undefined
         await onCommitted()
-        onClose()
+        onClose?.()
       } else {
         setError(result.error.message)
       }
