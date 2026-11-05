@@ -245,7 +245,7 @@ describe('AgentTeam control receipts', () => {
 
   it('adopts the receipt rules before the first new operation, and back-fills nothing', async () => {
     // A ledger an older build wrote: two owners, a Task, one handover, no receipts.
-    const { pool, projectRef, a, b, started } = await seedTwoTransfers(2)
+    const { pool, projectRef, b, started } = await seedTwoTransfers(2)
     const before = storedOperations(pool)
     // The current build's own version: the one this ledger has not adopted yet.
     const notYetAdopted = (operation: AgentTeamOperation): boolean =>
@@ -283,8 +283,25 @@ describe('AgentTeam control receipts', () => {
       .toEqual([[c.member.memberId, 'accountable'], [b.member.memberId, 'previous-accountable']])
     // The pre-adoption handovers still have no receipts of their own.
     expect(controlFactsOf(transferOf(before, b.member.memberId))).toEqual([])
-    // The pre-adoption handover still has no receipt of its own.
-    expect(controlFactsOf(transferOf(before, b.member.memberId))).toEqual([])
+
+    // And the whole journey closes on the original medium: the new accountable
+    // reads the Thread that presents its own receipt, and the reopened ledger
+    // re-derives the same picture from the same records.
+    const bBefore = ledger.memberInbox(b.actor, {}).controlCount
+    const cBefore = ledger.memberInbox(c.actor, {}).controlCount
+    await ledger.readThread({ requestId: requestId('adopt-c-read'), actor: c.actor,
+      workspaceId: alpha, taskRef: started.task.taskRef })
+    // The read consumed the Thread receipt and left the Main stream grant alone:
+    // a Thread read does not confirm a fact it never presented.
+    expect(ledger.memberInbox(c.actor, {}).controlCount).toBe(cBefore - 1)
+    expect(ledger.memberControlInbox(c.actor, {}).items.map(item => [item.kind, item.role]))
+      .toEqual([['owner-added', 'owner']])
+    // Another Member's read is not B's acknowledgement.
+    expect(ledger.memberInbox(b.actor, {}).controlCount).toBe(bBefore)
+    const reopened = new AgentTeamLedger(await tableAt(pool))
+    expect(() => reopened.validate()).not.toThrow()
+    expect(reopened.memberInbox(c.actor, {})).toMatchObject({ controlCount: cBefore - 1 })
+    expect(reopened.memberInbox(b.actor, {})).toMatchObject({ controlCount: bBefore })
   })
 
   it('refuses a receipt smuggled into an operation written before the rules existed', async () => {
