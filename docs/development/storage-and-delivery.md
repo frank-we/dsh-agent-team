@@ -22,6 +22,55 @@ JSON's whole-file rewrite cost grows with history — about 2.7× from 1k to 10k
 
 For a focused run: `npm run test:browser -- -t "four same-origin"`. Run the complete suite before accepting a transport change. These checks do not certify cross-page drafts, navigation storage, private unread synchronization, or hidden-page automatic reading; assess those separately.
 
+## Notification durability regression
+`packages/agent-team/tests/public-durability-n02.spec.ts` drives the real public composition — Loader, AgentLoop, Session, Team preset, a deterministic adapter, the SQLite WAL ledger, and the JSONL writer — through a process-fault matrix (delivered vs claimed-rejected vs admitted notice, a real-writer flush, the real request checkpoint, a parent `SIGKILL`, then a fresh cold read of both original mediums), never a mock.
+
+It pins that a queued notice is durable yet unadmitted, that a pre-step rejection dequeues it without a `user/message`, that the save barrier is a real-writer `ctx.sessions.flush` whose `false`/rejection are untrusted, and that the request checkpoint withholds the adapter until the flush completes. The behavior these checks exercise is documented in [Memory, context pressure, and notifications](../team-collaboration/memory-and-context.md#agent-notification-boundary).
+
+The unsaved-tail window (M05) is proven with a public test seam: a test-owned `SessionPersistence` adapter mounts as the only persistence service over a real JSONL backend hosted in an independent `Context`, so the backend's private batching router never sees main live events.
+
+A committed prefix is flushed; a real Team Message then runs to completion only in the live Session (notice, `user/message`, adapter input, `turn/end`), and a real `SIGKILL` leaves the ledger anchor durable while the Session source for it is gone — a durable ledger anchor does not imply a durable Session source.
+
+This proves only the controlled public adapter's fault window; it does not claim the shipped JSONL 200 ms batch timer is configurable off, nor that disk power loss or physical tearing is covered.
+
+The partial-write case (M06) durably accepts a contiguous sub-batch before a `SIGKILL`, so recovery reads exactly that partial logical prefix and never a fabricated tail; the same-flush contract rejects with the first-registered failure's original value (including a non-`Error` value) only after every listener settles. A sibling listener's failure does not undo the real writer's full durable write — a fresh recovery after a real `SIGKILL` reads the full data from both original stores.
+
+## Notification admission regression
+`packages/agent-team/tests/public-admission-n03.spec.ts` drives the same real public composition through the maintenance/cancel admission matrix (P01–P07). It reuses N01/N02's runner-neutral boot and a test-owned ordinary candidate held by a revocable controller, so the candidate is never enqueued while a wait is pending and no Team marker or notice source is fabricated. Every assertion reads only the public Agent Interface (`runMaintenance`, `cancel`, `inbox`, `send`/`followup`/`steer`/`inject`, `whenIdle`, `status`), the `agent/*` events, and the durable `turn/end` log.
+
+It pins that a released maintenance arms no turn and delivers the held candidate only after re-verification (P01); that user work during the hold or between settle and delivery wins, and an ordinary candidate never inserts its own turn (P02).
+
+It also pins that `cancel(cause, { keepInbox: true })` aborts the active turn while preserving queued user input and the candidate, and the notifier removes only its own pending by id (P03); and that a default `cancel` clears the pending probe while the carried user — already a Session `user/message` — survives in the original Session, a later continuation resumes it ahead of the probe, and clearing the queue is neither admission nor read (P04).
+
+It distinguishes real `completed` from `error`, `blocked`, `aborted`, and `max-tokens`, releasing the candidate only on `completed` (P05); and shows a timely next-step delivery does not abort an in-flight request, which completes normally (P06 request).
+
+The same timely journey holds inside a real tool — a cooperative `exec.signal` tool on a plain public AgentLoop agent, since the team-member preset surfaces only non-blocking Team tools: the tool signal is not aborted, the tool finishes, and the probe reaches the next pre-step; a `keepInbox` cancel during the tool hold aborts the tool but preserves carried order (P06 tool). Waiters stay independent and disposing the composition releases an unsettled maintenance wait, so a stale release after unload delivers nothing (P07).
+
+These checks prove only what the PUBLIC Agent Interface can express. They do not implement ordinary suppression inside the system; P05 shows the `turn/end` taxonomy is publicly observable for a gating policy, not that the loop suppresses a candidate. Only admitted carried input survives. The tool journey runs on a plain AgentLoop agent, exercising the same public driver Interface's tool capability — not a verified production timely lane or Member-preset behavior.
+
+A default `cancel` does not automatically recover a not-yet-admitted pending user input, so its preservation is not claimed. The original Inbox insertion remains as Session `agent/inbox/spliced` history, and `clear` only empties the current inbox projection — an empty projection does not prove the history body or a durable source never existed. The notifier must not replay a cancelled pending input on its own authority from that old insertion, and durable trust in what was delivered rests on N02's actual flush and prefix evidence.
+
+## Notification lifecycle regression
+`packages/agent-team/tests/public-lifecycle-n04.spec.ts` drives the same real public composition — SQLite WAL ledger plus JSONL Sessions — through the lifecycle matrix L01–L06. L07 is QA's and the reviewer's independent re-check of N01–N04 on the same final version, not an executor test here. A real unload is a fiber-only dispose that keeps the medium on disk; the reload reopens the same durable root and Team startup re-activates the enabled Member via `agents.resume` into a new exact Agent and Session for the same durable id.
+
+L01 shows the exact objects are replaced (same id, new identity), the preset is re-established, the resumed Session keeps the old generation's real work, the new instance completes its own work, and a stale old reference cannot reach the new adapter or Session.
+
+L02 shows three late windows — an observed-but-unprocessed completed `turn/end` callback, an armed context-owned timer, and a barrier-held async re-verification — all go inert after a real reload while the new generation works. L03 shows a real unload aborts an unsettled maintenance wait, releases a cancel-requested but still-unsettled lifecycle wait, and settles an admitted in-flight model request through the adapter's abort contract; an old gate released afterwards delivers nothing.
+
+L04 unloads only the Team composition, leaving the base AgentLoop, Session store, and preset registry live; the same ordinary non-Team Session does a real request and a real tool turn both before and after the unload — its actual request carries the installed tool and the user body with no Team tool name, and no Team preset is composed in either phase.
+
+L05 reads the original ledger and full JSONL prefix through the public reader (empty checkpoint, base sequence zero, shipped inbox projection) using the real target notice identity. A queued notice is pending there before unload; after a clean unload the projection drops it and the original pending is gone, yet resume re-derives a NEW notice (new id bound to the same ledger fact) from the still-unread ledger.
+
+That recovery is appended after the pre-unload prefix: the old insertion stays history and is not re-inserted, which is recovery of unread Team evidence, not a replay of the old insertion.
+
+A notice the old process actually admitted is recognised as a `user/message` (same id, not re-listed pending) and carried forward on resume.
+
+L06 corrupts one Member's Session artifact; boot survives and that Member is not activated. Its activation diagnostic is current Host runtime state re-derived from the failure, not a persisted ledger operation; the same Member's real Team unread fact stays unread in the original ledger, where the unread set the ledger re-derives is identical before and after the fault.
+
+The other Member keeps working with its durable Session intact; one Member holding an unsettled lifecycle wait does not block another Member from finishing real work, and that wait is released as cancelled, not fulfilled.
+
+These checks prove only what the public lifecycle Interface can express. L02's timer and re-verification are controllable probes standing in for a future scheduler, not production scheduling; a durable pending that survives a hard crash is N02's save-barrier evidence, reused rather than re-proven. This example exercises a clean unload only, not default `cancel`: re-deriving a new notice from still-unread ledger evidence is expected recovery of unread Team evidence, not a replay of cancelled user input, and production covered/read suppression stays out of this gate (N09).
+
 ## Delivery checklist
 - No shipped DSH defaults were changed accidentally.
 - Package README, manifest, exports, and visible behavior agree.

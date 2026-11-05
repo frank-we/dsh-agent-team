@@ -37,6 +37,13 @@ Each `issues/NN-<slug>.md` uses a fixed skeleton, numbered from `01` in dependen
 - **Frontier workflow**: tickets whose blockers are all done form the frontier and are ready to start; a serial chain runs top to bottom. Tickets that are written but still carry unfinished blockers stay **pending**, so `ready` always means startable now.
 - **Wide-refactor exception**: when one mechanical change's blast radius covers the whole repository, do not force it into a tracer bullet — order it as expand–contract: expand first (old and new coexist), migrate in batches, then contract (delete the old form).
 
+## Portable work history
+
+- Active work will eventually be archived for remote readers, so write it with complete context from the start: problem, scope, decisions and reasons, assumptions, dependencies, limitations, and acceptance evidence. A ticket must not require a machine-local Team conversation to become understandable.
+- Keep real Team routing refs, private attachments, absolute host paths, and unpublished commit references out of documentary evidence. Record live Task/Thread links in Team messages; link documents to self-contained sibling tickets or specifications instead. External evidence needs a public, version-pinned URL and the relevant section or symbol; verify that the cited source is available to remote readers.
+- A confirmed decision snapshot records the full decision and its dated confirmation, not a local approval UUID. Test evidence names reproducible commands, the tested version, expected observations, actual results, and material limitations; locally reported results must not be presented as remotely available evidence unless the necessary material is delivered.
+- Before archiving, replace local-only sources with repository material or public version-pinned links, and explicitly retain any unverifiable evidence gap. Do not merely strip identifiers and leave a broken argument, fabricate public links, or rewrite historical behavior to match new code. Clearly marked synthetic protocol examples are not real citations.
+
 ## Lifecycle
 
 - **Closing a work item**: close or delete unfinished tickets → move durable conclusions into the `../docs/` maintained documents → delete process material without provenance value → move into `archive/YYYY-MM/`.

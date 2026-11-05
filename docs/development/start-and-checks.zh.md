@@ -104,3 +104,33 @@ npm run test:browser
 `test:browser` 不覆盖这两条 preview 通道。改动 scaffold composition 或 profile resolution 之后，必须手工启动它们各一次。
 
 `test:browser` 固定使用 keyless、确定性的 Host/Client 驱动，不读取真实 provider 凭据。代表性链路从已有 Thread 开始。Human 两次确认邀请未关注 Agent。随后验证 Agent Inbox 读取/回复、Human Project 与 Thread、页面 reload 后的 Host 持久事实。退出 Team mode 后验证普通 DSH surface 恢复。
+
+### 公开 turn 边界可行性验证
+
+`packages/agent-team/tests/public-turn-boundary.spec.ts` 是对通知调度必须依赖的公开 turn 边界的可复现隔离检查。它在临时 DSH home 上启动真实 Cordis Loader、Agent registry、AgentLoop、Session store 与 `team-member` preset，再用确定性内存适配器驱动一个 Member——无需外部凭据。
+
+- 单独运行：`npx vitest run packages/agent-team/tests/public-turn-boundary.spec.ts`；它也在 `npm test` 内运行，并锁定到仓库认证的 DSH 基线（见 [DSH 发布兼容性](../dsh-release-compatibility.zh.md)）。
+- 记录真实 `session/event` 流（`turn/start`、`step/end`、含 `reason.kind` 的 `turn/end`）以及适配器请求计数。
+- 断言普通候选只在真实 `reason.kind=completed` 的 `turn/end` 之后出现：工具返回、`step/end`、以及会 steer 出额外一步的 serial `agent/turn-stopping` 都不产生候选。
+- 断言混合 Inbox claim 在同一步领走整批 next-step 加一条 next-turn，且 `followup`、`inject`、`send(next-turn,false)` 都会被排空而非缓冲。
+- 限制：本检查只是公开合同的可行性证据——不实现也不验证生产调度器，不对外部模型或实装安装作任何声明；单独通过也不开放控制域（四道首门检查须各自独立通过）。
+
+### 公开持久证据可行性验证
+
+`packages/agent-team/tests/public-durability.spec.ts` 是对公开 Session 持久化能力能否表达通知调度必须区分的故障窗口的可复现隔离检查。它与 turn 边界检查一样启动真实 Loader、Agent registry、AgentLoop、JSONL Session 后端与 `team-member` preset，跑在一次性 store 根上，并使用确定性内存适配器。
+
+- 单独运行：`npx vitest run packages/agent-team/tests/public-durability.spec.ts`；它也在 `npm test` 内运行，并锁定到仓库认证的 DSH 基线（见 [DSH 发布兼容性](../dsh-release-compatibility.zh.md)）。
+- 把一个被驱动的 Member 分别停在三处并断言它们保持可区分：注入的消息只是一条持久 `agent/inbox/spliced` 队列记录，没有 `user/message` 也没有适配器请求；从队列中 claim 后被 `agent/pre-step` 拒绝的消息以 `blocked` 结束 turn，无 `step/start`、无 `user/message`、无请求；只有 `user/message` 加请求输入记录才算进入模型输入。该记录是请求输入／元数据，不是公开 checkpoint policy 等待成功 flush 的保存屏障（后者在 02d 子票验证）。
+- 断言 `ctx.sessions.flush` 仅在持久化 listener 参与且全部成功时返回 `true`，无 listener 的 store 返回 `false`，抛错的 listener 会让它拒绝——`false` 与拒绝都不是可信的持久覆盖。
+- 通过同进程内另一后端实例读取同一 store 根的存储前缀（同进程冷读，非进程级硬重启），断言缓冲的 append / `turn/end` 在成功 flush 前只留在内存，因此不得推定 append 已保存。
+- 限制：仅可行性，且只是同进程内窄切片。程序化挂载的 harness 把 Team ledger 放在内存，本检查从同进程内第二个后端实例读取 Session 前缀；不证明针对持久（落盘）ledger 的进程级硬重启——该旅程由 02 各子票交付。无 provider 凭据：接纳只证进程内请求输入，不证远端处理/执行/Team 已读。单独通过不开放控制域。
+
+### 公开持久 ledger 重载可行性验证
+
+`packages/agent-team/tests/public-durability-persistent-reload.spec.ts` 是 02 第一张子票的正常保存与重载检查。它通过测试自有的 `ctx.storageDomain` seam 给真实公开组装一个持久介质：Team ledger 用 vendored SQLite（WAL），Session 保持真实 JSONL persistence，不改 Host、Harness 或 loop。
+
+- 单独运行：`npx vitest run packages/agent-team/tests/public-durability-persistent-reload.spec.ts`；也在 `npm test` 内运行，锁定仓库认证 DSH 基线（见 [DSH 发布兼容性](../dsh-release-compatibility.zh.md)）。
+- 用经公开 `startThread` 提交的真实 Team Thread Message 分别驱动三个 Member，其 mention 投递出各阶段随后作用的通知：inbox splice（排队、无 `user/message`）、通知被 claimed 后被 `agent/pre-step` 拒绝（turn `blocked`、无接纳、无请求）、以及 `user/message` 进入请求输入；随后在有真实持久 listener 参与下 flush 每个 Session，再正常 dispose。
+- 断言每条目标消息的真实 `messageRef` 在两侧相等——账本 operation `team/thread-started`（`data.anchor.messageRef`）与 Session 通知（`source.teamFacts.messages[].messageRef`）——因此持久 Team 事实与受控输入是同一事实，而非两处各自存有某种身份设置；冷读与 dispose/replay 后这些 ref 仍能从两处解析到。
+- 先由同进程第二个存储实例在 producer 仍存活时读取已提交的 SQLite operations 与各 Session 前缀；正常 dispose 后再由第二个新实例 replay ledger（校验并解析 Member）与 Session 前缀。二者与退出前已提交事实一致；replay 的是真实 domain，不是旁路文件。
+- 限制：这是正常 dispose/flush 重载。干净关机会取消仍未接纳的排队输入（尾部 clear splice），如实报告不隐藏；它不是进程级硬退出——那由 02b–02e 子票覆盖。无 provider 凭据，请求输入仅进程内。单独通过不验收父 02 票、不开放 03。

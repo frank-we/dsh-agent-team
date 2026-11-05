@@ -22,6 +22,53 @@ JSON 整文件重写的单次写成本随历史增长——1k→10k 约 2.7 倍�
 
 定向执行：`npm run test:browser -- -t "four same-origin"`。传输改动验收前仍需运行完整套件。这些检查不代表跨页草稿、导航存储、私有未读同步或隐藏页自动已读已通过验证；它们需要单独评估。
 
+## 通知持久性回归
+`packages/agent-team/tests/public-durability-n02.spec.ts` 以进程故障矩阵驱动真实公开组装——Loader、AgentLoop、Session、Team preset、确定性 Adapter、SQLite WAL ledger 与 JSONL writer（已投递／claimed 被拒／已接纳的通知、真实 writer flush、真实 request checkpoint、父进程 `SIGKILL`，随后全新进程冷读两处原介质）——而非 mock。
+
+它钉住：排队通知可持久但未接纳；pre-step 拒绝后出队且不产生 `user/message`；保存屏障是真实 writer 参与的 `ctx.sessions.flush`，其 `false`／拒绝不可信；request checkpoint 在 flush 完成前阻止下游 Adapter 构造。这些检查所验证的行为见 [Memory、上下文压力与通知](../team-collaboration/memory-and-context.zh.md#agent-notification-boundary)。
+
+未保存尾巴窗口（M05）用公开测试 seam 证明：一个测试自有的 `SessionPersistence` Adapter 作为唯一持久服务挂载，底层是托管在独立 `Context` 中的真实 JSONL backend，因此 backend 的私有批处理 router 永远看不到主 Context 的 live 事件。
+
+先 flush 真实提交前缀；随后一条真实 Team Message 只在 live Session 中跑到完成（notice、`user/message`、Adapter 输入、`turn/end`），真实 `SIGKILL` 后 ledger anchor 仍持久，而它对应的 Session source 已丢失——持久的 ledger anchor 并不保证持久的 Session source。
+
+这只证明受控公开 Adapter 的故障窗口；不声称 shipped JSONL 的 200 ms 批处理定时器可配置关闭，也不声称覆盖磁盘掉电或物理撕裂。
+
+部分写入（M06）在 `SIGKILL` 前已持久接受一个连续子批次，因此恢复只读到该部分逻辑前缀，绝不读到伪造的尾巴；同一次 flush 的合同在所有 listener settle 后，才以首个注册失败的原始值拒绝（含非 `Error` 原值）。某个兄弟 listener 失败不会抹掉真实 writer 的完整持久写入——真实 `SIGKILL` 后全新 recovery 从两处原存储读到完整数据。
+
+## 通知准入回归
+`packages/agent-team/tests/public-admission-n03.spec.ts` 以维护／取消准入矩阵（P01–P07）驱动同一套真实公开组装。它复用 N01/N02 的 runner-neutral boot，并用一个测试自有、可撤销的控制器持有普通候选，因此在等待未解除期间绝不入队候选，也不伪造 Team marker 或 notice source。全部断言只读公开 Agent Interface（`runMaintenance`、`cancel`、`inbox`、`send`／`followup`／`steer`／`inject`、`whenIdle`、`status`）、`agent/*` 事件与持久的 `turn/end` 日志。
+
+它钉住：maintenance 释放本身不 arm 任何 turn，只在重新核验后投递被持有的候选（P01）；等待期间或 settle 与投递之间出现的用户工作优先，普通候选绝不插入自己的 turn（P02）。
+
+它也钉住：`cancel(cause, { keepInbox: true })` 中断活动 turn，同时保留排队的用户输入与候选，通知方只按 id 撤除自有 pending（P03）；默认 `cancel` 清空 pending 探针，而 carried 用户——已是 Session 的 `user/message`——在原 Session 中保留，后续续接在探针之前恢复它，且清空队列既非接纳也非已读（P04）。
+
+它区分真实的 `completed` 与 `error`、`blocked`、`aborted`、`max-tokens`，仅在 `completed` 时释放候选（P05）；并表明 timely 的 next-step 投递不会中断在途 request，该 request 随后正常完成（P06 请求）。
+
+同一 timely 旅程也在真实工具内持住——由于 team-member preset 只暴露非阻塞的 Team 工具，持住工具跑在普通公开 AgentLoop agent 上：工具 signal 不被中断、工具完成、探针到达下一 pre-step；工具持有期间 `keepInbox` 取消会中断工具但保留 carried 次序（P06 工具）。等待相互独立，卸载组装会释放未落定的 maintenance 等待，卸载后旧释放不投递任何东西（P07）。
+
+这些检查只证明公开 Agent Interface 能表达的部分：系统本身并未实现普通通知抑制；P05 表明 `turn/end` 分类对门控策略公开可观测，而非 loop 会抑制候选。只有已接纳的 carried 输入得以存活。工具旅程运行在普通 AgentLoop agent 上，检验同一公开 driver Interface 的工具能力——并非已证实的生产 timely lane 或 Member preset 行为。
+
+默认 `cancel` 不会自动恢复尚未接纳的 pending 用户输入，故不声称其被保留。原 Inbox insertion 仍是 Session `agent/inbox/spliced` 历史，`clear` 只清空当前 inbox projection——projection 为空并不证明历史正文或持久来源从不存在。通知方不得凭该旧 insertion 自行重放已取消的 pending 输入，对实际投递的持久可信度仍取决于 N02 的实际 flush 与前缀证据。
+
+## 通知生命周期回归
+`packages/agent-team/tests/public-lifecycle-n04.spec.ts` 以同一套真实公开组装——SQLite WAL ledger 加 JSONL Session——驱动生命周期矩阵 L01–L06。L07 是 QA 与 reviewer 在同一最终版本上对 N01–N04 的独立复核，不是本文件里的执行者测试。真实卸载是只 dispose fiber、把介质留在磁盘上；重载重开同一 durable root，Team 启动经 `agents.resume` 把 enabled Member 重激活为同一 durable id 上的新 exact Agent 与 Session。
+
+L01 表明 exact 对象被替换（同 id、新对象）、preset 重新成立、resumed Session 保留旧生成的真实工作、新实例完成自己的工作，且旧引用无法触达新 adapter 或 Session。
+
+L02 表明三个迟到窗口——已观察未处理的 completed `turn/end` 回调、已 arm 的 context 自有 timer、已启动但屏障未释放的异步重验——在真实重载后都失效，而新生成正常工作。L03 表明真实卸载会 abort 未落定的 maintenance 等待、释放一个已请求取消但尚未落定的生命周期等待、并让已准入的在途 model 请求按 adapter abort 契约 settle；之后释放旧 gate 不投递任何东西。
+
+L04 只卸载 Team 组装，保留基础 AgentLoop、Session store 与 preset registry 存活；同一普通非 Team Session 在卸载前后都做真实请求与真实工具 turn——其实际请求携带已装工具与用户正文、不含 Team 工具名，且两阶段都不组成 Team preset。
+
+L05 用真实目标 notice 身份读原 ledger 与完整 JSONL 前缀（空 checkpoint、baseSeq 0、shipped inbox projection）。排队 notice 在卸载前确为 pending；clean 卸载后 projection 丢弃它、原 pending 已清，但 resume 会从仍未读的 ledger 重新推导出**新 notice**（新 id、绑定同一 ledger fact）。
+
+该恢复只追加在卸载前的前缀之后：旧 insertion 只留作历史、不被重新插入，这是恢复未读 Team 证据，不是重放旧 insertion。旧进程真正接纳的 notice 被识别为 `user/message`（同 id、不重列 pending）并在 resume 时续存。
+
+L06 破坏一个 Member 的 Session 产物；boot 存活，该 Member 未被激活。其 activation 诊断是 Host 从失败重导的当前运行状态，不是持久 ledger 操作；同一 Member 的真实 Team 未读事实在原 ledger 中保持未读——失败前后由该 ledger 重导的未读集合完全一致。
+
+另一个 Member 继续工作、其 durable Session 完好；一个 Member 持有未落定生命周期等待不妨碍另一个 Member 完成真实工作，且该等待按 cancelled 释放、不按 fulfilled。
+
+这些检查只证明公开生命周期 Interface 能表达的部分。L02 的 timer 与重验是替未来调度占位的可控探针，不是生产调度；硬崩溃后仍存活的 durable pending 是 N02 的保存屏障证据、复用而非重证。本例只执行 clean 卸载、未执行默认 `cancel`：从仍未读的 ledger 证据重导新 notice 属恢复未读 Team 证据，不是重放已取消的用户输入，生产 covered／read 抑制不在本门范围内（N09）。
+
 ## 交付前核对
 - 改动没有偷偷加入 shipped DSH defaults。
 - package README、manifest、导出和可见行为保持一致。
