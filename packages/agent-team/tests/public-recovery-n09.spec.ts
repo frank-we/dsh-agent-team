@@ -61,6 +61,8 @@ interface N09RecoveryReport {
   ok: boolean
   activated: boolean
   diagnosticClass: string | null
+  faultedCommitRequests?: number
+  repairedState?: { stopClassBeforeRepair: string | null; stopCleared: boolean; repairedRequests: number; repairedBodyPresented: boolean }
   queuedBefore: number
   adapterRequestsBefore: number
   oldBodyRequested: boolean
@@ -534,6 +536,15 @@ describe('N09 F16 — an unreadable stored Session blocks the recovery rederivat
       expect(recovery.queuedBefore).toBe(0)
       expect(recovery.adapterRequestsBefore).toBe(0)
       expect(recovery.oldBodyRequested).toBe(false)
+      // Inside the same recovery process: a new external fact during the
+      // fault spends nothing on the blocked Member; the repair re-verifies,
+      // clears the stop, and the durable debt is presented by the recovery
+      // continuation.
+      expect(recovery.faultedCommitRequests).toBe(0)
+      expect(recovery.repairedState?.stopClassBeforeRepair).toBe('notification-stopped')
+      expect(recovery.repairedState?.stopCleared).toBe(true)
+      expect(recovery.repairedState?.repairedRequests).toBe(1)
+      expect(recovery.repairedState?.repairedBodyPresented).toBe(true)
     } finally {
       if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
     }
@@ -608,7 +619,7 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     const agent = test.ctx.agents.get(barrier.sessionId as never)!
     await agent.whenIdle()
     await vi.waitFor(() => { if (gates.length === 0) throw new Error('the verification has not reached the gated flush yet') })
-    expect(test.ctx.agentTeam['recoveryVerifications'].has(barrier.memberId as never)).toBe(true)
+    expect(test.ctx.agentTeam['recoveryEffects'].size > 0).toBe(true)
 
     // Suspend while the verification is in flight: the Member's notification
     // state is torn down, and the late result must not resurrect a stop.
@@ -627,7 +638,7 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     gates[1]?.resolve(true)
     if (gates.length === 1) gates[0]!.resolve(true)
     await dispose
-    expect(test.ctx.agentTeam['recoveryVerifications'].has(barrier.memberId as never)).toBe(false)
+    expect(test.ctx.agentTeam['recoveryEffects'].size > 0).toBe(false)
   })
 
   it('a late stale rejection cannot rewrite a path a newer successful recovery already settled', async () => {
@@ -662,5 +673,67 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     await new Promise(resolve => setTimeout(resolve, 25))
     expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
     expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+  })
+})
+
+describe('N09 F15/F17 — the read fences hold across the recovery window', () => {
+  it('a blocked recovery presents nothing: the Member write is refused until the evidence rederivation succeeds and an explicit read lands', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f15')
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }>
+    }
+    const originalRead = prototype.read
+    prototype.read = async function (id: SessionId) {
+      if (id === barrier.sessionId) return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'f15 blocked rederivation' } }
+      return originalRead.call(this, id)
+    }
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The blocked rederivation presented nothing: the ledger sequence stands
+    // exactly where the claim left it.
+    const sequenceWhileBlocked = test.ctx.agentTeam.status().sequence
+
+    // R1/R2: with no presented facts and no read, the Member's own write is
+    // refused by the original fence — a recovery hint, a trusted cutoff and a
+    // stopped rederivation are all equally not write tokens.
+    const memberActor = { kind: 'member' as const, memberId: barrier.memberId as never, handle: barrier.handle }
+    const fenceThreadRef = barrier.threadRef as never
+    // The ledger resolves the refusal instead of throwing: the write is
+    // deferred with the original fence, never silently committed.
+    const rejected = await test.ctx.agentTeam['replyAs'](memberActor, {
+      requestId: requestId('f15-fenced-reply'), workspaceId: test.workspaceId, threadRef: fenceThreadRef,
+      body: 'a write the blocked recovery does not authorize', baseRevision: barrier.threadRevision as never,
+    }).then(result => result.kind, (error: unknown) => String(error))
+    expect(rejected).toBe('unread_required')
+
+    // Repair the read and re-verify: the stop clears, the durable facts are
+    // presented once, and the explicit read unlocks the same write.
+    prototype.read = originalRead
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f15-repair'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    const repairedAgent = test.ctx.agents.get(barrier.sessionId as never)!
+    await repairedAgent.whenIdle()
+    expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+    await test.ctx.agentTeam.readThreadForAgent(repairedAgent, {
+      requestId: requestId('f15-explicit-read'), workspaceId: test.workspaceId, threadRef: fenceThreadRef,
+    })
+    const accepted = await test.ctx.agentTeam['replyAs'](memberActor, {
+      requestId: requestId('f15-post-read-reply'), workspaceId: test.workspaceId, threadRef: fenceThreadRef,
+      body: 'the same write after an explicit read', baseRevision: barrier.threadRevision as never,
+    }).then(result => result.kind === 'committed', () => false)
+    expect(accepted).toBe(true)
+
+    // R3: recovery neither establishes Attention nor rewrites unread
+    // bookkeeping — only the explicit read and the accepted write committed.
+    const ledger = test.ctx.agentTeam['ledger']!
+    expect(ledger['attentionFor'](barrier.memberId as never, fenceThreadRef)).toBeUndefined()
+    void ledger
+    expect(test.ctx.agentTeam.status().sequence).toBeGreaterThan(sequenceWhileBlocked)
   })
 })

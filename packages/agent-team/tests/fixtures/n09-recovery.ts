@@ -13,7 +13,7 @@
  * request, and the pre-kill body must never appear in it nor stay queued.
  */
 
-import { bootMemberHarness, ScriptedAdapter, requestId } from '../helpers/member-boot.ts'
+import { bootMemberHarness, ScriptedAdapter, requestId, textResponse } from '../helpers/member-boot.ts'
 import { StoredSessionReader } from '../../src/stored-session-reader.ts'
 
 const env = (key: string): string => {
@@ -35,6 +35,7 @@ async function main(): Promise<void> {
   // the stored-prefix fold's evidence read fails for one Session, so the
   // recovery must block its rederivation instead of presenting anything.
   const corruptReadFor = process.env.N09_CORRUPT_READ
+  let restoreRead: (() => void) | undefined
   if (corruptReadFor !== undefined) {
     const prototype = StoredSessionReader.prototype as unknown as {
       read: (id: string) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: string; detail: string } }>
@@ -44,6 +45,7 @@ async function main(): Promise<void> {
       if (id === corruptReadFor) return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'recovery-process corrupt read (test seam)' } }
       return originalRead.call(this, id)
     }
+    restoreRead = () => { prototype.read = originalRead }
   }
 
   const adapter = new ScriptedAdapter()
@@ -67,6 +69,7 @@ async function main(): Promise<void> {
     let newBodyRequested = false
     let oldBodyStillQueued = false
     let newRequestSummaries: Array<{ hasOldBody: boolean; hasNewBody: boolean; noticeHead?: string }> = []
+    let repairedState: { stopClassBeforeRepair: string | null; stopCleared: boolean; repairedRequests: number; repairedBodyPresented: boolean } | undefined
     if (assertNewFact) {
       const started = await boot.ctx.agentTeam.startThread({
         requestId: requestId('n09-recovery-new-thread'), workspaceId: boot.workspaceId, projectRef: projectRef as never,
@@ -85,10 +88,45 @@ async function main(): Promise<void> {
       })
     }
 
+    // The fault-keeping window: a brand-new external fact arrives while the
+    // stored read is still failing — the automatic path must present nothing.
+    let faultedCommitRequests: number | undefined
+    if (corruptReadFor !== undefined) {
+      const beforeFaultedCommit = adapter.requests.length
+      const faulted = await boot.ctx.agentTeam.startThread({
+        requestId: requestId('n09-faulted-commit'), workspaceId: boot.workspaceId, projectRef: projectRef as never,
+        kind: 'discussion', body: `@${handle} a fact that lands while the rederivation is blocked`,
+      })
+      if (faulted.kind !== 'committed') throw new Error(`faulted commit did not land: ${JSON.stringify(faulted)}`)
+      await agent.whenIdle()
+      await new Promise(resolve => setTimeout(resolve, 25))
+      faultedCommitRequests = adapter.requests.length - beforeFaultedCommit
+      // Repair inside the same recovery process: the stored read succeeds
+      // again, the explicit recovery re-verifies, and the durable debt is
+      // presented by the recovery continuation.
+      if (restoreRead !== undefined) restoreRead()
+      adapter.enqueue(textResponse('Acknowledged.'))
+      const stopBeforeRepair = boot.ctx.agentTeam.members()
+        .find(entry => entry.member.memberId === (process.env.N09_MEMBER ?? ''))!.diagnostic
+      await boot.ctx.agentTeam.recoverMember({ requestId: requestId('n09-repair'), workspaceId: boot.workspaceId, memberId: process.env.N09_MEMBER as never })
+      const repairedAgent = boot.ctx.agents.get(sessionId as never)!
+      await repairedAgent.whenIdle()
+      await new Promise(resolve => setTimeout(resolve, 25))
+      repairedState = {
+        stopClassBeforeRepair: stopBeforeRepair?.class ?? null,
+        stopCleared: boot.ctx.agentTeam.members()
+          .find(entry => entry.member.memberId === (process.env.N09_MEMBER ?? ''))!.diagnostic === undefined,
+        repairedRequests: adapter.requests.length - faultedCommitRequests - beforeFaultedCommit,
+        repairedBodyPresented: JSON.stringify(adapter.requests).includes('claimed window body') || JSON.stringify(adapter.requests).includes('admitted target body'),
+      }
+    }
+
     const report = {
       ok: true,
       activated: true,
       diagnosticClass: status?.diagnostic?.class ?? null,
+      faultedCommitRequests,
+      repairedState: typeof repairedState !== 'undefined' ? repairedState : undefined,
       queuedBefore: queuedBefore.length,
       queuedTextsBefore,
       adapterRequestsBefore: requestsBefore,

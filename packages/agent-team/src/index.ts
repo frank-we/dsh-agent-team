@@ -466,13 +466,13 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private readonly claimedTeamNotices = new Map<SessionId, string[]>()
   /**
-   * The recovery durability verifications in flight, keyed by Member. Each is
-   * a Host-tracked promise: the shutdown drain awaits every entry, so no
-   * verification result is left unowned at unload. A newer verification
-   * supersedes an older one through the token map — a late result of a stale
-   * attempt never rewrites what a newer attempt settled.
+   * Every recovery verification the Host has started, until it settles. The
+   * set is the ownership registry the shutdown drain awaits: a newer
+   * verification supersedes an older one through the per-Member token, but
+   * the older effect stays owned here until it settles, so unload never
+   * strands an in-flight confirmation. Entries remove themselves on settle.
    */
-  private readonly recoveryVerifications = new Map<AgentTeamMemberId, Promise<void>>()
+  private readonly recoveryEffects = new Set<Promise<unknown>>()
   private readonly recoveryVerificationTokens = new Map<AgentTeamMemberId, number>()
 
   private beginRecoveryVerification(memberId: AgentTeamMemberId): number {
@@ -483,6 +483,13 @@ export default class AgentTeam extends TypertRemoteService {
 
   private currentRecoveryVerificationToken(memberId: AgentTeamMemberId): number {
     return this.recoveryVerificationTokens.get(memberId) ?? 0
+  }
+
+  /** Start one tracked verification: the Host owns the promise until it settles, whatever supersedes it. */
+  private trackRecoveryEffect(memberId: AgentTeamMemberId, effect: Promise<'applied' | 'superseded'>): void {
+    const tracked = effect.finally(() => { this.recoveryEffects.delete(tracked) })
+    this.recoveryEffects.add(tracked)
+    void tracked.catch(() => {}) // the effect handles its own outcome; the tracked copy must never reject unhandled
   }
   /**
    * Members whose automatic notification retry is stopped by a failed flush or delivery. The debt stands and the
@@ -1009,7 +1016,7 @@ export default class AgentTeam extends TypertRemoteService {
         // The recovery verifications are Host-owned: the drain waits for every
         // in-flight confirmation so no result is left unowned at unload. Their
         // own guards decide what a settled result may still write.
-        await Promise.all([...this.recoveryVerifications.values()].map(promise => promise.catch(() => {})))
+        await Promise.all([...this.recoveryEffects].map(promise => promise.catch(() => {})))
         await Promise.all([...this.handles.values()].map(handle => this.disposeWithWakeGuard(handle)))
         this.handles.clear()
         this.modelSelections.clear()
@@ -1516,47 +1523,50 @@ export default class AgentTeam extends TypertRemoteService {
     readonly attempt?: number
     readonly lane?: NotificationLane
     readonly facts?: string
-  }): Promise<void> {
+  }): Promise<'applied' | 'superseded'> {
     // Each verification supersedes the previous one for this Member: a late
     // result of an older attempt must never rewrite what a newer attempt —
-    // for example a successful explicit recovery — already settled.
+    // for example a successful explicit recovery — already settled. Every
+    // await returns through the same lifecycle guards: exact Agent identity,
+    // the durable binding, enabled state, a Host that still accepts, and no
+    // retirement in flight.
     const token = this.beginRecoveryVerification(member.memberId)
+    const superseded = (): boolean => {
+      if (this.currentRecoveryVerificationToken(member.memberId) !== token) return true
+      const live = this.handles.get(member.memberId)?.agent
+      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
+      return false
+    }
     const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
     if (sessions === undefined) {
-      if (this.currentRecoveryVerificationToken(member.memberId) !== token) return
+      if (superseded()) return 'superseded'
       this.notificationStops.set(member.memberId, { blockedBy: 'flush',
         detail: 'no durability capability is composed to confirm queued notices against', ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
-      return
+      return 'applied'
     }
     try {
       const participated = await sessions.flush(agent.session)
-      // Post-await lifecycle guards: a superseded token, a moved generation,
-      // a disabled or retiring Member, or a Host that stopped accepting never
-      // applies a stale result.
-      if (this.currentRecoveryVerificationToken(member.memberId) !== token) return
-      const live = this.handles.get(member.memberId)?.agent
-      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
-      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return
+      if (superseded()) return 'superseded'
       if (participated) {
         const stop = this.notificationStops.get(member.memberId)
         if (stop?.blockedBy === 'flush') this.notificationStops.delete(member.memberId)
-        return
+        return 'applied'
       }
       this.notificationStops.set(member.memberId, { blockedBy: 'flush',
         detail: 'flush confirmed no durability listener: queued notices are not durable',
         ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
       this.ctx.logger.warn(`agent-team: Team Inbox notice flush found no durability listener for ${context.scope} cause ${context.causeText} stage 'flush'${context.facts === undefined ? '' : ` (${context.facts})`}: the queued notice is not durable, the durable unread facts and control markers stand, and the automatic notification retry is stopped until explicit recovery`)
-      this.emitMemberPresenceChanged(liveMember)
+      this.emitMemberPresenceChanged(member)
+      return 'applied'
     } catch (error) {
-      if (this.currentRecoveryVerificationToken(member.memberId) !== token) return
-      const live = this.handles.get(member.memberId)?.agent
-      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
-      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return
+      if (superseded()) return 'superseded'
       this.notificationStops.set(member.memberId, { blockedBy: 'flush',
         detail: `flush rejected: ${failureDetail(error)}`,
         ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
       this.ctx.logger.warn(`agent-team: Team Inbox notice flush failed for ${context.scope} cause ${context.causeText} stage 'flush'${context.facts === undefined ? '' : ` (${context.facts})`}: ${failureDetail(error)}; the queued notice stays for this generation, the durable unread facts and control markers stand, the automatic notification retry is stopped until explicit recovery`)
-      this.emitMemberPresenceChanged(liveMember)
+      this.emitMemberPresenceChanged(member)
+      return 'applied'
     }
   }
 
@@ -2777,9 +2787,19 @@ export default class AgentTeam extends TypertRemoteService {
    * bookkeeping stays empty and every durable unread fact rederives on the
    * next wake, which is the pre-recovery behavior, never a skipped delivery.
    */
-  private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent): Promise<void> {
+  private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent): Promise<'applied' | 'superseded'> {
     const read = await this.sessionReader.read(agent.session.id)
+    // The stored read is an await: everything applied below returns through
+    // the lifecycle guards, so a generation that moved on during the read
+    // inherits neither stops nor rederived coverage.
+    const superseded = (): boolean => {
+      const live = this.handles.get(member.memberId)?.agent
+      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
+      return false
+    }
     if (!read.ok) {
+      if (superseded()) return 'superseded'
       // The trusted evidence rederivation is blocked: not a fallback to the
       // old blind delivery. The stop names the read stage, the generic
       // activation never clears it, and the next successful read — from an
@@ -2788,8 +2808,9 @@ export default class AgentTeam extends TypertRemoteService {
         detail: `the stored Session could not be read (${read.failure.kind}): ${read.failure.detail}`,
         occurredAt: new Date().toISOString() })
       this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
-      return
+      return 'applied'
     }
+    if (superseded()) return 'superseded'
     // A readable prefix re-arms the recovery path — and only that path: a
     // delivery or flush stop from a failed attempt stands until its own
     // re-verification.
@@ -2816,6 +2837,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (admitted > 0 || fold.ordinary.lastWakeMs !== undefined) {
       this.ctx.logger.info(`agent-team: notification recovery rederived ${admitted} admitted notice(s) from the trusted Session prefix for member '${this.memberLabel(member.memberId)}' (timely ${fold.timely.admitted.length}, ordinary ${fold.ordinary.admitted.length}${fold.ordinary.lastWakeMs === undefined ? '' : `, wake anchored ${new Date(fold.ordinary.lastWakeMs).toISOString()}`}); admitted-unread facts inside their batch keep their covered standing and do not re-present`)
     }
+    return 'applied'
   }
 
   /**
@@ -3785,8 +3807,7 @@ export default class AgentTeam extends TypertRemoteService {
     // The in-process commit, release and recovery-reissue deliveries keep
     // N07's shape — a failed steer there already stops the retry.
     if (cause.kind !== 'activation' && cause.kind !== 'transition') return
-    const tracked = this.verifyRecoveryDurability(member, agent, { scope, causeText, attempt, lane, facts })
-    this.recoveryVerifications.set(member.memberId, tracked)
+    this.trackRecoveryEffect(member.memberId, this.verifyRecoveryDurability(member, agent, { scope, causeText, attempt, lane, facts }))
   }
 
   /** Which lane a queued Inbox notice belongs to, from the wake tracked when it was queued. */
@@ -4177,7 +4198,6 @@ export default class AgentTeam extends TypertRemoteService {
     this.inboxNoticeDeliveries.delete(memberId)
     this.recoveredNotificationBatches.delete(memberId)
     this.notificationStops.delete(memberId)
-    this.recoveryVerifications.delete(memberId)
     this.recoveryVerificationTokens.delete(memberId)
     this.ordinaryScheduler.forget(memberId)
   }

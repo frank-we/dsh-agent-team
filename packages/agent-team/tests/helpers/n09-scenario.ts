@@ -86,6 +86,8 @@ export interface ClaimRejectBarrier {
   readonly sessionId: string
   readonly workspaceId: string
   readonly handle: string
+  readonly threadRef: string
+  readonly threadRevision: number
   readonly mentionRef: string
   readonly noticeId: string | undefined
   readonly claimed: boolean
@@ -167,7 +169,7 @@ export async function driveClaimRejectBarrier(boot: MemberBootResult, tag: strin
 
   return {
     projectRef, memberId: String(member.status.member.memberId), sessionId, workspaceId, handle,
-    mentionRef, noticeId, claimed: noticeId !== undefined && claimedIds.includes(noticeId),
+    threadRef: thread.thread.threadRef, threadRevision: thread.thread.revision, mentionRef, noticeId, claimed: noticeId !== undefined && claimedIds.includes(noticeId),
     blockedTurnEnd, liveAdmitted, ordinaryThreadRef, flushAllTrue, flushParticipants,
   }
 }
