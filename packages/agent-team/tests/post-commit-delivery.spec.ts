@@ -12,6 +12,9 @@ import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.
 import AgentTeam from '../src/index.ts'
 import { agentTeamHumanActor } from '../src/ledger.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
+import { splitInboxLanes } from '../src/notification-lanes.ts'
+import { planInboxDelivery } from '../src/inbox-delivery.ts'
+import { deliveryBatchId } from '../src/notification-lanes.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentTeamProjectRef, AgentTeamMemberActor, AgentTeamRequestId } from '../src/types.ts'
@@ -269,6 +272,54 @@ describe('post-commit delivery', () => {
     answers[0]!({ ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } })
     expect(await older).toBe('superseded')
     expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+  })
+
+  it('re-seeds the trusted source omission debt as undelivered, so a restart re-presents the debt instead of covering it', async () => {
+    const { ctx } = await harness()
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('debt-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    const member = await addLiveMember(ctx, project.project.projectRef)
+    const seamAgent = {
+      id: SessionId('session:post-commit-delivery'),
+      session: Session.create(SessionId('session:post-commit-delivery')),
+      status: 'idle',
+      inbox: { nextTurn: [], nextStep: [], remove: () => {} },
+      steer: (message: UserMessage) => { seamCalls.push(message) },
+      followup: (message: UserMessage) => { seamCalls.push(message) },
+    } as unknown as Agent
+    const seamCalls: UserMessage[] = []
+    ctx.agentTeam['handles'].set(member.memberId, { agent: seamAgent, dispose: async () => {} })
+    const started = await ctx.agentTeam.startThread({ kind: 'discussion', requestId: requestId('debt-start'), workspaceId: alpha,
+      projectRef: project.project.projectRef, body: `@${member.handle} first mention` })
+    if (started.kind !== 'committed') throw new Error('the anchor mention did not commit')
+    const threadRef = started.thread.threadRef
+    // A second unread mention on the same Thread: the material now holds both
+    // facts, while the trusted notice rendered only the first.
+    const replied = await ctx.agentTeam.reply({ requestId: requestId('debt-second'), workspaceId: alpha,
+      threadRef, body: `@${member.handle} second mention`, baseRevision: started.thread.revision })
+    if (replied.kind !== 'committed') throw new Error('the second mention did not commit')
+    // The batch the trusted prefix would attest: both mentions present in the
+    // material, while the notice rendered only the first (the second is the
+    // omission debt the source records by leaving it out of `factRefs`).
+    const ledger = ctx.agentTeam['ledger']!
+    const material = ledger.notificationSnapshot(member.memberId as never)
+    const lanes = splitInboxLanes({ threads: material.threads as never, main: material.main as never })
+    const plan = planInboxDelivery({
+      threads: lanes.timely.threads as never,
+      main: lanes.timely.main.map(({ project: mainProject, entries }: { project: { projectRef: string }; entries: readonly unknown[] }) => ({ projectRef: mainProject.projectRef as never, entries: entries as never })),
+      covered: undefined,
+    })
+    const batch = deliveryBatchId(plan.delivered)
+    const firstRef = (seamCalls[0]!.source as unknown as { teamFacts?: { factRefs?: readonly string[] } }).teamFacts?.factRefs ?? []
+    ctx.agentTeam['recoveredNotificationBatches'].set(member.memberId, { timely: batch })
+    ctx.agentTeam['recoveredNotificationSources'].set(member.memberId, {
+      timely: { lane: 'timely', batch, hintCutoff: started.thread.revision, factRefs: [...firstRef], omissions: [] },
+    })
+    // The re-derivation: the second mention is debt, so the restart presents
+    // it instead of standing the whole plan down.
+    seamCalls.length = 0
+    ctx.agentTeam['notifyMember'](seamAgent, { kind: 'activation', previousSessionId: seamAgent.id })
+    expect(seamCalls).toHaveLength(1)
+    expect(JSON.stringify(seamCalls[0])).toContain('second mention')
   })
 
   it('retries a failed wake over ordinary Thread unread alone, which no marker explains', async () => {

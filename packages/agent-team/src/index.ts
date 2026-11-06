@@ -468,6 +468,12 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private readonly recoveredNotificationBatches = new Map<AgentTeamMemberId, { timely?: string; ordinary?: string }>()
   /**
+   * The immutable delivery contracts the trusted prefix attested per lane
+   * (N09): the successor constrains a recovered lane's answered range to the
+   * rendered refs and cutoff, so omission debt is never fake-covered.
+   */
+  private readonly recoveredNotificationSources = new Map<AgentTeamMemberId, { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding }>()
+  /**
    * Team notices claimed from the durable queue per live Session, not yet
    * admitted by a `user/message`. Cleared at every turn end; a turn that ends
    * without completing reports the claimed-never-admitted window once.
@@ -2861,15 +2867,17 @@ export default class AgentTeam extends TypertRemoteService {
     this.clearStopStage(member.memberId, 'recovery-read')
     const fold = foldNotificationRecovery(read.inspection.events as never)
     const batches: { timely?: string; ordinary?: string } = {}
+    const sources: { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding } = {}
     // Only a settled outcome may stand a lane down: a queued notice still
     // rides toward presentation, and an admitted one counts when a completed
     // turn consumed it. An admitted notice whose turn failed, was blocked, or
     // never ended is the unknown window — no coverage, so the activation
     // delivers its one bounded hint instead.
-    if (fold.timely.batch !== undefined && fold.timely.settled) batches.timely = fold.timely.batch
-    if (fold.ordinary.batch !== undefined && fold.ordinary.settled) batches.ordinary = fold.ordinary.batch
+    if (fold.timely.batch !== undefined && fold.timely.settled) { batches.timely = fold.timely.batch; if (fold.timely.source !== undefined) sources.timely = fold.timely.source }
+    if (fold.ordinary.batch !== undefined && fold.ordinary.settled) { batches.ordinary = fold.ordinary.batch; if (fold.ordinary.source !== undefined) sources.ordinary = fold.ordinary.source }
     if (batches.timely !== undefined || batches.ordinary !== undefined) {
       this.recoveredNotificationBatches.set(member.memberId, batches)
+      this.recoveredNotificationSources.set(member.memberId, sources)
     }
     if (fold.ordinary.lastWakeMs !== undefined) this.ordinaryScheduler.noteWake(member.memberId, fold.ordinary.lastWakeMs)
     const lost = fold.timely.claimed.length + fold.ordinary.claimed.length
@@ -2895,13 +2903,38 @@ export default class AgentTeam extends TypertRemoteService {
   private consumeRecoveredCoverage(memberId: AgentTeamMemberId, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): InboxNoticeDelivery | undefined {
     const batches = this.recoveredNotificationBatches.get(memberId)
     if (batches === undefined) return undefined
+    const sources = this.recoveredNotificationSources.get(memberId)
     this.recoveredNotificationBatches.delete(memberId)
+    this.recoveredNotificationSources.delete(memberId)
     const previous = this.inboxNoticeDeliveries.get(memberId)
+    // A fact the trusted source never rendered is debt, not coverage: the
+    // thread holding it stays owed so the next signature re-attempts it
+    // instead of treating the whole plan as answered. The timely lane
+    // presents fact-level detail, so any ref the source did not render is
+    // debt; the ordinary lane presents whole-thread route counts, so its
+    // debt is what the source itself recorded as omitted.
+    const unpaidThreads = (lane: 'timely' | 'ordinary', source: NoticeSourceBinding | undefined, material: LaneMaterial): readonly AgentTeamThreadRef[] => {
+      if (source === undefined) return []
+      const rendered = new Set(source.factRefs)
+      const owed: AgentTeamThreadRef[] = []
+      for (const { item, facts } of material.threads) {
+        const threadRef = item.thread.threadRef
+        const unpaid = facts.some(fact => {
+          if (fact.fact.kind !== 'message' && fact.fact.kind !== 'activity') return lane === 'timely'
+          const ref = fact.fact.kind === 'message' ? fact.fact.message.messageRef : fact.fact.activity.activityRef
+          return lane === 'timely' ? !rendered.has(ref) : source.omissions.includes(ref)
+        })
+        if (unpaid) owed.push(threadRef)
+      }
+      return owed
+    }
     const verify = (lane: 'timely' | 'ordinary', batch: string | undefined, material: LaneMaterial): LaneDeliveryState | undefined => {
       if (batch === undefined) return undefined
       const plan = this.inboxDeliveryPlan(material.threads, material.main)
+      // The digest anchors the whole record the dead process planned, so a
+      // changed material re-presents instead of trusting a stale record.
       if (plan.delivered === '' || deliveryBatchId(plan.delivered) !== batch) return undefined
-      return { covered: plan.delivered, attempt: previous?.[lane]?.attempt ?? 0, undelivered: [] }
+      return { covered: plan.delivered, attempt: previous?.[lane]?.attempt ?? 0, undelivered: [...unpaidThreads(lane, sources?.[lane], material)] }
     }
     const timely = verify('timely', batches.timely, lanes.timely)
     const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)

@@ -67,6 +67,13 @@ export interface LaneRecovery {
   readonly claimed: readonly string[]
   /** The newest admitted notice's `user/message` time: the wake anchor the dead process would have kept. */
   readonly lastWakeMs: number | undefined
+  /**
+   * The immutable delivery contract of the notice whose batch this lane
+   * stands on: the exact rendered refs, the hint cutoff and the omission
+   * debt, so a successor constrains the answered range instead of covering
+   * a whole plan. Undefined when no notice attests the lane.
+   */
+  readonly source: NoticeSourceBinding | undefined
 }
 
 /** Both lanes' rederived bookkeeping. */
@@ -277,6 +284,7 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       pending: pendingNotices,
       claimed: claimed[name],
       lastWakeMs: wakeAnchor.get(name)?.time,
+      source: newest?.binding,
     }
   }
   return { timely: lane('timely'), ordinary: lane('ordinary') }
