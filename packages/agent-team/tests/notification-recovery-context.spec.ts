@@ -74,22 +74,24 @@ describe('recovery notifications retain unread work within the whole-output budg
     await ctx.agentTeam.recoverMember({ requestId: requestId('recover'), workspaceId, memberId: added.status.member.memberId })
     await waitFor(() => adapter.requests.length > before ? true : undefined)
     await agent.whenIdle()
-    const recovery = agent.session.deriveMessages().filter(message => message.role === 'user'
-      && message.source.kind === '@contexera/dsh-agent-team' && message.source['form'] === 'notice').at(-1)!
-      .content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
-    expect(recovery).toContain('The operator asked you to resume')
-    expect(recovery.length).toBeLessThanOrEqual(32 * 1024)
-    expect(recovery).toContain('@builder Check 23:')
-    if (repeats < 570) expect(recovery).toContain('END-23')
-    else expect(recovery).toContain('Message body truncated')
-    if (repeats === 491) {
-      // Four such bodies fit the ordinary notice's content allotment, but the
-      // recovery instruction takes enough space that only three fit here.
-      expect(recovery).toContain('END-21')
-      expect(recovery).not.toContain('END-20')
-    }
-    expect(recovery).toMatch(/direct.*not expanded/i)
-    expect(recovery).toContain('team_inbox')
+    // N09: the recovery continuation carries the instruction alone, and the
+    // durable facts rederive through the bounded per-lane delivery — the
+    // timely lane's notice carries the direct facts within the whole-output
+    // budget, and the ordinary lane its routes.
+    type TeamNoticeMessage = { readonly source: { readonly kind: string; readonly form?: string; readonly summary?: string; readonly teamFacts?: { readonly lane?: string } }; readonly content: ReadonlyArray<{ readonly type: string; readonly text?: string }> }
+    const notices = (agent.session.deriveMessages() as unknown as ReadonlyArray<TeamNoticeMessage>).filter(message => message.role === 'user'
+      && message.source.kind === '@contexera/dsh-agent-team' && message.source['form'] === 'notice')
+    const instruction = notices.filter(message => message.source.summary === 'Recovery: continue your interrupted work.')
+      .map(message => message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')).join('\n')
+    const timely = notices.filter(message => message.source.teamFacts?.lane === 'timely')
+      .map(message => message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')).at(-1)!
+    expect(instruction).toContain('The operator asked you to resume')
+    expect(timely.length).toBeLessThanOrEqual(32 * 1024)
+    expect(timely).toContain('@builder Check 23:')
+    if (repeats < 570) expect(timely).toContain('END-23')
+    else expect(timely).toContain('Message body truncated')
+    expect(timely).toMatch(/direct.*not expanded/i)
+    expect(timely).toContain('team_inbox')
     expect(ctx.agentTeam.mainStreamHistoryForAgent(agent, { workspaceId, projectRef }).standing)
       .toMatchObject({ unreadCount: 24, directCount: 24 })
   })

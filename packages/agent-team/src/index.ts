@@ -1806,26 +1806,23 @@ export default class AgentTeam extends TypertRemoteService {
   private steerResume(member: AgentTeamAgentMember, text: string, trigger: 'automatic recovery' | 'operator recovery'): void {
     const handle = this.handles.get(member.memberId)
     if (handle === undefined) throw new Error(`member '${member.handle}' has no active session`)
-    const material = this.requireLedger().notificationSnapshot(member.memberId)
-    const notifications = material.threads
-    const mainNotifications = material.main
-    const notice = notifications.length === 0 && mainNotifications.length === 0 ? undefined : this.notificationText(handle.agent, notifications, member.memberId, mainNotifications, undefined, text)
-    const body = notice === undefined ? text : `${text}\n\n${notice.text}`
+    // The continuation carries the recovery instruction alone — never a
+    // merged whole-Inbox dump. The durable facts rederive through the bounded
+    // per-lane delivery right after, so each lane's notice stays scoped to
+    // its own facts and the unknown-window bound holds per activation.
     const hint = createUserMessage({
-      content: [{ type: 'text', text: body }],
+      content: [{ type: 'text', text }],
       source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_RECOVERY_NOTICE_SUMMARY,
-        teamFacts: teamMessageSurface(body, notice?.messages ?? [], notice?.activities ?? []) },
+        teamFacts: teamMessageSurface(text, [], []) },
     })
-    for (const pending of [...handle.agent.inbox.nextStep, ...handle.agent.inbox.nextTurn]) {
-      if (this.isInboxNotice(pending)) this.removeExpectedTeamWake(handle.agent, pending)
-    }
     this.trackTeamWake(handle.agent, hint)
     handle.agent.steer(hint)
-    // The recovery continuation carries the durable Inbox with it, so an armed
-    // ordinary batch is presented by it: consume the batch, and leave the
-    // cooldown alone — another's wake is not an ordinary automatic wake.
+    // An armed ordinary batch is presented by the per-lane rederivation this
+    // reissue triggers: consume the batch, and leave the cooldown alone —
+    // another's wake is not an ordinary automatic wake.
     this.ordinaryScheduler.consume(member.memberId)
-    this.ctx.logger.info(`agent-team: ${trigger} continuation steered for ${this.memberScope(member.memberId, handle.agent.session.id)}${notifications.length === 0 && mainNotifications.length === 0 ? '' : ` carrying ${this.notificationIdentity(notifications, mainNotifications)}`}: it is queued for the Member's next step, not yet read by the model`)
+    this.notifyMember(handle.agent, { kind: 'running', recoveryReissue: true })
+    this.ctx.logger.info(`agent-team: ${trigger} continuation steered for ${this.memberScope(member.memberId, handle.agent.session.id)}: the recovery instruction is queued for the Member's next step and the durable Inbox rederives through the bounded per-lane delivery, not yet read by the model`)
   }
 
   /** Automatic-recovery wakeup; throwing tells the coordinator the target is gone. */
@@ -3814,17 +3811,6 @@ export default class AgentTeam extends TypertRemoteService {
     const causeText = this.notificationCauseText(cause)
     const facts = this.notificationIdentity(material.threads, material.main)
     const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
-    // steerResume already combines the recovery instruction and these durable
-    // facts. Its synchronous running transition must not replace that notice.
-    if (pending.some(message => this.isRecoveryNotice(message))) {
-      this.coverLaneFacts(member.memberId, lane, plan)
-      // The recovery instruction already carries these durable facts, so an
-      // armed ordinary batch is presented with them even though no new wake
-      // runs: consume it, but do not restart the cooldown on another's wake.
-      if (lane === 'ordinary') this.ordinaryScheduler.consume(member.memberId)
-      this.ctx.logger.info(`agent-team: Team Inbox notice carried by the queued recovery instruction for ${scope} cause ${causeText} lane '${lane}' (${facts}): queued with that recovery instruction, not yet read by the model`)
-      return
-    }
     if (lane === 'timely') {
       for (const message of pending) {
         if (this.isInboxNotice(message) && this.pendingLaneOf(message) === 'ordinary'

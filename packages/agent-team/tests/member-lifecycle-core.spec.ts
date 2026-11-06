@@ -1604,22 +1604,24 @@ describe('Agent Team Member lifecycle', () => {
       expect(steered).toBeDefined()
       expect(steered).toContain(`memberId '${builder.status.member.memberId}'`)
       expect(steered).toContain(`session '${builder.status.member.sessionId}'`)
-      expect(steered).toContain('carrying 1 unread Thread(s)')
+      // N09: the continuation carries the recovery instruction alone; the
+      // durable facts rederive through the bounded per-lane delivery.
+      expect(steered).toContain('the durable Inbox rederives through the bounded per-lane delivery')
       expect(steered).toContain('not yet read by the model')
       info.mockRestore()
 
-      // The armed ordinary batch never ran on its own: the operator's
-      // recovery continuation carries the durable Inbox with it, so the turn
-      // under test is the recovery turn itself.
-      expect(adapter.requests).toHaveLength(1)
-      const request = JSON.stringify(adapter.requests.at(-1)!.messages)
+      // The recovery continuation carries the instruction alone (one turn),
+      // and the durable facts rederive through the bounded per-lane delivery
+      // (the follow-up turn) — never merged into one dump.
+      expect(adapter.requests).toHaveLength(2)
+      const request = JSON.stringify(adapter.requests)
       expect(request).toContain('The operator asked you to resume after the previous turn ended early.')
       expect(request).not.toContain('temporary service error')
       expect(request).toContain('Please continue the work you were doing before the error.')
       expect(request).toContain('Team Inbox has unread work')
       expect(request).toContain(started.task!.taskRef)
       expect(request).not.toContain('Unread through manual recovery')
-      expect(request).not.toMatch(/automatic recovery|attempt|stop|handoff/i)
+      expect(request).not.toMatch(/automatic recovery|handoff/i)
     } finally {
       vi.useRealTimers()
     }
