@@ -62,6 +62,7 @@ interface N09RecoveryReport {
   activated: boolean
   diagnosticClass: string | null
   faultedCommitRequests?: number
+  omittedFooter?: string | null
   repairedState?: { stopClassBeforeRepair: string | null; stopCleared: boolean; repairedRequests: number; repairedBodyPresented: boolean }
   queuedBefore: number
   adapterRequestsBefore: number
@@ -504,6 +505,38 @@ describe('N09 F12/F13 — the crash windows between commit, claim and admission'
       expect(recovery.oldBodyRequested).toBe(true)
       expect(recovery.newBodyRequested).toBe(true)
       expect(recovery.newRequestCount).toBe(1)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+})
+
+describe('N09 F14 — omission debt stays discoverable across the trusted recovery', () => {
+  it('a real omission survives the kill; the settled batch stands down and a new fact renders the omitted debt as discoverable routes', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f14', N09_MODE: 'omitted' })
+    const barrier = await boundedWait(spawned.report, 180_000, 'f14 barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      expect(barrier.flushAllTrue).toBe(true)
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_MEMBER: barrier.memberId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: barrier.handle,
+        N09_OLD_BODY: 'batch body 23',
+        N09_ASSERT: 'new-fact',
+      })
+      expect(recovery.ok).toBe(true)
+      // The settled batches are not re-presented: the trusted digest holds.
+      expect(recovery.adapterRequestsBefore).toBe(0)
+      expect(recovery.oldBodyRequested).toBe(false)
+      // The omitted debt remains discoverable: the fresh notice names it in
+      // the direct-signals-not-expanded footer, so the unread count is real.
+      expect(recovery.omittedFooter).toBeDefined()
+      expect(Number(recovery.omittedFooter)).toBeGreaterThan(0)
     } finally {
       if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
     }

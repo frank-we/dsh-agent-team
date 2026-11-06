@@ -70,6 +70,7 @@ async function main(): Promise<void> {
     let oldBodyStillQueued = false
     let newRequestSummaries: Array<{ hasOldBody: boolean; hasNewBody: boolean; noticeHead?: string }> = []
     let repairedState: { stopClassBeforeRepair: string | null; stopCleared: boolean; repairedRequests: number; repairedBodyPresented: boolean } | undefined
+    let omittedFooter: string | null = null
     if (assertNewFact) {
       const started = await boot.ctx.agentTeam.startThread({
         requestId: requestId('n09-recovery-new-thread'), workspaceId: boot.workspaceId, projectRef: projectRef as never,
@@ -86,6 +87,14 @@ async function main(): Promise<void> {
         return { hasOldBody: text.includes(oldBody), hasNewBody: text.includes(NEW_BODY),
           ...(index >= 0 ? { noticeHead: text.slice(index, index + 400) } : {}) }
       })
+      // The omission footer is the discoverability evidence: the new notice
+      // names the unread debt it could not expand, with the Inbox route.
+      const freshNotices = adapter.requests.slice(requestsBefore).flatMap(request =>
+        (request as { messages?: ReadonlyArray<{ source?: { summary?: string }; content?: ReadonlyArray<{ type?: string; text?: string }> }> }).messages ?? [])
+        .filter(message => message.source?.summary === 'Team Inbox has unread work.')
+        .map(message => message.content?.map(part => part.text ?? '').join('\n') ?? '')
+      const footer = freshNotices.map(text => /Direct Team signals? not expanded: (\d+)/.exec(text)?.[1]).find(match => match !== undefined)
+      omittedFooter = footer ?? null
     }
 
     // The fault-keeping window: a brand-new external fact arrives while the
@@ -131,7 +140,7 @@ async function main(): Promise<void> {
       queuedTextsBefore,
       adapterRequestsBefore: requestsBefore,
       oldBodyRequested: oldBodyRequestedBefore,
-      ...(assertNewFact ? { newBodyRequested, oldBodyStillQueued, newRequestCount: adapter.requests.length - requestsBefore, newRequestSummaries } : {}),
+      ...(assertNewFact ? { newBodyRequested, oldBodyStillQueued, newRequestCount: adapter.requests.length - requestsBefore, newRequestSummaries, omittedFooter } : {}),
     }
     process.stdout.write(JSON.stringify(report) + '\n')
   } finally {

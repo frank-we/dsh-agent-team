@@ -97,6 +97,53 @@ async function main(): Promise<void> {
     process.stdout.write(JSON.stringify(report) + '\n')
     await new Promise<never>(() => { /* hold forever; nothing flushed */ })
   }
+  if (mode === 'omitted') {
+    // F14: a real Thread carries more direct mentions than one notice can
+    // expand, so the delivered notice's binding records omissions. The turns
+    // complete, the batches settle, and a real writer flushes before the
+    // parent's SIGKILL.
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const project = await boot.ctx.agentTeam.createProject({
+      requestId: requestId(`${tag}-project`), workspaceId: boot.workspaceId, name: `N09 ${tag}`, description: 'omission window',
+    })
+    const projectRef = project.project.projectRef
+    const member = await boot.ctx.agentTeam.addMember({
+      requestId: requestId(`${tag}-member`), workspaceId: boot.workspaceId, handle: 'omitted-worker', description: `N09 ${tag}`,
+      presetId: 'team-member', projectRefs: [projectRef],
+    })
+    const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+    const thread = await boot.ctx.agentTeam.startThread({
+      requestId: requestId(`${tag}-thread`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@omitted-worker first body',
+    })
+    const replies: string[] = []
+    let baseRevision = thread.thread.revision
+    for (let index = 0; index < 24; index += 1) {
+      adapter.enqueue(textResponse(`Acknowledged ${index}.`))
+      const reply = await boot.ctx.agentTeam.reply({
+        requestId: requestId(`${tag}-reply-${index}`), workspaceId: boot.workspaceId, threadRef: thread.thread.threadRef,
+        body: `@omitted-worker batch body ${index}`, baseRevision,
+      })
+      if (reply.kind !== 'committed') throw new Error(`omitted reply ${index} did not commit`)
+      baseRevision = reply.thread.revision
+      replies.push(`batch body ${index}`)
+    }
+    await agent.whenIdle()
+    let flushParticipants = 0
+    const offFlush = boot.ctx.on('session/flush', () => { flushParticipants += 1 })
+    const flushAllTrue = await boot.ctx.sessions.flush(agent.session)
+    offFlush()
+    const report = {
+      ok: true, mode, root: boot.root, ledgerSqlitePath: boot.ledgerSqlitePath,
+      projectRef, memberId: String(member.status.member.memberId), sessionId: String(agent.session.id),
+      workspaceId: boot.workspaceId, handle: 'omitted-worker', threadRef: thread.thread.threadRef, targetMessageRef: thread.message.messageRef,
+      noticeId: undefined as string | undefined, liveAdmitted: true, livePending: false,
+      targetAdapterRequests: 25, completedTurnEnd: true, flushAllTrue, flushParticipants,
+      replies,
+    }
+    process.stdout.write(JSON.stringify(report) + '\n')
+    await new Promise<never>(() => { /* hold forever */ })
+  }
   const adapter = new ScriptedAdapter()
   adapter.enqueue(textResponse('Acknowledged.'))
   const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
