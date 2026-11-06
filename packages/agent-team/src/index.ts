@@ -481,16 +481,20 @@ export default class AgentTeam extends TypertRemoteService {
    * strands an in-flight confirmation. Entries remove themselves on settle.
    */
   private readonly recoveryEffects = new Set<Promise<unknown>>()
-  private readonly recoveryVerificationTokens = new Map<AgentTeamMemberId, number>()
+  private readonly recoveryVerificationTokens = new Map<string, number>()
+  /** Read epochs per Member: each stored-prefix re-verification a later call supersedes. */
+  private readonly recoveryReadEpochs = new Map<AgentTeamMemberId, number>()
 
-  private beginRecoveryVerification(memberId: AgentTeamMemberId): number {
-    const token = (this.recoveryVerificationTokens.get(memberId) ?? 0) + 1
-    this.recoveryVerificationTokens.set(memberId, token)
+  /** One verification attempt on one lane of one Member: a later attempt supersedes an earlier one only within the same lane — a different lane's pending attempt can never retire a failure it did not verify. */
+  private beginRecoveryVerification(memberId: AgentTeamMemberId, lane: 'timely' | 'ordinary' | 'recovery'): number {
+    const key = `${memberId}:${lane}`
+    const token = (this.recoveryVerificationTokens.get(key) ?? 0) + 1
+    this.recoveryVerificationTokens.set(key, token)
     return token
   }
 
-  private currentRecoveryVerificationToken(memberId: AgentTeamMemberId): number {
-    return this.recoveryVerificationTokens.get(memberId) ?? 0
+  private currentRecoveryVerificationToken(memberId: AgentTeamMemberId, lane: 'timely' | 'ordinary' | 'recovery'): number {
+    return this.recoveryVerificationTokens.get(`${memberId}:${lane}`) ?? 0
   }
 
   /** Start one tracked verification: the Host owns the promise until it settles, whatever supersedes it. */
@@ -1561,9 +1565,10 @@ export default class AgentTeam extends TypertRemoteService {
     // await returns through the same lifecycle guards: exact Agent identity,
     // the durable binding, enabled state, a Host that still accepts, and no
     // retirement in flight.
-    const token = this.beginRecoveryVerification(member.memberId)
+    const lane = context.lane ?? 'recovery'
+    const token = this.beginRecoveryVerification(member.memberId, lane)
     const superseded = (): boolean => {
-      if (this.currentRecoveryVerificationToken(member.memberId) !== token) return true
+      if (this.currentRecoveryVerificationToken(member.memberId, lane) !== token) return true
       const live = this.handles.get(member.memberId)?.agent
       const liveMember = live === agent ? this.memberForAgent(agent) : undefined
       // memberForAgent resolves by handle, not by the durable binding: the
@@ -2820,6 +2825,11 @@ export default class AgentTeam extends TypertRemoteService {
    * next wake, which is the pre-recovery behavior, never a skipped delivery.
    */
   private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent): Promise<'applied' | 'superseded'> {
+    // A read epoch the application guards check: a newer re-verification on
+    // the same Member supersedes an older one, so a late failure cannot
+    // rebuild a stop that a newer success already cleared.
+    const epoch = (this.recoveryReadEpochs.get(member.memberId) ?? 0) + 1
+    this.recoveryReadEpochs.set(member.memberId, epoch)
     const read = await this.sessionReader.read(agent.session.id)
     // The stored read is an await: everything applied below returns through
     // the lifecycle guards, so a generation that moved on during the read
@@ -2833,7 +2843,7 @@ export default class AgentTeam extends TypertRemoteService {
       return false
     }
     if (!read.ok) {
-      if (superseded()) return 'superseded'
+      if (superseded() || this.recoveryReadEpochs.get(member.memberId) !== epoch) return 'superseded'
       // The trusted evidence rederivation is blocked: not a fallback to the
       // old blind delivery. The stop names the read stage, the generic
       // activation never clears it, and the next successful read — from an
@@ -2844,7 +2854,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
       return 'applied'
     }
-    if (superseded()) return 'superseded'
+    if (superseded() || this.recoveryReadEpochs.get(member.memberId) !== epoch) return 'superseded'
     // A readable prefix re-arms the recovery path — and only that path: a
     // delivery or flush stop from a failed attempt stands until its own
     // re-verification.
@@ -3663,16 +3673,6 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the recovery evidence rederivation is stopped by an unreadable stored Session (${existingStop.stages['recovery-read']!.detail}); the durable unread facts stay owed until a successful re-verification`)
       return
     }
-    // Explicit recovery re-arms a stopped Member whose stops name failed
-    // attempts — a failed queue write or a failed durability confirmation: an
-    // activation is the operator's own action, and a session transition is a
-    // new generation rederiving the same durable facts. The recovery attempt
-    // below re-runs those stages and re-establishes their stops if they fail
-    // again; a stage that never failed stands untouched.
-    if (cause.kind === 'transition' || cause.kind === 'activation') {
-      this.clearStopStage(member.memberId, 'delivery')
-      this.clearStopStage(member.memberId, 'flush')
-    }
     if (notifications.length === 0 && mainNotifications.length === 0) {
       this.dropInboxCoverage(member.memberId)
       // Nothing unread anywhere: an armed batch would have nothing to release.
@@ -3683,9 +3683,13 @@ export default class AgentTeam extends TypertRemoteService {
     // A stopped Member's automatic notification retry waits for explicit
     // recovery: the ledger debt stands, the diagnostic is kept, and a commit,
     // deadline or status edge must not spin on a Session that could not take
-    // the last notice.
+    // the last notice. A recovery cause is not an automatic edge — it is the
+    // re-run of the failed stage itself, so it passes this gate and the
+    // attempt clears the stage it owns before spending it again.
     const stop = this.notificationStops.get(member.memberId)
-    if (stop !== undefined) {
+    const reattemptingRecoveryStage = cause.kind === 'activation' || cause.kind === 'transition'
+      || (cause.kind === 'running' && cause.recoveryReissue === true)
+    if (stop !== undefined && !reattemptingRecoveryStage) {
       const stages = (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
         .filter(([, detail]) => detail !== undefined)
         .map(([stage, detail]) => `${stage}${detail!.lane === undefined ? '' : ` (${detail!.lane} lane)`}: ${detail!.detail}`)
@@ -3831,6 +3835,10 @@ export default class AgentTeam extends TypertRemoteService {
       source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY, teamFacts: teamMessageSurface(notice.text, notice.messages, notice.activities, source) },
     })
     this.trackTeamWake(agent, hint, lane)
+    // The queue write is this attempt's stage to spend: a new delivery
+    // supersedes the previous failure, and a new failure re-establishes it
+    // with its own reason.
+    this.clearStopStage(member.memberId, 'delivery')
     const attempt = this.beginLaneDelivery(member.memberId, lane, plan, notice.undelivered)
     try {
       // Steer normally claims the nearest step boundary — which would

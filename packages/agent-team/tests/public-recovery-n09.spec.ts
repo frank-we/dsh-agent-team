@@ -725,7 +725,7 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     await vi.waitFor(() => { if (flushGates.length === 0) throw new Error('the activation verification has not reached the gated flush yet') })
     // The operator recovery hangs on the gated re-verification flush, inside
     // the Member's lifecycle chain.
-    const recovery = test.ctx.agentTeam.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    const recovery = team.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
     await vi.waitFor(() => { if (flushGates.length < 2) throw new Error('the re-verification has not reached the gated flush yet') })
 
     // The unload starts while the chain hangs on the flush: the Host stops
@@ -753,40 +753,6 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     // detached service stays gone.
     await test.ctx.fiber.dispose()
     expect(test.ctx.agentTeam).toBeUndefined()
-  })
-
-  it('a late stale rejection cannot rewrite a path a newer successful recovery already settled', async () => {
-    const adapter = new ScriptedAdapter()
-    adapter.enqueue(textResponse('Acknowledged.'))
-    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
-    const barrier = await driveClaimRejectBarrier(test, 'n09-stale')
-    let calls = 0
-    let releaseStale: ((value: boolean) => void) | undefined
-    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
-    store.flush = async () => {
-      calls += 1
-      if (calls === 1) return new Promise<boolean>(resolve => { releaseStale = resolve }) // the activation verification hangs
-      return true // every later verification, including the explicit recovery's, succeeds
-    }
-    await test.teamFiber.dispose()
-    await test.ctx.plugin(AgentTeam)
-    const agent = test.ctx.agents.get(barrier.sessionId as never)!
-    await agent.whenIdle()
-    await vi.waitFor(() => { if (calls < 1) throw new Error('the activation verification has not started') })
-
-    // The operator recovery re-verifies while the older attempt still hangs:
-    // its success settles the path.
-    adapter.enqueue(textResponse('Acknowledged.'))
-    await test.ctx.agentTeam.recoverMember({ requestId: requestId('n09-stale-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
-    await agent.whenIdle()
-    expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
-
-    // Now the stale rejection lands: it is superseded, so the settled path
-    // is not rewritten into the old fault and no stop appears.
-    releaseStale!(false)
-    await new Promise(resolve => setTimeout(resolve, 25))
-    expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
-    expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
   })
 })
 

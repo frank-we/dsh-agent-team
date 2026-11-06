@@ -179,6 +179,98 @@ describe('post-commit delivery', () => {
     debug.mockRestore()
   })
 
+  it('a flush failure on one lane is never retired by another lane success, and only that lane own re-verification clears it', async () => {
+    const { ctx } = await harness()
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('lane-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    const member = await addLiveMember(ctx, project.project.projectRef)
+    // A seam whose Session id IS the ledger member's durable binding: the
+    // recovery verification's binding guard must pass it.
+    const agent = {
+      id: SessionId(`session:${member.memberId}`),
+      session: Session.create(SessionId(`session:${member.memberId}`)),
+      status: 'idle',
+      inbox: { nextTurn: [], nextStep: [], remove: () => {} },
+      steer: () => { throw new Error('no wake in this test') },
+      followup: () => { throw new Error('no wake in this test') },
+    } as unknown as Agent
+    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    const team = ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { readonly scope: string; readonly causeText: string; readonly lane?: 'timely' | 'ordinary' }) => Promise<'applied' | 'superseded'>
+      notificationStops: Map<string, unknown>
+    }
+    const gates: Array<{ resolve: (value: boolean) => void }> = []
+    const store = ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    store.flush = async () => new Promise<boolean>(resolve => { gates.push({ resolve }) })
+    const context = (lane: 'timely' | 'ordinary') => ({ scope: 'test', causeText: 'test', lane })
+
+    // timely fails while another lane succeeds: the failure stands.
+    const timely = team.verifyRecoveryDurability(member, agent, context('timely'))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(gates.length).toBe(1)
+    const ordinary = team.verifyRecoveryDurability(member, agent, context('ordinary'))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(gates.length).toBe(2)
+    gates[1]!.resolve(true)
+    expect(await ordinary).toBe('applied')
+    gates[0]!.resolve(false)
+    expect(await timely).toBe('applied')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(true)
+    const detail = JSON.stringify(team.notificationStops.get(member.memberId as never))
+    expect(detail).toContain('no durability listener')
+
+    // The timely lane's own re-verification clears it.
+    const retry = team.verifyRecoveryDurability(member, agent, context('timely'))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    gates[2]!.resolve(true)
+    expect(await retry).toBe('applied')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+  })
+
+  it('a late stored-read failure never rebuilds a stop a newer read already cleared', async () => {
+    const { ctx } = await harness()
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('epoch-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    const member = await addLiveMember(ctx, project.project.projectRef)
+    const agent = {
+      id: SessionId(`session:${member.memberId}`),
+      session: Session.create(SessionId(`session:${member.memberId}`)),
+      status: 'idle',
+      inbox: { nextTurn: [], nextStep: [], remove: () => {} },
+      steer: () => { throw new Error('no wake in this test') },
+      followup: () => { throw new Error('no wake in this test') },
+    } as unknown as Agent
+    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    const team = ctx.agentTeam as unknown as {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown) => Promise<'applied' | 'superseded'>
+      notificationStops: Map<string, unknown>
+      sessionReader: { read: (id: unknown) => Promise<unknown> }
+    }
+    // A controllable stored read: the first attempt fails (establishing the
+    // stop), the second hangs, the third succeeds, and the hung one answers
+    // late.
+    const answers: Array<(value: unknown) => void> = []
+    const outcomes: Array<{ ok: boolean }> = [{ ok: false }, { ok: true }, { ok: true }]
+    let call = 0
+    team.sessionReader.read = async () => {
+      const index = call
+      call += 1
+      const outcome = outcomes[index] ?? { ok: false }
+      if (index === 1) return new Promise<unknown>(resolve => { answers.push(resolve) })
+      return outcome.ok
+        ? { ok: true, inspection: { header: {}, inheritedEventCount: 0, events: [] } }
+        : { ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } }
+    }
+    expect(await team.recoverNotificationBookkeeping(member, agent)).toBe('applied')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(true)
+    const older = team.recoverNotificationBookkeeping(member, agent) // hangs on the second read
+    await new Promise(resolve => setTimeout(resolve, 5))
+    const newer = team.recoverNotificationBookkeeping(member, agent)
+    expect(await newer).toBe('applied')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+    answers[0]!({ ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } })
+    expect(await older).toBe('superseded')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+  })
+
   it('retries a failed wake over ordinary Thread unread alone, which no marker explains', async () => {
     const { ctx } = await harness({ windowMs: 0, cooldownMs: 0 })
     const info = vi.spyOn(ctx.logger, 'info')
