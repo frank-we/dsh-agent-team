@@ -156,6 +156,10 @@ import type {
   AgentTeamMainTimelineEntry,
   AgentTeamPostMainMessageRequest,
   AgentTeamPostMainMessageResult,
+  AgentTeamProjectLatestThreadsRequest,
+  AgentTeamProjectLatestThreadsResult,
+  AgentTeamProjectLatestThreadsStateRequest,
+  AgentTeamProjectLatestThreadsStateResult,
   AgentTeamStartThreadRequest,
   AgentTeamStartThreadResult,
   AgentTeamSetHumanProfileRequest,
@@ -1940,6 +1944,24 @@ export default class AgentTeam extends TypertRemoteService {
   mainStreamHistory(request: AgentTeamMainStreamHistoryRequest): AgentTeamMainStreamHistory {
     this.requireWorkspace(request.workspaceId)
     return this.requireLedger().mainStreamHistory(agentTeamHumanActor(), request)
+  }
+
+  /**
+   * Human's Latest Threads navigation page for one Project: a fixed-order snapshot over every currently visible Thread,
+   * ordered by each Thread's last committed Message. Opening a page writes nothing and confirms no unread.
+   */
+  @Remote('projectLatestThreads')
+  projectLatestThreads(request: AgentTeamProjectLatestThreadsRequest): AgentTeamProjectLatestThreadsResult {
+    throw new Error('agent-team: the Latest Threads projection is not implemented yet')
+  }
+
+  /**
+   * Human's Latest Threads snapshot re-check: which known Threads remain visible, which dropped out, and how many
+   * distinct visible Threads gained a Message since the snapshot. Also read-only.
+   */
+  @Remote('projectLatestThreadsState')
+  projectLatestThreadsState(request: AgentTeamProjectLatestThreadsStateRequest): AgentTeamProjectLatestThreadsStateResult {
+    throw new Error('agent-team: the Latest Threads projection is not implemented yet')
   }
 
   /**

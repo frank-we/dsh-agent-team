@@ -1,4 +1,5 @@
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
+import type { Branded } from "@deepseek-ai/dsh-brand"
 import type {
   AgentTeamActivity,
   AgentTeamActivityRef,
@@ -658,6 +659,64 @@ export interface AgentTeamMainStreamHistory {
   readonly cursor: number
   readonly hasMore: boolean
   readonly standing: AgentTeamMainStreamStanding
+}
+
+/** Host-signed opaque token naming one fixed-order Latest Threads snapshot; only the Host issues and validates it, and it is not a Team ref. */
+export type AgentTeamLatestSnapshot = Branded<'AgentTeamLatestSnapshot'>
+
+/** Host-signed opaque continuation token bound to one Latest Threads snapshot and page position; only the Host issues and validates it, and it is not a Team ref. */
+export type AgentTeamLatestCursor = Branded<'AgentTeamLatestCursor'>
+
+/** One Latest Threads navigation row: the Thread's current Main card plus the Message that orders it. */
+export interface AgentTeamLatestThreadItem {
+  readonly card: AgentTeamMainThreadCard
+  /** The Thread's last committed Message (anchor or reply), not its last Activity; its `occurredAt` is the row's display time. */
+  readonly latestMessage: {
+    readonly messageRef: AgentTeamMessageRef
+    readonly sequence: number
+    readonly occurredAt: string
+  }
+}
+
+/** Read one page of a Project's Latest Threads navigation; without `cursor` the Host opens a new snapshot and returns its first page. */
+export interface AgentTeamProjectLatestThreadsRequest {
+  readonly workspaceId: WorkspaceId
+  readonly projectRef: AgentTeamProjectRef
+  /** Continuation inside one snapshot; a stale or foreign token is refused instead of silently reopening a snapshot. */
+  readonly cursor?: AgentTeamLatestCursor
+  /** Rows per page: an integer from 1 to 100, default 20. */
+  readonly limit?: number
+}
+
+export interface AgentTeamProjectLatestThreadsResult {
+  readonly projectRef: AgentTeamProjectRef
+  readonly snapshot: AgentTeamLatestSnapshot
+  readonly items: readonly AgentTeamLatestThreadItem[]
+  readonly nextCursor: AgentTeamLatestCursor | null
+  readonly hasMore: boolean
+  /** Ledger sequence the fixed-order snapshot was evaluated through; the update counter counts Messages committed after it. */
+  readonly evaluatedThroughSequence: number
+}
+
+/** Re-check one Latest Threads snapshot: which known Threads still belong, and how many distinct visible Threads gained Messages since it. */
+export interface AgentTeamProjectLatestThreadsStateRequest {
+  readonly workspaceId: WorkspaceId
+  readonly projectRef: AgentTeamProjectRef
+  readonly snapshot: AgentTeamLatestSnapshot
+  /** Threads the caller already shows, re-checked against current visibility; at most 100 per call, batched by the caller. */
+  readonly knownThreadRefs: readonly AgentTeamThreadRef[]
+}
+
+export interface AgentTeamProjectLatestThreadsStateResult {
+  readonly projectRef: AgentTeamProjectRef
+  readonly snapshot: AgentTeamLatestSnapshot
+  readonly evaluatedThroughSequence: number
+  /** Distinct currently visible Threads with a Message committed after the snapshot; one Thread's several replies count once. */
+  readonly newThreadCount: number
+  /** Current rows for exactly the requested refs, in request order; the caller overlays them without reordering its list. */
+  readonly retainedItems: readonly AgentTeamLatestThreadItem[]
+  /** Requested refs the Host no longer returns as visible: revoked, archived, or never part of this snapshot. */
+  readonly removedThreadRefs: readonly AgentTeamThreadRef[]
 }
 
 /** Intent to start one discussion or Task Thread; Project owners only. */
