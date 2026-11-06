@@ -44,7 +44,7 @@ import { TeamContextManagement, type TeamTransitionPlan } from './team-context-m
 import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from './wake-recycle.ts'
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
-import { installRouteAdmission, MemberRouteAdmissionStop, type MemberRouteAdmissionState } from './member-route-admission.ts'
+import { installRouteAdmission, MemberRouteAdmissionStop, type MemberRouteAdmissionState, type RouteMigrationEngine } from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
 import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
@@ -2874,7 +2874,17 @@ export default class AgentTeam extends TypertRemoteService {
             return { intent: target, version: targetVersion }
           },
           hostDefault: () => this.ctx.agentDefaultModel.currentSelection(),
-          engineFor: () => this.compactionEngineFor(agent),
+          routeCapacity: async (route, signal) => {
+            const llm = this.ctx.get('llm')
+            if (llm === undefined) return { known: false, contextWindow: undefined }
+            try {
+              const info = await llm.resolveModelInfo(route.provider, route.model, signal)
+              return { known: info?.context?.contextWindow !== undefined, contextWindow: info?.context?.contextWindow }
+            } catch {
+              return { known: false, contextWindow: undefined }
+            }
+          },
+          engineFor: () => this.compactionEngineFor(agent) as RouteMigrationEngine | undefined,
           onPause: detail => {
             // A stale generation's gate can still fire while its successor is
             // activating; only the live handle's pause reaches the projection.

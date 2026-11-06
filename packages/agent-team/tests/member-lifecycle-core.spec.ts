@@ -1707,12 +1707,15 @@ describe('Agent Team Member lifecycle', () => {
       model: { provider: 'mock', model: 'initial-model' },
     })
     const agent = ctx.agents.get(added.status.member.sessionId)!
-    adapter.enqueue(textResponse('initial response'))
-    // A volume-bearing seed turn gives the migration a surface worth
-    // compacting: the retained tail is reachable, so the switched route's
-    // first admission after the restart can run its forced migration.
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'e'.repeat(240_000) }], source: { kind: 'user' } }))
-    await agent.whenIdle()
+    // Moderate seed turns build history past the retained tail while leaving
+    // a tool-paired range the restart's forced migration can summarize (one
+    // giant message's single node consumes the whole tail and leaves no
+    // compactable range).
+    for (const turn of ['seed one', 'seed two', 'seed three', 'seed four', 'seed five', 'seed six']) {
+      adapter.enqueue(textResponse(`acknowledged ${turn}`))
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: `${turn} ${'e'.repeat(24_000)}` }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+    }
 
     const edited = await ctx.agentTeam.updateMember({
       requestId: requestId('persisted-model-edit'), memberId: added.status.member.memberId,
@@ -1741,7 +1744,13 @@ describe('Agent Team Member lifecycle', () => {
     resumed.followup(createUserMessage({ content: [{ type: 'text', text: 'Use the switched model after the restart.' }], source: { kind: 'user' } }))
     await resumed.whenIdle()
     const purposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
-    expect(purposes, purposes.join('|')).toEqual(['normal:initial-model', 'compaction:initial-model', 'normal:switched-model'])
+    // S09 获准新优先: the migration summary carries the approved new route,
+    // and the re-frozen admission after it sends the switched normal.
+    expect(purposes, purposes.join('|')).toEqual([
+      'normal:initial-model', 'normal:initial-model', 'normal:initial-model',
+      'normal:initial-model', 'normal:initial-model', 'normal:initial-model',
+      'compaction:switched-model', 'normal:switched-model',
+    ])
     expect(ctx.agentTeam.members().find(entry => entry.member.memberId === added.status.member.memberId)!.availability).toBe('active')
   })
 

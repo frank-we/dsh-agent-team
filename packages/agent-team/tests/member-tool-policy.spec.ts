@@ -693,14 +693,17 @@ describe('Agent Team member tool policy', () => {
     const member = await addMember(ctx, workspaceId, 't13-model')
     const agent = liveAgent(ctx, member)
 
-    // A seed turn on the initial route gives the migration a real durable
-    // actual route and a compactable surface: the seeded input carries real
-    // heuristic volume, so the retained tail is reachable and the pinned
-    // route's first turn has history worth migrating.
-    adapter.enqueue(textResponse('initial answer'))
-    const seedIdle = waitForIdle(ctx, agent)
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'e'.repeat(240_000) }], source: { kind: 'user' } }))
-    await seedIdle
+    // Seed turns on the Host default route (mock/mock in this fixture) give
+    // the migration a real durable actual route and a compactable surface:
+    // several moderate inputs build history past the retained tail while
+    // leaving a tool-paired range the migration can summarize, which one
+    // giant message cannot (its single node consumes the whole tail).
+    for (const turn of ['seed one', 'seed two', 'seed three', 'seed four']) {
+      adapter.enqueue(textResponse(`acknowledged ${turn}`))
+      const idle = waitForIdle(ctx, agent)
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: `${turn} ${'e'.repeat(24_000)}` }], source: { kind: 'user' } }))
+      await idle
+    }
 
     // Pinning a model is a live effect: the stored override is accepted, the
     // response says the effect landed, and the same Session's next turn runs
@@ -724,10 +727,12 @@ describe('Agent Team member tool policy', () => {
     const firstIdle = waitForIdle(ctx, agent)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run' }], source: { kind: 'user' } }))
     await firstIdle
-    // The migration summary ran on the old actual route; the ordinary request
-    // after it carried the pinned route.
+    // The migration summary ran on the approved new route (S09 获准新优先); the
+    // ordinary request after it carried the pinned route.
     const purposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
-    expect(purposes, purposes.join('|')).toEqual(['normal:mock', 'compaction:mock', 'normal:pinned'])
+    // S09: the approved new route carries the migration summary first, and the
+    // re-frozen admission after it sends the pinned normal.
+    expect(purposes, purposes.join('|')).toEqual(['normal:mock', 'normal:mock', 'normal:mock', 'normal:mock', 'compaction:pinned', 'normal:pinned'])
     const firstRequest = adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)
     expect(firstRequest?.provider).toBe('mock')
     expect(firstRequest?.model).toBe('pinned')
