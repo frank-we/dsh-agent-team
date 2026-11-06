@@ -30,6 +30,10 @@ function admission(message: UserMessage, time = 2_000): RecoveryLogEvent {
   return { type: 'user/message', seq: seq++, time, data: message }
 }
 
+function assistantEvent(time = 2_500): RecoveryLogEvent {
+  return { type: 'assistant/message', seq: seq++, time, data: { turn: 1, step: 1, message: {} } }
+}
+
 function turnStart(time = 500): RecoveryLogEvent {
   return { type: 'turn/start', seq: seq++, time, data: { turn: 1 } }
 }
@@ -38,13 +42,14 @@ function turnEnd(reason: { kind: string; error?: unknown }, time = 3_000): Recov
   return { type: 'turn/end', seq: seq++, time, data: { turn: 1, reason } }
 }
 
-/** queue → claim → admission → completed turn: the settled presentation journey. */
+/** queue → claim → admission → request input → completed turn: the settled presentation journey. */
 const settledTimely = (): readonly RecoveryLogEvent[] => {
   const message = notice('timely', 'batch-t1')
   return [
     splice('next-step', 0, 0, [message]),
     splice('next-step', 0, 1, []),
     admission(message),
+    assistantEvent(),
     turnEnd({ kind: 'completed' }),
   ]
 }
@@ -69,6 +74,7 @@ describe('foldNotificationRecovery', () => {
       splice('next-step', 0, 0, [message]),
       splice('next-step', 0, 1, []),
       admission(message),
+      assistantEvent(),
       turnEnd({ kind: 'error', error: { message: 'gateway answered 401', code: 'AUTH' } }),
     ])
     expect(fold.timely.batch).toBe('batch-t1')
@@ -82,6 +88,7 @@ describe('foldNotificationRecovery', () => {
       splice('next-step', 0, 0, [message]),
       splice('next-step', 0, 1, []),
       admission(message),
+      assistantEvent(),
     ])
     expect(fold.ordinary.presented).toBe(true)
     expect(fold.ordinary.settled).toBe(false)
@@ -116,6 +123,7 @@ describe('foldNotificationRecovery', () => {
       splice('next-step', 0, 0, [message]),
       splice('next-step', 0, 1, []),
       admission(message),
+      assistantEvent(),
       turnEnd({ kind: 'completed' }),
     ])
     expect(fold.timely.claimed).toHaveLength(0)
@@ -156,9 +164,11 @@ describe('foldNotificationRecovery', () => {
       splice('next-step', 0, 0, [ordinaryFirst]),
       splice('next-step', 0, 1, []),
       admission(ordinaryFirst, 2_000),
+      assistantEvent(2_400),
       turnEnd({ kind: 'completed' }, 2_500),
       splice('next-step', 0, 0, [ordinarySecond]),
       admission(ordinarySecond, 3_000),
+      assistantEvent(3_400),
       turnEnd({ kind: 'completed' }, 3_500),
       splice('next-turn', 0, 0, [timelyPending], 4_000),
     ])
@@ -234,8 +244,10 @@ describe('foldNotificationRecovery — mixed queues and own-turn settlement (N-C
       splice('next-step', 0, 1, []),
       turnStart(),
       admission(message),
+      assistantEvent(),
       turnEnd({ kind: 'error', error: { message: 'gateway answered 401', code: 'AUTH' } }),
       turnStart(),
+      assistantEvent(),
       turnEnd({ kind: 'completed' }),
     ])
     expect(fold.ordinary.presented).toBe(true)
@@ -246,6 +258,7 @@ describe('foldNotificationRecovery — mixed queues and own-turn settlement (N-C
       splice('next-step', 0, 1, []),
       turnStart(),
       admission(message),
+      assistantEvent(),
       turnEnd({ kind: 'completed' }),
     ])
     expect(settled.ordinary.settled).toBe(true)

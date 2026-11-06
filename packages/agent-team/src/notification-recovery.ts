@@ -123,10 +123,14 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
   const claimedQueue = new Map<string, PersistedNotice>()
   const claimed: { timely: string[]; ordinary: string[] } = { timely: [], ordinary: [] }
   const admittedSeq = new Map<NotificationLane, number>()
+  /** Admission position per notice, for request-evidence settlement. */
+  const admissionSeq = new Map<string, number>()
+  /** Positions of events the loop appends only when a request was built and streamed. */
+  const requestEvidenceSeq: number[] = []
   // Which turn each admission belongs to: the turn open at the admission's
   // position. Only that turn's own completed end settles the notice — a later
   // unrelated turn says nothing about it.
-  const admittedTurn = new Map<NotificationLane, number[]>()
+  const admittedTurn = new Map<string, number>()
   const openTurns: number[] = []
   let lastCompletedTurnEndSeq = -1
   const completedTurnEnds: Array<{ startSeq: number; endSeq: number }> = []
@@ -196,6 +200,11 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       }
       continue
     }
+    if (event.type === 'assistant/message' || event.type === 'assistant/attempt'
+      || event.type === 'tool/call' || event.type === 'tool/result') {
+      requestEvidenceSeq.push(event.seq)
+      continue
+    }
     if (event.type === 'user/message') {
       const data = event.data as { id?: unknown }
       if (typeof data.id !== 'string') continue
@@ -206,6 +215,10 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       }).find(entry => entry.index >= 0)
       const notice = located?.slot?.notice ?? claimedNotice
       if (notice === undefined) continue
+      // The notice admitted at this position; the request-input evidence the
+      // loop appends when it assembles the request settles the question of
+      // real presentation, checked after the whole prefix is folded.
+      admissionSeq.set(data.id, event.seq)
       if (located !== undefined && located.index >= 0) {
         lists[located.target] = lists[located.target].toSpliced(located.index, 1)
         queuedIds.delete(located.slot!.id)
@@ -222,30 +235,36 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       admitted.set(notice.binding.lane, admittedList)
       // The admission belongs to the turn open at this position; that turn's
       // own completed end is the only one that can settle it.
-      const laneAdmissions = admittedTurn.get(notice.binding.lane) ?? []
-      laneAdmissions.push(turnStartSeq)
-      admittedTurn.set(notice.binding.lane, laneAdmissions)
+      admittedTurn.set(data.id, turnStartSeq)
       const wake = lastWake.get(notice.binding.lane)
       if (wake === undefined || event.time > wake) lastWake.set(notice.binding.lane, event.time)
       continue
     }
   }
   void lastCompletedTurnEndSeq
+  const hasRequestEvidenceAfter = (noticeId: string): boolean => {
+    const at = admissionSeq.get(noticeId)
+    if (at === undefined) return false
+    return requestEvidenceSeq.some(seq => seq > at)
+  }
   const lane = (name: NotificationLane): LaneRecovery => {
     const pendingNotices = pending.get(name) ?? []
-    const admittedNotices = admitted.get(name) ?? []
+    // Only a notice with real request input after its admission counts as
+    // admitted: a user append alone does not prove the request was ever
+    // assembled, so such a notice stays in the unknown window.
+    const admittedNotices = (admitted.get(name) ?? []).filter(notice => hasRequestEvidenceAfter(notice.messageId))
     const newestPending = pendingNotices.at(-1)
     const newestAdmitted = admittedNotices.at(-1)
     // A queued notice still rides toward presentation, so it outranks an
-    // older admitted one when both name the lane: its batch is the fact set
-    // the next request answers, and its outcome is settled by that queue
+    // admitted one when both name the lane: its batch is the fact set the
+    // next request answers, and its outcome is settled by that queue
     // position. An admitted notice settles only when its OWN turn ended
     // completed — a turn that failed, was blocked, or never ended leaves the
     // unknown window open no matter what later turns did.
     const newest = newestPending ?? newestAdmitted
-    const admissions = admittedTurn.get(name) ?? []
-    const ownTurnSettled = admissions.some(admissionTurn =>
-      completedTurnEnds.some(end => end.startSeq === admissionTurn && end.endSeq > admissionTurn))
+    const newestTurn = newest === undefined ? undefined : admittedTurn.get(newest.messageId)
+    const ownTurnSettled = newestTurn !== undefined
+      && completedTurnEnds.some(end => end.startSeq === newestTurn && end.endSeq > newestTurn)
     return {
       batch: untrustedQueue ? undefined : newest?.binding.batch,
       presented: newest !== undefined && newestPending === undefined,
