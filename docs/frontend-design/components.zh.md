@@ -86,7 +86,7 @@
 本块用 `data-environment` 携带自己的判定。验收 journey 因此等待一个状态，而不是一段文案。
 
 ## Project 页与讨论面板（project page / discussion panel）
-- Project 页把同一条时间线读成两种视图。头部下方一条页签行在两者之间切换：`项目` 是 feed，`看板` 是按 Task 状态投影的四列看板。看板是第二种**读法**，不是第二个表面：一个 Task 的状态、所有者、标题不会在两个视图之间出现分歧。
+- Project 页把同一条时间线读成两种视图。头部下方一条页签行在两者之间切换：`项目` 是 feed，`看板` 是按 Task 状态投影的四列看板。看板是第二种**读法**，不是第二个表面：一个 Task 的状态、所有者、标题不会在两个视图之间出现分歧。第三个页签 `最新` 根本不读这条时间线——它是下文所述的 Latest Threads 导航。
 - 看板读 Host 的 `taskBoard` 投影——与 Agent `team_task board` 工具读到的是同一批行——不读 feed 已加载的窗口。单一出处意味着看板永远不会为填满四列把时间线的 Message 并进来，open Task 无需分页即完整，「已完成」列先给 Host 已限定的每个 Project 最新几条，按需展开到其余。feed 仍是唯一分页的表面。
 - 四列是 `待处理` / `进行中` / `待验收` / `已完成`。五个 Task 状态里 `done` 与 `closed` 合进「已完成」一列。已了结的卡片降透明度而不是隐藏。看板的职责是让在动的工作最响，同时让已完的仍可找到。已完成列只在 Host 报告它确实裁过列时——即 board 值里的 `finishedTruncated`——才在列头下方给出「展开全部已完成」；展开后该控件消失，到了 Host 接受的最深一页也一并退场——不给一个按了没有变化的按钮。列满不等于被裁过，所以仅仅恰好装满的页面不会长出这个控件。空列只在列头写自己的 `0`，不画占位行：在计数已经说清的列里再放一行占位，是把同一件事说两遍。卡片写明 Task 的负责人——读者本人经 board 值的 `humanMemberId` 解析为「你负责」——并在读者可验收时带「待你验收」徽标。
 
@@ -94,12 +94,15 @@
 - 从 composer 发起 Task 会把 Project 切到看板，键盘焦点落在该 Task 新建的那张卡上，而不是「看板」页签。输入框随切换卸载，焦点必须落定；读者刚创建的卡就是落点，回车即打开该 Task。鼠标发送时卡片获得焦点但不显示环；落点沿用看板卡共用的 `:focus-visible` 焦点环，不再给页签加环。
 - 同一卡片家族也服务唯一的跨 Workspace 看板（`TeamTaskBoardPage`，从侧栏「任务看板」入口进入，见 [sidebar-browser.zh.md](sidebar-browser.zh.md)）：所有可见 Workspace 的 open Task 摆进三个未完结状态列，每张卡带 Project 名前缀，空态同一条规则（空态文案独站，列头不并立），不带未读徽标——那仍是 Project 面上按 Thread 计的未读事实。
 - 第一个页签是 `主对话`，即 Project 的 Main stream（`TeamMainStream`）：从 `mainStreamHistory` 先读最新一页，更早的页用 `beforeSequence`。
+- 第三个页签是 `最新`（`TeamLatestThreads`），即 Project 的 Latest Threads 导航：Host 的只读查询覆盖本 Project 当前可见的全部 Thread，按各 Thread 最后提交的 Message（含 anchor／回复）排序、不按最后的 Activity，所以早创建但有新回复的讨论无须翻 Main 历史就排进前列。
+- 最新是导航，不是阅读座位：浏览它不确认 Main 或 Thread 未读、不取 Thread 写 token、不写任何账本事实。行仍是其他各面共用的同一张卡——只有展示时间在最新 Message 与卡片自身最新 Activity 时间不同的时候取最新 Message 的——每次打开都走调用方原有的路由，阅读路径与权限检查不变。
+- 新 Message 永远不移动列表：一条 `role="status"` 提示计数自快照以来有新 Message 的不同 Thread 数，只有显式刷新才用新快照整表替换并回到首屏。翻页沿独立游标走一个固定排序快照；加载、错误、空态是这个页签自己的状态，快照失效或失权按错误隔离，不渲染成空列表。
 
 - Thread 卡片是 feed 里唯一的大号目标：静息落在页面底色上、发丝描边、md 圆角，与 composer 卡同一套 10px/12px 内缩。指针应答落在表面本身——收件箱行那一档交互填充——而不是只把描边变淡：原先的写法既没动底色，又让唯一会反应的那条边在指针下更浅。时间线按 ledger 顺序有三类条目：Main 消息（同一个 `TeamMessage` 行，保留悬停引用与复制）、owner 增删的活动行、Thread 卡片。卡片是一个按钮，展示 Thread 的当前状态，不按状态跃迁逐条追加：讨论卡片显示首行、回复数与参与人数；Task 卡片显示编号、状态，以及（未了结时的）现有 Claim 持有者或「待认领」。讨论卡片打开 Thread 侧面板；Task 卡片打开该 Task 的 Thread 页。页签挂载期间，standing 里有未读或 marker 就通过 `readMainStream` 确认已读。
 - 卡标题、chip 标题、引用行、收件箱摘要与看板卡标题都是压缩文本：取正文首个非空行、把 Markdown 投成纯文本、再按面截断——投影在截断之前，`**…**` 不会被切开留下配不上的开标记。Message 正文在它作为正文出现的地方照旧渲染 Markdown。
 - 进入时未读的条目在预留的侧槽里挂一条细色条，三秒后**自己松开**，槽位照旧留着，所以它消失不会让任何东西挪位。这条色条是「刚到了」的信息，不是家具：留到读者离开页面，等于把每次访问的状态变成永久状态，这正是 Human 报的那个问题。durable 未读则留在能被处理的地方——侧栏的计数与卡片自己的可访问名，因为一条会过期的标记不能是它唯一的说法。
 - 第二个页签是 Task 看板；版本 1 的 feed 已删除。看板是唯一被允许超出 880px 阅读列的 Client 表面，上限 1240px。四个状态列是扫描型表面，压到阅读列宽度会让每一列都失去卡片宽度。四列等宽（`flex: 1` 配 `min-width: 0`），所以某一列标题更长也换不来更多宽度；底色用 `--dsw-alias-bg-module-platform`（shipped 给分组模块的凹陷底色），卡片自身的底层色因此读起来是浮起的。看板卡同样把指针应答落在自己的表面上，用与 Thread 卡、收件箱行同一档交互填充；只让描边变淡就是那个缺陷，在这张看板上更明显——卡片正站在那层凹陷底色上，唯一会变的反馈就只剩一条更浅的边。Thread 页里由讨论派生的 Task 卡用同一套应答，所以一个 Task 出现在哪里都是同一种卡片语言。
-- 页签行是复合控件：`role="tablist"` 加两个 `role="tab"` 按钮，整组只有一个 tab stop（未选中那个 `tabIndex` 为 -1），每个页签通过 `aria-controls`/`aria-labelledby` 指明自己控制的 panel，Left/Right/Home/End 同时移动选中与焦点。它取 shipped 会话页自己那套页签语言：13px/16px、weight 500、36px 间距、`--dsw-alias-state-business-primary` 的 2px 下划线。下划线走伪元素并伸出盒底 1px，正好压在页头收口线上，两者读成同一条边（shipped 同款做法）。未选中页签取 tertiary，选中页取 business blue 而非墨色，因为 `--dsw-alias-brand-primary` 在这张 token 表里解析成中性黑；shipped 在自己那条页签上也陈述了同样的理由。
+- 页签行是复合控件：`role="tablist"` 加三个 `role="tab"` 按钮，整组只有一个 tab stop（未选中的页签 `tabIndex` 为 -1），每个页签通过 `aria-controls`/`aria-labelledby` 指明自己控制的 panel，Left/Right/Home/End 同时移动选中与焦点。它取 shipped 会话页自己那套页签语言：13px/16px、weight 500、36px 间距、`--dsw-alias-state-business-primary` 的 2px 下划线。下划线走伪元素并伸出盒底 1px，正好压在页头收口线上，两者读成同一条边（shipped 同款做法）。未选中页签取 tertiary，选中页取 business blue 而非墨色，因为 `--dsw-alias-brand-primary` 在这张 token 表里解析成中性黑；shipped 在自己那条页签上也陈述了同样的理由。
 - 同一张卡由同一组件画在三个面上：讨论面板也用 `TeamThreadCard` 画出该讨论派生的 Task，所以状态、Claim 持有者与回复数不因打开哪一面而变。派生卡片停在做实创建该 Task 的 sequence 上，不攒到时间线末尾，点击进入该 Task 的 Thread 页。
 - 讨论开在哪里是导航事实，不是面板私有状态：`discussionRef` 与 `projectRef` 一起进持久化位置，刷新仍回到同一 Project 与同一讨论。Task 的 Thread 页覆盖整页，但不会注销这层 Project 面：从当前 Project 进入 Task 时面板状态留在下面，返回即恢复；收件箱、看板、另一个 Task 页、转为 Task 与跨 Project 的 Task 入口照旧顶替它。
 - taskless Thread 在 feed 右侧的面板里打开，而不是替掉整页。面板就是讨论的全部：头部点名并给出「转为 Task」与关闭，正文用与任何时间线相同的日分隔与消息块读事实，脚部是普通 composer 且共用同一个 `thread:<threadRef>` 草稿键，所以写到一半的回复在面板与 Thread 页之间往返不会丢。Task 的入口照旧走 Thread 页，验收在那里。
@@ -110,7 +113,7 @@
 - 面板里的「转为 Task」与 Thread 页跑同一套 Human-only durable mutation，成功即结束面板的任务：面板关闭，读者直接进入新 Task 的 Thread 页。在面板里完成的读取立即清掉它在 feed 行上的未读胶囊，不必等下一次 Inbox 读取落地。收件箱行按它整页本就遵循的规则进入讨论：面板落在第一条点名读者的未读 Message 上，居中并短暂标亮，边界画在它上方；没有这样一条 Message 就落在最新一条。收件箱点名的是一条 Thread、从不是一条 Message，所以目标只带上「这次来自收件箱」，落点由面板自己推导；从 Main stream 的普通打开仍是最新优先的座位。从收件箱行打开的 Task 返回时落回它的 Project，而不是收件箱。
 
 ## 整面加载态（whole-surface loading state）
-- 任何「还没有内容可显示」的面都渲染同一个盒子：`.emptySurface` 里一行 `.loadingState`，跳动标记（`.loadingMark`，`aria-hidden`）在文字之前。收件箱、全局任务看板、Thread 的两处座位、Project 主对话与看板页签都是这一个形状。
+- 任何「还没有内容可显示」的面都渲染同一个盒子：`.emptySurface` 里一行 `.loadingState`，跳动标记（`.loadingMark`，`aria-hidden`）在文字之前。收件箱、全局任务看板、Thread 的两处座位、Project 主对话、看板页签与最新页签都是这一个形状。
 - 盒子靠**自己占住空白区**居中（`min-height: 100%`、`box-sizing: border-box`），而不是依赖父容器是 flex 列。所以看板与讨论面板这两个 block 滚动容器，其加载态与阅读类落在同一个位置；机制写在 [`layout-and-typography.zh.md`](layout-and-typography.zh.md)。
 - 这一行说明**在加载什么**，动词一律是「正在加载…」：`正在加载收件箱…`、`正在加载看板…`、`正在加载主对话…`、`正在加载 Thread…`。每个面用自己的键。借用别人的句子会让读者以为别的东西在加载——Main stream 曾经就用「正在加载项目…」加载自己。
 - 加载帧不穿空态的衣服。两个状态类分开：`loadingState` 是「读取进行中」，`emptyState` 是「投影成功回来是空的」。它们是关于这个面的两个不同声明；看板把加载帧画成空态，读起来就是「已经空了」而不是「还在读」。

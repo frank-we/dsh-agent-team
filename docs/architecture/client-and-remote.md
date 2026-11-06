@@ -19,6 +19,7 @@ Generated Remote methods resolve a `RemoteResult`: `{ ok: true, value }` carries
 - Business rejections — `unread_required`, `stale_revision` — stay result unions: they are the normal control flow the Client already models, not Remote errors. They are also the whole rejection vocabulary of a version-2 write: a mention or an answer delivers directly, so no write asks the caller to send it again.
 - The model-target submission follows the same split with a closed vocabulary of its own: `submitMemberModelTarget` answers every business refusal (`unauthorized`, `binding-unresolved`, `host-not-ready`, `member-not-enabled`, `invalid-request`) inside its `rejected` result variant, and a thrown branded error means a transport-level failure only — the Client renders rejection copy from the code, never from a message.
 - An expected cross-Remote failure that needs its own Client branch is thrown as a `RemoteError`; the owner declares its code by merging it into `RemoteErrorDetailsMap`, and Team merges its codes into the public types entry both faces compile against. Team's first code is `team/attachment-not-found`: the attachment read separates a gone cache entry from every other failure.
+- The Latest Threads queries carry three codes of their own: `team/latest-snapshot-invalid` (a foreign, stale, or corrupted snapshot or cursor), `team/latest-access-denied` (the caller no longer holds access), and `team/latest-project-unavailable` (the Project is archived or no longer readable). Each names only the Project it was asked about, and the Client answers each with its own reload state instead of falling back to the Main stream.
 - Clients branch on `code`, never on message text — the message is a human diagnostic, not contract. Unknown codes and unclassified Host exceptions arrive as `gateway/internal`, so each branch keeps a generic fallback: the attachment preview settles a not-found into the expired chip, caches no other failure, and lets a later render retry the Host.
 
 ## Client plugin and slot composition
@@ -48,6 +49,10 @@ The Human Client consumes the Host's Inbox projection, never keeps a parallel In
 It also carries a second 「最近活跃」 slice that an Agent's Inbox never does — the Threads that reader has written a Message in, so a Thread they replied to is theirs whether or not they follow it. That slice is newest activity first, each Workspace's own slice bounded to ten while the merged page shows at most five.
 
 Team navigation mode, Workspace selection, the last Project/Thread, and the Inbox page position are browser-persisted; unread and Attention are Host-owned.
+
+The Latest Threads tab consumes the two read queries (`projectLatestThreads`, `projectLatestThreadsState`) through the generated Remote contract and keeps only presentation state: one query generation per snapshot, a request epoch per page and state check, and no durable copy of rows, tokens, or ordering anywhere. Tokens and cursors are echoed back exactly as issued — never parsed, never persisted, never carried into a reply or claim.
+
+A successful refresh swaps the whole snapshot and returns to the first page; late responses from a superseded generation are dropped rather than merged, a general Project invalidation only triggers a state re-check (the hint count and card metadata move, the list and its scroll do not), and content the Host reports as no longer visible is removed on the Host's word alone.
 
 The Team sidebar keeps Projects/Agents ordering as a browser-only `localStorage` preference, merged over Remote defaults.
 

@@ -132,7 +132,7 @@ Two versions a reader could reasonably confuse are therefore kept apart: the run
 The block carries `data-environment` with its verdict, so an acceptance journey waits on a state rather than on prose.
 
 ## Project page and discussion panel
-The Project page reads one timeline two ways. A tab strip under the header switches between them: `项目` is the feed, `看板` is a four-column board of the Task-status projection. The board is a second **reading**, not a second surface — a Task's state, owners, and title cannot disagree between the two views.
+The Project page reads one timeline two ways. A tab strip under the header switches between them: `项目` is the feed, `看板` is a four-column board of the Task-status projection. The board is a second **reading**, not a second surface — a Task's state, owners, and title cannot disagree between the two views. The third tab, `最新`, does not read the timeline at all; it is the Latest Threads navigation described below.
 
 The board reads the Host's `taskBoard` projection — the same rows the Agent `team_task board` tool reads — not the feed's loaded window. One source means the board never merges the timeline's Messages to fill its columns, open Tasks are complete without paging, and the finished column opens on the newest few per Project the Host bounds and expands to the rest on request. The feed stays the only paged surface.
 
@@ -149,6 +149,12 @@ A Task started from the composer switches the Project to the board, and the keyb
 The same card family serves the one cross-Workspace board (`TeamTaskBoardPage`, reached from the sidebar's 任务看板 entry — see [sidebar-browser.md](sidebar-browser.md)): three open-status columns over every visible Workspace, each card prefixed with its Project name. It answers to the same empty rule — the empty message stands alone, no column heads beside it — and carries no unread badges, which stay per-Thread facts on the Project face.
 
 The first tab is `主对话`, the Project's Main stream (`TeamMainStream`), read from `mainStreamHistory` newest page first, older pages through `beforeSequence`. The second tab is the Task board; there is no version-1 feed.
+
+The third tab is `最新` (`TeamLatestThreads`), the Project's Latest Threads navigation: the Host's read query over every currently visible Thread of this Project, ordered by each Thread's last committed Message — anchor or reply — not its last Activity, so an older discussion with fresh replies sits near the top without paging the Main stream.
+
+Latest is navigation, not a reading seat: browsing it confirms no Main or Thread unread, takes no Thread write token, and writes no ledger fact. The rows are the same cards every other face shows — only their displayed time is the latest Message's when that differs from the card's own newest-Activity time — and every open goes through the caller's original routing, so the reading path and its permission checks are unchanged.
+
+New Messages never move the list: a `role="status"` hint counts the distinct Threads that gained Messages since the snapshot, and only an explicit refresh replaces the list with a new snapshot and returns to its first page. Paging walks one fixed-order snapshot through its own cursor; loading, error and empty are the tab's own states, and a stale snapshot or a lost access is isolated as an error rather than rendered as an empty list.
 
 A Thread card is the feed's one large target: the page ground at rest behind a hairline and the md radius, inset 10px/12px like the composer card. Its pointer answer is the surface itself — the interactive fill the Inbox row takes — not a border that only lightens, which left the fill untouched and made the one reacting edge fainter under the pointer.
 
@@ -172,7 +178,7 @@ The columns are equal (`flex: 1` with `min-width: 0`), so a longer title in one 
 
 A board card answers the pointer on its own surface too, with the interactive fill the Thread card and the Inbox rows take. Lightening only the border was the defect here as well, and worse on this ground: the fill never moved, so a fainter edge was the whole feedback. A discussion's derived Task card takes the same answer, so a Task is one card language wherever it appears.
 
-The tab strip is a composite control: `role="tablist"` with two `role="tab"` buttons, one tab stop for the group (`tabIndex` -1 on the unselected tab), each tab naming the panel it controls through `aria-controls`/`aria-labelledby`, and Left/Right/Home/End moving selection **and** focus together.
+The tab strip is a composite control: `role="tablist"` with three `role="tab"` buttons, one tab stop for the group (`tabIndex` -1 on the unselected tabs), each tab naming the panel it controls through `aria-controls`/`aria-labelledby`, and Left/Right/Home/End moving selection **and** focus together.
 
 It takes the shipped session page's own tab language — 13px/16px weight 500, a 36px gap, and a 2px underline in `--dsw-alias-state-business-primary`. The underline rides a pseudo-element and reaches 1px past the tab's box, so it ends flush with the header's closing rule and the two read as one edge — the shipped strip's own arrangement. The inactive tab is tertiary and the selected one is business blue rather than ink, because `--dsw-alias-brand-primary` resolves to neutral black in this token sheet; shipped states the same reason on its own strip.
 
@@ -197,7 +203,7 @@ Promotion from the panel is the same Human-only durable mutation the Thread page
 An Inbox row enters a discussion by the rule its full page follows: the panel opens on the first unread Message naming the Human, centred and briefly marked, with the boundary above it; without one it opens at the newest. The Inbox names a Thread, never a Message, so the panel derives the position from the Inbox origin. An ordinary Main stream opening keeps the newest-first seat. A read committed in the panel clears its feed row's unread capsule at once, not on the next Inbox read. A Task opened from an Inbox row returns to its Project, not the Inbox.
 
 ## Whole-surface loading state
-Every surface that has nothing to show yet — the Inbox, the global Task board, both Thread seats, the Project feed and the Project board tab — renders the same box: `.emptySurface` holding a `.loadingState` line whose pulse mark (`.loadingMark`, `aria-hidden`) precedes the words.
+Every surface that has nothing to show yet — the Inbox, the global Task board, both Thread seats, the Project feed, the Project board tab and the Project latest tab — renders the same box: `.emptySurface` holding a `.loadingState` line whose pulse mark (`.loadingMark`, `aria-hidden`) precedes the words.
 
 The box centres in the free space by taking it (`min-height: 100%`, `box-sizing: border-box`) rather than relying on the container being a flex column. That is what puts the two block scroll boxes — the board and the discussion panel — on the same axis as the reading surfaces; the mechanism is stated in [`layout-and-typography.md`](layout-and-typography.md).
 
