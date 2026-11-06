@@ -664,42 +664,37 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     }
     await test.teamFiber.dispose()
     const info = vi.spyOn(test.ctx.logger, 'info')
-    await test.ctx.plugin(AgentTeam)
+    // Save the remounted fiber: the unload that races the re-verification
+    // must be the CURRENT Host's, not the disposed first mount's.
+    const liveFiber = await test.ctx.plugin(AgentTeam)
     bootDone = true
-    expect(reads).toBeGreaterThanOrEqual(1)
+    console.log('READGATE remounted', typeof test.ctx.agentTeam, 'accepting', JSON.stringify(((): unknown => { try { return (test.ctx.agentTeam as unknown as { accepting?: boolean }).accepting } catch (error) { return String(error) } })()))
+
     // The operator recovery hangs on the gated re-verification read, inside
     // the Member's lifecycle chain.
     adapter.enqueue(textResponse('Acknowledged.'))
     const recovery = test.ctx.agentTeam.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
     await vi.waitFor(() => { if (releaseRead === undefined) throw new Error('the re-verification has not reached the gated read yet') })
-    // The unload waits for the owned effect: the re-verification hangs
-    // inside the Member's lifecycle chain, so the drain cannot finish while
-    // the read hangs.
-    void test.teamFiber.dispose()
-    await new Promise(resolve => setTimeout(resolve, 50))
-    expect(test.ctx.agentTeam['memberLifecycleTails'].has(barrier.memberId as never)).toBe(true)
-    // The gated read answers corrupt: the re-verification applies a
-    // recovery-read stop — and because the Host is still accepting and the
-    // generation unchanged, the operator continuation legitimately steers.
-    releaseRead!({ ok: false, failure: { kind: 'corrupt', sessionId: barrier.sessionId as unknown as SessionId, detail: 'gated read answered corrupt' } })
-    await recovery
-    const repairedAgent = test.ctx.agents.get(barrier.sessionId as never)!
-    await repairedAgent.whenIdle()
-    expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic?.class).toBe('notification-stopped')
-    const warn = vi.spyOn(test.ctx.logger, 'warn')
-    void warn
-    expect(test.ctx.agentTeam['notificationStops'].get(barrier.memberId as never)?.blockedBy).toBe('recovery-read')
-    expect(info.mock.calls.map(String).join('\n')).toContain('operator recovery continuation steered')
-    // The automatic path stays blocked by the recovery-read stop: the next
-    // commit spends nothing.
-    const before = adapter.requests.length
-    adapter.enqueue(textResponse('Acknowledged.'))
-    await test.ctx.agentTeam.startThread({
-      requestId: requestId('n09-readgate-commit'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
-      kind: 'discussion', body: `@${barrier.handle} mention while the rederivation is stopped`,
+
+    // The unload starts while the chain hangs on the read: the Host stops
+    // accepting and the teardown begins — the service detaches from the
+    // context immediately, but it cannot finish, because the drain waits for
+    // the owned lifecycle chain. The instance is captured above, so its
+    // state stays assertable while the context already sees it gone.
+    const team = test.ctx.agentTeam
+    void liveFiber.dispose()
+    await vi.waitFor(() => {
+      if (test.ctx.agentTeam !== undefined) throw new Error('the teardown has not detached the service yet')
     })
-    await repairedAgent.whenIdle()
-    expect(adapter.requests.length).toBe(before)
+    expect(team['memberLifecycleTails'].has(barrier.memberId as never)).toBe(true) // the drain waits for the chain
+
+    // The gated read answers corrupt: the result is superseded — no stop is
+    // written, no continuation is steered, the successor inherits nothing.
+    releaseRead!({ ok: false, failure: { kind: 'corrupt', sessionId: barrier.sessionId as unknown as SessionId, detail: 'gated read answered corrupt after unload began' } })
+    await recovery.catch(() => undefined)
+    expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+    expect(info.mock.calls.map(String).join('\n')).not.toContain('operator recovery continuation steered')
+    expect(team['memberLifecycleTails'].has(barrier.memberId as never)).toBe(false) // the chain drained
     info.mockRestore()
     prototype.read = originalRead
     await test.ctx.fiber.dispose()

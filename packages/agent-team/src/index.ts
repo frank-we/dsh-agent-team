@@ -1485,30 +1485,35 @@ export default class AgentTeam extends TypertRemoteService {
     // re-establishes its stop with the precise reason — the automatic path
     // stays stopped — while the continuation itself still steers the
     // unchanged generation, because the operator asked for it.
-    let reverified = true
+    // The operator recovery re-verifies what a stop names before anything
+    // re-arms: the stored-prefix read and the durability confirmation both
+    // have to succeed AND apply — a superseded outcome (unload, suspend, a
+    // newer verification, a generation that moved on) ends the recovery here,
+    // never falls through to a continuation. The whole journey, including the
+    // final guard and the steer itself, lives inside the Member's lifecycle
+    // chain — Host-tracked and drainable — so an unload that starts mid-way
+    // serializes behind it and the guards decide with the Host's own state.
+    let steered = false
     await this.enqueueLifecycle(request.memberId, async () => {
       let live = this.handles.get(request.memberId)
-      if (live === undefined || live.agent !== handle.agent) { reverified = false; return }
-      if (await this.recoverNotificationBookkeeping(member, live.agent) === 'superseded') { reverified = false; return }
+      if (live === undefined || live.agent !== handle.agent) return
+      if (await this.recoverNotificationBookkeeping(member, live.agent) === 'superseded') return
       live = this.handles.get(request.memberId)
       const afterRead = this.requireLedger().getMember(request.memberId)
-      if (live === undefined || live.agent !== handle.agent || afterRead === undefined || afterRead.sessionId !== live.agent.id || afterRead.state !== 'enabled') { reverified = false; return }
-      if (await this.verifyRecoveryDurability(afterRead, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' }) === 'superseded') { reverified = false; return }
-      // One final unified check before anything is steered: the Host still
+      if (live === undefined || live.agent !== handle.agent || afterRead === undefined || afterRead.sessionId !== live.agent.id || afterRead.state !== 'enabled') return
+      if (await this.verifyRecoveryDurability(afterRead, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' }) === 'superseded') return
+      // The final unified check, immediately before the steer: the Host still
       // accepts, the exact Agent is live, the ledger still binds this
       // Session, the Member is enabled, and nothing is retiring.
       live = this.handles.get(request.memberId)
       const beforeSteer = this.requireLedger().getMember(request.memberId)
       if (live === undefined || live.agent !== handle.agent || beforeSteer === undefined
         || beforeSteer.sessionId !== live.agent.id || beforeSteer.state !== 'enabled'
-        || !this.accepting || this.retiringAgents.has(live.agent)) { reverified = false; return }
-    })
-    const liveAfter = this.handles.get(request.memberId)
-    const boundAfter = this.requireLedger().getMember(request.memberId)
-    if (reverified && liveAfter !== undefined && liveAfter.agent === handle.agent
-      && boundAfter !== undefined && boundAfter.sessionId === liveAfter.agent.id && boundAfter.state === 'enabled' && this.accepting) {
+        || !this.accepting || this.retiringAgents.has(live.agent)) return
       this.steerResume(member, this.manualResumeText(), 'operator recovery')
-    } else {
+      steered = true
+    })
+    if (!steered) {
       this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ended without a continuation: the re-verification did not apply (superseded by unload, suspension, a newer verification, or a generation that moved on); the successor's own activation rederives the durable facts`)
     }
     return Object.freeze({ status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
