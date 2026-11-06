@@ -95,8 +95,8 @@ export interface MemberRouteAdmissionDeps {
 /** The public compaction surface a route migration may use inside an open turn. */
 export interface RouteMigrationEngine {
   compactRegion(start: SessionSeq, end: SessionSeq, agent: Agent, signal?: AbortSignal): Promise<unknown>
-  /** Route the migration's summary call to an explicit selection; consumed by the next summarize. */
-  setSummaryRoute(route: AgentTeamModelSelection): void
+  /** Provide ordered approved candidates for the migration summary; consumed by the next summarize. */
+  setMigrationCandidates(candidates: readonly { route: AgentTeamModelSelection; contextWindow: number }[]): void
 }
 
 /** Minimum recent history the migration keeps verbatim; the summarizer must not consume the working tail. */
@@ -153,22 +153,7 @@ export function routeMigrationRangeSafe(
   return toolPairingBalancedBefore(session, range.start) && toolPairingBalancedAfter(session, range.end)
 }
 
-/**
- * Whether a successful compaction has already been committed after the last
- * real ordinary request's header — the durable signal that this route change's
- * migration already ran (S15/18-C3: a committed compaction is not repeated).
- * A failed compaction close (the `error` field on `compaction/end`) does not
- * count: the migration did not complete.
- */
-export function migrationCommittedAfterLastRequest(agent: Agent): boolean {
-  let lastHeaderSeq: number | undefined
-  let lastSuccessEndSeq: number | undefined
-  for (const event of agent.session.ownEvents()) {
-    if (event.type === 'request/header') lastHeaderSeq = event.seq
-    else if (event.type === 'compaction/end' && event.data.error === undefined) lastSuccessEndSeq = event.seq
-  }
-  return lastHeaderSeq !== undefined && lastSuccessEndSeq !== undefined && lastSuccessEndSeq > lastHeaderSeq
-}
+/** No-op: the committed-migration tracking is in-memory per admission gate (see `migrationCommittedForVersion`). */
 
 /** The durable route of the last real ordinary request, read from the Session's persisted request header. */
 export function durableActualRoute(agent: Agent): AgentTeamModelSelection | null {
@@ -176,11 +161,6 @@ export function durableActualRoute(agent: Agent): AgentTeamModelSelection | null
   if (header === undefined) return null
   const { provider, model, reasoningEffort } = header.config
   return reasoningEffort === undefined ? { provider, model } : { provider, model, reasoningEffort }
-}
-
-/** Whether a surface seq is still a live node (not shadowed by a replacement). */
-function surfaceHas(session: Parameters<typeof toolPairingBalancedBefore>[0], seq: SessionSeq): boolean {
-  return session.surface.nodes.includes(seq)
 }
 
 /** The observable state of one Member's admission gate; the projection consumes it read-only. */
@@ -213,6 +193,8 @@ export function installRouteAdmission(
   let preparingNow = false
   let pausedDetail: string | undefined
   let proven: { readonly version: number; readonly route: AgentTeamModelSelection } | undefined
+  /** The target version whose migration already committed a compaction; cleared on target change. */
+  let migrationCommittedForVersion: number | undefined
 
   const restoreInput = (messages: readonly UserMessage[], signal: AbortSignal): void => {
     // A cancelled or retiring admission's inbox semantics belong to the
@@ -250,6 +232,9 @@ export function installRouteAdmission(
     }
     const early = stopOnVersion()
     if (early !== undefined) {
+      // A new target version invalidates any prior migration's committed
+      // compaction: the next route change needs its own migration summary.
+      migrationCommittedForVersion = undefined
       restoreInput(claimed, payload.signal)
       throw early
     }
@@ -277,12 +262,14 @@ export function installRouteAdmission(
           restoreInput(claimed, payload.signal)
           throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
-        // S15/18-C3: a successful compaction committed after the last request
-        // header means this route change's migration already ran — the summary
-        // checkpoint is durable on the surface, and the migration must not be
-        // repeated. The admission proceeds directly to the post-migration
-        // normal review and the re-frozen request.
-        const alreadyCommitted = migrationCommittedAfterLastRequest(agent)
+        // S15/18-C3: the in-memory flag tracks which target version's
+        // migration already committed a compaction. If the version matches
+        // the frozen version, the migration is already done for this route
+        // change — the summary checkpoint is on the surface and the
+        // compaction transaction is durable. If the version changed (a new
+        // target saved after the migration), the flag is stale and the
+        // migration re-runs for the new route change.
+        const alreadyCommitted = migrationCommittedForVersion === frozen.targetVersion
         const measurement = meter.measure(agent.session, agent.session.requestHeader())
         const range = alreadyCommitted ? null : selectRouteMigrationRange(agent.session, measurement)
         if (!alreadyCommitted && (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range))) {
@@ -294,55 +281,31 @@ export function installRouteAdmission(
           restoreInput(claimed, payload.signal)
           throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
-        // Summary-input metering scoped to the actual summary envelope: the
-        // region's priced nodes (under the candidate route's own header) plus
-        // the system head, the tools overhead (the meter's total minus its
-        // per-node sum), and a conservative instruction margin. Approved new
-        // route first; the still-approved old actual route is the only
-        // fallback; unknown or insufficient capacity on both fails closed.
-        const header = agent.session.requestHeader()
-        const headerFor = (route: AgentTeamModelSelection) => ({
-          config: { provider: route.provider, model: route.model },
-          ...(header?.tools === undefined ? {} : { tools: header.tools }),
-        })
-        const rangeStartIdx = range === null ? 0 : agent.session.surface.nodes.indexOf(range.start)
-        const rangeEndIdx = range === null ? 0 : agent.session.surface.nodes.indexOf(range.end)
-        const systemHeadTokens = rangeStartIdx > 0 ? measurement.nodes[0]?.tokens ?? 0 : 0
-        const capacityFor = async (route: AgentTeamModelSelection) => {
+        // Build the ordered approved candidates for the migration summary:
+        // the approved new route first, the still-approved old actual route as
+        // the only fallback. The engine's summarize override meters the actual
+        // envelope it receives and picks the first candidate whose window
+        // fits; unknown capacity routes are excluded before the call.
+        const candidates: { route: AgentTeamModelSelection; contextWindow: number }[] = []
+        for (const route of [frozen.route, actual]) {
           const capacity = await deps.routeCapacity(route, payload.signal)
-          if (!capacity.known || capacity.contextWindow === undefined) return undefined
-          const measured = meter.measure(agent.session, headerFor(route))
-          const allNodeTokens = measured.nodes.reduce((total, node) => total + node.tokens, 0)
-          const toolsTokens = Math.max(0, measured.totalTokens - allNodeTokens)
-          const regionTokens = range === null ? 0 : measured.nodes
-            .slice(rangeStartIdx, rangeEndIdx + 1)
-            .filter(node => surfaceHas(agent.session, node.seq))
-            .reduce((total, node) => total + node.tokens, 0)
-          // MEMBER_OUTPUT_RESERVE doubles as the instruction margin: the
-          // compaction instruction is bounded well under this reserve.
-          const summaryInput = regionTokens + systemHeadTokens + toolsTokens + MEMBER_OUTPUT_RESERVE
-          return summaryInput + MEMBER_SUMMARY_TOKENS <= capacity.contextWindow ? route : undefined
-        }
-        const summaryRoute = await capacityFor(frozen.route) ?? await capacityFor(actual)
-        if (summaryRoute === undefined) {
-          const detail = 'the summary capacity is unknown or insufficient on both the approved new route and the still-approved old route'
-          pausedDetail = detail
-          deps.onPause(detail)
-          restoreInput(claimed, payload.signal)
-          throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+          if (capacity.known && capacity.contextWindow !== undefined) {
+            candidates.push({ route, contextWindow: capacity.contextWindow })
+          }
         }
         if (!alreadyCommitted) {
-          engine!.setSummaryRoute(summaryRoute)
+          engine!.setMigrationCandidates(candidates)
           await engine!.compactRegion(range!.start, range!.end, agent, payload.signal)
+          // The migration's compaction committed for this target version.
+          migrationCommittedForVersion = frozen.targetVersion
           // Assembly–admission consistency (S03): this step's assembly captured
           // the pre-migration route (the loop assembles before the request
           // waterfall), so this step's prompt was built for the old route's
-          // model. Silently stitching the new route onto the old prompt would
-          // mismatch the assembly variables; the admission ends here — the
-          // claimed input returns to the pending Inbox and the next turn
-          // re-assembles on the migrated surface under the durable target.
-          // The migration's compaction is already durable: the next admission
-          // sees `migrationCommittedAfterLastRequest` and skips re-compaction.
+          // model. The admission ends here — the claimed input returns to the
+          // pending Inbox and the next turn re-assembles on the migrated
+          // surface under the durable target. The next admission sees
+          // `migrationCommittedForVersion === frozen.targetVersion` and skips
+          // re-compaction.
           restoreInput(claimed, payload.signal)
           throw new MemberRouteAdmissionStop({ kind: 'route-diverged' })
         }
