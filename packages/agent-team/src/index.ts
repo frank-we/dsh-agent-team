@@ -293,15 +293,19 @@ interface InboxNoticeDelivery {
 }
 
 /**
- * Why a Member's automatic notification retry is stopped: a failed flush or
- * delivery. The ledger debt and the precise diagnostic stand; only an explicit
- * recovery — activation, a session transition's rederivation, or a new
- * generation — re-arms the notice path. Commits, deadlines and status edges do
- * not spin on a Member whose Session could not take the last notice.
+ * Why a Member's automatic notification retry is stopped. The ledger debt and
+ * the precise diagnostic stand; only a re-verification that actually proves
+ * the path works again — an activation or transition rederiving the durable
+ * facts over a working medium, a successful stored-prefix read, or a
+ * successful flush — re-arms it. Commits, deadlines and status edges do not
+ * spin on a Member whose Session could not take the last notice.
  */
 interface NotificationStop {
+  /** The stage that failed: the queue write, the durability confirmation, or the recovery evidence read. */
+  readonly blockedBy: 'delivery' | 'flush' | 'recovery-read'
   readonly detail: string
-  readonly lane: NotificationLane
+  /** The lane whose delivery attempt failed; absent when no lane attempted. */
+  readonly lane?: NotificationLane
   readonly occurredAt: string
 }
 
@@ -1400,10 +1404,6 @@ export default class AgentTeam extends TypertRemoteService {
     const member = this.requireLedger().getMember(request.memberId)
     if (member === undefined || !this.requireLedger().participatesIn(request.memberId, request.workspaceId)) throw new Error(`unknown Member '${request.memberId}' in workspace '${request.workspaceId}'`)
     this.recovery.stopTracking(request.memberId, 'manual')
-    // The operator's explicit recovery is what a stopped notification retry
-    // waits for: it re-arms the notice path the same way an activation does,
-    // whether the recovery rebuilds the generation or continues the live one.
-    this.notificationStops.delete(request.memberId)
     const handle = this.handles.get(request.memberId)
     // A committed renewal or rollover whose retire or activation never finished leaves no live generation (or the retired one still live):
     // recovery finishes that recorded transition rather than restarting a Session the ledger has moved off.
@@ -1445,8 +1445,46 @@ export default class AgentTeam extends TypertRemoteService {
       await this.reactivateMember(request.memberId)
       return Object.freeze({ status: this.memberStatus(member) })
     }
+    // The operator recovery re-verifies what a stop names before anything
+    // re-arms: the stored-prefix read and the durability confirmation both
+    // have to succeed. A still-failing stage keeps or re-establishes its stop
+    // with the precise reason — the automatic path stays stopped — while the
+    // continuation itself still steers, because the operator asked for it.
+    await this.recoverNotificationBookkeeping(member, handle.agent)
+    await this.verifyRecoveryDurability(member, handle.agent)
     this.steerResume(member, this.manualResumeText(), 'operator recovery')
     return Object.freeze({ status: this.memberStatus(member) })
+  }
+
+  /**
+   * The durability half of an explicit recovery: confirm the Session medium
+   * can actually take a notice. A successful flush clears the flush-stage
+   * stops; a rejection, a no-listener flush, or a composition without any
+   * durability capability keeps or re-establishes the stop with its precise
+   * reason. Awaited on the operator-recovery path so the outcome is known
+   * before the recovery reports; the activation-path check runs from the
+   * delivery with exact-generation guards instead.
+   */
+  private async verifyRecoveryDurability(member: AgentTeamAgentMember, agent: Agent): Promise<void> {
+    const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
+    if (sessions === undefined) {
+      this.notificationStops.set(member.memberId, { blockedBy: 'flush',
+        detail: 'no durability capability is composed to confirm queued notices against', occurredAt: new Date().toISOString() })
+      return
+    }
+    try {
+      const participated = await sessions.flush(agent.session)
+      if (participated) {
+        const stop = this.notificationStops.get(member.memberId)
+        if (stop?.blockedBy === 'flush') this.notificationStops.delete(member.memberId)
+        return
+      }
+      this.notificationStops.set(member.memberId, { blockedBy: 'flush',
+        detail: 'flush confirmed no durability listener: queued notices are not durable', occurredAt: new Date().toISOString() })
+    } catch (error) {
+      this.notificationStops.set(member.memberId, { blockedBy: 'flush',
+        detail: `flush rejected: ${failureDetail(error)}`, occurredAt: new Date().toISOString() })
+    }
   }
 
   /**
@@ -2669,9 +2707,21 @@ export default class AgentTeam extends TypertRemoteService {
   private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent): Promise<void> {
     const read = await this.sessionReader.read(agent.session.id)
     if (!read.ok) {
-      this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty and every durable unread fact rederives on the next wake`)
+      // The trusted evidence rederivation is blocked: not a fallback to the
+      // old blind delivery. The stop names the read stage, the generic
+      // activation never clears it, and the next successful read — from an
+      // explicit recovery re-verification or a repaired store — releases it.
+      this.notificationStops.set(member.memberId, { blockedBy: 'recovery-read',
+        detail: `the stored Session could not be read (${read.failure.kind}): ${read.failure.detail}`,
+        occurredAt: new Date().toISOString() })
+      this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
       return
     }
+    // A readable prefix re-arms the recovery path — and only that path: a
+    // delivery or flush stop from a failed attempt stands until its own
+    // re-verification.
+    const readStop = this.notificationStops.get(member.memberId)
+    if (readStop?.blockedBy === 'recovery-read') this.notificationStops.delete(member.memberId)
     const fold = foldNotificationRecovery(read.inspection.events as never)
     const batches: { timely?: string; ordinary?: string } = {}
     // Only a settled outcome may stand a lane down: a queued notice still
@@ -3439,9 +3489,21 @@ export default class AgentTeam extends TypertRemoteService {
     const mainNotifications = material.main
     const scope = this.memberScope(member.memberId, agent.id)
     const causeText = this.notificationCauseText(cause)
-    // Explicit recovery re-arms a stopped Member: an activation is the
-    // operator's own action, and a session transition is a new generation
-    // rederiving the same durable facts.
+    // A recovery-read stop means the trusted evidence rederivation itself is
+    // blocked: no activation may fall back to the old blind delivery, because
+    // presenting anything without a readable prefix is exactly what the stop
+    // exists to prevent. Only a successful stored-prefix read clears it.
+    const existingStop = this.notificationStops.get(member.memberId)
+    if (existingStop !== undefined && existingStop.blockedBy === 'recovery-read') {
+      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the recovery evidence rederivation is stopped by an unreadable stored Session (${existingStop.detail}); the durable unread facts stay owed until a successful re-verification`)
+      return
+    }
+    // Explicit recovery re-arms a stopped Member whose stop names a failed
+    // attempt — a failed queue write or a failed durability confirmation: an
+    // activation is the operator's own action, and a session transition is a
+    // new generation rederiving the same durable facts. The recovery attempt
+    // below re-runs the failed stage and re-establishes the stop if it fails
+    // again.
     if (cause.kind === 'transition' || cause.kind === 'activation') this.notificationStops.delete(member.memberId)
     if (notifications.length === 0 && mainNotifications.length === 0) {
       this.dropInboxCoverage(member.memberId)
@@ -3456,7 +3518,7 @@ export default class AgentTeam extends TypertRemoteService {
     // the last notice.
     const stop = this.notificationStops.get(member.memberId)
     if (stop !== undefined) {
-      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the automatic notification retry is stopped by an earlier failed ${stop.lane} delivery (${stop.detail}); the durable unread facts stay owed for explicit recovery`)
+      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the automatic notification retry is stopped by an earlier failed ${stop.blockedBy}${stop.lane === undefined ? '' : ` (${stop.lane} lane)`} (${stop.detail}); the durable unread facts stay owed for explicit recovery`)
       return
     }
     // Any ordinary next-turn input already queued (a rollover's or recovery's
@@ -3623,7 +3685,7 @@ export default class AgentTeam extends TypertRemoteService {
       // the facts stay owed, the diagnostic stands, and only an explicit
       // recovery — activation, a session transition, or a new generation —
       // re-arms the notice path.
-      this.notificationStops.set(member.memberId, { detail: failureDetail(error), lane, occurredAt: new Date().toISOString() })
+      this.notificationStops.set(member.memberId, { blockedBy: 'delivery', detail: failureDetail(error), lane, occurredAt: new Date().toISOString() })
       if (error instanceof AgentTeamInvariantError) throw error
       this.ctx.logger.warn(`agent-team: Team Inbox notice delivery failed for ${scope} cause ${causeText} attempt ${attempt} lane '${lane}' (${facts}): ${failureDetail(error)}; the operation is committed and stands, the failed delivery is not retried automatically, and the durable unread facts stay owed for explicit recovery`)
       return
@@ -3638,34 +3700,50 @@ export default class AgentTeam extends TypertRemoteService {
     }
     // A queued notice is delivery intent, not durability: on the recovery
     // entries this card owns — an activation or a session transition's
-    // rederivation — confirm the Session medium actually took the notice. A
-    // rejected flush listener stops this Member's automatic notification
-    // retry with the flush stage named — a crash would lose the queued
-    // notice, so nothing further may ride on it until an explicit recovery
-    // re-arms the path. A session with no durability listener at all is a
-    // normal in-memory shape, not a fault: one diagnostic line, no stop.
-    // Compositions without the Session store skip the check entirely — there
-    // is no medium to confirm. Read through `get`, not `ctx.sessions`: the
-    // Host does not hard-inject the store, and an undeclared property read
-    // throws instead of yielding `undefined`. The in-process commit, release
-    // and recovery-reissue deliveries keep N07's shape — a failed steer there
-    // already stops the retry.
-    const sessions = cause.kind === 'activation' || cause.kind === 'transition'
-      ? this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
-      : undefined
-    if (sessions === undefined) return
-    const queuedSession = agent.session
-    void sessions.flush(queuedSession).then(participated => {
-      if (participated) return
-      this.ctx.logger.debug(`agent-team: Team Inbox notice for ${scope} cause ${causeText} lane '${lane}' is not durable: the Session flush found no durability listener; the queued notice still presents and the ledger debt stands`)
-    }).catch(error => {
-      if (this.handles.get(member.memberId)?.agent !== agent) return // the generation moved on; its activation rederives
-      this.notificationStops.set(member.memberId, {
-        detail: `flush rejected after the ${lane} notice was queued: ${failureDetail(error)}`,
-        lane, occurredAt: new Date().toISOString(),
-      })
-      this.ctx.logger.warn(`agent-team: Team Inbox notice flush failed for ${scope} cause ${causeText} attempt ${attempt} lane '${lane}' stage 'flush' (${facts}): ${failureDetail(error)}; the queued notice stays for this generation, the durable unread facts and control markers stand, the automatic notification retry is stopped until explicit recovery`)
+    // rederivation — confirm the Session medium actually took the notice.
+    // Every outcome that leaves the notice not durable stops this Member's
+    // automatic notification retry with the flush stage named: a rejected
+    // listener, a flush with no durability listener at all, and a composition
+    // with no durability capability to confirm against (the notice would be
+    // lost to a crash either way, so nothing further may ride on it until an
+    // explicit recovery re-arms the path). Read through `get`, not
+    // `ctx.sessions`: the Host does not hard-inject the store, and an
+    // undeclared property read throws instead of yielding `undefined`. The
+    // in-process commit, release and recovery-reissue deliveries keep N07's
+    // shape — a failed steer there already stops the retry.
+    if (cause.kind !== 'activation' && cause.kind !== 'transition') return
+    const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
+    if (sessions === undefined) {
+      this.notificationStops.set(member.memberId, { blockedBy: 'flush',
+        detail: 'no durability capability is composed to confirm the queued notice against', lane, occurredAt: new Date().toISOString() })
+      this.ctx.logger.warn(`agent-team: Team Inbox notice has no durability capability for ${scope} cause ${causeText} attempt ${attempt} lane '${lane}' stage 'flush' (${facts}): the queued notice cannot be confirmed durable, the durable unread facts and control markers stand, and the automatic notification retry is stopped until explicit recovery`)
       this.emitMemberPresenceChanged(member)
+      return
+    }
+    const queuedSession = agent.session
+    const scopeAtAttempt = scope
+    void sessions.flush(queuedSession).then(participated => {
+      // A late result must never mutate a generation that moved on, a Member
+      // that is no longer enabled, or an agent already retiring: the stop
+      // belongs to exactly the Member and generation this attempt served.
+      const live = this.handles.get(member.memberId)?.agent
+      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || this.retiringAgents.has(agent)) return
+      if (participated) return
+      this.notificationStops.set(member.memberId, { blockedBy: 'flush',
+        detail: `flush confirmed no durability listener after the ${lane} notice was queued: the notice is not durable`,
+        lane, occurredAt: new Date().toISOString() })
+      this.ctx.logger.warn(`agent-team: Team Inbox notice flush found no durability listener for ${scopeAtAttempt} cause ${causeText} attempt ${attempt} lane '${lane}' stage 'flush' (${facts}): the queued notice is not durable, the durable unread facts and control markers stand, and the automatic notification retry is stopped until explicit recovery`)
+      this.emitMemberPresenceChanged(liveMember)
+    }).catch(error => {
+      const live = this.handles.get(member.memberId)?.agent
+      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || this.retiringAgents.has(agent)) return
+      this.notificationStops.set(member.memberId, { blockedBy: 'flush',
+        detail: `flush rejected after the ${lane} notice was queued: ${failureDetail(error)}`,
+        lane, occurredAt: new Date().toISOString() })
+      this.ctx.logger.warn(`agent-team: Team Inbox notice flush failed for ${scopeAtAttempt} cause ${causeText} attempt ${attempt} lane '${lane}' stage 'flush' (${facts}): ${failureDetail(error)}; the queued notice stays for this generation, the durable unread facts and control markers stand, the automatic notification retry is stopped until explicit recovery`)
+      this.emitMemberPresenceChanged(liveMember)
     })
   }
 

@@ -41,6 +41,10 @@ async function harness(ordinaryDelivery?: { readonly windowMs: number; readonly 
   ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
+  // A deterministic durable medium for the N09 recovery flush verification:
+  // the recovery deliveries confirm durability, and this minimal composition
+  // proves it with an always-participating stub instead of the real store.
+  ctx.provide('sessions', { flush: async () => true })
   provideQuietTokenMeter(ctx)
   await ctx.plugin(agentTeamInvariant)
   await ctx.plugin(SessionProjectionRegistry)
