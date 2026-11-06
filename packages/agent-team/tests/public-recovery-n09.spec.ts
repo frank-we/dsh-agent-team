@@ -58,6 +58,22 @@ interface N09Barrier {
   trusted?: { timely: { factRefs: string[]; omissions: string[] }; ordinary: { factRefs: string[]; omissions: string[] } }
 }
 
+interface N09ClaimBarrier extends N09Barrier {
+  readonly noticeId: string
+  readonly claimedNotices: readonly string[]
+  readonly preStepEntered: boolean
+  readonly claimRemovals: number
+  readonly coldUserMessages: number
+  readonly coldRequestHeaders: number
+  readonly livePending: boolean
+  readonly fold: {
+    readonly timely: { readonly claimed: readonly string[]; readonly pending: readonly string[]; readonly admitted: readonly string[] }
+    readonly ordinary: { readonly claimed: readonly string[]; readonly pending: readonly string[]; readonly admitted: readonly string[] }
+  }
+  readonly ledgerUnread: number
+  readonly claimedObserved: boolean
+}
+
 interface N09RecoveryReport {
   ok: boolean
   activated: boolean
@@ -598,13 +614,29 @@ describe('N09 F12/F13 — the crash windows between commit, claim and admission'
 
   it('F13: a hard kill between claim and admission restarts as unadmitted and re-presents once', async () => {
     const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f13', N09_MODE: 'claimed' })
-    const barrier = await boundedWait(spawned.report, 120_000, 'f13 barrier') as unknown as N09Barrier
+    const barrier = await boundedWait(spawned.report, 120_000, 'f13 barrier') as unknown as N09ClaimBarrier
     try {
       expect(barrier.ok).toBe(true)
       expect(barrier.liveAdmitted).toBe(false)
-      expect((barrier as unknown as { claimedObserved: boolean }).claimedObserved).toBe(true)
       expect(barrier.targetAdapterRequests).toBe(0) // the pre-step hangs before any request or admission
       expect(barrier.flushAllTrue).toBe(true) // the durable cold log holds the claim, no user/message
+      // The window's own live expectation, read from the claim the Host emits:
+      // the exact notice left the durable queue (a claim, not a cancellation —
+      // the claimed event fires only for claims), the pre-step really entered,
+      // and no admission or request evidence ever appended.
+      expect(barrier.noticeId).toBeDefined()
+      expect(barrier.claimedNotices).toEqual([barrier.noticeId])
+      expect(barrier.preStepEntered).toBe(true)
+      expect(barrier.claimRemovals).toBeGreaterThanOrEqual(1)
+      expect(barrier.coldUserMessages).toBe(0)
+      expect(barrier.coldRequestHeaders).toBe(0)
+      expect(barrier.livePending).toBe(false) // the claimed notice is no longer queued
+      // The live fold classifies the same prefix as claimed-never-admitted,
+      // and the ledger's own unread still owes the mention's facts.
+      expect(barrier.fold.timely.claimed).toEqual([barrier.noticeId])
+      expect(barrier.fold.timely.pending).toEqual([])
+      expect(barrier.fold.timely.admitted).toEqual([])
+      expect(barrier.ledgerUnread).toBeGreaterThan(0)
       await killWithSigkill(spawned)
       const recovery = await runRecovery({
         N09_ROOT: barrier.root,
@@ -622,6 +654,13 @@ describe('N09 F12/F13 — the crash windows between commit, claim and admission'
       expect(recovery.oldBodyRequested).toBe(true)
       expect(recovery.newBodyRequested).toBe(true)
       expect(recovery.newRequestCount).toBe(1)
+      // The one re-presentation carries the claimed notice's own fact as a
+      // full body bound to its message ref, so the recovery and the live
+      // expectation name the same fact.
+      expect(recovery.recoveryNotices).toHaveLength(1)
+      expect(recovery.recoveryNotices![0]!.detail).toContain(barrier.targetMessageRef)
+      expect(recovery.recoveryNotices![0]!.identity).not.toContain(barrier.targetMessageRef)
+      expect(recovery.oldBodyStillQueued).toBe(false)
     } finally {
       if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
     }

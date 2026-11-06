@@ -27,6 +27,15 @@ function ownTrustedSource(agent: Parameters<typeof logEventsOf>[0]) {
   return { timely: binding('timely'), ordinary: binding('ordinary') }
 }
 
+/** Wait until the condition holds, failing with a diagnostic after the deadline instead of guessing a delay. */
+async function waitForCondition(what: string, holds: () => boolean, deadlineMs = 15_000): Promise<void> {
+  const deadline = Date.now() + deadlineMs
+  while (!holds()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+}
+
 async function main(): Promise<void> {
   const tag = process.env.N09_TAG ?? 'admitted'
   const mode = process.env.N09_MODE ?? 'admitted'
@@ -34,9 +43,15 @@ async function main(): Promise<void> {
     // F13: the notice is claimed (removed from the durable queue) and the
     // Agent's pre-step hangs, so no `user/message` admission ever appends —
     // the real claimed-never-admitted window, gated at the public pre-step
-    // seam rather than synthesized with adapter responses. The claim splice
-    // and the turn boundaries are flushed with a real writer before the
-    // parent's SIGKILL.
+    // seam rather than synthesized with adapter responses. The fixture waits
+    // for the claim event itself (the Host emits it when the notice leaves
+    // the durable queue) instead of guessing a delay, names the exact notice
+    // it observed, and reads the layered cold counts, the live fold's claim
+    // classification and the ledger's own unread from the live mediums: the
+    // independent live expectation the recovery process is compared against.
+    // The claim is a claim, not a cancellation: the Host's claimed event
+    // fires only for claims, so a cancel splice can never pose as this
+    // window's stage.
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('never reached'))
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
@@ -49,21 +64,30 @@ async function main(): Promise<void> {
       presetId: 'team-member', projectRefs: [projectRef],
     })
     const agent = boot.ctx.agents.get(member.status.member.sessionId)!
-    let releasePreStep: (() => void) | undefined
     const preStepGate = Promise.withResolvers<void>()
+    let preStepEnteredSettled = false
     boot.ctx.on('agent/pre-step', async ({ agent: subject }, next) => {
       if (subject !== agent) return next()
+      preStepEnteredSettled = true
       await preStepGate.promise
-      releasePreStep = () => { preStepGate.resolve() }
       return next()
+    })
+    const claimedNotices: string[] = []
+    boot.ctx.on('agent/inbox/claimed', ({ agent: subject, message }) => {
+      if (subject === agent) claimedNotices.push(String(message.id))
     })
     const thread = await boot.ctx.agentTeam.startThread({
       requestId: requestId(`${tag}-thread`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@claimed-worker claimed window body',
     })
-    await new Promise(resolve => setTimeout(resolve, 100)) // the claim splice lands, the pre-step hangs
-    const liveEvents = agent.session.ownEvents() as unknown as Array<{ type: string; data: { id?: string } }>
-    const claimedObserved = liveEvents.some(event => event.type === 'agent/inbox/spliced')
+    await waitForCondition(`the ${tag} claim event`, () => claimedNotices.length > 0)
+    await waitForCondition(`the ${tag} pre-step entry`, () => preStepEnteredSettled)
+    const liveEvents = agent.session.ownEvents() as unknown as Array<{ type: string; data: { inserted?: ReadonlyArray<unknown>; id?: string } }>
+    const spliceEvents = liveEvents.filter(event => event.type === 'agent/inbox/spliced')
+    const claimRemovals = spliceEvents.filter(event => (event.data.inserted ?? []).length === 0).length
     const liveAdmitted = liveEvents.some(event => event.type === 'user/message')
+    const queuedNow = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => String(message.id))
+    const inbox = boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId })
+    const fold = foldNotificationRecovery(logEventsOf(agent) ?? [])
     let flushParticipants = 0
     const offFlush = boot.ctx.on('session/flush', () => { flushParticipants += 1 })
     const flushAllTrue = await boot.ctx.sessions.flush(agent.session)
@@ -72,8 +96,17 @@ async function main(): Promise<void> {
       ok: true, mode, root: boot.root, ledgerSqlitePath: boot.ledgerSqlitePath,
       projectRef, memberId: String(member.status.member.memberId), sessionId: String(agent.session.id),
       workspaceId: boot.workspaceId, handle: 'claimed-worker', threadRef: thread.thread.threadRef, targetMessageRef: thread.message.messageRef,
-      noticeId: undefined as string | undefined, liveAdmitted, livePending: false,
-      claimedObserved, targetAdapterRequests: adapter.requests.length, completedTurnEnd: false, flushAllTrue, flushParticipants,
+      noticeId: claimedNotices[0]!, claimedNotices: [...claimedNotices], preStepEntered: true,
+      claimRemovals, coldUserMessages: liveEvents.filter(event => event.type === 'user/message').length,
+      coldRequestHeaders: liveEvents.filter(event => event.type === 'request/header').length,
+      liveAdmitted, livePending: queuedNow.includes(claimedNotices[0]!),
+      fold: {
+        timely: { claimed: [...fold.timely.claimed], pending: fold.timely.pending.map(notice => notice.messageId), admitted: fold.timely.admitted.map(notice => notice.messageId) },
+        ordinary: { claimed: [...fold.ordinary.claimed], pending: fold.ordinary.pending.map(notice => notice.messageId), admitted: fold.ordinary.admitted.map(notice => notice.messageId) },
+      },
+      ledgerUnread: inbox.items.find(item => item.thread.threadRef === thread.thread.threadRef)?.unreadCount ?? 0,
+      claimedObserved: claimedNotices.length > 0, targetAdapterRequests: adapter.requests.length, completedTurnEnd: false,
+      flushAllTrue, flushParticipants,
     }
     process.stdout.write(JSON.stringify(report) + '\n')
     await new Promise<never>(() => { /* hold forever */ })
