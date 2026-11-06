@@ -1050,10 +1050,11 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   // Promotion ends the panel's job, so this Back lands on a bare Project.
   await expect.poll(async () => await page.locator('[data-team-panel]').count()).toBe(0)
 
-  // The Project's two readings form one tab stop; arrow keys move selection with
-  // focus.
+  // The Project's three tabs form one tab stop; arrow keys move selection with
+  // focus, and End/Home reach its two ends.
   const feedTab = page.getByRole('tab', { name: '主对话' })
   const boardTab = page.getByRole('tab', { name: '看板' })
+  const latestTab = page.getByRole('tab', { name: '最新' })
   await feedTab.waitFor()
   expect(await feedTab.getAttribute('aria-selected')).toBe('true')
   expect(await boardTab.getAttribute('tabindex')).toBe('-1')
@@ -1123,8 +1124,11 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await expect.poll(async () => await feedTab.getAttribute('aria-selected')).toBe('true')
   await expect.poll(async () => await page.getByRole('textbox', { name: '消息内容' }).count()).toBeGreaterThanOrEqual(1)
   await feedTab.focus()
+  // End/Home reach the tab strip's two ends: the third tab made 【最新】 the last
+  // one, so the board is no longer what End lands on (AC28's three-tab cycle).
   await page.keyboard.press('End')
-  await expect.poll(async () => await boardTab.getAttribute('aria-selected')).toBe('true')
+  await expect.poll(async () => await latestTab.getAttribute('aria-selected')).toBe('true')
+  await expect.poll(() => page.evaluate(() => document.activeElement?.textContent ?? '')).toBe('最新')
   await page.keyboard.press('Home')
   await expect.poll(async () => await feedTab.getAttribute('aria-selected')).toBe('true')
 
