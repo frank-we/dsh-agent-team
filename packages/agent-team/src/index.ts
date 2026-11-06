@@ -456,6 +456,12 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private readonly recoveredNotificationBatches = new Map<AgentTeamMemberId, { timely?: string; ordinary?: string }>()
   /**
+   * Team notices claimed from the durable queue per live Session, not yet
+   * admitted by a `user/message`. Cleared at every turn end; a turn that ends
+   * without completing reports the claimed-never-admitted window once.
+   */
+  private readonly claimedTeamNotices = new Map<SessionId, string[]>()
+  /**
    * Members whose automatic notification retry is stopped by a failed flush or delivery. The debt stands and the
    * diagnostic is kept; explicit recovery (activation, session transition, new generation) is the way back in.
    */
@@ -908,8 +914,17 @@ export default class AgentTeam extends TypertRemoteService {
     // `agent/inbox/spliced` deliberately carries no cancellation owner, so a
     // claimed notice is a normal consumed wake, while a discarded one the Host
     // did not itself retire is the narrowest Team-owned signal of a drop.
-    this.ctx.on('agent/inbox/claimed', ({ message }) => {
+    this.ctx.on('agent/inbox/claimed', ({ agent, message }) => {
       this.pendingTeamWakes.delete(message.id)
+      // A claim is the middle of the three-stage journey: the notice left the
+      // durable queue but no `user/message` proves request input yet. Track it
+      // so the turn's outcome names the exact stage — a completed turn
+      // settles it, a blocked turn reports the claimed-never-admitted window.
+      if (this.isTeamWake(message)) {
+        const claimed = this.claimedTeamNotices.get(agent.id) ?? []
+        claimed.push(message.id)
+        this.claimedTeamNotices.set(agent.id, claimed)
+      }
     })
     this.ctx.on('agent/inbox/discarded', ({ agent, message }) => {
       // A discard this Host itself initiated is expected whatever tracked it: the
@@ -929,10 +944,19 @@ export default class AgentTeam extends TypertRemoteService {
     // aborted, max-tokens — neither releases nor arms. The attempt runs from a
     // fresh stack so the observer never blocks or awaits the Agent loop.
     this.ctx.on('session/event', (session, event) => {
-      if (event.type !== 'turn/end' || event.data.reason.kind !== 'completed') return
+      if (event.type !== 'turn/end') return
       for (const [memberId, handle] of this.handles) {
         if (handle.agent.session !== session) continue
-        this.ordinaryScheduler.onCompletedTurn(memberId)
+        // A turn that ends without admitting its claimed Team notices is the
+        // claimed-never-admitted window: the notices left the durable queue,
+        // no `user/message` exists, and the facts stay owed and unread. The
+        // precise stage is named once per turn, never silently dropped.
+        const claimed = this.claimedTeamNotices.get(session.id)
+        this.claimedTeamNotices.delete(session.id)
+        if (claimed !== undefined && claimed.length > 0 && event.data.reason.kind !== 'completed') {
+          this.ctx.logger.warn(`agent-team: ${claimed.length} claimed Team notice(s) (${claimed.join(', ')}) never reached request input: the turn ended '${event.data.reason.kind}' after the claim, so the notices are not admitted; the durable facts stay owed and unread, and the next rederivation presents them at most once per recovery`)
+        }
+        if (event.data.reason.kind === 'completed') this.ordinaryScheduler.onCompletedTurn(memberId)
         return
       }
     })
@@ -964,6 +988,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.modelSelections.clear()
         this.memberRuntime.disposeAll()
         this.runningAgents.clear()
+        this.claimedTeamNotices.clear()
         await domain.close()
         await this.backend?.close()
       } catch (error) {

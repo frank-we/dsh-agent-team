@@ -20,9 +20,9 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import AgentTeam from '../src/index.ts'
-import { ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
+import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
 import { realHarness } from './helpers/member-harness.ts'
-import { driveAdmittedBarrier } from './helpers/n09-scenario.ts'
+import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-scenario.ts'
 import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
@@ -201,5 +201,112 @@ describe('N09 F02 — a pending splice rederives without stacking', () => {
     } finally {
       if (held.child.exitCode === null && held.child.signalCode === null) held.child.kill('SIGKILL')
     }
+  })
+})
+
+describe('N09 F05–F08 — three-stage layering, one bounded hint per activation, lane-scoped prompts', () => {
+  it('F05: a claimed-never-admitted notice restarts as unadmitted — precise stage diagnostics on both the live turn and the restart', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    const barrier = await driveClaimRejectBarrier(test, 'f05')
+    expect(barrier.claimed).toBe(true)
+    expect(barrier.liveAdmitted).toBe(false)
+    expect(barrier.blockedTurnEnd).toBe(true)
+    expect(barrier.flushAllTrue).toBe(true)
+
+    // Live stage: the blocked turn names the claimed-never-admitted window once.
+    const liveWarns = warn.mock.calls.map(args => String(args[0])).filter(line => line.includes('never reached request input'))
+    expect(liveWarns).toHaveLength(1)
+    expect(liveWarns[0]).toContain("ended 'blocked'")
+    expect(liveWarns[0]).toContain('the durable facts stay owed and unread')
+    warn.mockRestore()
+
+    // Restart stage: the trusted prefix holds the claim without admission, so
+    // no coverage is restored — the activation re-presents the facts once.
+    await test.teamFiber.dispose()
+    const info = vi.spyOn(test.ctx.logger, 'info')
+    const restartWarn = vi.spyOn(test.ctx.logger, 'warn')
+    let liveFiber = await test.ctx.plugin(AgentTeam)
+    const restarted = test.ctx.agents.get(barrier.sessionId as never)!
+    await restarted.whenIdle()
+    expect(restartWarn.mock.calls.map(String).join('\n')).toContain('claimed-never-admitted Team notice(s)')
+    const restartLines = info.mock.calls.map(args => String(args[0])).join('\n')
+    expect(restartLines).toContain('Team Inbox notice queued')
+    expect(adapter.requests.length).toBe(1) // one bounded re-presentation, one request
+    info.mockRestore()
+    restartWarn.mockRestore()
+    // The turn completed, so the re-presented notice is now admitted: a second
+    // restart stands the lane down instead of re-presenting again.
+    await liveFiber.dispose()
+    const secondInfo = vi.spyOn(test.ctx.logger, 'info')
+    liveFiber = await test.ctx.plugin(AgentTeam)
+    const third = test.ctx.agents.get(barrier.sessionId as never)!
+    await third.whenIdle()
+    expect(secondInfo.mock.calls.map(String).join('\n')).toContain('notification recovery rederived')
+    expect(adapter.requests.length).toBe(1) // the settled batch does not re-present
+    secondInfo.mockRestore()
+    await liveFiber.dispose()
+  })
+
+  it('F06: one bounded hint per activation — a notification ending never chains into another recovery', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f06')
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    expect(adapter.requests.length).toBe(1) // the activation's single bounded hint
+    // The turn that consumed the hint ended cleanly: no notification ending
+    // may arm or deliver anything further on its own.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(adapter.requests.length).toBe(1)
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn]).toHaveLength(0)
+  })
+
+  it('F08: the unknown window\u2019s recovery prompt carries its own lane alone — no ordinary backlog rides the timely hint', async () => {
+    const gated = new GatedAdapter(1)
+    const test = await realHarness(gated, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f08', { ordinaryDebt: true })
+    expect(barrier.ordinaryThreadRef).toBeDefined()
+    await test.teamFiber.dispose()
+    const restartInfo = vi.spyOn(test.ctx.logger, 'info')
+    await test.ctx.plugin(AgentTeam)
+    const queuedLanes = restartInfo.mock.calls.map(args => String(args[0]))
+      .filter(line => line.includes('Team Inbox notice queued') && line.includes('cause Member activation'))
+      .map(line => /lane '(timely|ordinary)'/.exec(line)?.[1])
+    restartInfo.mockRestore()
+    // The activation gives each lane its own notice; the timely hint wakes the
+    // Member first and the ordinary notice joins the next step boundary.
+    expect(queuedLanes).toEqual(['timely', 'ordinary'])
+    await gated.started.promise // the restart wake gates at the adapter
+    const requestNotices = (gated.requests[0]!.messages as ReadonlyArray<{
+      readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
+      readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+    }>).filter(message => message.source?.form === 'notice' && message.source.teamFacts?.lane !== undefined)
+      .map(message => ({ lane: message.source!.teamFacts!.lane!, text: message.content?.map(part => part.text ?? '').join('\n') ?? '' }))
+    const timely = requestNotices.find(notice => notice.lane === 'timely')
+    expect(timely).toBeDefined()
+    expect(timely!.text).toContain('staged reject body')
+    // The unknown window's recovery prompt carries its own lane alone: no
+    // ordinary route line rides the timely hint. (The route-line marker, not
+    // the shared footer wording.)
+    expect(timely!.text).not.toContain('· newest at')
+    gated.release.resolve()
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The ordinary lane arrived as its own notice in the follow-up step.
+    const followUp = (gated.requests[1]!.messages as ReadonlyArray<{
+      readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
+      readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+    }>).filter(message => message.source?.form === 'notice' && message.source.teamFacts?.lane === 'ordinary')
+      .map(message => message.content?.map(part => part.text ?? '').join('\n') ?? '')
+      .join('\n')
+    expect(followUp).toContain('· newest at')
+    expect(followUp).not.toContain('staged reject body')
   })
 })
