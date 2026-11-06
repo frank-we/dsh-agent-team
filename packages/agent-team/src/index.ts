@@ -3184,8 +3184,15 @@ export default class AgentTeam extends TypertRemoteService {
         // process already admitted. The fold rederives covered and the
         // ordinary wake anchor from the Session log alone — the ledger stays
         // the only authority for what is unread. A planned successor skips
-        // this: exact generation never inherits a dead process's coverage.
-        await this.recoverNotificationBookkeeping(member, created.agent)
+        // this: exact generation never inherits a dead process's coverage. A
+        // superseded fold (the generation moved on during the read) skips the
+        // activation notice entirely — the successor's own activation
+        // rederives.
+        if (await this.recoverNotificationBookkeeping(member, created.agent) === 'superseded') {
+          this.ctx.logger.info(`agent-team: activation for member '${this.memberLabel(member.memberId)}' skipped its recovery rederivation notice: the fold was superseded while reading the stored prefix; the successor generation rederives`)
+          this.scheduleTaskReminderEvaluation()
+          return
+        }
       } else if (lineageParent !== undefined) {
         recoveryCarried = await this.replayCarriedInput(member, created.agent, generationStarted)
       }
@@ -3624,6 +3631,20 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private deliverInboxNotice(agent: Agent, member: AgentTeamAgentMember, cause: NotificationCause, sequenced = false): void {
+    // The final delivery gate, one check for every cause: the exact Agent is
+    // still live, the Member is enabled, the Host still accepts, and nothing
+    // is retiring. (The durable Session binding is enforced on the recovery
+    // helpers themselves, whose awaited results are the ones that can lose a
+    // race.) A result that lost the race — an unload, a suspension, a
+    // generation that moved on — delivers nothing and leaves the durable
+    // facts to the successor's own rederivation.
+    const live = this.handles.get(member.memberId)?.agent
+    const bound = this.requireLedger().getMember(member.memberId)
+    if (live !== agent || bound === undefined || bound.state !== 'enabled'
+      || !this.accepting || this.retiringAgents.has(agent)) {
+      this.ctx.logger.debug(`agent-team: Team Inbox notice not delivered for ${this.memberScope(member.memberId, agent.id)} cause ${this.notificationCauseText(cause)}: the delivery gate found the Member superseded (unload, suspension, a newer generation, or a retirement in flight); the durable facts stay owed and the successor rederives`)
+      return
+    }
     const material = this.requireLedger().notificationSnapshot(member.memberId)
     const notifications = material.threads
     const mainNotifications = material.main
