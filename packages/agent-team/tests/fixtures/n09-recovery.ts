@@ -28,8 +28,9 @@ async function main(): Promise<void> {
   const root = env('N09_ROOT')
   const sessionId = env('N09_SESSION')
   const projectRef = env('N09_PROJECT')
-  const oldBody = env('N09_OLD_BODY')
+  const oldBody = process.env.N09_OLD_BODY ?? ''
   const assertNewFact = process.env.N09_ASSERT === 'new-fact'
+  const compactFence = process.env.N09_ASSERT === 'compact-fence'
   const handle = env('N09_HANDLE')
   // A deterministic corrupt-read window inside the fresh recovery process:
   // the stored-prefix fold's evidence read fails for one Session, so the
@@ -62,6 +63,23 @@ async function main(): Promise<void> {
     await agent.whenIdle()
 
     const status = boot.ctx.agentTeam.members().find(entry => entry.member.memberId === (process.env.N09_MEMBER ?? ''))!
+    // F15: the write fence across the recovery window. The stored notice's
+    // bodies were cropped before the kill, so an active Member write is
+    // refused until an explicit read lands — the fence holds through the
+    // trusted rederivation.
+    let fence: { readonly refused: string; readonly accepted: boolean; readonly afterDetail?: string } | undefined
+    if (compactFence) {
+      const memberActor = { kind: 'member' as const, memberId: env('N09_MEMBER') as never, handle }
+      const write = { requestId: requestId('n09-fence-write'), workspaceId: boot.workspaceId, threadRef: env('N09_THREAD') as never, body: 'a write the cropped notice does not authorize', baseRevision: Number(env('N09_THREAD_REVISION')) }
+      const refused = await boot.ctx.agentTeam['replyAs'](memberActor, write).then(result => result.kind, (error: unknown) => String(error))
+      const refusedAfterRead = await (async () => {
+        const read = await boot.ctx.agentTeam.readThreadForAgent(agent, { requestId: requestId('n09-fence-read'), workspaceId: boot.workspaceId, threadRef: env('N09_THREAD') as never })
+        const revision = (read as unknown as { value?: { thread?: { revision?: number } }; thread?: { revision?: number } }).value?.thread?.revision ?? (read as unknown as { thread?: { revision?: number } }).thread?.revision ?? 0
+        const after = await boot.ctx.agentTeam['replyAs'](memberActor, { ...write, requestId: requestId('n09-fence-write-after-read'), baseRevision: revision }).then(result => ({ kind: result.kind }), (error: unknown) => ({ thrown: String(error) }))
+        return after as { readonly kind?: string; readonly thrown?: string }
+      })()
+      fence = { refused, accepted: refusedAfterRead.kind === 'committed', afterDetail: JSON.stringify(refusedAfterRead) }
+    }
     const queuedBefore = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => message.id)
     const requestsBefore = adapter.requests.length
     const oldBodyRequestedBefore = adapter.requests.some(request => JSON.stringify(request).includes(oldBody))
@@ -141,6 +159,7 @@ async function main(): Promise<void> {
       adapterRequestsBefore: requestsBefore,
       oldBodyRequested: oldBodyRequestedBefore,
       ...(assertNewFact ? { newBodyRequested, oldBodyStillQueued, newRequestCount: adapter.requests.length - requestsBefore, newRequestSummaries, omittedFooter } : {}),
+      ...(fence === undefined ? {} : { fence }),
     }
     process.stdout.write(JSON.stringify(report) + '\n')
   } finally {

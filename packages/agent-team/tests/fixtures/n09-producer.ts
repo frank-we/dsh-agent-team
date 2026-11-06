@@ -1,3 +1,6 @@
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
+
 /**
  * N09 ordinary Node ESM producer that drives a real ADMITTED notice journey —
  * a Thread mention delivered to an idle Member, the notice admitted as a
@@ -140,6 +143,40 @@ async function main(): Promise<void> {
       noticeId: undefined as string | undefined, liveAdmitted: true, livePending: false,
       targetAdapterRequests: 25, completedTurnEnd: true, flushAllTrue, flushParticipants,
       replies,
+    }
+    process.stdout.write(JSON.stringify(report) + '\n')
+    await new Promise<never>(() => { /* hold forever */ })
+  }
+  if (mode === 'compacted') {
+    // F15: a real admitted notice, then the durable log carries a compaction
+    // that cropped the presented bodies — the write fence must hold through
+    // the recovery: an active write is refused until an explicit read.
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveAdmittedBarrier(boot, adapter, tag)
+    // The compaction-equivalent durable crop: replace the surface events so
+    // the full bodies the notice rendered are no longer model-visible.
+    const agent = boot.ctx.agents.get(barrier.sessionId as never)!
+    const nodes = agent.session.surface.nodes.slice(1)
+    if (nodes.length > 0) {
+      // Cropping the presented bodies: the compaction engine's durable
+      // shape, the same replace the spec-side crop uses.
+      agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Summary: the full bodies were cropped.' }], source: { kind: 'user' } }), {
+        surfaceOp: { op: 'replace', startSeq: SessionSeq(nodes[0]!), endSeq: SessionSeq(nodes.at(-1)!) },
+        sourceEventSeqs: [...nodes],
+      } as never)
+    }
+    let flushParticipants = 0
+    const offFlush = boot.ctx.on('session/flush', () => { flushParticipants += 1 })
+    const flushAllTrue = await boot.ctx.sessions.flush(agent.session)
+    offFlush()
+    const report = {
+      ok: true, mode, root: boot.root, ledgerSqlitePath: boot.ledgerSqlitePath,
+      projectRef: barrier.projectRef, memberId: barrier.memberId, sessionId: barrier.sessionId,
+      workspaceId: barrier.workspaceId, handle: barrier.handle, threadRef: barrier.threadRef, targetMessageRef: barrier.targetMessageRef,
+      noticeId: barrier.noticeId, liveAdmitted: barrier.liveAdmitted, livePending: false,
+      targetAdapterRequests: 1, completedTurnEnd: true, flushAllTrue, flushParticipants,
     }
     process.stdout.write(JSON.stringify(report) + '\n')
     await new Promise<never>(() => { /* hold forever */ })

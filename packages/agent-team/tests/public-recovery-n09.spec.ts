@@ -63,6 +63,7 @@ interface N09RecoveryReport {
   diagnosticClass: string | null
   faultedCommitRequests?: number
   omittedFooter?: string | null
+  fence?: { refused: string; accepted: boolean }
   repairedState?: { stopClassBeforeRepair: string | null; stopCleared: boolean; repairedRequests: number; repairedBodyPresented: boolean }
   queuedBefore: number
   adapterRequestsBefore: number
@@ -318,6 +319,36 @@ describe('N09 F05–F08 — three-stage layering, one bounded hint per activatio
     expect(followUp).toContain('· newest at')
     expect(followUp).not.toContain('staged reject body')
   })
+})
+
+describe('N09 F15 — the write fence holds across a real compaction and recovery', () => {
+  it('after a real surface crop and a hard kill, the recovery refuses an active write until an explicit read', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f15', N09_MODE: 'compacted' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f15 barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      expect(barrier.flushAllTrue).toBe(true)
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_MEMBER: barrier.memberId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: barrier.handle,
+        N09_THREAD: barrier.threadRef,
+        N09_THREAD_REVISION: '1',
+        N09_ASSERT: 'compact-fence',
+      })
+      expect(recovery.ok).toBe(true)
+      // The cropped notice grants nothing: the write is refused with the
+      // original fence, and only an explicit read answers the write.
+      expect(recovery.fence?.refused).toBe('unread_required')
+      expect(recovery.fence?.accepted).toBe(true)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
 })
 
 describe('N09 F09/F10 — flush failure stops the recovery path; only a successful re-verification releases it', () => {
