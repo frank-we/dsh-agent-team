@@ -110,53 +110,95 @@ export interface RecoveryLogEvent {
 export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): RecoveryFold {
   const admitted = new Map<NotificationLane, PersistedNotice[]>()
   const pending = new Map<NotificationLane, PersistedNotice[]>()
-  const lists: Record<'next-step' | 'next-turn', PersistedNotice[]> = { 'next-step': [], 'next-turn': [] }
+  // The full durable queue, position-faithful: every slot the projection
+  // holds, whether or not it carries a Team notice. Splices apply to these
+  // lists exactly as the durable projection applies them — filtering to
+  // notices first would shift every position a non-notice entry occupies.
+  const lists: Record<'next-step' | 'next-turn', QueueSlot[]> = { 'next-step': [], 'next-turn': [] }
   // A claim removes the notice from the durable queue before the request
   // assembly appends its `user/message`, so admission rescues from here: the
   // claim stage is only final when no admission ever follows.
   const claimedQueue = new Map<string, PersistedNotice>()
   const claimed: { timely: string[]; ordinary: string[] } = { timely: [], ordinary: [] }
   const admittedSeq = new Map<NotificationLane, number>()
-  let lastCompletedTurnSeq = -1
+  // Which turn each admission belongs to: the turn open at the admission's
+  // position. Only that turn's own completed end settles the notice — a later
+  // unrelated turn says nothing about it.
+  const admittedTurn = new Map<NotificationLane, number[]>()
+  const openTurns: number[] = []
+  let lastCompletedTurnEndSeq = -1
+  const completedTurnEnds: Array<{ startSeq: number; endSeq: number }> = []
+  let turnStartSeq = -1
   const lastWake = new Map<NotificationLane, number>()
+  // One untrustworthy record poisons the queue reconstruction: the fold
+  // cannot know where the real positions are, so no coverage may be seeded
+  // from it.
+  let untrustedQueue = false
   for (const event of events) {
+    if (event.type === 'turn/start') {
+      turnStartSeq = event.seq
+      openTurns.push(event.seq)
+      continue
+    }
+    if (event.type === 'turn/end') {
+      const reason = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind
+      const startSeq = openTurns.pop() ?? turnStartSeq
+      if (reason === 'completed') {
+        lastCompletedTurnEndSeq = event.seq
+        completedTurnEnds.push({ startSeq, endSeq: event.seq })
+      }
+      continue
+    }
     if (event.type === 'agent/inbox/spliced') {
       const splice = spliceShape(event.data)
-      if (splice === undefined) continue
+      if (splice === undefined) {
+        // A record the fold cannot read positions from: skip it, but the
+        // queue reconstruction is no longer trustworthy, so nothing may
+        // stand down on this prefix.
+        untrustedQueue = true
+        continue
+      }
       // Removals come from the position the splice names, exactly as the
       // durable inbox projection applies them; the event itself never lists
       // what it removed.
       const removed = lists[splice.target].slice(splice.start, splice.start + splice.removedCount)
       lists[splice.target] = lists[splice.target].toSpliced(splice.start, splice.removedCount, ...splice.inserted)
-      for (const notice of removed) {
+      for (const slot of removed) {
+        if (slot.notice === undefined) continue
+        const notice = slot.notice
         const list = pending.get(notice.binding.lane)
         const index = list?.findIndex(entry => entry.messageId === notice.messageId) ?? -1
         if (list !== undefined && index >= 0) list.splice(index, 1)
-        if (splice.canceled) continue
+        // A splice that both removes and inserts is an in-place replacement:
+        // the successor notice carries the facts, so the removed one is queue
+        // history, not a claim awaiting admission.
+        if (splice.canceled || splice.inserted.length > 0) continue
         claimedQueue.set(notice.messageId, notice)
         claimed[notice.binding.lane].push(notice.messageId)
       }
-      for (const notice of splice.inserted) {
-        const list = pending.get(notice.binding.lane) ?? []
-        list.push(notice)
-        pending.set(notice.binding.lane, list)
-        // A spliced-back notice (a rejected pre-step re-queued by a retry) is
-        // pending again, not a lost claim.
-        const claimList = claimed[notice.binding.lane]
-        const claimIndex = claimList.indexOf(notice.messageId)
-        if (claimIndex >= 0) claimList.splice(claimIndex, 1)
-        claimedQueue.delete(notice.messageId)
+      for (const slot of splice.inserted) {
+        const notice = slot.notice
+        if (notice !== undefined) {
+          const list = pending.get(notice.binding.lane) ?? []
+          list.push(notice)
+          pending.set(notice.binding.lane, list)
+          const claimList = claimed[notice.binding.lane]
+          const claimIndex = claimList.indexOf(notice.messageId)
+          if (claimIndex >= 0) claimList.splice(claimIndex, 1)
+          claimedQueue.delete(notice.messageId)
+        }
       }
       continue
     }
     if (event.type === 'user/message') {
       const data = event.data as { id?: unknown }
       if (typeof data.id !== 'string') continue
+      const claimedNotice = claimedQueue.get(data.id)
       const located = (['next-step', 'next-turn'] as const).map(target => {
-        const index = lists[target].findIndex(entry => entry.messageId === data.id)
-        return { target, index, notice: index >= 0 ? lists[target][index] : undefined }
+        const index = lists[target].findIndex(slot => slot.id === data.id)
+        return { target, index, slot: index >= 0 ? lists[target][index] : undefined }
       }).find(entry => entry.index >= 0)
-      const notice = located?.notice ?? claimedQueue.get(data.id)
+      const notice = located?.slot?.notice ?? claimedNotice
       if (notice === undefined) continue
       if (located !== undefined && located.index >= 0) lists[located.target] = lists[located.target].toSpliced(located.index, 1)
       claimedQueue.delete(data.id)
@@ -169,30 +211,36 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       const admittedList = admitted.get(notice.binding.lane) ?? []
       admittedList.push(notice)
       admitted.set(notice.binding.lane, admittedList)
-      admittedSeq.set(notice.binding.lane, event.seq)
+      // The admission belongs to the turn open at this position; that turn's
+      // own completed end is the only one that can settle it.
+      const laneAdmissions = admittedTurn.get(notice.binding.lane) ?? []
+      laneAdmissions.push(turnStartSeq)
+      admittedTurn.set(notice.binding.lane, laneAdmissions)
       const wake = lastWake.get(notice.binding.lane)
       if (wake === undefined || event.time > wake) lastWake.set(notice.binding.lane, event.time)
       continue
     }
-    if (event.type === 'turn/end' && (event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind === 'completed') {
-      if (event.seq > lastCompletedTurnSeq) lastCompletedTurnSeq = event.seq
-      continue
-    }
   }
+  void lastCompletedTurnEndSeq
   const lane = (name: NotificationLane): LaneRecovery => {
     const pendingNotices = pending.get(name) ?? []
     const admittedNotices = admitted.get(name) ?? []
     const newestPending = pendingNotices.at(-1)
     const newestAdmitted = admittedNotices.at(-1)
-    // A queued notice still rides toward presentation, so it outranks an older
-    // admitted one when both name the lane: its batch is the fact set the next
-    // request answers, and its outcome is settled by that queue position.
+    // A queued notice still rides toward presentation, so it outranks an
+    // older admitted one when both name the lane: its batch is the fact set
+    // the next request answers, and its outcome is settled by that queue
+    // position. An admitted notice settles only when its OWN turn ended
+    // completed — a turn that failed, was blocked, or never ended leaves the
+    // unknown window open no matter what later turns did.
     const newest = newestPending ?? newestAdmitted
-    const newestAdmittedSeq = admittedSeq.get(name)
+    const admissions = admittedTurn.get(name) ?? []
+    const ownTurnSettled = admissions.some(admissionTurn =>
+      completedTurnEnds.some(end => end.startSeq === admissionTurn && end.endSeq > admissionTurn))
     return {
-      batch: newest?.binding.batch,
+      batch: untrustedQueue ? undefined : newest?.binding.batch,
       presented: newest !== undefined && newestPending === undefined,
-      settled: newestPending !== undefined || (newestAdmittedSeq !== undefined && lastCompletedTurnSeq > newestAdmittedSeq),
+      settled: !untrustedQueue && (newestPending !== undefined || (newestAdmitted !== undefined && ownTurnSettled)),
       admitted: admittedNotices,
       pending: pendingNotices,
       claimed: claimed[name],
@@ -202,15 +250,19 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
   return { timely: lane('timely'), ordinary: lane('ordinary') }
 }
 
+interface QueueSlot {
+  readonly id: string
+  readonly notice?: PersistedNotice
+}
 interface SpliceShape {
   readonly target: 'next-step' | 'next-turn'
   readonly start: number
   readonly removedCount: number
-  readonly inserted: readonly PersistedNotice[]
+  readonly inserted: readonly QueueSlot[]
   readonly canceled: boolean
 }
 
-/** Reads one splice event's shape without trusting its contents: malformed records are skipped, not folded. */
+/** Reads one splice event's shape without trusting its contents: a record the fold cannot position is reported malformed, never folded. */
 function spliceShape(data: unknown): SpliceShape | undefined {
   if (typeof data !== 'object' || data === null) return undefined
   const { target, start, removedCount, inserted, outcome } = data as {
@@ -223,19 +275,21 @@ function spliceShape(data: unknown): SpliceShape | undefined {
   if (target !== 'next-step' && target !== 'next-turn') return undefined
   if (typeof start !== 'number' || !Number.isInteger(start) || start < 0) return undefined
   if (!Array.isArray(inserted)) return undefined
-  const notices: PersistedNotice[] = []
+  const slots: QueueSlot[] = []
   for (const item of inserted) {
-    if (typeof item !== 'object' || item === null) continue
+    // An entry without identity breaks every later position in this list, so
+    // the record is malformed as a whole rather than folded with a gap.
+    if (typeof item !== 'object' || item === null) return undefined
     const { id, source } = item as { readonly id?: unknown; readonly source?: unknown }
-    if (typeof id !== 'string') continue
+    if (typeof id !== 'string') return undefined
     const binding = noticeBindingOf({ source } as Pick<UserMessage, 'source'>)
-    if (binding !== undefined) notices.push({ messageId: id, binding })
+    slots.push({ id, ...(binding === undefined ? {} : { notice: { messageId: id, binding } }) })
   }
   return {
     target,
     start,
     removedCount: typeof removedCount === 'number' && Number.isInteger(removedCount) && removedCount > 0 ? removedCount : 0,
-    inserted: notices,
+    inserted: slots,
     canceled: outcome === 'canceled',
   }
 }

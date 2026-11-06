@@ -974,6 +974,18 @@ export default class AgentTeam extends TypertRemoteService {
     // aborted, max-tokens — neither releases nor arms. The attempt runs from a
     // fresh stack so the observer never blocks or awaits the Agent loop.
     this.ctx.on('session/event', (session, event) => {
+      // A real admission — the claimed notice's `user/message` reaching the
+      // log — closes the claim stage: only turns that end without one report
+      // claimed-never-admitted.
+      if (event.type === 'user/message') {
+        const claimed = this.claimedTeamNotices.get(session.id)
+        const id = (event.data as { id?: unknown }).id
+        if (claimed !== undefined && typeof id === 'string') {
+          const index = claimed.indexOf(id)
+          if (index >= 0) claimed.splice(index, 1)
+        }
+        return
+      }
       if (event.type !== 'turn/end') return
       for (const [memberId, handle] of this.handles) {
         if (handle.agent.session !== session) continue
@@ -3663,9 +3675,10 @@ export default class AgentTeam extends TypertRemoteService {
     }
     if (ordinaryPlan.trigger === undefined) {
       // Every unread fact the pending notice already presents, so an armed
-      // batch would have nothing new to release: its window is dropped with
-      // the coverage it can no longer answer.
-      this.ordinaryScheduler.forget(member.memberId)
+      // batch would have nothing new to release: the window is dropped with
+      // the coverage it can no longer answer. The wake anchor survives — the
+      // cooldown the trusted recovery restored is still the Member's own.
+      this.ordinaryScheduler.consume(member.memberId)
       if (plans.timely.trigger === undefined) {
         const facts = this.notificationIdentity(notifications, mainNotifications)
         this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: ${plans.timely.signature === '' && plans.ordinary.signature === ''
