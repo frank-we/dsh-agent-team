@@ -1,21 +1,81 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
+import {
+  BlockAssembler, contentHasFile, contentHasImage, LlmError, projectFilesToText, projectImagesForTextModel,
+  projectToolUpdates,
+  type ContentBlock, type FinishReason, type GenerateOptions, type ImageBlock, type LlmImageRequestPricing,
+  type LlmResolvedModelInfo, type LlmRuntime, type Message, type RequestMessage,
+} from '@deepseek-ai/dsh-llm'
+import { estimateContent, estimateMessage, estimateStructuralBlock, estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
 import type { AgentTeamModelSelection } from './types.ts'
 import type {} from './index.ts'
 
 /**
- * One approved candidate route the migration summary may run on, with its
- * known context window. Ordered by preference: the approved new route first,
- * the still-approved old actual route as the only fallback.
+ * One approved candidate route the migration summary may run on, with the
+ * context window the admission approved it under. Ordered by preference: the
+ * approved new route first, the still-approved old actual route as the only
+ * fallback. The window is the approval-time value; the summary re-resolves the
+ * route's live capacity before sending and refuses when it became unknown.
  */
 export interface MigrationSummaryCandidate {
   readonly route: AgentTeamModelSelection
   readonly contextWindow: number
 }
 
+/**
+ * The migration summary's own compaction instruction. The parent engine's
+ * instruction is private to `@deepseek-ai/dsh-compaction-basic`, and this
+ * summary must construct, meter, and send one call-local request object whose
+ * instruction is metered as the message it sends — so the prompt lives here.
+ * It keeps the parent's checkpoint section scaffold so a migration checkpoint
+ * reads like an ordinary one; re-sync the section list when the parent's
+ * instruction evolves.
+ */
+const MIGRATION_INSTRUCTION_TEXT = [
+  'You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.',
+  '',
+  'Output EXACTLY the Markdown structure below: keep every section, in order. Use terse bullets, not prose paragraphs. Write "(none)" for an empty section — never drop a section.',
+  '',
+  '## Primary Request and Intent',
+  "- [the user's original and evolving goals; quote verbatim where the exact wording matters]",
+  '',
+  '## Key Technical Concepts',
+  '- [technologies, frameworks, patterns, and conventions in play]',
+  '',
+  '## Files and Code',
+  '- [exact path: why it matters, key changes or snippets]',
+  '',
+  '## Errors and Fixes',
+  '- [error: how it was resolved, plus any related user feedback]',
+  '',
+  '## Pending Jobs',
+  '- [explicitly requested work not yet completed]',
+  '',
+  '## Current Work',
+  '- [precisely what was in progress at this checkpoint]',
+  '',
+  '## Next Step',
+  '- [the single next action, directly in line with the most recent request, or "(none)"]',
+  '',
+  '## Critical Context',
+  '- [decisions and their rationale, constraints, user preferences, open questions, data needed to continue]',
+  '',
+  'Rules:',
+  '- Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.',
+  '- Capture user feedback and explicit instructions faithfully, especially corrections.',
+  '- Do NOT mention this summarization request or that the context was compacted.',
+  '- Output only the checkpoint text: do not call any tool or take any other action.',
+  '- The conversation may contain a prior `<compacted-summary>` block: treat it as a PRIOR checkpoint — preserve still-true facts, drop stale ones, and merge newer information into one consolidated summary under the same structure.',
+].join('\n')
+
+const MIGRATION_INSTRUCTION_MESSAGE: RequestMessage = Object.freeze({
+  role: 'user',
+  content: Object.freeze([{ type: 'text' as const, text: MIGRATION_INSTRUCTION_TEXT }]),
+})
+
 export default class MemberCompactionEngine extends BasicCompactionEngine {
-  /** Ordered approved candidates for the next migration summary; consumed by the next summarize call. */
+  /** Ordered approved candidates for the pending migration summary; cleared by the gate when the compaction call ends. */
   private migrationCandidates: readonly MigrationSummaryCandidate[] | undefined
 
   override compactIfNeeded(agent: Agent, trigger: CompactionTrigger, signal: AbortSignal): Promise<CompactionResult | null> {
@@ -26,65 +86,200 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
   }
 
   /**
-   * Provide the ordered approved candidates for the next migration summary.
-   * The route-migration gate sets this before `compactRegion`; the `summarize`
-   * override consumes it once, meters the actual input it received, and routes
-   * the call to the first candidate whose window fits. If no candidate fits,
-   * the override throws — the gate's catch pauses the Session.
+   * Provide the ordered approved candidates for the pending migration summary.
+   * The candidates stay armed across the whole `compactRegion` call — including
+   * its internal summary retries — so a retry re-runs on the approved routes
+   * instead of falling back to the parent's default; the gate clears whatever
+   * is left when the call ends, and a completed send clears them immediately.
    */
   setMigrationCandidates(candidates: readonly MigrationSummaryCandidate[]): void {
     this.migrationCandidates = candidates
   }
 
+  /** Drop any pending candidates: no later ordinary compaction may inherit a migration's approved routes. */
+  clearMigrationCandidates(): void {
+    this.migrationCandidates = undefined
+  }
+
   protected override async summarize(input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {
     const candidates = this.migrationCandidates
-    this.migrationCandidates = undefined
-    if (candidates === undefined || candidates.length === 0) return super.summarize(input, agent, signal)
-    // The actual summary envelope, metered here where `input.messages` and
-    // `input.tools` are the exact artifacts the summary call will send: the
-    // meter prices each message individually, the tools ride through the
-    // call's own header, and the instruction plus output budget are bounded
-    // by the summary call's own cap (not the parent config's). The first
-    // candidate whose window fits carries the call; none fitting throws and
-    // the gate's catch pauses the Session.
-    const meter = this.ctx.get('tokenMeter')
-    let inputTokens = 0
-    if (meter !== undefined) {
-      for (const message of input.messages) inputTokens += meter.estimateMessage(message)
+    if (candidates === undefined) return super.summarize(input, agent, signal)
+    // A migration is pending: the approved candidates are the only routes this
+    // summary may use. An empty list means the admission approved nothing —
+    // the summary refuses instead of falling back to the parent's default
+    // (a third route the migration never approved), and the gate's catch
+    // pauses the Session.
+    if (candidates.length === 0) {
+      throw new Error('agent-team: the route migration approved no summary route; the Session pauses instead of summarizing on an unapproved route')
     }
+    return this.streamMigrationSummary(candidates, input, agent, signal)
+  }
+
+  /**
+   * Send the migration summary on the first approved candidate whose live
+   * capacity fits the request this method builds. Each candidate is prepared
+   * as one call-local request object — the exact object the send dispatches —
+   * after that same object has been metered against the route's live capacity:
+   * the projected messages (files to their request text, images under the
+   * route's declared pricing or refused), the projected tool surface from the
+   * session's tool history, the instruction message, and the output cap the
+   * request itself carries. A candidate whose capacity or metering is unknown
+   * is skipped, never sent on faith; when no candidate is sendable the throw
+   * pauses the Session through the gate's catch.
+   */
+  private async streamMigrationSummary(candidates: readonly MigrationSummaryCandidate[], input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {
     for (const candidate of candidates) {
-      if (inputTokens + COMPACTION_INSTRUCTION_RESERVE + MIGRATION_SUMMARY_TOKENS <= candidate.contextWindow) {
-        return this.streamSummaryOn(candidate.route, input, agent, signal)
-      }
+      const prepared = await this.prepareMigrationRequest(candidate, input, agent, signal)
+      if (prepared === undefined) continue
+      if (prepared.requiredTokens > candidate.contextWindow) continue
+      return this.sendMigrationSummary(prepared.options)
     }
     throw new Error(
-      `agent-team: the migration summary's actual input (${inputTokens} tokens from ${input.messages.length} messages`
-      + ` + instruction reserve ${COMPACTION_INSTRUCTION_RESERVE} + output cap ${MIGRATION_SUMMARY_TOKENS})`
-      + ` exceeds every approved route's context window; the Session pauses for explicit recovery`,
+      `agent-team: the migration summary's metered request exceeds every approved route's context window`
+      + ` (or a route's capacity or request pricing is unknown); the Session pauses for explicit recovery`,
     )
   }
 
   /**
-   * Stream one summary call on the migration's chosen route. The route is
-   * bound in the swapped config's local summarization fields (with
-   * modelPolicies cleared so no parent policy can override the choice); the
-   * swap is scoped to this one super.summarize call and restored in finally —
-   * no cross-call mutation survives.
+   * Build the migration summary request for one candidate and meter the exact
+   * envelope the LLM runtime will project and dispatch from it. Returns
+   * `undefined` when the route's capacity or request pricing is unknown —
+   * such a candidate is never sent.
    */
-  private streamSummaryOn(route: AgentTeamModelSelection, input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {
-    const original = this.config
-    ;(this as unknown as { config: typeof original }).config = {
-      ...original,
-      summarizationProvider: route.provider,
-      summarizationModel: route.model,
-      modelPolicies: [],
+  private async prepareMigrationRequest(candidate: MigrationSummaryCandidate, input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<{ readonly options: GenerateOptions; readonly requiredTokens: number } | undefined> {
+    const llm = this.ctx.get('llm')
+    if (llm === undefined) return undefined
+    let modelInfo: LlmResolvedModelInfo
+    try {
+      modelInfo = await llm.resolveModelInfo(candidate.route.provider, candidate.route.model, signal)
+    } catch (error) {
+      if (signal?.aborted === true) throw error
+      return undefined
     }
-    try { return super.summarize(input, agent, signal) }
-    finally { (this as unknown as { config: typeof original }).config = original }
+    if (modelInfo.context?.contextWindow === undefined || modelInfo.context.contextWindow <= 0) return undefined
+    // The request object below is both the metering input and the dispatch
+    // input: the LLM runtime projects files, images, and tool declarations
+    // from exactly these fields, and the metering mirrors that projection
+    // step for step with the same public projections the runtime uses.
+    const options: GenerateOptions = {
+      provider: candidate.route.provider,
+      model: candidate.route.model,
+      messages: [...input.messages, MIGRATION_INSTRUCTION_MESSAGE],
+      toolHistory: agent.session.toolHistory(),
+      ...(input.tools === undefined ? {} : { tools: [...input.tools] }),
+      maxTokens: MIGRATION_SUMMARY_TOKENS,
+      sessionId: agent.session.id,
+      purpose: 'compaction',
+      ...(signal === undefined ? {} : { signal }),
+    }
+    const requiredTokens = this.meterMigrationRequest(options, modelInfo, llm)
+    if (requiredTokens === undefined) return undefined
+    return { options, requiredTokens }
+  }
+
+  /**
+   * Meter the request the runtime will send from `options`: project files to
+   * their request text, project images away for text-only routes, project the
+   * tool declarations the route's update mode derives from the session's tool
+   * history, then price the resulting messages and tool schemas plus the
+   * request's own output cap. Returns `undefined` when a price is unknown —
+   * an image on a route that declares no image pricing is metered unknown,
+   * never sent on a heuristic.
+   */
+  private meterMigrationRequest(options: GenerateOptions, modelInfo: LlmResolvedModelInfo, llm: LlmRuntime): number | undefined {
+    let messages: readonly RequestMessage[] = options.messages
+    if (messages.some(message => contentHasFile(message.content))) {
+      messages = projectFilesToText(messages, ref => llm.fileRequestText(ref))
+    }
+    if (modelInfo.inputModalities !== undefined && !modelInfo.inputModalities.includes('image')
+      && messages.some(message => contentHasImage(message.content))) {
+      messages = projectImagesForTextModel(messages)
+    }
+    const projected = projectToolUpdates(messages, options.tools, modelInfo.toolUpdate, options.toolHistory)
+    const pricing = llm.imageRequestPricing(options.provider, options.model)
+    const messageTokens = this.estimateProjectedMessages(projected.messages, pricing)
+    if (messageTokens === undefined) return undefined
+    const toolTokens = projected.tools === undefined || projected.tools.length === 0 ? 0
+      : estimateToolsTokens({ config: { provider: options.provider, model: options.model }, tools: [...projected.tools] })
+    return messageTokens + toolTokens + (options.maxTokens ?? 0)
+  }
+
+  /**
+   * Price the projected request messages under the fixed heuristic, with every
+   * image occurrence at its route-declared request price. Returns `undefined`
+   * when an image has no route price.
+   */
+  private estimateProjectedMessages(messages: readonly RequestMessage[], pricing: LlmImageRequestPricing | undefined): number | undefined {
+    const images = messages.flatMap(message => message.content.filter((block): block is ImageBlock => block.type === 'image'))
+    if (images.length > 0 && pricing === undefined) return undefined
+    const prices = pricing?.priceImages(images) ?? []
+    if (prices.length !== images.length) return undefined
+    let cursor = 0
+    let total = 0
+    for (const message of messages) {
+      const imageBlocks = message.content.filter((block): block is ImageBlock => block.type === 'image')
+      // The estimator prices role and content only, so a request-only user
+      // input prices identically to its durable form.
+      let tokens = estimateMessage(message as Message)
+      for (const block of imageBlocks) tokens -= estimateStructuralBlock(block)
+      // The heuristic price of each image reference is replaced by the route's
+      // request price, mirroring the meter's own surface algebra.
+      for (const price of prices.slice(cursor, cursor + imageBlocks.length)) {
+        tokens += price.visualTokens + estimateContent([{ type: 'text', text: price.text }])
+      }
+      cursor += imageBlocks.length
+      total += tokens
+    }
+    return total
+  }
+
+  /**
+   * Dispatch the metered request object and reduce the stream to the parent
+   * summarizer's `SummaryResult` contract: terminal failures and truncation
+   * throw fail-closed, image output is rejected, and the summary must carry
+   * text. A completed send consumes the pending candidates — the migration's
+   * summary has run.
+   */
+  private async sendMigrationSummary(options: GenerateOptions): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {
+    const assembler = new BlockAssembler()
+    for await (const chunk of this.ctx.llm.stream(options)) assembler.push(chunk)
+    const failure = summaryFinishFailure(assembler.finish)
+    if (failure !== undefined) throw failure
+    const rawOutput = assembler.blocks()
+    if (contentHasImage(rawOutput)) throw new LlmError('compaction summary cannot contain image output', 'UNSUPPORTED_CONTENT')
+    const summary = rawOutput.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+    if (!summary.some(block => block.text.trim().length > 0)) {
+      throw new Error('summarization produced no text summary content')
+    }
+    this.migrationCandidates = undefined
+    return {
+      summary,
+      rawOutput,
+      llmStreamCall: true,
+      provider: options.provider,
+      model: options.model,
+      ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+      ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
+    }
   }
 }
 
-/** Conservative per-call reserve for the compaction instruction message. */
-export const COMPACTION_INSTRUCTION_RESERVE = 4_096
-/** The migration summary's output cap, aligned with the member summary budget. */
+/** Map a terminal summarization finish to its fail-closed error. */
+function summaryFinishFailure(finish: FinishReason): Error | undefined {
+  switch (finish.kind) {
+    case 'error':
+    case 'aborted': {
+      return new LlmError(finish.failure.message, finish.failure.code, finish.failure)
+    }
+    case 'max-tokens': {
+      const error = new Error('summarization truncated at the token cap (incomplete checkpoint)') as Error & { code?: string }
+      error.code = 'MAX_TOKENS'
+      return error
+    }
+    default:
+      return undefined
+  }
+}
+
+/** The migration summary's output cap: metered and sent as the request's own `maxTokens`. */
 export const MIGRATION_SUMMARY_TOKENS = 16_384

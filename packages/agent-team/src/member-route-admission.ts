@@ -95,8 +95,10 @@ export interface MemberRouteAdmissionDeps {
 /** The public compaction surface a route migration may use inside an open turn. */
 export interface RouteMigrationEngine {
   compactRegion(start: SessionSeq, end: SessionSeq, agent: Agent, signal?: AbortSignal): Promise<unknown>
-  /** Provide ordered approved candidates for the migration summary; consumed by the next summarize. */
+  /** Provide ordered approved candidates for the pending migration summary; they stay armed across the call's summary retries. */
   setMigrationCandidates(candidates: readonly { route: AgentTeamModelSelection; contextWindow: number }[]): void
+  /** Drop any pending candidates: a compaction call that ends without a completed send leaves none behind. */
+  clearMigrationCandidates(): void
 }
 
 /** Minimum recent history the migration keeps verbatim; the summarizer must not consume the working tail. */
@@ -295,19 +297,28 @@ export function installRouteAdmission(
         }
         if (!alreadyCommitted) {
           engine!.setMigrationCandidates(candidates)
-          await engine!.compactRegion(range!.start, range!.end, agent, payload.signal)
-          // The migration's compaction committed for this target version.
-          migrationCommittedForVersion = frozen.targetVersion
-          // Assembly–admission consistency (S03): this step's assembly captured
-          // the pre-migration route (the loop assembles before the request
-          // waterfall), so this step's prompt was built for the old route's
-          // model. The admission ends here — the claimed input returns to the
-          // pending Inbox and the next turn re-assembles on the migrated
-          // surface under the durable target. The next admission sees
-          // `migrationCommittedForVersion === frozen.targetVersion` and skips
-          // re-compaction.
-          restoreInput(claimed, payload.signal)
-          throw new MemberRouteAdmissionStop({ kind: 'route-diverged' })
+          try {
+            await engine!.compactRegion(range!.start, range!.end, agent, payload.signal)
+            // The migration's compaction committed for this target version.
+            migrationCommittedForVersion = frozen.targetVersion
+            // Assembly–admission consistency (S03): this step's assembly captured
+            // the pre-migration route (the loop assembles before the request
+            // waterfall), so this step's prompt was built for the old route's
+            // model. The admission ends here — the claimed input returns to the
+            // pending Inbox and the next turn re-assembles on the migrated
+            // surface under the durable target. The next admission sees
+            // `migrationCommittedForVersion === frozen.targetVersion` and skips
+            // re-compaction.
+            restoreInput(claimed, payload.signal)
+            throw new MemberRouteAdmissionStop({ kind: 'route-diverged' })
+          } finally {
+            // The approved candidates arm exactly this one compaction call —
+            // its summary retries included — and must outlive nothing: a call
+            // that fails, is cancelled, or ends without a completed send drops
+            // them here, so no later ordinary compaction inherits a migration's
+            // approved routes or falls back through them.
+            engine!.clearMigrationCandidates()
+          }
         }
         // alreadyCommitted: the assembly ran on the migrated surface (the
         // summary checkpoint is a surface node), so the assembled selection
