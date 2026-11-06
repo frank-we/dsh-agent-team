@@ -14,7 +14,8 @@ import projectCss from './project.module.css'
  * displayed time is the latest Message's, which is what orders this list — and
  * every open goes through the caller's original routing, so reading stays where
  * it always was. New Messages never move the list: the update hint above it
- * carries the count until the reader asks for a fresh snapshot.
+ * carries the count until the reader asks for a fresh snapshot, and a live
+ * status region announces the count the way the Thread page's own pill does.
  */
 export function TeamLatestThreads({ workspaceId, projectRef, projectLatestThreads, projectLatestThreadsState, subscribeChanges, human, onOpen, t }: {
   readonly workspaceId: WorkspaceId
@@ -30,10 +31,12 @@ export function TeamLatestThreads({ workspaceId, projectRef, projectLatestThread
   return <>
     <div className={projectCss.latestBar}>
       {latest.newThreadCount > 0
-        ? <button type="button" className={projectCss.latestHint} onClick={latest.refresh} aria-label={t('latestUpdateHintAria', { count: latest.newThreadCount })}>
-          <span className={projectCss.latestHintDot} aria-hidden="true" />
-          {t('latestUpdateHint', { count: latest.newThreadCount })}
-        </button>
+        ? <div className={projectCss.latestHintWrap} role="status">
+          <button type="button" className={projectCss.latestHint} onClick={latest.refresh} aria-label={t('latestUpdateHintAria', { count: latest.newThreadCount })}>
+            <span className={projectCss.latestHintDot} aria-hidden="true" />
+            {t('latestUpdateHint', { count: latest.newThreadCount })}
+          </button>
+        </div>
         : <span className={projectCss.latestHintSpacer} />}
       <Button size="sm" variant="outline" disabled={latest.refreshing} onClick={latest.refresh}>{latest.refreshing ? t('latestRefreshing') : t('latestRefresh')}</Button>
     </div>

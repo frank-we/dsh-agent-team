@@ -137,6 +137,8 @@ describe('Team Project latest threads paging and updates', () => {
     await b.changeSubscriptionsReady()
     b.publishProjectUpdate()
     await b.view.findByText('3 个讨论有新消息')
+    // The hint is a live status region, so a screen reader hears the count change.
+    expect(within(b.view.getByRole('tabpanel', { name: '最新' })).getByRole('status').textContent).toContain('3 个讨论有新消息')
     expect(b.projectLatestThreadsState.mock.calls.length).toBe(3)
     for (const call of b.projectLatestThreadsState.mock.calls) {
       expect(call[0].knownThreadRefs.length).toBeLessThanOrEqual(100)
