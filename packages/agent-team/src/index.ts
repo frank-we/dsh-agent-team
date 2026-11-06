@@ -1477,33 +1477,39 @@ export default class AgentTeam extends TypertRemoteService {
     }
     // The operator recovery re-verifies what a stop names before anything
     // re-arms: the stored-prefix read and the durability confirmation both
-    // have to succeed. The verification runs inside the Member's lifecycle
-    // chain — Host-tracked and drainable — and every await returns through
-    // the same guards: exact Agent identity, the durable Session binding,
-    // enabled state, and a Host that still accepts. A generation that moved
-    // on during the waits inherits nothing: no stop is cleared or written for
-    // it, and the successor's own activation rederives. A still-failing stage
-    // keeps or re-establishes its stop with the precise reason — the
-    // automatic path stays stopped — while the continuation itself still
-    // steers the unchanged generation, because the operator asked for it.
+    // have to succeed AND apply — a superseded outcome (unload, suspend, a
+    // newer verification, a generation that moved on) ends the recovery here,
+    // never falls through to a continuation. The verification runs inside the
+    // Member's lifecycle chain — Host-tracked and drainable — and every await
+    // returns through the same guards. A still-failing stage keeps or
+    // re-establishes its stop with the precise reason — the automatic path
+    // stays stopped — while the continuation itself still steers the
+    // unchanged generation, because the operator asked for it.
+    let reverified = true
     await this.enqueueLifecycle(request.memberId, async () => {
       let live = this.handles.get(request.memberId)
-      if (live === undefined || live.agent !== handle.agent) return // the generation moved on before the re-verification started
-      await this.recoverNotificationBookkeeping(member, live.agent)
+      if (live === undefined || live.agent !== handle.agent) { reverified = false; return }
+      if (await this.recoverNotificationBookkeeping(member, live.agent) === 'superseded') { reverified = false; return }
       live = this.handles.get(request.memberId)
-      if (live === undefined || live.agent !== handle.agent) return
-      const liveMember = this.requireLedger().getMember(request.memberId)
-      if (liveMember === undefined || liveMember.state !== 'enabled') return
-      await this.verifyRecoveryDurability(liveMember, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' })
+      const afterRead = this.requireLedger().getMember(request.memberId)
+      if (live === undefined || live.agent !== handle.agent || afterRead === undefined || afterRead.sessionId !== live.agent.id || afterRead.state !== 'enabled') { reverified = false; return }
+      if (await this.verifyRecoveryDurability(afterRead, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' }) === 'superseded') { reverified = false; return }
+      // One final unified check before anything is steered: the Host still
+      // accepts, the exact Agent is live, the ledger still binds this
+      // Session, the Member is enabled, and nothing is retiring.
       live = this.handles.get(request.memberId)
-      if (live === undefined || live.agent !== handle.agent) return
-      if (this.requireLedger().getMember(request.memberId)?.state !== 'enabled') return
+      const beforeSteer = this.requireLedger().getMember(request.memberId)
+      if (live === undefined || live.agent !== handle.agent || beforeSteer === undefined
+        || beforeSteer.sessionId !== live.agent.id || beforeSteer.state !== 'enabled'
+        || !this.accepting || this.retiringAgents.has(live.agent)) { reverified = false; return }
     })
     const liveAfter = this.handles.get(request.memberId)
-    if (liveAfter !== undefined && liveAfter.agent === handle.agent) {
+    const boundAfter = this.requireLedger().getMember(request.memberId)
+    if (reverified && liveAfter !== undefined && liveAfter.agent === handle.agent
+      && boundAfter !== undefined && boundAfter.sessionId === liveAfter.agent.id && boundAfter.state === 'enabled' && this.accepting) {
       this.steerResume(member, this.manualResumeText(), 'operator recovery')
     } else {
-      this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' found its generation replaced during the re-verification; the successor's activation rederives the durable facts, so no continuation is steered`)
+      this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ended without a continuation: the re-verification did not apply (superseded by unload, suspension, a newer verification, or a generation that moved on); the successor's own activation rederives the durable facts`)
     }
     return Object.freeze({ status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
   }
@@ -1535,7 +1541,11 @@ export default class AgentTeam extends TypertRemoteService {
       if (this.currentRecoveryVerificationToken(member.memberId) !== token) return true
       const live = this.handles.get(member.memberId)?.agent
       const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      // memberForAgent resolves by handle, not by the durable binding: the
+      // ledger's current Session must still be exactly the one verified.
+      const bound = liveMember === undefined ? undefined : this.requireLedger().getMember(liveMember.memberId)
       if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
+      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return true
       return false
     }
     const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
@@ -2795,7 +2805,9 @@ export default class AgentTeam extends TypertRemoteService {
     const superseded = (): boolean => {
       const live = this.handles.get(member.memberId)?.agent
       const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      const bound = liveMember === undefined ? undefined : this.requireLedger().getMember(liveMember.memberId)
       if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
+      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return true
       return false
     }
     if (!read.ok) {

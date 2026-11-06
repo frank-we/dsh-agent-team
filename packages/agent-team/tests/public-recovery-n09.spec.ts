@@ -625,20 +625,84 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     // state is torn down, and the late result must not resurrect a stop.
     await test.ctx.agentTeam.suspendMember({ requestId: requestId('n09-gate-suspend'), memberId: barrier.memberId as never })
     expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
+
+    // The shutdown drain owns the tracked promise: with the old flush still
+    // hanging, the unload must NOT finish draining — the effect stays owned
+    // even though the Member is already suspended and the result is
+    // superseded. (`fiber.dispose` returns nothing, so the drain is observed
+    // through the ownership set it must empty.)
+    void test.teamFiber.dispose()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(test.ctx.agentTeam['recoveryEffects'].size).toBe(1) // the drain is waiting on the owned in-flight effect
     gates[0]!.reject(new Error('late flush rejection after suspend'))
-    await new Promise(resolve => setTimeout(resolve, 25))
+    await vi.waitFor(() => { if (test.ctx.agentTeam['recoveryEffects'].size !== 0) throw new Error('the drain has not finished') })
     expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
     const status = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
     expect(status.presence).toBe('unavailable')
+  })
 
-    // The shutdown drain owns the tracked promise: a dispose with an
-    // in-flight verification completes (it does not strand), and the settled
-    // result leaves nothing behind for the retired Member.
-    const dispose = test.teamFiber.dispose()
-    gates[1]?.resolve(true)
-    if (gates.length === 1) gates[0]!.resolve(true)
-    await dispose
-    expect(test.ctx.agentTeam['recoveryEffects'].size > 0).toBe(false)
+  it('the operator recovery hangs on a gated stored read: the unload waits for it, and a corrupt answer ends in the precise stop with a legitimate continuation', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'n09-readgate')
+    // The boot's own recovery read passes; the operator recovery's
+    // re-verification read is gated and later answers corrupt.
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<unknown>
+    }
+    const originalRead = prototype.read
+    let reads = 0
+    let bootDone = false
+    let releaseRead: ((value: { ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }) => void) | undefined
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      reads += 1
+      if (!bootDone) return originalRead.call(this, id) // the boot's own reads pass; only the re-verification is gated
+      return new Promise(resolve => { releaseRead = resolve })
+    }
+    await test.teamFiber.dispose()
+    const info = vi.spyOn(test.ctx.logger, 'info')
+    await test.ctx.plugin(AgentTeam)
+    bootDone = true
+    expect(reads).toBeGreaterThanOrEqual(1)
+    // The operator recovery hangs on the gated re-verification read, inside
+    // the Member's lifecycle chain.
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const recovery = test.ctx.agentTeam.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    await vi.waitFor(() => { if (releaseRead === undefined) throw new Error('the re-verification has not reached the gated read yet') })
+    // The unload waits for the owned effect: the re-verification hangs
+    // inside the Member's lifecycle chain, so the drain cannot finish while
+    // the read hangs.
+    void test.teamFiber.dispose()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(test.ctx.agentTeam['memberLifecycleTails'].has(barrier.memberId as never)).toBe(true)
+    // The gated read answers corrupt: the re-verification applies a
+    // recovery-read stop — and because the Host is still accepting and the
+    // generation unchanged, the operator continuation legitimately steers.
+    releaseRead!({ ok: false, failure: { kind: 'corrupt', sessionId: barrier.sessionId as unknown as SessionId, detail: 'gated read answered corrupt' } })
+    await recovery
+    const repairedAgent = test.ctx.agents.get(barrier.sessionId as never)!
+    await repairedAgent.whenIdle()
+    expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic?.class).toBe('notification-stopped')
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    void warn
+    expect(test.ctx.agentTeam['notificationStops'].get(barrier.memberId as never)?.blockedBy).toBe('recovery-read')
+    expect(info.mock.calls.map(String).join('\n')).toContain('operator recovery continuation steered')
+    // The automatic path stays blocked by the recovery-read stop: the next
+    // commit spends nothing.
+    const before = adapter.requests.length
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.startThread({
+      requestId: requestId('n09-readgate-commit'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} mention while the rederivation is stopped`,
+    })
+    await repairedAgent.whenIdle()
+    expect(adapter.requests.length).toBe(before)
+    info.mockRestore()
+    prototype.read = originalRead
+    await test.ctx.fiber.dispose()
   })
 
   it('a late stale rejection cannot rewrite a path a newer successful recovery already settled', async () => {
