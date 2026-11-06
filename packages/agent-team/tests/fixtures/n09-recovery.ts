@@ -15,6 +15,8 @@
 
 import { bootMemberHarness, ScriptedAdapter, requestId, textResponse } from '../helpers/member-boot.ts'
 import { StoredSessionReader } from '../../src/stored-session-reader.ts'
+import { name as memberContextName } from '../../src/member-context.ts'
+import { name as memberTimeContextName } from '../../src/member-time-context.ts'
 
 const env = (key: string): string => {
   const value = process.env[key]
@@ -91,18 +93,20 @@ async function main(): Promise<void> {
     // so nothing here reads the recovery's own appended notice back.
     // The notices this process's own activation delivered, read off the
     // trailing end of the request it spent: the harness appends the claimed
-    // inbox messages and then the turn's clock snapshot, so the fresh notices
-    // are the trailing notice-form messages and the rebuilt historical ones
-    // never pose as the re-attempt. Each is split into the refs rendered with
-    // a full body and the refs folded to an identity line; F14 asserts this
-    // re-attempt against the producer's own trusted record (folded before its
-    // kill), so nothing here reads the recovery's log back as its own source.
+    // inbox messages, then the Member's own context blocks (identity,
+    // ownership, participation, memory) and the turn's clock snapshot, so the
+    // fresh notices are the notice-form messages the trailing Host context
+    // blocks sit behind, and the rebuilt historical ones never pose as the
+    // re-attempt. Each is split into the refs rendered with a full body and
+    // the refs folded to an identity line; F14 asserts this re-attempt against
+    // the producer's own trusted record (folded before its kill), so nothing
+    // here reads the recovery's log back as its own source.
     const recoveryNotices = adapter.requests.slice(0, requestsBefore).flatMap(request => {
       const messages = (request as { messages?: ReadonlyArray<{ source?: { kind?: string; summary?: string }; content?: ReadonlyArray<{ type?: string; text?: string }> }> }).messages ?? []
       const texts: string[] = []
       for (let index = messages.length - 1; index >= 0; index -= 1) {
         const source = messages[index]!.source
-        if (source?.kind === 'contexera-agent-team-member-time-context') continue
+        if (source?.kind === memberTimeContextName || source?.kind === memberContextName) continue
         if (source?.summary !== 'Team Inbox has unread work.') break
         texts.unshift(messages[index]!.content?.map(part => part.text ?? '').join('\n') ?? '')
       }
@@ -120,6 +124,22 @@ async function main(): Promise<void> {
       return { detail, identity }
     }
     const recoveryNotice = recoveryNotices.map(text => ({ ...noticeRefs(text), text }))
+    // F12: the recovery window's own evidence, read from the live process and
+    // the ledger — the Member's own control listing still names the receipt,
+    // the Member's own narrow control read confirms it, and the ordinary debt
+    // the capped activation deferred stays owed in the ledger.
+    let control: { receiptListed: boolean; controlReadCommitted: boolean; ordinaryUnreadAfter: number } | undefined
+    if (process.env.N09_RECEIPT_ACTIVITY !== undefined) {
+      const listing = boot.ctx.agentTeam.controlInboxForAgent(agent)
+      const receiptListed = listing.items.some(item => item.activityRef === process.env.N09_RECEIPT_ACTIVITY && item.kind === 'close')
+      const read = await boot.ctx.agentTeam.readControlFactForAgent(agent, {
+        requestId: requestId('n09-control-read'), activityRef: process.env.N09_RECEIPT_ACTIVITY as never,
+      })
+      const ordinaryThreadRef = process.env.N09_ORDINARY_THREAD
+      const ordinaryUnreadAfter = boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId }).items
+        .find(item => item.thread.threadRef === ordinaryThreadRef)?.unreadCount ?? 0
+      control = { receiptListed, controlReadCommitted: read.committed, ordinaryUnreadAfter }
+    }
     let newBodyRequested = false
     let oldBodyStillQueued = false
     let newRequestSummaries: Array<{ hasOldBody: boolean; hasNewBody: boolean; noticeHead?: string }> = []
@@ -195,6 +215,7 @@ async function main(): Promise<void> {
       adapterRequestsBefore: requestsBefore,
       oldBodyRequested: oldBodyRequestedBefore,
       recoveryNotices: recoveryNotice,
+      control,
       ...(assertNewFact ? { newBodyRequested, oldBodyStillQueued, newRequestCount: adapter.requests.length - requestsBefore, newRequestSummaries, omittedFooter } : {}),
       ...(fence === undefined ? {} : { fence }),
     }

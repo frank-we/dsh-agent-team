@@ -70,9 +70,25 @@ interface N09RecoveryReport {
   adapterRequestsBefore: number
   oldBodyRequested: boolean
   recoveryNotices?: ReadonlyArray<{ detail: readonly string[]; identity: readonly string[]; text: string }>
+  control?: { receiptListed: boolean; controlReadCommitted: boolean; ordinaryUnreadAfter: number }
   newBodyRequested?: boolean
   oldBodyStillQueued?: boolean
   newRequestCount?: number
+}
+
+interface N09ControlBarrier extends N09Barrier {
+  readonly taskRef: string
+  readonly taskThreadRef: string
+  readonly ordinaryThreadRef: string
+  readonly receiptActivityRef?: string
+  readonly receiptOperationId: string
+  readonly receiptKind: string
+  readonly coldSplices: number
+  readonly coldAdmissions: number
+  readonly coldRequests: number
+  readonly livePending: boolean
+  readonly ledgerUnread: { readonly task: number; readonly ordinary: number }
+  readonly controlCount: number
 }
 
 async function runRecovery(env: Record<string, string>): Promise<N09RecoveryReport> {
@@ -528,30 +544,52 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
 
 
 describe('N09 F12/F13 — the crash windows between commit, claim and admission', () => {
-  it('F12: a hard kill after a durable commit with no durable notice re-presents the facts exactly once', async () => {
-    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f12', N09_MODE: 'unflushed' })
-    const barrier = await boundedWait(spawned.report, 120_000, 'f12 barrier') as unknown as N09Barrier
+  it('F12: a hard kill after a real control commit with no durable notice re-presents the receipt exactly once, and the own control read confirms it', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f12', N09_MODE: 'control' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f12 barrier') as unknown as N09ControlBarrier
     try {
       expect(barrier.ok).toBe(true)
-      expect(barrier.flushAllTrue).toBe(false) // the splice never became durable
+      expect(barrier.flushAllTrue).toBe(false) // no writer ran: the splice never became durable
+      // The cold prefix's real layered counts, read from the dead process's own
+      // log: a control commit with zero queue evidence of any kind.
+      expect(barrier.coldSplices).toBe(0)
+      expect(barrier.coldAdmissions).toBe(0)
+      expect(barrier.coldRequests).toBe(0)
+      expect(barrier.livePending).toBe(false) // derived from the same log, not stated
+      // The ledger owes the Member the close receipt and the ordinary follower
+      // fact — the two debts the crash window must carry across.
+      expect(barrier.receiptActivityRef).toBeDefined()
+      expect(barrier.ledgerUnread.task).toBeGreaterThan(0)
+      expect(barrier.ledgerUnread.ordinary).toBeGreaterThan(0)
       await killWithSigkill(spawned)
       const recovery = await runRecovery({
         N09_ROOT: barrier.root,
         N09_SESSION: barrier.sessionId,
         N09_PROJECT: barrier.projectRef,
-        N09_HANDLE: 'unflushed-worker',
-        N09_OLD_BODY: 'unflushed body',
+        N09_HANDLE: 'control-worker',
         N09_ASSERT: 'new-fact',
+        N09_RECEIPT_ACTIVITY: barrier.receiptActivityRef!,
+        N09_ORDINARY_THREAD: barrier.ordinaryThreadRef!,
       })
       expect(recovery.ok).toBe(true)
       // No pending, no admission evidence: the activation spends exactly one
-      // bounded lane recovery on the durable unread facts, and the new fact
-      // after it rides the next batch without a flood.
+      // bounded recovery notice on the durable unread facts.
       expect(recovery.queuedBefore).toBe(0)
       expect(recovery.adapterRequestsBefore).toBe(1)
-      expect(recovery.oldBodyRequested).toBe(true)
       expect(recovery.newBodyRequested).toBe(true)
       expect(recovery.newRequestCount).toBe(1)
+      // The one recovery notice names the receipt itself — the activity the
+      // close minted for this Member — and carries no ordinary route line:
+      // the ordinary debt keeps its own window under the one-notice cap.
+      expect(recovery.recoveryNotices).toHaveLength(1)
+      expect(recovery.recoveryNotices![0]!.text).toContain(barrier.receiptActivityRef!)
+      expect(recovery.recoveryNotices![0]!.text).not.toContain('· newest at')
+      // The Member's own control surface confirms and consumes the receipt:
+      // the listing names it, and the narrow control read commits.
+      expect(recovery.control?.receiptListed).toBe(true)
+      expect(recovery.control?.controlReadCommitted).toBe(true)
+      // The deferred ordinary debt is not lost: it stays owed in the ledger.
+      expect(recovery.control?.ordinaryUnreadAfter).toBeGreaterThan(0)
       expect(recovery.oldBodyStillQueued).toBe(false)
     } finally {
       if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')

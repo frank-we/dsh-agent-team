@@ -15,6 +15,7 @@ import { driveAdmittedBarrier } from '../helpers/n09-scenario.ts'
 import { requestId } from '../helpers/member-boot.ts'
 import { foldNotificationRecovery } from '../../src/notification-recovery.ts'
 import { logEventsOf } from '../../src/index.ts'
+import { agentTeamHumanActor } from '../../src/ledger.ts'
 
 /** The producer's own trusted record, folded from its live Session prefix before the kill: the binding a recovery must re-attempt against. */
 function ownTrustedSource(agent: Parameters<typeof logEventsOf>[0]) {
@@ -78,35 +79,89 @@ async function main(): Promise<void> {
     await new Promise<never>(() => { /* hold forever */ })
   }
 
-  if (mode === 'unflushed') {
-    // F12: the control commit is durable (SQLite autocommit) while the
-    // Session's notice splice still sits unflushed in the dead process's
-    // buffer — commit completed, inbox insertion never becomes durable.
+  if (mode === 'control') {
+    // F12: a real control operation — a Task close that releases the Member's
+    // own Claim — commits durably (SQLite autocommit) while the Member's inbox
+    // insertion (the notice splice) is gated and never lands. The cold prefix
+    // holds zero splice/claim/admission/request; the ledger owes the Member the
+    // control receipt and one ordinary follower fact. The report reads every
+    // count from the live mediums instead of stating constants.
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('Acknowledged.'))
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     const project = await boot.ctx.agentTeam.createProject({
-      requestId: requestId(`${tag}-project`), workspaceId: boot.workspaceId, name: `N09 ${tag}`, description: 'unflushed commit window',
+      requestId: requestId(`${tag}-project`), workspaceId: boot.workspaceId, name: `N09 ${tag}`, description: 'control commit window',
     })
     const projectRef = project.project.projectRef
     const member = await boot.ctx.agentTeam.addMember({
-      requestId: requestId(`${tag}-member`), workspaceId: boot.workspaceId, handle: 'unflushed-worker', description: `N09 ${tag}`,
+      requestId: requestId(`${tag}-member`), workspaceId: boot.workspaceId, handle: 'control-worker', description: `N09 ${tag}`,
       presetId: 'team-member', projectRefs: [projectRef],
     })
     const agent = boot.ctx.agents.get(member.status.member.sessionId)!
-    // Gate the inbox insertion itself: the steering never completes, so the
-    // control commit is durable (SQLite autocommit) while the Agent inbox
-    // insertion — the notice splice — has not happened at all.
-    agent.steer = () => new Promise<never>(() => { /* hold forever */ }) as never
-    const thread = await boot.ctx.agentTeam.startThread({
-      requestId: requestId(`${tag}-thread`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@unflushed-worker unflushed body',
+    const ledger = boot.ctx.agentTeam['ledger']!
+    const actor = { kind: 'member' as const, memberId: member.status.member.memberId, handle: 'control-worker' }
+
+    // The ordinary debt: one followed Thread the Member has never seen.
+    const followed = await boot.ctx.agentTeam.startThread({
+      requestId: requestId(`${tag}-followed`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: 'The followed Thread opens.',
     })
+    const ordinaryThreadRef = followed.thread.threadRef
+    await ledger.changeAttention({ requestId: requestId(`${tag}-follow`), workspaceId: boot.workspaceId, threadRef: ordinaryThreadRef, action: 'follow', actor })
+    const ordinaryReply = await boot.ctx.agentTeam.reply({
+      requestId: requestId(`${tag}-ordinary-reply`), workspaceId: boot.workspaceId, threadRef: ordinaryThreadRef,
+      body: 'An ordinary update the follower has not seen.', baseRevision: followed.thread.revision,
+    })
+    if (ordinaryReply.kind !== 'committed') throw new Error(`f12 ordinary reply did not commit: ${JSON.stringify(ordinaryReply)}`)
+
+    // The real control operation: the Member claims a Task, then the Human
+    // closes it — the close names the Member's Claim in its released claims,
+    // so the Member is minted a control receipt.
+    const task = await boot.ctx.agentTeam.startThread({
+      requestId: requestId(`${tag}-task`), workspaceId: boot.workspaceId, projectRef, kind: 'task', body: 'Investigate the regression.',
+    })
+    if (task.kind !== 'committed') throw new Error('f12 task did not commit')
+    const taskRef = task.task!.taskRef
+    const taskThreadRef = task.thread.threadRef
+    // A read with nothing unread reports `committed: false` (no watermark
+    // moved, no operation appended) and still carries the Thread it read: the
+    // revision is what the claim needs, not a committed read operation.
+    const claimRead = await ledger.readThread({ requestId: requestId(`${tag}-claim-read`), workspaceId: boot.workspaceId, threadRef: taskThreadRef, actor })
+    const claim = await ledger.changeClaim({ requestId: requestId(`${tag}-claim`), workspaceId: boot.workspaceId, taskRef,
+      action: 'claim', direction: 'implementation', baseRevision: claimRead.value.thread.revision, actor })
+    if (!claim.committed) throw new Error(`f12 claim did not commit: ${JSON.stringify(claim)}`)
+    const humanRead = await ledger.readThread({ requestId: requestId(`${tag}-close-read`), workspaceId: boot.workspaceId, threadRef: taskThreadRef, actor: agentTeamHumanActor() })
+
+    // Gate the inbox insertion itself: the steering never completes, so the
+    // close commit is durable while the notice splice has not happened at all.
+    agent.steer = () => new Promise<never>(() => { /* hold forever */ }) as never
+    const close = await ledger.changeTask({ requestId: requestId(`${tag}-close`), workspaceId: boot.workspaceId, taskRef,
+      action: 'close', baseRevision: humanRead.value.thread.revision, actor: agentTeamHumanActor() })
+    if (!close.committed) throw new Error(`f12 close did not commit: ${JSON.stringify(close)}`)
     await new Promise(resolve => setTimeout(resolve, 100)) // the commit lands; the insertion is still hung
+
+    // The receipt is read from the Member's own control listing — the ledger's
+    // own derivation, not a constant.
+    const controlListing = boot.ctx.agentTeam.controlInboxForAgent(agent)
+    const receipt = controlListing.items.find(item => item.kind === 'close')
+    if (receipt === undefined) throw new Error(`f12 close receipt missing from the control listing: ${JSON.stringify(controlListing)}`)
+    const coldEvents = agent.session.ownEvents() as unknown as readonly { type: string }[]
+    const coldSplices = coldEvents.filter(event => event.type === 'agent/inbox/spliced').length
+    const coldAdmissions = coldEvents.filter(event => event.type === 'user/message'
+      && JSON.stringify((event as { data?: { source?: { summary?: string } } }).data?.source ?? {}).includes('Team Inbox has unread work.')).length
+    const coldRequests = coldEvents.filter(event => event.type === 'request/header').length
+    const inbox = boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId })
+    const unreadOn = (threadRef: string) => inbox.items.find(item => item.thread.threadRef === threadRef)?.unreadCount ?? 0
     const report = {
       ok: true, mode, root: boot.root, ledgerSqlitePath: boot.ledgerSqlitePath,
       projectRef, memberId: String(member.status.member.memberId), sessionId: String(agent.session.id),
-      workspaceId: boot.workspaceId, threadRef: thread.thread.threadRef, targetMessageRef: thread.message.messageRef,
-      noticeId: undefined as string | undefined, liveAdmitted: false, livePending: true,
+      workspaceId: boot.workspaceId, handle: 'control-worker',
+      threadRef: taskThreadRef, targetMessageRef: task.message.messageRef,
+      taskRef, taskThreadRef, ordinaryThreadRef,
+      receiptActivityRef: receipt.activityRef, receiptOperationId: receipt.operationId, receiptKind: receipt.kind,
+      coldSplices, coldAdmissions, coldRequests,
+      livePending: coldSplices > 0,
+      ledgerUnread: { task: unreadOn(taskThreadRef), ordinary: unreadOn(ordinaryThreadRef) },
+      controlCount: inbox.controlCount,
       targetAdapterRequests: 0, completedTurnEnd: false, flushAllTrue: false, flushParticipants: 0,
     }
     process.stdout.write(JSON.stringify(report) + '\n')
