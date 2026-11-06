@@ -30,16 +30,20 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
     const route = this.migrationRoute
     this.migrationRoute = undefined
     if (route === undefined) return super.summarize(input, agent, signal)
-    // Shadow the resolved config's summarization target for this one call:
-    // the base summarize prefers a configured summarization route over the
-    // durable routed history, so a pinned prototype chain carries the
-    // migration's route choice without mutating the frozen engine config or
-    // reaching into the package's internal summarizer module.
-    // A shallow spread copies the frozen config's own properties into a
-    // mutable shell: the prototype-chain pin would inherit the frozen
-    // summarization fields as non-writable and refuse the write.
+    // Shadow the resolved config for this one call with the migration's
+    // summarization route and an empty modelPolicies: the parent engine's
+    // `resolveTargetPolicy` matches policies on the durable routed target (the
+    // old route), whose own policy could override the summarization fields and
+    // silently send the summary to a third route. Clearing the policies makes
+    // the migration's route choice binding for this call — no cross-await
+    // mutation survives, and the hint is consumed before any await.
     const original = this.config
-    ;(this as unknown as { config: typeof original }).config = { ...original, summarizationProvider: route.provider, summarizationModel: route.model }
+    ;(this as unknown as { config: typeof original }).config = {
+      ...original,
+      summarizationProvider: route.provider,
+      summarizationModel: route.model,
+      modelPolicies: [],
+    }
     try { return await super.summarize(input, agent, signal) }
     finally { (this as unknown as { config: typeof original }).config = original }
   }

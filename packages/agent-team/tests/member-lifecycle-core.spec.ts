@@ -1736,20 +1736,35 @@ describe('Agent Team Member lifecycle', () => {
       return restarted !== undefined && restarted.status === 'idle' ? restarted : undefined
     })
     // The resumed Session's durable header carries the creation-time route, so
-    // the gate's forced migration summarizes on that route first; the
-    // re-frozen admission after the migration sends the switched route.
+    // the gate's forced migration summarizes on the approved new route first
+    // (S09 获准新优先); the admission then stops (the assembly captured the
+    // pre-migration route) and the input returns to the pending Inbox.
     adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
-    adapter.enqueue(textResponse('Migration prepared the route change.'))
+    resumed.followup(createUserMessage({ content: [{ type: 'text', text: 'Wake after the restart.' }], source: { kind: 'user' } }))
+    await vi.waitFor(() => {
+      if (!adapter.requests.some(request => request.purpose === 'compaction')) throw new Error('migration summary not sent yet')
+      const restarted = ctx.agents.get(added.status.member.sessionId)
+      if (restarted === undefined || restarted.status !== 'idle') throw new Error('migration turn not settled')
+      return restarted
+    }, { timeout: 20_000 })
+    // The next wake re-assembles on the migrated surface (S15/18-C3: the
+    // durable compaction is recognized, no re-compaction) and sends the
+    // switched route's normal.
     adapter.enqueue(textResponse('after the restart.'))
     resumed.followup(createUserMessage({ content: [{ type: 'text', text: 'Use the switched model after the restart.' }], source: { kind: 'user' } }))
-    await resumed.whenIdle()
+    await vi.waitFor(() => {
+      const purposes = adapter.requests.filter(request => request.purpose !== 'compaction')
+      const last = purposes.at(-1)
+      if (last === undefined || last.model !== 'switched-model') throw new Error('switched normal not sent yet')
+      const restarted = ctx.agents.get(added.status.member.sessionId)
+      if (restarted === undefined || restarted.status !== 'idle') throw new Error('switched turn not settled')
+      return restarted
+    }, { timeout: 20_000 })
     const purposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
-    // S09 获准新优先: the migration summary carries the approved new route,
-    // and the re-frozen admission after it sends the switched normal.
     expect(purposes, purposes.join('|')).toEqual([
       'normal:initial-model', 'normal:initial-model', 'normal:initial-model',
       'normal:initial-model', 'normal:initial-model', 'normal:initial-model',
-      'compaction:switched-model', 'normal:switched-model',
+      'compaction:switched-model', 'normal:switched-model', 'normal:switched-model',
     ])
     expect(ctx.agentTeam.members().find(entry => entry.member.memberId === added.status.member.memberId)!.availability).toBe('active')
   })

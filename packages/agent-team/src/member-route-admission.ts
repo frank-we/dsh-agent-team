@@ -153,12 +153,34 @@ export function routeMigrationRangeSafe(
   return toolPairingBalancedBefore(session, range.start) && toolPairingBalancedAfter(session, range.end)
 }
 
+/**
+ * Whether a successful compaction has already been committed after the last
+ * real ordinary request's header — the durable signal that this route change's
+ * migration already ran (S15/18-C3: a committed compaction is not repeated).
+ * A failed compaction close (the `error` field on `compaction/end`) does not
+ * count: the migration did not complete.
+ */
+export function migrationCommittedAfterLastRequest(agent: Agent): boolean {
+  let lastHeaderSeq: number | undefined
+  let lastSuccessEndSeq: number | undefined
+  for (const event of agent.session.ownEvents()) {
+    if (event.type === 'request/header') lastHeaderSeq = event.seq
+    else if (event.type === 'compaction/end' && event.data.error === undefined) lastSuccessEndSeq = event.seq
+  }
+  return lastHeaderSeq !== undefined && lastSuccessEndSeq !== undefined && lastSuccessEndSeq > lastHeaderSeq
+}
+
 /** The durable route of the last real ordinary request, read from the Session's persisted request header. */
 export function durableActualRoute(agent: Agent): AgentTeamModelSelection | null {
   const header = agent.session.requestHeader()
   if (header === undefined) return null
   const { provider, model, reasoningEffort } = header.config
   return reasoningEffort === undefined ? { provider, model } : { provider, model, reasoningEffort }
+}
+
+/** Whether a surface seq is still a live node (not shadowed by a replacement). */
+function surfaceHas(session: Parameters<typeof toolPairingBalancedBefore>[0], seq: SessionSeq): boolean {
+  return session.surface.nodes.includes(seq)
 }
 
 /** The observable state of one Member's admission gate; the projection consumes it read-only. */
@@ -255,9 +277,15 @@ export function installRouteAdmission(
           restoreInput(claimed, payload.signal)
           throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
+        // S15/18-C3: a successful compaction committed after the last request
+        // header means this route change's migration already ran — the summary
+        // checkpoint is durable on the surface, and the migration must not be
+        // repeated. The admission proceeds directly to the post-migration
+        // normal review and the re-frozen request.
+        const alreadyCommitted = migrationCommittedAfterLastRequest(agent)
         const measurement = meter.measure(agent.session, agent.session.requestHeader())
-        const range = selectRouteMigrationRange(agent.session, measurement)
-        if (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range)) {
+        const range = alreadyCommitted ? null : selectRouteMigrationRange(agent.session, measurement)
+        if (!alreadyCommitted && (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range))) {
           const detail = engine === undefined
             ? 'no compaction engine is mounted for the route migration'
             : range === null ? 'no safe compactable history range exists for the route migration' : 'the selected migration range is not a balanced replacement target'
@@ -266,22 +294,33 @@ export function installRouteAdmission(
           restoreInput(claimed, payload.signal)
           throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
-        // Full summary-input metering under each approved route: the meter
-        // prices the whole surface (system, tools, history, multimodal, files)
-        // under the candidate's own header, and the output reserve plus the
-        // instruction margin ride on top. Approved new route first; the
-        // still-approved old actual route is the only fallback; unknown or
-        // insufficient capacity on both fails closed.
+        // Summary-input metering scoped to the actual summary envelope: the
+        // region's priced nodes (under the candidate route's own header) plus
+        // the system head, the tools overhead (the meter's total minus its
+        // per-node sum), and a conservative instruction margin. Approved new
+        // route first; the still-approved old actual route is the only
+        // fallback; unknown or insufficient capacity on both fails closed.
         const header = agent.session.requestHeader()
         const headerFor = (route: AgentTeamModelSelection) => ({
           config: { provider: route.provider, model: route.model },
           ...(header?.tools === undefined ? {} : { tools: header.tools }),
         })
+        const rangeStartIdx = range === null ? 0 : agent.session.surface.nodes.indexOf(range.start)
+        const rangeEndIdx = range === null ? 0 : agent.session.surface.nodes.indexOf(range.end)
+        const systemHeadTokens = rangeStartIdx > 0 ? measurement.nodes[0]?.tokens ?? 0 : 0
         const capacityFor = async (route: AgentTeamModelSelection) => {
           const capacity = await deps.routeCapacity(route, payload.signal)
           if (!capacity.known || capacity.contextWindow === undefined) return undefined
           const measured = meter.measure(agent.session, headerFor(route))
-          const summaryInput = measured.totalTokens + MEMBER_OUTPUT_RESERVE
+          const allNodeTokens = measured.nodes.reduce((total, node) => total + node.tokens, 0)
+          const toolsTokens = Math.max(0, measured.totalTokens - allNodeTokens)
+          const regionTokens = range === null ? 0 : measured.nodes
+            .slice(rangeStartIdx, rangeEndIdx + 1)
+            .filter(node => surfaceHas(agent.session, node.seq))
+            .reduce((total, node) => total + node.tokens, 0)
+          // MEMBER_OUTPUT_RESERVE doubles as the instruction margin: the
+          // compaction instruction is bounded well under this reserve.
+          const summaryInput = regionTokens + systemHeadTokens + toolsTokens + MEMBER_OUTPUT_RESERVE
           return summaryInput + MEMBER_SUMMARY_TOKENS <= capacity.contextWindow ? route : undefined
         }
         const summaryRoute = await capacityFor(frozen.route) ?? await capacityFor(actual)
@@ -292,37 +331,32 @@ export function installRouteAdmission(
           restoreInput(claimed, payload.signal)
           throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
-        engine.setSummaryRoute(summaryRoute)
-        await engine.compactRegion(range.start, range.end, agent, payload.signal)
-        // The committed summary replaced the assembled history, and this
-        // step's assembly captured the pre-migration route (the loop assembles
-        // before the request waterfall): repoint the assembled snapshot at the
-        // frozen route so the harness's own request listener — which reads it
-        // after its core resolution — writes the migrated route onto the
-        // outgoing configuration.
-        selection.assembled = { ...frozen.route }
-        // Post-migration normal review (S10/S13): the complete next ordinary
-        // request — post-compaction surface, pending input, output reserve —
-        // must fit the approved new route's known window, or the request does
-        // not go out.
-        const newCapacity = await deps.routeCapacity(frozen.route, payload.signal)
-        const normalTotal = meter.measure(agent.session, headerFor(frozen.route)).totalTokens
-          + claimed.reduce((sum, message) => sum + meter.estimateMessage(message), 0)
-          + MEMBER_OUTPUT_RESERVE
-        if (!newCapacity.known || newCapacity.contextWindow === undefined || normalTotal > newCapacity.contextWindow) {
-          const detail = newCapacity.known
-            ? `the post-migration normal request exceeds the approved route's window (${normalTotal} > ${newCapacity.contextWindow})`
-            : "the approved route's context capacity is unknown; the post-migration normal cannot be metered"
-          pausedDetail = detail
-          deps.onPause(detail)
+        if (!alreadyCommitted) {
+          engine!.setSummaryRoute(summaryRoute)
+          await engine!.compactRegion(range!.start, range!.end, agent, payload.signal)
+          // Assembly–admission consistency (S03): this step's assembly captured
+          // the pre-migration route (the loop assembles before the request
+          // waterfall), so this step's prompt was built for the old route's
+          // model. Silently stitching the new route onto the old prompt would
+          // mismatch the assembly variables; the admission ends here — the
+          // claimed input returns to the pending Inbox and the next turn
+          // re-assembles on the migrated surface under the durable target.
+          // The migration's compaction is already durable: the next admission
+          // sees `migrationCommittedAfterLastRequest` and skips re-compaction.
           restoreInput(claimed, payload.signal)
-          throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+          throw new MemberRouteAdmissionStop({ kind: 'route-diverged' })
         }
+        // alreadyCommitted: the assembly ran on the migrated surface (the
+        // summary checkpoint is a surface node), so the assembled selection
+        // matches the frozen route — the admission proceeds normally.
       } catch (error) {
         // A migration engine failure (throw / reject / invalid summary) pauses
         // this Session's new normal with its diagnostic — the input stays
         // pending, the accepted target is not rolled back, and nothing retries.
-        if (!(error instanceof MemberRouteAdmissionStop)) {
+        // A cancelled or retiring admission is not a migration failure: the
+        // canceller owns the inbox semantics, and the pause must not leak to
+        // the successor as a stale diagnostic.
+        if (!(error instanceof MemberRouteAdmissionStop) && !payload.signal.aborted && !deps.retired()) {
           pausedDetail = error instanceof Error ? error.message : String(error)
           deps.onPause(pausedDetail)
           restoreInput(claimed, payload.signal)

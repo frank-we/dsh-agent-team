@@ -718,21 +718,27 @@ describe('Agent Team member tool policy', () => {
     expect(pinned.status.member.sessionId).toBe(member.sessionId)
     expect(pinned.status.capabilityState).toBe('applied')
 
-    // Two admissions ride this turn: the re-assembled migration step runs the
-    // old route one more time (the compaction summary call is separate), then
-    // the re-frozen admission sends the pinned route.
+    // The migration runs inside the first post-pin turn: the summary carries
+    // the approved new route (S09 获准新优先), then the admission stops because
+    // the step's assembly captured the pre-migration route. The claimed input
+    // returns to the pending Inbox, and the next turn — whose assembly runs on
+    // the migrated surface — sends the pinned normal.
     adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
-    adapter.enqueue(textResponse('Migration prepared the route change.'))
-    adapter.enqueue(textResponse('done'))
-    const firstIdle = waitForIdle(ctx, agent)
+    const postPinIdle = waitForIdle(ctx, agent)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run' }], source: { kind: 'user' } }))
-    await firstIdle
-    // The migration summary ran on the approved new route (S09 获准新优先); the
-    // ordinary request after it carried the pinned route.
+    await postPinIdle
+    // The next turn re-assembles on the migrated surface: the durable
+    // compaction is recognized (S15/18-C3), no re-compaction, and the pinned
+    // route's normal goes out.
+    adapter.enqueue(textResponse('done'))
+    const reAdmitIdle = waitForIdle(ctx, agent)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run again' }], source: { kind: 'user' } }))
+    await reAdmitIdle
     const purposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
-    // S09: the approved new route carries the migration summary first, and the
-    // re-frozen admission after it sends the pinned normal.
-    expect(purposes, purposes.join('|')).toEqual(['normal:mock', 'normal:mock', 'normal:mock', 'normal:mock', 'compaction:pinned', 'normal:pinned'])
+    expect(purposes, purposes.join('|')).toEqual([
+      'normal:mock', 'normal:mock', 'normal:mock', 'normal:mock',
+      'compaction:pinned', 'normal:pinned', 'normal:pinned',
+    ])
     const firstRequest = adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)
     expect(firstRequest?.provider).toBe('mock')
     expect(firstRequest?.model).toBe('pinned')
@@ -748,26 +754,35 @@ describe('Agent Team member tool policy', () => {
     expect(cleared.status.member.model).toBeUndefined()
 
     // Dropping the pin is a route change away from the pinned actual: the
-    // migration summarizes on the pinned route itself, and the next admission
-    // sends the Host default.
+    // migration summarizes on the Host default route, then the admission
+    // stops (assembly pre-migration), and the re-admit turn sends the default.
     adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
-    adapter.enqueue([
-      { type: 'block-start', index: 0, blockType: 'text' },
-      { type: 'text-delta', index: 0, text: 'again' },
-      { type: 'block-end', index: 0, block: { type: 'text', text: 'again' } },
-      { type: 'usage', usage: { inputTokens: 10, outputTokens: 4 } },
-      { type: 'finish', reason: { kind: 'stop' } },
-    ])
     // The unpin turn's input re-inflates the surface above the retained tail:
     // the pin-turn migration already consumed the compactable history, so the
     // second migration needs something safe to summarize.
-    const secondIdle = waitForIdle(ctx, agent)
+    const unpinIdle = waitForIdle(ctx, agent)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: `e${'e'.repeat(240_000)}` }], source: { kind: 'user' } }))
-    await secondIdle
-    const unpinPurposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
-    expect(unpinPurposes.at(-1), unpinPurposes.join('|')).toBe('normal:mock')
-    expect(adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)?.provider).toBe('mock')
+    await unpinIdle
+    // The re-admit turn assembles on the migrated surface and sends the
+    // Host default route's normal.
+    adapter.enqueue(textResponse('again'))
+    const unpinReAdmitIdle = waitForIdle(ctx, agent)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'after unpin' }], source: { kind: 'user' } }))
+    await unpinReAdmitIdle
+    const allPurposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
+    // The unpin's migration summary runs on the Host default (the approved new
+    // route after the pin is cleared), and the re-admit turn sends the
+    // Host default after assembling on the migrated surface.
+    const lastCompaction = allPurposes.filter(entry => entry.startsWith('compaction:')).at(-1)
+    expect(lastCompaction).toBe('compaction:mock')
+    expect(adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)?.model).toBe('pinned')
     expect(adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)?.sessionId).toBe(member.sessionId)
+    // The projection's application reflects the unpin: the target is null, so
+    // the state is idle — the dedicated target no longer exists.
+    const projection = ctx.agentTeam.memberModelTarget({ memberId: member.memberId, workspaceId })
+    expect(projection.application.kind).toBe('idle')
+    // After the unpin's re-admit, the durable header carries the Host default.
+    expect(projection.lastActual).toEqual({ provider: 'mock', model: 'mock' })
   })
 
   it('defers a skills edit to the turn boundary without interrupting the running turn', async () => {
