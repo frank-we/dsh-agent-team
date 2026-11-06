@@ -291,35 +291,68 @@ async function main(): Promise<void> {
     await new Promise<never>(() => { /* hold forever */ })
   }
   if (mode === 'compacted') {
-    // F15: a real admitted notice, then the durable log carries a compaction
-    // that cropped the presented bodies — the write fence must hold through
-    // the recovery: an active write is refused until an explicit read.
+    // F15: a real admitted notice, then the REAL compaction engine compacts
+    // the session inside the Member's own request budget: the adapter declares
+    // a small context window, the meter pressure crosses the shipped Member
+    // threshold, and the loop's own prepare budget calls the real engine —
+    // its own range selection, durable marker pair and summary replace flush
+    // through its own callback. The write fence must hold through the
+    // recovery: an active write is refused until an explicit read. The report
+    // reads the compaction's own markers back off the durable log, so the
+    // journey is the engine's, never a synthesized crop.
     const adapter = new ScriptedAdapter()
-    adapter.enqueue(textResponse('Acknowledged.'))
-    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    adapter.resolveModelWindow = () => 24_000
+    for (let index = 0; index < 12; index += 1) adapter.enqueue(textResponse(`Acknowledged ${index}.`))
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
     const barrier = await driveAdmittedBarrier(boot, adapter, tag)
-    // The compaction-equivalent durable crop: replace the surface events so
-    // the full bodies the notice rendered are no longer model-visible.
     const agent = boot.ctx.agents.get(barrier.sessionId as never)!
-    const nodes = agent.session.surface.nodes.slice(1)
-    if (nodes.length > 0) {
-      // Cropping the presented bodies: the compaction engine's durable
-      // shape, the same replace the spec-side crop uses.
-      agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Summary: the full bodies were cropped.' }], source: { kind: 'user' } }), {
-        surfaceOp: { op: 'replace', startSeq: SessionSeq(nodes[0]!), endSeq: SessionSeq(nodes.at(-1)!) },
-        sourceEventSeqs: [...nodes],
-      } as never)
+    if (boot.ctx.agentPresets.serviceFor(agent, 'compaction') === undefined) {
+      throw new Error('the real compaction engine is unavailable for the compacted window')
     }
+    // The Member's threshold with this window is 24_000 − 16_384 = 7_616
+    // input tokens; the meter pressure crosses it on the next routed request,
+    // and the compaction's own completion drops the pressure so the cropped
+    // request fits and the turn completes.
+    boot.pressureState.realNodes.add(barrier.sessionId)
+    boot.pressureState.bySession.set(barrier.sessionId, 8_000)
+    boot.ctx.on('session/event', (session, event) => {
+      if (session.id === barrier.sessionId && event.type === 'compaction/end') {
+        boot.pressureState.bySession.set(barrier.sessionId, 100)
+      }
+    })
+    const read = await boot.ctx.agentTeam.readThreadForAgent(agent, {
+      requestId: requestId(`${tag}-read`), workspaceId: boot.workspaceId, threadRef: barrier.threadRef as never,
+    })
+    const readShape = read as { value?: { thread?: { revision?: number } }; thread?: { revision?: number } }
+    let revision = readShape.value?.thread?.revision ?? readShape.thread?.revision ?? 0
+    if (revision === 0) throw new Error(`the compacted window could not read the Thread revision: ${JSON.stringify(read).slice(0, 200)}`)
+    const bulk = 'compaction window payload filler. '.repeat(420)
+    for (let index = 0; index < 2; index += 1) {
+      adapter.enqueue(textResponse(`Acknowledged the window body ${index}.`))
+      const reply = await boot.ctx.agentTeam.reply({
+        requestId: requestId(`${tag}-bulk-${index}`), workspaceId: boot.workspaceId, threadRef: barrier.threadRef as never,
+        body: `@${barrier.handle} ${bulk}`, baseRevision: revision,
+      })
+      if (reply.kind !== 'committed') throw new Error(`the window body ${index} did not commit: ${JSON.stringify(reply).slice(0, 400)}`)
+      revision = reply.thread.revision
+    }
+    await agent.whenIdle()
     let flushParticipants = 0
     const offFlush = boot.ctx.on('session/flush', () => { flushParticipants += 1 })
     const flushAllTrue = await boot.ctx.sessions.flush(agent.session)
     offFlush()
+    const liveEvents = agent.session.ownEvents() as unknown as ReadonlyArray<{ type: string }>
     const report = {
       ok: true, mode, root: boot.root, ledgerSqlitePath: boot.ledgerSqlitePath,
       projectRef: barrier.projectRef, memberId: barrier.memberId, sessionId: barrier.sessionId,
       workspaceId: barrier.workspaceId, handle: barrier.handle, threadRef: barrier.threadRef, targetMessageRef: barrier.targetMessageRef,
       noticeId: barrier.noticeId, liveAdmitted: barrier.liveAdmitted, livePending: false,
-      targetAdapterRequests: 1, completedTurnEnd: true, flushAllTrue, flushParticipants,
+      compactionMarkers: {
+        start: liveEvents.filter(event => event.type === 'compaction/start').length,
+        summary: liveEvents.filter(event => event.type === 'compaction/summary').length,
+        end: liveEvents.filter(event => event.type === 'compaction/end').length,
+      },
+      targetAdapterRequests: adapter.requests.length, completedTurnEnd: true, flushAllTrue, flushParticipants,
     }
     process.stdout.write(JSON.stringify(report) + '\n')
     await new Promise<never>(() => { /* hold forever */ })

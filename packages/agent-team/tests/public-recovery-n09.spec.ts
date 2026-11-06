@@ -418,6 +418,13 @@ describe('N09 F15 — the write fence holds across a real compaction and recover
       expect(barrier.ok).toBe(true)
       expect(barrier.liveAdmitted).toBe(true)
       expect(barrier.flushAllTrue).toBe(true)
+      // The compaction is the real engine's own journey: its marker pair and
+      // summary record are on the durable log, appended inside the Member's
+      // own request budget, never a synthesized crop.
+      const compacted = barrier as unknown as { compactionMarkers: { start: number; summary: number; end: number } }
+      expect(compacted.compactionMarkers.start).toBeGreaterThanOrEqual(1)
+      expect(compacted.compactionMarkers.summary).toBeGreaterThanOrEqual(1)
+      expect(compacted.compactionMarkers.end).toBeGreaterThanOrEqual(1)
       await killWithSigkill(spawned)
       const recovery = await runRecovery({
         N09_ROOT: barrier.root,
