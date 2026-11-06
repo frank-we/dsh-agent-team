@@ -53,6 +53,7 @@ import { activityFact, activityText, type ActivityFact } from './activity-facts.
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 import { CONTEXT_CONTINUITY_PROJECTION_KEY, carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY } from './context-projection.ts'
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from './ledger.ts'
+import { ProjectLatestThreads } from './project-latest-threads.ts'
 import type { AgentTeamLedgerResult } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
 import { classifyRecoverableError, failureDetail, RecoveryCoordinator, type RecoveryFact } from './recovery.ts'
@@ -427,6 +428,8 @@ export default class AgentTeam extends TypertRemoteService {
    * and consumers choose policy by failure category instead of matching error text.
    */
   private readonly sessionReader = new StoredSessionReader(this.ctx)
+  /** The Latest Threads query protocol: signed snapshots and pages over the ledger's read-only material. */
+  private readonly latestThreads = new ProjectLatestThreads({ ledger: () => this.requireLedger() })
   /**
    * Why one Member shows error presence, per failure source. Reads prefer activation, then runtime, then compaction;
    * slots clear independently, so a recovered runtime error re-reveals an outstanding compaction failure.
@@ -1952,7 +1955,9 @@ export default class AgentTeam extends TypertRemoteService {
    */
   @Remote('projectLatestThreads')
   projectLatestThreads(request: AgentTeamProjectLatestThreadsRequest): AgentTeamProjectLatestThreadsResult {
-    throw new Error('agent-team: the Latest Threads projection is not implemented yet')
+    this.requireAccepting()
+    this.assertLatestProjectAccess(request.workspaceId, request.projectRef)
+    return this.latestThreads.page(agentTeamHumanActor(), request)
   }
 
   /**
@@ -1961,7 +1966,23 @@ export default class AgentTeam extends TypertRemoteService {
    */
   @Remote('projectLatestThreadsState')
   projectLatestThreadsState(request: AgentTeamProjectLatestThreadsStateRequest): AgentTeamProjectLatestThreadsStateResult {
-    throw new Error('agent-team: the Latest Threads projection is not implemented yet')
+    this.requireAccepting()
+    this.assertLatestProjectAccess(request.workspaceId, request.projectRef)
+    return this.latestThreads.recheck(agentTeamHumanActor(), request)
+  }
+
+  /**
+   * The two Latest queries refuse outside their scope with their own codes instead of a generic error, so the Client
+   * can tell a lost snapshot from a lost access right; both checks read state only and never authorize a token.
+   */
+  private assertLatestProjectAccess(workspaceId: WorkspaceId, projectRef: AgentTeamProjectRef): void {
+    if (this.ctx.workspaceRegistry.get(workspaceId) === undefined) {
+      throw new RemoteError('team/latest-access-denied', `the caller no longer holds access to Workspace '${workspaceId}'`, { projectRef })
+    }
+    const project = this.requireLedger().getProject(projectRef)
+    if (project === undefined || project.workspaceId !== workspaceId || project.state === 'archived') {
+      throw new RemoteError('team/latest-project-unavailable', `Project '${projectRef}' is not readable`, { projectRef })
+    }
   }
 
   /**

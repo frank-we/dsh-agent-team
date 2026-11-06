@@ -719,6 +719,19 @@ export interface AgentTeamProjectLatestThreadsStateResult {
   readonly removedThreadRefs: readonly AgentTeamThreadRef[]
 }
 
+/** One Project Thread's Latest Threads material: the snapshot-boundary Message selection plus current state, for the query module to order and page. */
+export interface AgentTeamLatestThreadMaterial {
+  readonly threadRef: AgentTeamThreadRef
+  /** Sequence of the Thread's Main stream anchor source; the snapshot boundary bounds candidacy with it. */
+  readonly anchorSequence: number
+  /** The Thread's last committed Message (anchor or reply) at or before the requested boundary; absent when it had none. */
+  readonly latestMessage?: { readonly messageRef: AgentTeamMessageRef; readonly sequence: number; readonly occurredAt: string }
+  /** The Thread's current Main card; built only while the Thread is visible. */
+  readonly card?: AgentTeamMainThreadCard
+  /** Whether the Thread is visible to the caller now; candidacy is bounded by the snapshot boundary, visibility is not. */
+  readonly visible: boolean
+}
+
 /** Intent to start one discussion or Task Thread; Project owners only. */
 export interface AgentTeamStartThreadRequest {
   readonly requestId: AgentTeamRequestId
