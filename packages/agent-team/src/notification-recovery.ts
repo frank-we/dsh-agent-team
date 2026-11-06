@@ -115,6 +115,8 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
   // lists exactly as the durable projection applies them — filtering to
   // notices first would shift every position a non-notice entry occupies.
   const lists: Record<'next-step' | 'next-turn', QueueSlot[]> = { 'next-step': [], 'next-turn': [] }
+  // Every identity the durable queues hold, for the projection's duplicate gate.
+  const queuedIds = new Set<string>()
   // A claim removes the notice from the durable queue before the request
   // assembly appends its `user/message`, so admission rescues from here: the
   // claim stage is only final when no admission ever follows.
@@ -150,11 +152,13 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       continue
     }
     if (event.type === 'agent/inbox/spliced') {
-      const splice = spliceShape(event.data)
+      // Same-source validation as the durable inbox projection: safe
+      // integers, in-range positions, and no duplicate identity across the
+      // two queues. A record the real projection would reject cannot be
+      // trusted by the fold either — it marks the queue untrusted and stops
+      // applying later records, so no coverage may stand on it.
+      const splice = spliceShape(event.data, lists['next-step'].length, lists['next-turn'].length, queuedIds)
       if (splice === undefined) {
-        // A record the fold cannot read positions from: skip it, but the
-        // queue reconstruction is no longer trustworthy, so nothing may
-        // stand down on this prefix.
         untrustedQueue = true
         continue
       }
@@ -163,6 +167,8 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       // what it removed.
       const removed = lists[splice.target].slice(splice.start, splice.start + splice.removedCount)
       lists[splice.target] = lists[splice.target].toSpliced(splice.start, splice.removedCount, ...splice.inserted)
+      for (const slot of removed) queuedIds.delete(slot.id)
+      for (const slot of splice.inserted) queuedIds.add(slot.id)
       for (const slot of removed) {
         if (slot.notice === undefined) continue
         const notice = slot.notice
@@ -200,7 +206,10 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       }).find(entry => entry.index >= 0)
       const notice = located?.slot?.notice ?? claimedNotice
       if (notice === undefined) continue
-      if (located !== undefined && located.index >= 0) lists[located.target] = lists[located.target].toSpliced(located.index, 1)
+      if (located !== undefined && located.index >= 0) {
+        lists[located.target] = lists[located.target].toSpliced(located.index, 1)
+        queuedIds.delete(located.slot!.id)
+      }
       claimedQueue.delete(data.id)
       const claimList = claimed[notice.binding.lane]
       const claimIndex = claimList.indexOf(data.id)
@@ -263,7 +272,7 @@ interface SpliceShape {
 }
 
 /** Reads one splice event's shape without trusting its contents: a record the fold cannot position is reported malformed, never folded. */
-function spliceShape(data: unknown): SpliceShape | undefined {
+function spliceShape(data: unknown, nextStepLength: number, nextTurnLength: number, queuedIds: ReadonlySet<string>): SpliceShape | undefined {
   if (typeof data !== 'object' || data === null) return undefined
   const { target, start, removedCount, inserted, outcome } = data as {
     readonly target?: unknown
@@ -273,7 +282,13 @@ function spliceShape(data: unknown): SpliceShape | undefined {
     readonly outcome?: unknown
   }
   if (target !== 'next-step' && target !== 'next-turn') return undefined
-  if (typeof start !== 'number' || !Number.isInteger(start) || start < 0) return undefined
+  // The durable projection's own gate: every count a safe integer, the
+  // positions inside the target queue, and no identity that a queue already
+  // holds.
+  if (typeof start !== 'number') return undefined
+  const removals = typeof removedCount === 'number' ? removedCount : 0
+  if (!Number.isSafeInteger(start) || start < 0 || start > (target === 'next-step' ? nextStepLength : nextTurnLength)) return undefined
+  if (!Number.isSafeInteger(removals) || removals < 0 || start + removals > (target === 'next-step' ? nextStepLength : nextTurnLength)) return undefined
   if (!Array.isArray(inserted)) return undefined
   const slots: QueueSlot[] = []
   for (const item of inserted) {
@@ -282,14 +297,9 @@ function spliceShape(data: unknown): SpliceShape | undefined {
     if (typeof item !== 'object' || item === null) return undefined
     const { id, source } = item as { readonly id?: unknown; readonly source?: unknown }
     if (typeof id !== 'string') return undefined
+    if (queuedIds.has(id)) return undefined // an identity the durable queue already holds
     const binding = noticeBindingOf({ source } as Pick<UserMessage, 'source'>)
     slots.push({ id, ...(binding === undefined ? {} : { notice: { messageId: id, binding } }) })
   }
-  return {
-    target,
-    start,
-    removedCount: typeof removedCount === 'number' && Number.isInteger(removedCount) && removedCount > 0 ? removedCount : 0,
-    inserted: slots,
-    canceled: outcome === 'canceled',
-  }
+  return { target, start, removedCount: removals, inserted: slots, canceled: outcome === 'canceled' }
 }

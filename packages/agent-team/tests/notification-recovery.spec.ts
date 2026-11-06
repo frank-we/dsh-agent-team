@@ -275,3 +275,45 @@ describe('foldNotificationRecovery — mixed queues and own-turn settlement (N-C
     expect(fold.ordinary.claimed).toHaveLength(0)
   })
 })
+
+describe('foldNotificationRecovery — projection-grade splice validation (N-C1)', () => {
+  it('rejects an out-of-range start or removal as an untrustworthy prefix: no coverage may stand on it', () => {
+    const message = notice('timely', 'batch-range')
+    // An insert far beyond the queue end: the real projection throws
+    // "invalid inbox splice"; the fold must not silently trust the batch.
+    const fold = foldNotificationRecovery([
+      { type: 'agent/inbox/spliced', seq: seq++, time: 1_000, data: { target: 'next-step', start: 99, inserted: [message] } },
+    ])
+    expect(fold.timely.batch).toBeUndefined()
+    expect(fold.timely.settled).toBe(false)
+    // A removal beyond the end is the same refusal.
+    const removal = foldNotificationRecovery([
+      { type: 'agent/inbox/spliced', seq: seq++, time: 1_000, data: { target: 'next-step', start: 0, inserted: [message] } },
+      { type: 'agent/inbox/spliced', seq: seq++, time: 1_000, data: { target: 'next-step', start: 0, removedCount: 3 } },
+    ])
+    expect(removal.timely.batch).toBeUndefined()
+    expect(removal.timely.settled).toBe(false)
+  })
+
+  it('rejects a duplicate identity across the two durable queues', () => {
+    const message = notice('timely', 'batch-dup')
+    const fold = foldNotificationRecovery([
+      { type: 'agent/inbox/spliced', seq: seq++, time: 1_000, data: { target: 'next-step', start: 0, inserted: [message] } },
+      // The same identity in next-turn as well: the durable projection
+      // refuses it, so the fold cannot either.
+      { type: 'agent/inbox/spliced', seq: seq++, time: 1_000, data: { target: 'next-turn', start: 0, inserted: [message] } },
+    ])
+    expect(fold.timely.batch).toBeUndefined()
+    expect(fold.timely.settled).toBe(false)
+  })
+
+  it('rejects a negative or unsafe removal count', () => {
+    const message = notice('timely', 'batch-negative')
+    const fold = foldNotificationRecovery([
+      { type: 'agent/inbox/spliced', seq: seq++, time: 1_000, data: { target: 'next-step', start: 0, inserted: [message] } },
+      { type: 'agent/inbox/spliced', seq: seq++, time: 1_000, data: { target: 'next-step', start: 0, removedCount: -1 } },
+    ])
+    expect(fold.timely.batch).toBeUndefined()
+    expect(fold.timely.settled).toBe(false)
+  })
+})
