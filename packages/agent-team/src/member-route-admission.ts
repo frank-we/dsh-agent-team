@@ -33,9 +33,10 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ModelSelectionRef } from '@deepseek-ai/dsh-agent'
 import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { LlmCallConfig, UserMessage } from '@deepseek-ai/dsh-llm'
+import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { isDeepStrictEqual } from 'node:util'
-import { MEMBER_OUTPUT_RESERVE, MEMBER_SUMMARY_TOKENS } from './member-compaction.ts'
+import { measureMemberInput, MEMBER_OUTPUT_RESERVE, MEMBER_SUMMARY_TOKENS } from './member-compaction.ts'
 import type { AgentTeamModelSelection } from './types.ts'
 
 /** Routes equal on the fields that make one route a different provider destination. */
@@ -199,6 +200,8 @@ export function installRouteAdmission(
   let preparingNow = false
   let pausedDetail: string | undefined
   let proven: { readonly version: number; readonly route: AgentTeamModelSelection } | undefined
+  /** The step's assembled prompt, captured for the final normal's input re-verification. */
+  let assembledPrompt: PromptAssembly | undefined
   /** The target version whose migration already committed a compaction; cleared on target change. */
   let migrationCommittedForVersion: number | undefined
 
@@ -218,6 +221,14 @@ export function installRouteAdmission(
     const decision = await next()
     claimed = decision.kind === 'enter' ? decision.messages : []
     return decision
+  }, { prepend: true })
+
+  // Capture the assembled prompt so the final normal's metered input covers
+  // the system prompt this step actually rendered.
+  ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+    const assembled = await next()
+    assembledPrompt = assembled
+    return assembled
   }, { prepend: true })
 
   ctx.on('agent/request', async (payload, next) => {
@@ -386,7 +397,55 @@ export function installRouteAdmission(
       restoreInput(claimed, payload.signal)
       throw late
     }
-    const resolved = await next()
+    let resolved: LlmCallConfig
+    try {
+      resolved = await next()
+    } catch (error) {
+      // A budget-preparation failure is an admission-safety failure, not a
+      // transient runtime error: the Session's new normal pauses with the
+      // diagnostic and the input stays pending, exactly like a migration
+      // failure. A cancelled or retiring admission belongs to its canceller.
+      if (error instanceof MemberRouteAdmissionStop || payload.signal.aborted || deps.retired()) throw error
+      pausedDetail = error instanceof Error ? error.message : String(error)
+      deps.onPause(pausedDetail)
+      restoreInput(claimed, payload.signal)
+      throw error
+    }
+    // Final normal re-verification (S10/S12/S13): the request that actually
+    // goes out is checked against the frozen route's live capacity itself —
+    // unknown capacity fails closed here, independent of the proactive
+    // compaction pressure switch, and the metered final input (system prompt,
+    // tools, offered input, attachment projections) plus the output reserve
+    // must fit the window.
+    const capacity = await deps.routeCapacity(frozen.route, payload.signal)
+    const capacityMoved = stopOnFrozenChange()
+    if (capacityMoved !== undefined) {
+      restoreInput(claimed, payload.signal)
+      throw capacityMoved
+    }
+    if (!capacity.known || capacity.contextWindow === undefined) {
+      const detail = `the frozen route's context capacity is unknown; the final request cannot be verified to fit`
+      pausedDetail = detail
+      deps.onPause(detail)
+      restoreInput(claimed, payload.signal)
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+    }
+    const meter = ctx.get('tokenMeter')
+    if (meter === undefined) {
+      const detail = 'the token meter is unavailable; the final request cannot be metered'
+      pausedDetail = detail
+      deps.onPause(detail)
+      restoreInput(claimed, payload.signal)
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+    }
+    const inputTokens = measureMemberInput(ctx, agent, resolved, claimed, assembledPrompt)
+    if (inputTokens + MEMBER_OUTPUT_RESERVE > capacity.contextWindow) {
+      const detail = `the final request's metered input (${inputTokens} tokens) plus the output reserve exceeds the frozen route's context window (${capacity.contextWindow}); the Session pauses for explicit recovery`
+      pausedDetail = detail
+      deps.onPause(detail)
+      restoreInput(claimed, payload.signal)
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+    }
     // Snapshot consistency covers every field the request carries — effort
     // included; the route-change trigger above compares provider/model only.
     const resolvedSelection: AgentTeamModelSelection = {
