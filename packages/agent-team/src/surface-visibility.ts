@@ -112,13 +112,26 @@ function surfaceOf(value: unknown): TeamMessageSurface | undefined {
  * names a lane must name the whole binding, so a half-copied source can never
  * pass as a notice with a delivery record.
  */
-function isNoticeSourceBinding(surface: Partial<TeamMessageSurface>): boolean {
+export function isNoticeSourceBinding(surface: Partial<TeamMessageSurface>): boolean {
   if (surface.lane === undefined) return surface.batch === undefined && surface.hintCutoff === undefined
     && surface.factRefs === undefined && surface.omissions === undefined
   if (surface.lane !== 'timely' && surface.lane !== 'ordinary') return false
   return typeof surface.batch === 'string' && typeof surface.hintCutoff === 'number'
     && Array.isArray(surface.factRefs) && surface.factRefs.every(ref => typeof ref === 'string')
     && Array.isArray(surface.omissions) && surface.omissions.every(ref => typeof ref === 'string')
+}
+
+/**
+ * The whole delivery contract a validated surface carries, or `undefined` when
+ * it binds none: the strict read side of {@link isNoticeSourceBinding} that
+ * narrows only when the fields are really present, so a no-binding surface
+ * never claims a lane.
+ */
+export function noticeSourceOf(surface: Partial<TeamMessageSurface>): NoticeSourceBinding | undefined {
+  const { lane, batch, hintCutoff, factRefs, omissions } = surface
+  if (lane === undefined || batch === undefined || hintCutoff === undefined || factRefs === undefined || omissions === undefined) return undefined
+  if (!isNoticeSourceBinding({ lane, batch, hintCutoff, factRefs, omissions })) return undefined
+  return { lane, batch, hintCutoff, factRefs: [...factRefs], omissions: [...omissions] }
 }
 
 function isSurfaceActivityBinding(value: unknown): value is SurfaceActivityBinding {

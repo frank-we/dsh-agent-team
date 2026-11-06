@@ -67,6 +67,7 @@ import {
 } from './session-model-submission.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { planInboxDelivery, type InboxDeliveryPlan } from './inbox-delivery.ts'
+import { foldNotificationRecovery } from './notification-recovery.ts'
 import { MemberIdleTracker } from './member-idle.ts'
 import type {
   AgentTeamAddMemberRequest,
@@ -447,6 +448,13 @@ export default class AgentTeam extends TypertRemoteService {
    * A retry after a failed wake spends the next attempt over the same durable facts, never a second operation.
    */
   private readonly inboxNoticeDeliveries = new Map<AgentTeamMemberId, InboxNoticeDelivery>()
+  /**
+   * Trusted batch digests a restarted process recovered from the Member's
+   * Session prefix (N09), consumed once by the first post-activation
+   * rederivation: each lane stands down only when its own fresh
+   * `planInboxDelivery` record hashes to the trusted batch.
+   */
+  private readonly recoveredNotificationBatches = new Map<AgentTeamMemberId, { timely?: string; ordinary?: string }>()
   /**
    * Members whose automatic notification retry is stopped by a failed flush or delivery. The debt stands and the
    * diagnostic is kept; explicit recovery (activation, session transition, new generation) is the way back in.
@@ -2617,6 +2625,77 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
+   * Rederive the two lanes' delivery bookkeeping for a fresh process from the
+   * Member's trusted Session prefix. The fold yields the batch digest the
+   * newest queued-or-admitted notice binds per lane; the first rederivation
+   * after activation verifies it against a live `planInboxDelivery` run before
+   * anything stands down — a covered record is never copied from the dead
+   * process. An admitted notice's timestamp anchors the ordinary cooldown the
+   * dead process would have kept, and claimed-never-admitted notices leave one
+   * precise diagnostic: queue evidence is not presentation, so no coverage is
+   * invented for them. A failed stored-Session read is conservative: the
+   * bookkeeping stays empty and every durable unread fact rederives on the
+   * next wake, which is the pre-recovery behavior, never a skipped delivery.
+   */
+  private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent): Promise<void> {
+    const read = await this.sessionReader.read(agent.session.id)
+    if (!read.ok) {
+      this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty and every durable unread fact rederives on the next wake`)
+      return
+    }
+    const fold = foldNotificationRecovery(read.inspection.events as never)
+    const batches: { timely?: string; ordinary?: string } = {}
+    // Only a settled outcome may stand a lane down: a queued notice still
+    // rides toward presentation, and an admitted one counts when a completed
+    // turn consumed it. An admitted notice whose turn failed, was blocked, or
+    // never ended is the unknown window — no coverage, so the activation
+    // delivers its one bounded hint instead.
+    if (fold.timely.batch !== undefined && fold.timely.settled) batches.timely = fold.timely.batch
+    if (fold.ordinary.batch !== undefined && fold.ordinary.settled) batches.ordinary = fold.ordinary.batch
+    if (batches.timely !== undefined || batches.ordinary !== undefined) {
+      this.recoveredNotificationBatches.set(member.memberId, batches)
+    }
+    if (fold.ordinary.lastWakeMs !== undefined) this.ordinaryScheduler.noteWake(member.memberId, fold.ordinary.lastWakeMs)
+    const lost = fold.timely.claimed.length + fold.ordinary.claimed.length
+    if (lost > 0) {
+      this.ctx.logger.warn(`agent-team: notification recovery found ${lost} claimed-never-admitted Team notice(s) in the trusted Session prefix for member '${this.memberLabel(member.memberId)}' (timely ${fold.timely.claimed.length}, ordinary ${fold.ordinary.claimed.length}); their facts stay owed in the ledger — queue evidence is not presentation, and this activation rederives them at most once`)
+    }
+    const admitted = fold.timely.admitted.length + fold.ordinary.admitted.length
+    if (admitted > 0 || fold.ordinary.lastWakeMs !== undefined) {
+      this.ctx.logger.info(`agent-team: notification recovery rederived ${admitted} admitted notice(s) from the trusted Session prefix for member '${this.memberLabel(member.memberId)}' (timely ${fold.timely.admitted.length}, ordinary ${fold.ordinary.admitted.length}${fold.ordinary.lastWakeMs === undefined ? '' : `, wake anchored ${new Date(fold.ordinary.lastWakeMs).toISOString()}`}); admitted-unread facts inside their batch keep their covered standing and do not re-present`)
+    }
+  }
+
+  /**
+   * Turn the trusted batch digests into the first rederivation's covered
+   * records, once: each lane's live material is planned fresh and stands down
+   * only when its own `delivered` record hashes to the trusted batch — an
+   * unchanged unread set the dead process really presented. A digest mismatch
+   * (new facts, reordered material, a dropped thread) leaves the lane
+   * uncovered, so the activation re-presents the whole bounded batch instead
+   * of trusting a stale record.
+   */
+  private consumeRecoveredCoverage(memberId: AgentTeamMemberId, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): InboxNoticeDelivery | undefined {
+    const batches = this.recoveredNotificationBatches.get(memberId)
+    if (batches === undefined) return undefined
+    this.recoveredNotificationBatches.delete(memberId)
+    const previous = this.inboxNoticeDeliveries.get(memberId)
+    const verify = (lane: 'timely' | 'ordinary', batch: string | undefined, material: LaneMaterial): LaneDeliveryState | undefined => {
+      if (batch === undefined) return undefined
+      const plan = this.inboxDeliveryPlan(material.threads, material.main)
+      if (plan.delivered === '' || deliveryBatchId(plan.delivered) !== batch) return undefined
+      return { covered: plan.delivered, attempt: previous?.[lane]?.attempt ?? 0, undelivered: [] }
+    }
+    const timely = verify('timely', batches.timely, lanes.timely)
+    const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)
+    if (timely === undefined && ordinary === undefined) return undefined
+    return {
+      ...(timely === undefined ? {} : { timely }),
+      ...(ordinary === undefined ? {} : { ordinary }),
+    }
+  }
+
+  /**
    * Jobs this Agent owns that cannot survive a generation swap: any
    * running/stopping job, and any settled job whose terminal output was
    * never reported (disposal would silently discard it). In-place hard
@@ -2890,6 +2969,13 @@ export default class AgentTeam extends TypertRemoteService {
         this.contextManagement.repairContinuations(created.agent, state)
         // Carried input redelivery binds to the committed transition target (this Session), so a crash after the binding flipped still replays here.
         recoveryCarried = await this.replayCarriedInput(member, created.agent, generationStarted)
+        // A fresh process starts with empty delivery bookkeeping; without the
+        // trusted prefix an activation would re-present facts an earlier
+        // process already admitted. The fold rederives covered and the
+        // ordinary wake anchor from the Session log alone — the ledger stays
+        // the only authority for what is unread. A planned successor skips
+        // this: exact generation never inherits a dead process's coverage.
+        await this.recoverNotificationBookkeeping(member, created.agent)
       } else if (lineageParent !== undefined) {
         recoveryCarried = await this.replayCarriedInput(member, created.agent, generationStarted)
       }
@@ -3345,7 +3431,7 @@ export default class AgentTeam extends TypertRemoteService {
       sequenced = agent.inbox.nextTurn.some(message => message.source.kind === 'user')
     }
     const lanes = splitInboxLanes({ threads: notifications, main: mainNotifications })
-    const previous = this.inboxNoticeDeliveries.get(member.memberId)
+    const previous = this.consumeRecoveredCoverage(member.memberId, lanes) ?? this.inboxNoticeDeliveries.get(member.memberId)
     const plans = planTwoLaneInboxDelivery({
       timely: lanes.timely, ordinary: lanes.ordinary,
       covered: { timely: previous?.timely?.covered, ordinary: previous?.ordinary?.covered },
@@ -3903,6 +3989,7 @@ export default class AgentTeam extends TypertRemoteService {
   /** Forget a Member's notice delivery entirely: a new generation starts over. */
   private clearMemberNotificationState(memberId: AgentTeamMemberId): void {
     this.inboxNoticeDeliveries.delete(memberId)
+    this.recoveredNotificationBatches.delete(memberId)
     this.notificationStops.delete(memberId)
     this.ordinaryScheduler.forget(memberId)
   }
