@@ -1713,8 +1713,8 @@ export default class AgentTeam extends TypertRemoteService {
   /**
    * Read one Member's model target projection. Everything but the durable
    * target facts derives here: the echo from the Member's live Session
-   * binding, the application from a real assembled request, and `lastActual`
-   * from that same runtime proof.
+   * binding, the application from the admission's verified states, and
+   * `lastActual` from the durable header of the last real ordinary request.
    */
   @Remote('memberModelTarget')
   memberModelTarget(request: AgentTeamMemberModelTargetRequest): AgentTeamMemberModelTargetResult {
@@ -1728,7 +1728,9 @@ export default class AgentTeam extends TypertRemoteService {
       targetVersion,
       echo: this.deriveModelEcho(request.memberId, target),
       application: this.deriveModelApplication(request.memberId, target),
-      lastActual: this.modelSelections.get(request.memberId)?.assembled ?? null,
+      // The durable header of the last real ordinary request — never the
+      // assembled snapshot, which proves nothing about what actually went out.
+      lastActual: this.routeAdmissions.get(request.memberId)?.lastActual() ?? null,
     })
   }
 
@@ -1831,13 +1833,16 @@ export default class AgentTeam extends TypertRemoteService {
    * never proves anything.
    */
   private deriveModelApplication(memberId: AgentTeamMemberId, target: AgentTeamMemberModelIntent): AgentTeamMemberModelApplicationState {
-    if (target === null) return Object.freeze({ kind: 'idle' })
+    // Preparing and paused are live admission states of the current session —
+    // they outrank the target shape: a `null` target (an unpin) must not
+    // present a preparing migration or a paused failure as a clean idle.
     const admission = this.routeAdmissions.get(memberId)
     const paused = admission?.paused()
     if (paused !== undefined) {
       return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused })
     }
     if (admission?.preparing() === true) return Object.freeze({ kind: 'preparing' })
+    if (target === null) return Object.freeze({ kind: 'idle' })
     const assembled = this.modelSelections.get(memberId)?.assembled
     if (assembled === undefined) return Object.freeze({ kind: 'pending' })
     const provenVersion = admission?.appliedVersion()

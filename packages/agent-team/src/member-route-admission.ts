@@ -204,6 +204,8 @@ export function installRouteAdmission(
   let claimed: readonly UserMessage[] = []
   let preparingNow = false
   let proven: { readonly version: number; readonly route: AgentTeamModelSelection } | undefined
+  /** Whether the durable header event confirmed `proven`'s real request. */
+  let provenConfirmed = false
   /** The step's assembled prompt, captured for the final normal's input re-verification. */
   let assembledPrompt: PromptAssembly | undefined
   /**
@@ -515,23 +517,31 @@ export function installRouteAdmission(
       restoreInput(claimed, payload.signal)
       throw post
     }
-    // The request is admitted under the frozen version; the durable header this
-    // request appends is its real-route proof, observed by the Host below.
+    // The request is admitted under the frozen version — but the admission is
+    // not yet proof: the durable header this request appends when the loop
+    // builds it is the real-route proof, observed below. Until that header is
+    // seen, the previously applied version stays the old one and nothing
+    // reports this version as applied (S15/S16).
     proven = { version: frozen.targetVersion, route: { ...frozen.route } }
+    provenConfirmed = false
     return resolved
   }, { prepend: true })
 
-  // A completed ordinary request appends its durable header; that header is the
-  // route proof the projection reads. The config match keeps the association
-  // honest: only a request that really went out under the frozen route proves it.
+  // A completed ordinary request appends its durable header; that header is
+  // the route proof the projection reads. The config match keeps the
+  // association honest: only a header the loop logged for a request admitted
+  // under the frozen route confirms the association — the compaction summary
+  // appends no header, so it can never prove a normal.
   ctx.on('session/event', (session, event) => {
     if (session !== agent.session || event.type !== 'request/header') return
     if (proven === undefined) return
     const { provider, model } = event.data.header.config
     if (provider === proven.route.provider && model === proven.route.model) {
       proven = { ...proven, route: durableActualRoute(agent) ?? proven.route }
+      provenConfirmed = true
     } else {
       proven = undefined
+      provenConfirmed = false
     }
   })
 
@@ -540,8 +550,12 @@ export function installRouteAdmission(
     paused: () => pausedDetail,
     lastActual: () => durableActualRoute(agent),
     appliedVersion: () => {
+      // Only a header observed after this admission's freeze associates the
+      // real request with the accepted version: a stale identical header from
+      // an earlier request proves nothing about this one.
+      if (!provenConfirmed || proven === undefined) return undefined
       const actual = durableActualRoute(agent)
-      if (actual === null || proven === undefined) return undefined
+      if (actual === null) return undefined
       return sameRoute(actual, proven.route) ? proven.version : undefined
     },
   }
