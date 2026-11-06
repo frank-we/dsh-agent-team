@@ -154,6 +154,7 @@ describe('post-commit delivery', () => {
       threadRef: sent.thread.threadRef, body: `@${member.handle} following up`, baseRevision: sent.thread.revision })
     expect(second.kind).toBe('committed')
     if (second.kind !== 'committed') return
+    console.log('PCD stops', JSON.stringify([...ctx.agentTeam['notificationStops'].entries()].map(([id, stop]) => ({ id, stages: stop.stages }))))
     expect(state.calls).toHaveLength(0)
     const stopped = lines(debug).find(line => line.includes('automatic notification retry is stopped'))
     expect(stopped).toBeDefined()
