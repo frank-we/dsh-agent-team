@@ -411,6 +411,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
         projectRef={projectRef}
         projectLatestThreads={projectLatestThreads}
         projectLatestThreadsState={projectLatestThreadsState}
+        subscribeChanges={subscribeChanges}
         human={humanIdentity}
         onOpen={openLatestCard}
         t={t}

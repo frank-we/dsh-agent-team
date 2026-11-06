@@ -1,10 +1,11 @@
 import { RemoteStream, RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
+import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
 import type { AgentTeamChangesRequest } from '@contexera/dsh-agent-team/types'
 import { afterEach, expect, vi } from 'vitest'
 import { fireEvent, type RenderResult } from '@testing-library/react'
 import { useState } from 'react'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { AgentTeamAddMemberRequest, AgentTeamCreateProjectRequest, AgentTeamLatestSnapshot, AgentTeamLatestThreadItem, AgentTeamMemberDiagnostic, AgentTeamMessageRef, AgentTeamMemberId, AgentTeamProjectLatestThreadsRequest, AgentTeamProjectLatestThreadsStateRequest, AgentTeamReplyRequest, AgentTeamTask, AgentTeamTaskRef, AgentTeamThreadRef } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamAddMemberRequest, AgentTeamCreateProjectRequest, AgentTeamLatestCursor, AgentTeamLatestSnapshot, AgentTeamLatestThreadItem, AgentTeamMemberDiagnostic, AgentTeamMessageRef, AgentTeamMemberId, AgentTeamProjectLatestThreadsRequest, AgentTeamProjectLatestThreadsStateRequest, AgentTeamReplyRequest, AgentTeamTask, AgentTeamTaskRef, AgentTeamThreadRef } from '@contexera/dsh-agent-team/types'
 import { COMMON_NS, LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { en as commonEn, zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/index.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -801,10 +802,19 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // — Latest Threads doubles: the Host's two read queries, doubled at the Remote boundary —
   // The doubles mint the Host's opaque snapshot/cursor tokens (only the Host issues them, so only the
   // double mints them here) and answer from seeded rows; specs drive them through the seed and failure
-  // entries below, never by mocking production modules.
+  // entries below, never by mocking production modules. Snapshots page by cursor and survive exactly the
+  // token the Host handed out, so a stale or foreign cursor is refused like the Host refuses one.
   let latestSeeds: readonly LatestThreadsSeed[] = []
   let latestFailure: string | undefined
+  let latestRejectionCode: string | undefined
   let latestSnapshotCount = 0
+  /** The Host's own default page size, which the Client requests by saying nothing. */
+  const DEFAULT_PAGE = 20
+  /** Threads with a Message committed after the latest snapshot; the state query counts them. */
+  let latestNewThreadRefs = new Set<string>()
+  /** Loaded Threads the state query must drop as no longer visible. */
+  let latestRemovedThreadRefs = new Set<string>()
+  let latestStateFailure: string | undefined
   const buildLatestItem = (seed: LatestThreadsSeed): AgentTeamLatestThreadItem => ({
     card: {
       threadRef: seed.threadRef as AgentTeamThreadRef,
@@ -818,22 +828,55 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     },
     latestMessage: { messageRef: `message:${seed.threadRef}-latest` as AgentTeamMessageRef, sequence: seed.sequence, occurredAt: seed.occurredAt },
   })
-  /** Seed the rows every Latest first-page read answers with, in the Host's own order. */
-  const seedLatestThreads = (seeds: readonly LatestThreadsSeed[]): void => { latestSeeds = seeds }
+  const latestFailureOf = (message: string): RemoteFailure => ({ code: message, message, details: {} }) as never
+  /** Seed the rows every Latest read answers with, in the Host's own order. */
+  const seedLatestThreads = (seeds: readonly LatestThreadsSeed[]): void => {
+    latestSeeds = seeds
+    latestNewThreadRefs = new Set()
+    latestRemovedThreadRefs = new Set()
+  }
+  /** Threads the state query counts as having Messages after the current snapshot. */
+  const seedLatestNewThreads = (threadRefs: readonly string[]): void => { latestNewThreadRefs = new Set(threadRefs) }
+  /** Loaded Threads the state query drops as no longer visible. */
+  const seedLatestRemovedThreads = (threadRefs: readonly string[]): void => { latestRemovedThreadRefs = new Set(threadRefs) }
   /** Make every Latest read fail with this message, or clear the failure with undefined. */
-  const failLatestThreads = (message?: string): void => { latestFailure = message }
+  const failLatestThreads = (message?: string): void => { latestFailure = message; latestStateFailure = message }
+  /** Refuse every Latest read with a closed Latest code, or clear the refusal with undefined. */
+  const rejectLatestThreads = (code?: string): void => { latestRejectionCode = code }
   const projectLatestThreads = vi.fn(async (request: AgentTeamProjectLatestThreadsRequest) => {
+    if (latestRejectionCode !== undefined) return { ok: false, error: latestFailureOf(latestRejectionCode) }
     if (latestFailure !== undefined) return { ok: false, error: { message: latestFailure } }
-    latestSnapshotCount += 1
-    const snapshot = `latest-snapshot:${latestSnapshotCount}` as AgentTeamLatestSnapshot
-    const limit = request.limit ?? 20
     const items = latestSeeds.map(buildLatestItem)
-    // One page holds the whole seeded set until the double grows cursor paging with the C2 work.
-    return { ok: true, value: { projectRef: request.projectRef, snapshot, items: items.slice(0, limit), nextCursor: null, hasMore: false, evaluatedThroughSequence: 900 } }
+    if (request.cursor === undefined) {
+      latestSnapshotCount += 1
+      const snapshot = `latest-snapshot:${latestSnapshotCount}` as AgentTeamLatestSnapshot
+      return { ok: true, value: { projectRef: request.projectRef, snapshot, items: items.slice(0, DEFAULT_PAGE), nextCursor: items.length > DEFAULT_PAGE ? `latest-cursor:${latestSnapshotCount}:${DEFAULT_PAGE}` as AgentTeamLatestCursor : null, hasMore: items.length > DEFAULT_PAGE, evaluatedThroughSequence: 900 } }
+    }
+    // A cursor is bound to its snapshot and page position; anything else is refused
+    // rather than silently reopening a snapshot.
+    const match = /^latest-cursor:(\d+):(\d+)$/.exec(request.cursor)
+    if (match === null || match[1] !== String(latestSnapshotCount)) return { ok: false, error: latestFailureOf('team/latest-snapshot-invalid') }
+    const offset = Number(match[2])
+    const page = items.slice(offset, offset + DEFAULT_PAGE)
+    const nextOffset = offset + page.length
+    // A continuation stays inside the snapshot it was issued for.
+    return { ok: true, value: { projectRef: request.projectRef, snapshot: `latest-snapshot:${match[1]}` as AgentTeamLatestSnapshot, items: page, nextCursor: nextOffset < items.length ? `latest-cursor:${match[1]}:${nextOffset}` as AgentTeamLatestCursor : null, hasMore: nextOffset < items.length, evaluatedThroughSequence: 900 } }
   })
   const projectLatestThreadsState = vi.fn(async (request: AgentTeamProjectLatestThreadsStateRequest) => {
-    if (latestFailure !== undefined) return { ok: false, error: { message: latestFailure } }
-    return { ok: true, value: { projectRef: request.projectRef, snapshot: request.snapshot, evaluatedThroughSequence: 900, newThreadCount: 0, retainedItems: [], removedThreadRefs: [] } }
+    if (latestRejectionCode !== undefined) return { ok: false, error: latestFailureOf(latestRejectionCode) }
+    if (latestStateFailure !== undefined) return { ok: false, error: { message: latestStateFailure } }
+    const snapshotMatch = /^latest-snapshot:(\d+)$/.exec(request.snapshot)
+    if (snapshotMatch === null) return { ok: false, error: latestFailureOf('team/latest-snapshot-invalid') }
+    const known = new Set(request.knownThreadRefs.map(ref => String(ref)))
+    const retained = latestSeeds.filter(seed => known.has(seed.threadRef) && !latestRemovedThreadRefs.has(seed.threadRef)).map(buildLatestItem)
+    const removed = request.knownThreadRefs.map(ref => String(ref)).filter(ref => latestRemovedThreadRefs.has(ref)) as AgentTeamThreadRef[]
+    return { ok: true, value: {
+      projectRef: request.projectRef, snapshot: request.snapshot, evaluatedThroughSequence: 900,
+      // The whole Project's count on every batch: the caller must not sum it across batches.
+      newThreadCount: latestNewThreadRefs.size,
+      retainedItems: retained,
+      removedThreadRefs: removed,
+    } }
   })
 
   const changesStream = async function* (request: AgentTeamChangesRequest, signal?: AbortSignal) {
@@ -1016,5 +1059,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, failLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget }
 }
