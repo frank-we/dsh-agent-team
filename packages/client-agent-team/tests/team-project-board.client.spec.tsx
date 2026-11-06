@@ -86,25 +86,30 @@ describe('Team Project board', () => {
     await b.runtime.dispose()
   })
 
-  it('moves the selection with the arrow keys and reaches both tabs from the keyboard', async () => {
+  it('moves the selection with the arrow keys and reaches every tab from the keyboard', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
       { body: '实现 API 网关', occurredAt: '2026-10-14T09:00:00.000Z' },
     ] })
     fireEvent.click(await b.view.findByRole('button', { name: '# engineering' }))
     const feedTab = await b.view.findByRole('tab', { name: '主对话' })
     const boardTab = b.view.getByRole('tab', { name: '看板' })
+    const latestTab = b.view.getByRole('tab', { name: '最新' })
     feedTab.focus()
     // Right moves the selection and the focus together, so the reader never has
     // to press a key on a tab that is not the one they are standing on.
     fireEvent.keyDown(b.view.getByRole('tablist'), { key: 'ArrowRight' })
     expect(boardTab.getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(boardTab)
+    // The strip's cycle now runs through all three tabs; the Latest spec walks
+    // its full cycle, and here it only matters that the wrap keeps going.
+    fireEvent.keyDown(b.view.getByRole('tablist'), { key: 'ArrowRight' })
+    expect(latestTab.getAttribute('aria-selected')).toBe('true')
     fireEvent.keyDown(b.view.getByRole('tablist'), { key: 'ArrowRight' })
     expect(feedTab.getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(feedTab)
     // Home and End reach the ends of the strip without stepping through it.
     fireEvent.keyDown(b.view.getByRole('tablist'), { key: 'End' })
-    expect(boardTab.getAttribute('aria-selected')).toBe('true')
+    expect(latestTab.getAttribute('aria-selected')).toBe('true')
     fireEvent.keyDown(b.view.getByRole('tablist'), { key: 'Home' })
     expect(feedTab.getAttribute('aria-selected')).toBe('true')
     // An unrelated key is left alone: it must not steal typing or scrolling.

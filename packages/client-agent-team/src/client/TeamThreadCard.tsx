@@ -13,12 +13,14 @@ import streamCss from './main-stream.module.css'
  * panel, and the discussion's own Thread page — because a Task's status, owners or reply count must not depend on which
  * surface the reader happened to open it from.
  */
-export function TeamThreadCard({ card, unread, human, t, onOpen }: {
+export function TeamThreadCard({ card, unread, human, t, onOpen, displayOccurredAt }: {
   readonly card: AgentTeamMainThreadCard
   readonly unread: boolean
   readonly human: TeamAvatarHuman | undefined
   readonly t: TeamConversationProps['t']
   readonly onOpen: () => void
+  /** The row's display time; defaults to the card's own newest instant, so faces that show the last fact stay unchanged. */
+  readonly displayOccurredAt?: string
 }) {
   const task = card.task
   const title = plainGist(card.anchor.preview)
@@ -26,6 +28,7 @@ export function TeamThreadCard({ card, unread, human, t, onOpen }: {
   const owners = namedAvatarOwners(task?.liveClaimOwners ?? [], human)
   const replies = t('cardReplies', { count: card.replyCount })
   const people = card.participants.length === 0 || task !== undefined ? undefined : t('cardParticipants', { count: card.participants.length })
+  const shownOccurredAt = displayOccurredAt ?? card.newestOccurredAt
   const label = [
     task === undefined ? t('openDiscussionCard', { title }) : t('openTaskCard', { number: task.taskNumber, title }),
     task === undefined ? undefined : formatTaskStatus(task.status, t),
@@ -55,7 +58,7 @@ export function TeamThreadCard({ card, unread, human, t, onOpen }: {
       <span className={streamCss.cardMeta}>
         <span>{replies}</span>
         {people !== undefined && <span>{people}</span>}
-        <time dateTime={card.newestOccurredAt} title={formatAbsoluteTime(card.newestOccurredAt)}>{formatInboxTime(card.newestOccurredAt, t)}</time>
+        <time dateTime={shownOccurredAt} title={formatAbsoluteTime(shownOccurredAt)}>{formatInboxTime(shownOccurredAt, t)}</time>
       </span>
     </span>
     <span className={streamCss.cardTitle}>{title}</span>
