@@ -2899,10 +2899,17 @@ export default class AgentTeam extends TypertRemoteService {
     const timely = verify('timely', batches.timely, lanes.timely)
     const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)
     if (timely === undefined && ordinary === undefined) return undefined
-    return {
+    // The verified coverage becomes the Member's standing runtime bookkeeping:
+    // without this write the next ordinary commit or input edge would plan
+    // against an empty `covered` and re-present the very batch the trusted
+    // prefix already answered. It stands until a legitimate invalidation —
+    // new facts, a failed delivery, a generation change.
+    const recovered: InboxNoticeDelivery = {
       ...(timely === undefined ? {} : { timely }),
       ...(ordinary === undefined ? {} : { ordinary }),
     }
+    this.inboxNoticeDeliveries.set(memberId, { ...this.inboxNoticeDeliveries.get(memberId), ...recovered })
+    return recovered
   }
 
   /**
