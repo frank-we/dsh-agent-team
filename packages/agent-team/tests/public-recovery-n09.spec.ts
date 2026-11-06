@@ -641,63 +641,55 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     expect(status.presence).toBe('unavailable')
   })
 
-  it('the operator recovery hangs on a gated stored read: the unload waits for it, and a corrupt answer ends in the precise stop with a legitimate continuation', async () => {
+  it('the operator recovery hangs on a gated flush: the current Host waits for the owned chain, and the detached teardown applies nothing', async () => {
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('Acknowledged.'))
     adapter.enqueue(textResponse('Acknowledged.'))
     const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     const barrier = await driveClaimRejectBarrier(test, 'n09-readgate')
-    // The boot's own recovery read passes; the operator recovery's
-    // re-verification read is gated and later answers corrupt.
-    const prototype = StoredSessionReader.prototype as unknown as {
-      read: (id: SessionId) => Promise<unknown>
-    }
-    const originalRead = prototype.read
-    let reads = 0
-    let bootDone = false
-    let releaseRead: ((value: { ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }) => void) | undefined
-    prototype.read = async function (id: SessionId) {
-      if (id !== barrier.sessionId) return originalRead.call(this, id)
-      reads += 1
-      if (!bootDone) return originalRead.call(this, id) // the boot's own reads pass; only the re-verification is gated
-      return new Promise(resolve => { releaseRead = resolve })
-    }
+    // The flush is gated: the activation's durability confirmation and the
+    // operator recovery's re-verification both hang on it.
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    const flushGates: Array<{ resolve: (value: boolean) => void }> = []
+    store.flush = async () => new Promise<boolean>(resolve => { flushGates.push({ resolve }) })
     await test.teamFiber.dispose()
     const info = vi.spyOn(test.ctx.logger, 'info')
     // Save the remounted fiber: the unload that races the re-verification
     // must be the CURRENT Host's, not the disposed first mount's.
     const liveFiber = await test.ctx.plugin(AgentTeam)
-    bootDone = true
-    console.log('READGATE remounted', typeof test.ctx.agentTeam, 'accepting', JSON.stringify(((): unknown => { try { return (test.ctx.agentTeam as unknown as { accepting?: boolean }).accepting } catch (error) { return String(error) } })()))
-
-    // The operator recovery hangs on the gated re-verification read, inside
-    // the Member's lifecycle chain.
+    const team = test.ctx.agentTeam
     adapter.enqueue(textResponse('Acknowledged.'))
+    await vi.waitFor(() => { if (flushGates.length === 0) throw new Error('the activation verification has not reached the gated flush yet') })
+    // The operator recovery hangs on the gated re-verification flush, inside
+    // the Member's lifecycle chain.
     const recovery = test.ctx.agentTeam.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
-    await vi.waitFor(() => { if (releaseRead === undefined) throw new Error('the re-verification has not reached the gated read yet') })
+    await vi.waitFor(() => { if (flushGates.length < 2) throw new Error('the re-verification has not reached the gated flush yet') })
 
-    // The unload starts while the chain hangs on the read: the Host stops
+    // The unload starts while the chain hangs on the flush: the Host stops
     // accepting and the teardown begins — the service detaches from the
     // context immediately, but it cannot finish, because the drain waits for
     // the owned lifecycle chain. The instance is captured above, so its
     // state stays assertable while the context already sees it gone.
-    const team = test.ctx.agentTeam
     void liveFiber.dispose()
     await vi.waitFor(() => {
       if (test.ctx.agentTeam !== undefined) throw new Error('the teardown has not detached the service yet')
     })
     expect(team['memberLifecycleTails'].has(barrier.memberId as never)).toBe(true) // the drain waits for the chain
 
-    // The gated read answers corrupt: the result is superseded — no stop is
-    // written, no continuation is steered, the successor inherits nothing.
-    releaseRead!({ ok: false, failure: { kind: 'corrupt', sessionId: barrier.sessionId as unknown as SessionId, detail: 'gated read answered corrupt after unload began' } })
+    // The gated flushes answer after the detach: every result is superseded —
+    // no stop is written, no continuation is steered, the successor inherits
+    // nothing.
+    for (const gate of flushGates) gate.resolve(true)
     await recovery.catch(() => undefined)
     expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
     expect(info.mock.calls.map(String).join('\n')).not.toContain('operator recovery continuation steered')
     expect(team['memberLifecycleTails'].has(barrier.memberId as never)).toBe(false) // the chain drained
     info.mockRestore()
-    prototype.read = originalRead
+    // The current Host finishes disposing only after every owned effect
+    // settled: awaiting the root fiber completes the whole teardown, and the
+    // detached service stays gone.
     await test.ctx.fiber.dispose()
+    expect(test.ctx.agentTeam).toBeUndefined()
   })
 
   it('a late stale rejection cannot rewrite a path a newer successful recovery already settled', async () => {
