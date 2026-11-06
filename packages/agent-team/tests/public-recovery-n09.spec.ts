@@ -25,7 +25,7 @@ import AgentTeam from '../src/index.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { StoredSessionReader } from '../src/stored-session-reader.ts'
 import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
-import { realHarness, realHarnessFastRelease } from './helpers/member-harness.ts'
+import { realHarness, waitFor } from './helpers/member-harness.ts'
 import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-scenario.ts'
 import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
 import { fileURLToPath } from 'node:url'
@@ -55,6 +55,7 @@ interface N09Barrier {
   completedTurnEnd: boolean
   flushAllTrue: boolean
   flushParticipants: number
+  trusted?: { timely: { factRefs: string[]; omissions: string[] }; ordinary: { factRefs: string[]; omissions: string[] } }
 }
 
 interface N09RecoveryReport {
@@ -68,6 +69,7 @@ interface N09RecoveryReport {
   queuedBefore: number
   adapterRequestsBefore: number
   oldBodyRequested: boolean
+  recoveryNotices?: ReadonlyArray<{ detail: readonly string[]; identity: readonly string[]; text: string }>
   newBodyRequested?: boolean
   oldBodyStillQueued?: boolean
   newRequestCount?: number
@@ -278,7 +280,10 @@ describe('N09 F05–F08 — three-stage layering, one bounded hint per activatio
     expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn]).toHaveLength(0)
   })
 
-  it('F08: the unknown window\u2019s recovery prompt carries its own lane alone — no ordinary backlog rides the timely hint', async () => {
+  it('F08: the unknown window\u2019s recovery prompt carries its own lane alone — the ordinary debt waits for its own window', async () => {
+    // The shipped windows stay live through the pre-kill journey: the armed
+    // ordinary batch cannot release inside the test, so the killed process
+    // leaves only the ordinary debt in the ledger — exactly the crash shape.
     const gated = new GatedAdapter(1)
     const test = await realHarness(gated, 'jsonl', undefined, false, 'sqlite')
     const barrier = await driveClaimRejectBarrier(test, 'f08', { ordinaryDebt: true })
@@ -290,9 +295,10 @@ describe('N09 F05–F08 — three-stage layering, one bounded hint per activatio
       .filter(line => line.includes('Team Inbox notice queued') && line.includes('cause Member activation'))
       .map(line => /lane '(timely|ordinary)'/.exec(line)?.[1])
     restartInfo.mockRestore()
-    // The activation gives each lane its own notice; the timely hint wakes the
-    // Member first and the ordinary notice joins the next step boundary.
-    expect(queuedLanes).toEqual(['timely', 'ordinary'])
+    // N-C6: at most ONE bounded notice per recovery activation — the uncertain
+    // window's hint is the timely lane's own summons, and the ordinary backlog
+    // behind it never rides the same wake.
+    expect(queuedLanes).toEqual(['timely'])
     await gated.started.promise // the restart wake gates at the adapter
     const requestNotices = (gated.requests[0]!.messages as ReadonlyArray<{
       readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
@@ -306,18 +312,60 @@ describe('N09 F05–F08 — three-stage layering, one bounded hint per activatio
     // ordinary route line rides the timely hint. (The route-line marker, not
     // the shared footer wording.)
     expect(timely!.text).not.toContain('· newest at')
+    expect(requestNotices.some(notice => notice.lane === 'ordinary')).toBe(false)
     gated.release.resolve()
     const agent = test.ctx.agents.get(barrier.sessionId as never)!
     await agent.whenIdle()
-    // The ordinary lane arrived as its own notice in the follow-up step.
+    // The capped activation delivered no ordinary notice and spent no extra
+    // request: the debt keeps its unread standing in the ledger.
+    expect(gated.requests).toHaveLength(1)
+    const owed = test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).items
+      .find(item => item.thread.threadRef === barrier.ordinaryThreadRef)
+    expect(owed?.unreadCount).toBeGreaterThan(0)
+    // The next ordinary fact arms the lane's own window. The windows collapse
+    // the way a live settings edit does — the scheduler re-reads the volatile
+    // config on every decision — so that window's release presents the
+    // ordinary debt alone: the debt was not lost by the cap, only deferred.
+    const windows = test.ctx.agentTeam['config'].ordinaryDelivery
+    const volatileWrite: unique symbol = Symbol.for('cosmokit.volatile.write')
+    ;(windows as unknown as Record<typeof volatileWrite, (value: unknown) => void>)[volatileWrite]({ windowMs: 0, cooldownMs: 0 })
+    gated.enqueue(textResponse('Reading the ordinary window.'))
+    const drained = await test.ctx.agentTeam.readThread({
+      requestId: requestId('f08-drain'), workspaceId: test.workspaceId, threadRef: barrier.ordinaryThreadRef as never,
+    })
+    const reply = await test.ctx.agentTeam.reply({
+      requestId: requestId('f08-ordinary'), workspaceId: test.workspaceId, threadRef: barrier.ordinaryThreadRef as never,
+      body: 'A second ordinary update.', baseRevision: (drained as { thread: { revision: number } }).thread.revision,
+    })
+    if (reply.kind !== 'committed') throw new Error(`f08 ordinary reply did not commit: ${JSON.stringify(reply)}`)
+    await waitFor(() => gated.requests.length >= 2 ? true : undefined)
+    await agent.whenIdle()
     const followUp = (gated.requests[1]!.messages as ReadonlyArray<{
       readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
-      readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+      readonly content?: ReadonlyArray<{ readonly type?: string; text?: string }>
     }>).filter(message => message.source?.form === 'notice' && message.source.teamFacts?.lane === 'ordinary')
       .map(message => message.content?.map(part => part.text ?? '').join('\n') ?? '')
       .join('\n')
     expect(followUp).toContain('· newest at')
     expect(followUp).not.toContain('staged reject body')
+    // One bounded notice per lane across the whole journey: a reassembled
+    // request replays the admitted notices as history, so the lanes are
+    // counted by message identity, not by request text.
+    const seen = new Set<string>()
+    const deliveredLanes: string[] = []
+    for (const request of gated.requests) {
+      for (const message of request.messages as ReadonlyArray<{
+        readonly id?: string
+        readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
+      }>) {
+        if (message.source?.form !== 'notice' || message.source.teamFacts?.lane === undefined) continue
+        const id = String(message.id)
+        if (seen.has(id)) continue
+        seen.add(id)
+        deliveredLanes.push(message.source.teamFacts.lane)
+      }
+    }
+    expect(deliveredLanes).toEqual(['timely', 'ordinary'])
   })
 })
 
@@ -550,6 +598,11 @@ describe('N09 F14 — omission debt stays discoverable across the trusted recove
       expect(barrier.ok).toBe(true)
       expect(barrier.liveAdmitted).toBe(true)
       expect(barrier.flushAllTrue).toBe(true)
+      // The producer's own trusted record: a real omission survived — the
+      // notice the dead process last left bound more facts than it rendered.
+      expect(barrier.trusted).toBeDefined()
+      expect(barrier.trusted!.timely.omissions.length).toBeGreaterThan(0)
+      expect(barrier.trusted!.timely.factRefs.length).toBeGreaterThan(0)
       await killWithSigkill(spawned)
       const recovery = await runRecovery({
         N09_ROOT: barrier.root,
@@ -561,11 +614,35 @@ describe('N09 F14 — omission debt stays discoverable across the trusted recove
         N09_ASSERT: 'new-fact',
       })
       expect(recovery.ok).toBe(true)
-      // The settled batches are not re-presented: the trusted digest holds.
-      expect(recovery.adapterRequestsBefore).toBe(0)
-      expect(recovery.oldBodyRequested).toBe(false)
-      // The omitted debt remains discoverable: the fresh notice names it in
-      // the direct-signals-not-expanded footer, so the unread count is real.
+      // N-C5: the trusted source's own binding drives the re-attempt. The
+      // settled presented refs stand down on identity lines (never re-sent as
+      // bodies), while the omission debt the trusted source recorded is
+      // re-attempted as full detail in the same bounded batch.
+      expect(recovery.adapterRequestsBefore).toBe(1)
+      expect(recovery.recoveryNotices).toHaveLength(1)
+      const notice = recovery.recoveryNotices![0]!
+      // Debt only: every body the recovery notice re-attempts is a ref the
+      // trusted source itself recorded as omitted — a presented fact is never
+      // re-sent as a body.
+      expect(notice.detail.length).toBeGreaterThan(0)
+      for (const ref of notice.detail) {
+        expect(barrier.trusted!.timely.omissions).toContain(ref)
+        expect(barrier.trusted!.timely.factRefs).not.toContain(ref)
+      }
+      // The presented facts fold to identities: their refs are on the trusted
+      // source's rendered record, and the newest presented body (the one the
+      // old contract used as its representative) never re-appears in full.
+      expect(notice.identity.length).toBeGreaterThan(0)
+      for (const ref of notice.identity) {
+        expect(barrier.trusted!.timely.factRefs).toContain(ref)
+        expect(barrier.trusted!.timely.omissions).not.toContain(ref)
+      }
+      // Every debt ref the source omitted that is not already on the surface
+      // keeps its full detail, and the newest presented body never re-appears
+      // in full: the re-attempt is scoped by the source's own record.
+      expect(notice.text).toContain('already in current context; still unread')
+      // The omitted debt remains discoverable: the notice names it in the
+      // direct-signals-not-expanded footer, so the unread count is real.
       expect(recovery.omittedFooter).toBeDefined()
       expect(Number(recovery.omittedFooter)).toBeGreaterThan(0)
     } finally {

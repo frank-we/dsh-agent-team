@@ -13,6 +13,18 @@ import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { bootMemberHarness, GatedAdapter, ScriptedAdapter, textResponse } from '../helpers/member-boot.ts'
 import { driveAdmittedBarrier } from '../helpers/n09-scenario.ts'
 import { requestId } from '../helpers/member-boot.ts'
+import { foldNotificationRecovery } from '../../src/notification-recovery.ts'
+import { logEventsOf } from '../../src/index.ts'
+
+/** The producer's own trusted record, folded from its live Session prefix before the kill: the binding a recovery must re-attempt against. */
+function ownTrustedSource(agent: Parameters<typeof logEventsOf>[0]) {
+  const fold = foldNotificationRecovery(logEventsOf(agent) ?? [])
+  const binding = (lane: 'timely' | 'ordinary') => {
+    const source = fold[lane].source
+    return { factRefs: [...(source?.factRefs ?? [])], omissions: [...(source?.omissions ?? [])] }
+  }
+  return { timely: binding('timely'), ordinary: binding('ordinary') }
+}
 
 async function main(): Promise<void> {
   const tag = process.env.N09_TAG ?? 'admitted'
@@ -143,6 +155,7 @@ async function main(): Promise<void> {
       noticeId: undefined as string | undefined, liveAdmitted: true, livePending: false,
       targetAdapterRequests: 25, completedTurnEnd: true, flushAllTrue, flushParticipants,
       replies,
+      trusted: ownTrustedSource(agent),
     }
     process.stdout.write(JSON.stringify(report) + '\n')
     await new Promise<never>(() => { /* hold forever */ })

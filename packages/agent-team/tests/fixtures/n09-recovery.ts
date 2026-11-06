@@ -84,6 +84,42 @@ async function main(): Promise<void> {
     const requestsBefore = adapter.requests.length
     const oldBodyRequestedBefore = adapter.requests.some(request => JSON.stringify(request).includes(oldBody))
     const queuedTextsBefore = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => JSON.stringify(message.content))
+    // What the recovery activation's own request presented: every Team Inbox
+    // notice it carried, split into the refs rendered with a full body and
+    // the refs folded to an identity line. F14 asserts this re-attempt
+    // against the producer's own trusted record (folded before its kill),
+    // so nothing here reads the recovery's own appended notice back.
+    // The notices this process's own activation delivered, read off the
+    // trailing end of the request it spent: the harness appends the claimed
+    // inbox messages and then the turn's clock snapshot, so the fresh notices
+    // are the trailing notice-form messages and the rebuilt historical ones
+    // never pose as the re-attempt. Each is split into the refs rendered with
+    // a full body and the refs folded to an identity line; F14 asserts this
+    // re-attempt against the producer's own trusted record (folded before its
+    // kill), so nothing here reads the recovery's log back as its own source.
+    const recoveryNotices = adapter.requests.slice(0, requestsBefore).flatMap(request => {
+      const messages = (request as { messages?: ReadonlyArray<{ source?: { kind?: string; summary?: string }; content?: ReadonlyArray<{ type?: string; text?: string }> }> }).messages ?? []
+      const texts: string[] = []
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const source = messages[index]!.source
+        if (source?.kind === 'contexera-agent-team-member-time-context') continue
+        if (source?.summary !== 'Team Inbox has unread work.') break
+        texts.unshift(messages[index]!.content?.map(part => part.text ?? '').join('\n') ?? '')
+      }
+      return texts
+    })
+    const noticeRefs = (text: string): { detail: string[]; identity: string[] } => {
+      const detail: string[] = []
+      const identity: string[] = []
+      for (const block of text.split(/\n(?=Direct Team mention)/)) {
+        const ref = /Message ref: (message:[0-9a-f-]+)/.exec(block)?.[1]
+        if (ref === undefined) continue
+        if (/^Direct Team mention — already in current context/.test(block)) identity.push(ref)
+        else if (/\nMessage: /.test(block)) detail.push(ref)
+      }
+      return { detail, identity }
+    }
+    const recoveryNotice = recoveryNotices.map(text => ({ ...noticeRefs(text), text }))
     let newBodyRequested = false
     let oldBodyStillQueued = false
     let newRequestSummaries: Array<{ hasOldBody: boolean; hasNewBody: boolean; noticeHead?: string }> = []
@@ -158,6 +194,7 @@ async function main(): Promise<void> {
       queuedTextsBefore,
       adapterRequestsBefore: requestsBefore,
       oldBodyRequested: oldBodyRequestedBefore,
+      recoveryNotices: recoveryNotice,
       ...(assertNewFact ? { newBodyRequested, oldBodyStillQueued, newRequestCount: adapter.requests.length - requestsBefore, newRequestSummaries, omittedFooter } : {}),
       ...(fence === undefined ? {} : { fence }),
     }

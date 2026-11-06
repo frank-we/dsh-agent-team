@@ -3743,6 +3743,17 @@ export default class AgentTeam extends TypertRemoteService {
       covered: { timely: previous?.timely?.covered, ordinary: previous?.ordinary?.covered },
       undelivered: { timely: previous?.timely?.undelivered, ordinary: previous?.ordinary?.undelivered },
     })
+    // A recovery cause is bounded to ONE notice per activation: the uncertain
+    // window's hint is the timely lane's own summons, and an ordinary backlog
+    // behind it stays owed in the ledger for the next window instead of
+    // stacking a second recovery notice onto the same wake. The ordinary debt
+    // keeps its unread standing, so the next commit arms a window that
+    // re-presents it.
+    if (reattemptingRecoveryStage && plans.timely.trigger !== undefined) {
+      this.ctx.logger.debug(`agent-team: Team Inbox ordinary notice not delivered for ${scope} cause ${causeText}: lane 'ordinary' keeps its debt for the next window — one bounded notice per recovery activation`)
+      this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
+      return
+    }
     // The reader's own summons goes first, alone: the timely notice carries no
     // ordinary backlog, and it withdraws the stale ordinary notice it supersedes
     // while the ordinary facts keep their debt.
@@ -3751,9 +3762,11 @@ export default class AgentTeam extends TypertRemoteService {
       this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
       // The timely delivery may have withdrawn the stale ordinary notice and
       // dropped that lane's coverage, so the ordinary plan rederives against
-      // the post-delivery state instead of the snapshot taken above.
+      // the post-delivery state instead of the snapshot taken above — over that
+      // lane's own material, never the both-lane snapshot: a Main entry the
+      // timely notice already presented was never ordinary debt.
       const after = this.inboxNoticeDeliveries.get(member.memberId)
-      ordinaryPlan = this.inboxDeliveryPlan(lanes.ordinary.threads, mainNotifications, {
+      ordinaryPlan = this.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main, {
         covered: after?.ordinary?.covered,
         undelivered: after?.ordinary?.undelivered,
       })
