@@ -72,7 +72,7 @@ async function addLiveMember(ctx: Context, projectRef: AgentTeamProjectRef, hand
     requestId: requestId(`ledger-member-${memberId}`), workspaceId: alpha, handle, description: 'Reads work', presetId: 'team-member',
     projectRefs: [projectRef], actor: agentTeamHumanActor(),
     member: {
-      memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle, description: 'Reads work',
+      memberId, sessionId: SessionId('session:post-commit-delivery'), workspaceId: alpha, handle, description: 'Reads work',
       presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' as const,
     },
   })
@@ -186,8 +186,8 @@ describe('post-commit delivery', () => {
     // A seam whose Session id IS the ledger member's durable binding: the
     // recovery verification's binding guard must pass it.
     const agent = {
-      id: SessionId(`session:${member.memberId}`),
-      session: Session.create(SessionId(`session:${member.memberId}`)),
+      id: SessionId('session:post-commit-delivery'),
+      session: Session.create(SessionId('session:post-commit-delivery')),
       status: 'idle',
       inbox: { nextTurn: [], nextStep: [], remove: () => {} },
       steer: () => { throw new Error('no wake in this test') },
@@ -231,8 +231,8 @@ describe('post-commit delivery', () => {
     const project = await ctx.agentTeam.createProject({ requestId: requestId('epoch-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const member = await addLiveMember(ctx, project.project.projectRef)
     const agent = {
-      id: SessionId(`session:${member.memberId}`),
-      session: Session.create(SessionId(`session:${member.memberId}`)),
+      id: SessionId('session:post-commit-delivery'),
+      session: Session.create(SessionId('session:post-commit-delivery')),
       status: 'idle',
       inbox: { nextTurn: [], nextStep: [], remove: () => {} },
       steer: () => { throw new Error('no wake in this test') },

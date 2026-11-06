@@ -3655,6 +3655,7 @@ export default class AgentTeam extends TypertRemoteService {
     const live = this.handles.get(member.memberId)?.agent
     const bound = this.requireLedger().getMember(member.memberId)
     if (live !== agent || bound === undefined || bound.state !== 'enabled'
+      || bound.sessionId !== agent.session.id
       || !this.accepting || this.retiringAgents.has(agent)) {
       this.ctx.logger.debug(`agent-team: Team Inbox notice not delivered for ${this.memberScope(member.memberId, agent.id)} cause ${this.notificationCauseText(cause)}: the delivery gate found the Member superseded (unload, suspension, a newer generation, or a retirement in flight); the durable facts stay owed and the successor rederives`)
       return
