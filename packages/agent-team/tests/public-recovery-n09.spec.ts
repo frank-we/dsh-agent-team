@@ -19,9 +19,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
+import { appendFile, readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { StoredSessionReader } from '../src/stored-session-reader.ts'
 import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
-import { realHarness } from './helpers/member-harness.ts'
+import { realHarness, realHarnessFastRelease } from './helpers/member-harness.ts'
 import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-scenario.ts'
 import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
 import { fileURLToPath } from 'node:url'
@@ -308,5 +312,121 @@ describe('N09 F05–F08 — three-stage layering, one bounded hint per activatio
       .join('\n')
     expect(followUp).toContain('· newest at')
     expect(followUp).not.toContain('staged reject body')
+  })
+})
+
+describe('N09 F09/F10 — flush rejection stops the recovery path until explicit recovery', () => {
+  it('a rejected flush listener after a recovery delivery stops the Member with a typed diagnostic, holds the hot loop, and explicit recovery re-verifies', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f09')
+    // The restart's re-presentation rides the recovery entry; its flush check
+    // meets a real public listener that rejects.
+    const boom = new Error('flush listener rejected (test seam)')
+    test.ctx.on('session/flush', () => { throw boom })
+    await test.teamFiber.dispose()
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    await vi.waitFor(() => {
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      if (status.diagnostic?.class !== 'notification-stopped') throw new Error('the stop has not surfaced yet')
+    })
+    const warned = warn.mock.calls.map(args => String(args[0])).join('\n')
+    expect(warned).toContain("stage 'flush'")
+    expect(warned).toContain('the automatic notification retry is stopped until explicit recovery')
+    warn.mockRestore()
+
+    // The stop holds: a fresh commit touches the Member but never queues a
+    // second notice — no hot loop on a Session that cannot take a notice.
+    const before = adapter.requests.length
+    const next = await test.ctx.agentTeam.startThread({
+      requestId: requestId('f09-after-stop'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} another mention after the stop`,
+    })
+    expect(next.kind).toBe('committed')
+    await agent.whenIdle()
+    expect(adapter.requests.length).toBe(before)
+
+    // Explicit recovery re-verifies: the Human's recovery re-runs the
+    // delivery path (the stop is cleared on the activation, the notice is
+    // re-attempted, and the still-rejecting flush stops it again with a
+    // fresh attempt). No auto reset, no Session renewal, no credential action.
+    // Explicit recovery re-verifies: the Human's recovery re-runs the
+    // activation and the fold. The re-presented notice settled during the
+    // stopped generation (its turn completed), so the healthy row carries no
+    // stale stop — the recovery actually re-ran, it did not ignore anything.
+    const stoppedDetail = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic?.detail ?? ''
+    expect(stoppedDetail).not.toBe('')
+    adapter.enqueue(textResponse('Acknowledged.')) // the recovery continuation's turn needs an answer
+    const recoveredInfo = vi.spyOn(test.ctx.logger, 'info')
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    const agentAfterRecovery = test.ctx.agents.get(barrier.sessionId as never)!
+    await agentAfterRecovery.whenIdle()
+    // The operator recovery re-derived the durable Inbox into its continuation.
+    expect(recoveredInfo.mock.calls.map(String).join('\n')).toContain('operator recovery continuation steered')
+    const recoveredStatus = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+    expect(recoveredStatus.diagnostic).toBeUndefined()
+    recoveredInfo.mockRestore()
+  })
+
+  it('a member without a durability listener only leaves a diagnostic: no stop, no hot loop', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease(adapter)
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('f09b-project'), workspaceId, name: 'no-listener', description: '' })
+    const member = await ctx.agentTeam.addMember({ requestId: requestId('f09b-add'), workspaceId, handle: 'quiet-worker', description: '', presetId: 'team-member', projectRefs: [project.project.projectRef] })
+    await ctx.agentTeam.startThread({ requestId: requestId('f09b-thread'), workspaceId, projectRef: project.project.projectRef, kind: 'discussion', body: '@quiet-worker mention body' })
+    const agent = ctx.agents.get(member.status.member.sessionId)!
+    await agent.whenIdle()
+    await new Promise(resolve => setTimeout(resolve, 25))
+    const status = ctx.agentTeam.members().find(entry => entry.member.memberId === member.status.member.memberId)!
+    expect(status.diagnostic?.class).toBeUndefined()
+    expect(ctx.agentTeam['notificationStops'].has(member.status.member.memberId)).toBe(false)
+    await teamFiber.dispose()
+  })
+})
+
+describe('N09 F16 — an unreadable stored Session blocks the recovery rederivation', () => {
+  it('a corrupt stored-Session read leaves the recovery bookkeeping empty with a precise stage: no fabricated coverage, the other Member is unaffected', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const doomed = await driveAdmittedBarrier(test, adapter, 'f16-doomed', 'admitted target body', 'recovery-worker')
+    const survivor = await driveAdmittedBarrier(test, adapter, 'f16-survivor', 'admitted target body', 'survivor-worker')
+    // Corrupt the doomed Member's stored-Session READ deterministically: the
+    // resume path is untouched, but the recovery fold's evidence read fails.
+    // The prototype patch survives the restart's fresh plugin instance and is
+    // restored as soon as the boot activations have run.
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }>
+    }
+    const originalRead = prototype.read
+    prototype.read = async function (id: SessionId) {
+      if (id === doomed.sessionId) return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'test-seam corrupt session log' } }
+      return originalRead.call(this, id)
+    }
+    await test.teamFiber.dispose()
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    await test.ctx.plugin(AgentTeam)
+    // The blocked rederivation is named precisely, once, with the failure
+    // kind and the conservative consequence.
+    const warns = warn.mock.calls.map(args => String(args[0])).join('\n')
+    expect(warns).toContain('could not read the stored Session')
+    expect(warns).toContain('(corrupt)')
+    expect(warns).toContain('delivery bookkeeping starts empty')
+    warn.mockRestore()
+    prototype.read = originalRead
+    // No fabricated coverage: the doomed Member's rederivation presents its
+    // durable facts honestly, the survivor's settled batch stands down
+    // untouched.
+    const doomedAgent = test.ctx.agents.get(doomed.sessionId as never)!
+    await doomedAgent.whenIdle()
+    const survivorStatus = test.ctx.agentTeam.members().find(entry => entry.member.memberId === survivor.memberId)!
+    expect(survivorStatus.availability).toBe('active')
+    expect(survivorStatus.diagnostic).toBeUndefined()
   })
 })

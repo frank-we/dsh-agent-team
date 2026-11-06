@@ -19,6 +19,7 @@ export interface AdmittedBarrier {
   readonly memberId: string
   readonly sessionId: string
   readonly workspaceId: string
+  readonly handle: string
   readonly targetMessageRef: string
   readonly threadRef: string
   readonly noticeId: string | undefined
@@ -38,21 +39,21 @@ export interface AdmittedBarrier {
  * writer. Does NOT dispose the boot.
  */
 export async function driveAdmittedBarrier(boot: MemberBootResult, adapter: ScriptedAdapter, tag: string,
-  targetBody = 'admitted target body'): Promise<AdmittedBarrier> {
+  targetBody = 'admitted target body', handle = 'recovery-worker'): Promise<AdmittedBarrier> {
   const { ctx, workspaceId } = boot
   const project = await ctx.agentTeam.createProject({
     requestId: requestId(`${tag}-project`), workspaceId, name: `N09 ${tag}`, description: 'cross-process trusted recovery',
   })
   const projectRef = project.project.projectRef
   const member = await ctx.agentTeam.addMember({
-    requestId: requestId(`${tag}-member`), workspaceId, handle: 'recovery-worker', description: `N09 ${tag} worker`,
+    requestId: requestId(`${tag}-member`), workspaceId, handle, description: `N09 ${tag} worker`,
     presetId: 'team-member', projectRefs: [projectRef],
   })
   const agent = ctx.agents.get(member.status.member.sessionId)!
   const sessionId = String(agent.session.id)
 
   const thread = await ctx.agentTeam.startThread({
-    requestId: requestId(`${tag}-thread`), workspaceId, projectRef, kind: 'discussion', body: `@recovery-worker ${targetBody}`,
+    requestId: requestId(`${tag}-thread`), workspaceId, projectRef, kind: 'discussion', body: `@${handle} ${targetBody}`,
   })
   const targetMessageRef = thread.message.messageRef
   await agent.whenIdle()
@@ -72,7 +73,7 @@ export async function driveAdmittedBarrier(boot: MemberBootResult, adapter: Scri
   offFlush()
 
   return {
-    projectRef, memberId: String(member.status.member.memberId), sessionId, workspaceId,
+    projectRef, memberId: String(member.status.member.memberId), sessionId, workspaceId, handle,
     targetMessageRef, threadRef: thread.thread.threadRef, noticeId,
     liveEventCount: typesOf(liveEvents).length, liveAdmitted, livePending, targetAdapterRequests, completedTurnEnd,
     flushAllTrue, flushParticipants,
