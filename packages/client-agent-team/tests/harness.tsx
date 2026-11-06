@@ -4,7 +4,7 @@ import { afterEach, expect, vi } from 'vitest'
 import { fireEvent, type RenderResult } from '@testing-library/react'
 import { useState } from 'react'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { AgentTeamAddMemberRequest, AgentTeamCreateProjectRequest, AgentTeamMemberDiagnostic, AgentTeamReplyRequest, AgentTeamTask } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamAddMemberRequest, AgentTeamCreateProjectRequest, AgentTeamLatestSnapshot, AgentTeamLatestThreadItem, AgentTeamMemberDiagnostic, AgentTeamMessageRef, AgentTeamMemberId, AgentTeamProjectLatestThreadsRequest, AgentTeamProjectLatestThreadsStateRequest, AgentTeamReplyRequest, AgentTeamTask, AgentTeamTaskRef, AgentTeamThreadRef } from '@contexera/dsh-agent-team/types'
 import { COMMON_NS, LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { en as commonEn, zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/index.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -99,6 +99,23 @@ export function pressStartTask(view: TeamView): void {
 
 /** One Main stream entry as the Host projects it; the harness fills the flags a spec does not care about. */
 export type MainStreamSeedEntry = { readonly kind: 'message' | 'activity' | 'thread-card'; readonly sequence: number; readonly occurredAt: string; readonly unread?: boolean } & Record<string, unknown>
+
+/** One Latest Threads row seed: the double builds the full Host item shape from it. */
+export interface LatestThreadsSeed {
+  readonly threadRef: string
+  /** The anchor's first line, as the Host bounds it. */
+  readonly title: string
+  /** The latest Message's time: the row's display and ordering time. */
+  readonly occurredAt: string
+  /** The latest Message's commit sequence. */
+  readonly sequence: number
+  readonly taskRef?: string
+  readonly taskNumber?: number
+  readonly taskStatus?: AgentTeamTask['status']
+  readonly replyCount?: number
+  /** The card's own newest instant, which an Activity may have moved past the latest Message; defaults to `occurredAt`. */
+  readonly newestOccurredAt?: string
+}
 
 interface SeededMessage {
   readonly body: string
@@ -781,6 +798,44 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     return { ok: true as const, value: { humanMemberId: 'member:human', open: items.filter(item => !['done', 'closed'].includes(item.task.status)).sort(newestFirst),
       finished: finished.slice(0, finishedLimitOrDefault), finishedTruncated: finished.length > finishedLimitOrDefault } }
   })
+  // — Latest Threads doubles: the Host's two read queries, doubled at the Remote boundary —
+  // The doubles mint the Host's opaque snapshot/cursor tokens (only the Host issues them, so only the
+  // double mints them here) and answer from seeded rows; specs drive them through the seed and failure
+  // entries below, never by mocking production modules.
+  let latestSeeds: readonly LatestThreadsSeed[] = []
+  let latestFailure: string | undefined
+  let latestSnapshotCount = 0
+  const buildLatestItem = (seed: LatestThreadsSeed): AgentTeamLatestThreadItem => ({
+    card: {
+      threadRef: seed.threadRef as AgentTeamThreadRef,
+      anchor: { messageRef: `message:${seed.threadRef}-anchor` as AgentTeamMessageRef, sender: 'member:human' as AgentTeamMemberId, preview: seed.title, sequence: 1, occurredAt: seed.occurredAt },
+      ...(seed.taskRef === undefined ? {} : { task: { taskRef: seed.taskRef as AgentTeamTaskRef, taskNumber: seed.taskNumber ?? 1, status: seed.taskStatus ?? 'todo', resolution: 'open', accountable: 'member:human' as AgentTeamMemberId, liveClaimOwners: [] } }),
+      replyCount: seed.replyCount ?? 0,
+      participants: [],
+      newestSequence: seed.sequence,
+      newestOccurredAt: seed.newestOccurredAt ?? seed.occurredAt,
+      newestActor: { memberId: 'member:human' as AgentTeamMemberId, name: 'human' },
+    },
+    latestMessage: { messageRef: `message:${seed.threadRef}-latest` as AgentTeamMessageRef, sequence: seed.sequence, occurredAt: seed.occurredAt },
+  })
+  /** Seed the rows every Latest first-page read answers with, in the Host's own order. */
+  const seedLatestThreads = (seeds: readonly LatestThreadsSeed[]): void => { latestSeeds = seeds }
+  /** Make every Latest read fail with this message, or clear the failure with undefined. */
+  const failLatestThreads = (message?: string): void => { latestFailure = message }
+  const projectLatestThreads = vi.fn(async (request: AgentTeamProjectLatestThreadsRequest) => {
+    if (latestFailure !== undefined) return { ok: false, error: { message: latestFailure } }
+    latestSnapshotCount += 1
+    const snapshot = `latest-snapshot:${latestSnapshotCount}` as AgentTeamLatestSnapshot
+    const limit = request.limit ?? 20
+    const items = latestSeeds.map(buildLatestItem)
+    // One page holds the whole seeded set until the double grows cursor paging with the C2 work.
+    return { ok: true, value: { projectRef: request.projectRef, snapshot, items: items.slice(0, limit), nextCursor: null, hasMore: false, evaluatedThroughSequence: 900 } }
+  })
+  const projectLatestThreadsState = vi.fn(async (request: AgentTeamProjectLatestThreadsStateRequest) => {
+    if (latestFailure !== undefined) return { ok: false, error: { message: latestFailure } }
+    return { ok: true, value: { projectRef: request.projectRef, snapshot: request.snapshot, evaluatedThroughSequence: 900, newThreadCount: 0, retainedItems: [], removedThreadRefs: [] } }
+  })
+
   const changesStream = async function* (request: AgentTeamChangesRequest, signal?: AbortSignal) {
     let pending = false
     let resume: (() => void) | undefined
@@ -917,7 +972,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // refuses by contract.
   runtime.remote.provideNamespaces({
     session: { modelCatalog },
-    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget },
+    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, projectLatestThreads, projectLatestThreadsState },
   })
   Object.assign(runtime.remote, {
     $stream: <T,>(options: ConstructorParameters<typeof RemoteStream<T>>[1]) => new RemoteStream(connection, options),
@@ -961,5 +1016,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, failLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget }
 }

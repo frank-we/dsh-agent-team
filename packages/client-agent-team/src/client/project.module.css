@@ -210,6 +210,26 @@
   line-height: 18px;
 }
 
+/* The Latest tab's navigation list: the board's scroll seat with one reading
+   column of cards instead of status columns, so the row language stays the
+   feed's own. */
+.latest {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px clamp(18px, 3vw, 36px) 24px;
+}
+
+.latestList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 auto;
+  max-width: 880px;
+  min-width: 0;
+}
+
 /* The panel reserves its width here only while open; an always-on reservation would waste 360px on an empty band. */
 .feedStage {
   box-sizing: border-box;

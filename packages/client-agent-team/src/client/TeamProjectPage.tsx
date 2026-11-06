@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { AgentTeamClientMemberStatus, AgentTeamProjectRef, AgentTeamInbox, AgentTeamMemberId, AgentTeamTask, AgentTeamView,
-  AgentTeamTaskRef, AgentTeamThreadRef, AgentTeamTaskBoard, AgentTeamTaskBoardItem,
+  AgentTeamTaskRef, AgentTeamThreadRef, AgentTeamTaskBoard, AgentTeamTaskBoardItem, AgentTeamLatestThreadItem,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
@@ -10,6 +10,7 @@ import type { TeamDiscussionAnchor } from './navigation.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import { TeamMainStream } from './TeamMainStream.tsx'
 import { TeamProjectPanel } from './TeamProjectPanel.tsx'
+import { TeamLatestThreads } from './TeamLatestThreads.tsx'
 import { resolvePanelWidth, readPanelWidthPreference } from './panel-width.ts'
 import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
 import { TeamCountBadge } from './TeamCountBadge.tsx'
@@ -58,6 +59,8 @@ interface TeamProjectPageProps {
   readonly resolveThreadRefs: TeamConversationProps['resolveThreadRefs']
   readonly resolveMessageRefs: TeamConversationProps['resolveMessageRefs']
   readonly openMemberSession: TeamConversationProps['openMemberSession']
+  readonly projectLatestThreads: TeamConversationProps['projectLatestThreads']
+  readonly projectLatestThreadsState: TeamConversationProps['projectLatestThreadsState']
   readonly t: TeamConversationProps['t']
 }
 
@@ -89,7 +92,7 @@ function applyInboxRead(
   return new Map(result.value.items.filter(item => item.unreadCount > 0).map(item => [item.thread.threadRef, item.unreadCount]))
 }
 
-export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, postMainMessage, startThread, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, t }: TeamProjectPageProps) {
+export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, postMainMessage, startThread, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, projectLatestThreads, projectLatestThreadsState, t }: TeamProjectPageProps) {
   const [view, setView] = useState<AgentTeamView>()
   const [taskBoard, setTaskBoard] = useState<AgentTeamTaskBoard>()
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
@@ -104,7 +107,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   const [finishedLimit, setFinishedLimit] = useState(FINISHED_PAGE)
   const finishedLimitRef = useRef(FINISHED_PAGE)
   const [expandingFinished, setExpandingFinished] = useState(false)
-  const [tab, setTab] = useState<'main' | 'board'>('main')
+  const [tab, setTab] = useState<'main' | 'board' | 'latest'>('main')
   // The surface owns the panel-width variable; a drag writes it there so this page never re-renders.
   const [panelSurface, setPanelSurface] = useState<HTMLElement | null>(null)
   const mountedRef = useRef(false)
@@ -114,12 +117,14 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   const tabIdPrefix = useId()
   const mainTabRef = useRef<HTMLButtonElement>(null)
   const boardTabRef = useRef<HTMLButtonElement>(null)
+  const latestTabRef = useRef<HTMLButtonElement>(null)
   const boardPanelRef = useRef<HTMLElement>(null)
   // Enter and Space need no branch: the button's own activation fires click.
   const onTabKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
-    const order: readonly { readonly value: 'main' | 'board'; readonly ref: React.RefObject<HTMLButtonElement | null> }[] = [
+    const order: readonly { readonly value: 'main' | 'board' | 'latest'; readonly ref: React.RefObject<HTMLButtonElement | null> }[] = [
       { value: 'main', ref: mainTabRef },
       { value: 'board', ref: boardTabRef },
+      { value: 'latest', ref: latestTabRef },
     ]
     const current = order.findIndex(entry => entry.value === tab)
     if (current < 0) return
@@ -166,6 +171,18 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
       }
       jumpToTaskThread(resolveTaskRefs, workspaceId, ref as AgentTeamTaskRef, selectThread)
     }
+  }
+
+  // The Latest list opens through the original reading paths: a Task covers the page like everywhere
+  // else, and a discussion must land on the main face for its panel to exist there at all.
+  const openLatestCard = (item: AgentTeamLatestThreadItem): void => {
+    const task = item.card.task
+    if (task === undefined) {
+      setTab('main')
+      selectDiscussion(item.card.threadRef, projectRef)
+      return
+    }
+    selectThread(item.card.threadRef, projectRef, task.taskRef, task.taskNumber)
   }
 
   const lookupTaskRefs = hostTaskRefLookup(resolveTaskRefs, workspaceId)
@@ -362,6 +379,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
       <nav className={projectCss.tabs} role="tablist" aria-label={project === undefined ? '# …' : `# ${project.name}`} onKeyDown={onTabKeyDown}>
         <button ref={mainTabRef} id={`${tabIdPrefix}-main`} type="button" role="tab" aria-selected={tab === 'main'} aria-controls={`${tabIdPrefix}-main-panel`} tabIndex={tab === 'main' ? 0 : -1} className={projectCss.tab} onClick={() => { setTab('main') }}>{t('projectTabMain')}</button>
         <button ref={boardTabRef} id={`${tabIdPrefix}-board`} type="button" role="tab" aria-selected={tab === 'board'} aria-controls={`${tabIdPrefix}-board-panel`} tabIndex={tab === 'board' ? 0 : -1} className={projectCss.tab} onClick={() => { setTab('board') }}>{t('projectTabBoard')}</button>
+        <button ref={latestTabRef} id={`${tabIdPrefix}-latest`} type="button" role="tab" aria-selected={tab === 'latest'} aria-controls={`${tabIdPrefix}-latest-panel`} tabIndex={tab === 'latest' ? 0 : -1} className={projectCss.tab} onClick={() => { setTab('latest') }}>{t('projectTabLatest')}</button>
       </nav>
     </div>
 
@@ -385,6 +403,18 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
           />)}
         </div>)}
       </div>}
+    </section>}
+
+    {tab === 'latest' && <section id={`${tabIdPrefix}-latest-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-latest`} className={projectCss.latest} data-team-latest="">
+      <TeamLatestThreads
+        workspaceId={workspaceId}
+        projectRef={projectRef}
+        projectLatestThreads={projectLatestThreads}
+        projectLatestThreadsState={projectLatestThreadsState}
+        human={humanIdentity}
+        onOpen={openLatestCard}
+        t={t}
+      />
     </section>}
 
     {tab === 'main' && <div id={`${tabIdPrefix}-main-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-main`} className={projectCss.feedStage} data-panel={discussionRef === undefined ? 'closed' : 'open'}>
