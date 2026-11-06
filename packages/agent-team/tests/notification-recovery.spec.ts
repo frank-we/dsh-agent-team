@@ -330,3 +330,26 @@ describe('foldNotificationRecovery — projection-grade splice validation (N-C1)
     expect(fold.timely.settled).toBe(false)
   })
 })
+
+describe('foldNotificationRecovery — trusted wake anchor (N-C7)', () => {
+  it('anchors the wake on the newest admitted notice by log position, not the wall-clock maximum', () => {
+    const earlier = notice('ordinary', 'batch-w1')
+    const later = notice('ordinary', 'batch-w2')
+    // The later notice carries an earlier wall-clock stamp: the anchor is the
+    // later log position, never the maximum stamp.
+    const fold = foldNotificationRecovery([
+      splice('next-step', 0, 0, [earlier]),
+      splice('next-step', 0, 1, []),
+      admission(earlier, 10_000),
+      assistantEvent(10_100),
+      turnEnd({ kind: 'completed' }, 10_200),
+      splice('next-step', 0, 0, [later]),
+      splice('next-step', 0, 1, []),
+      admission(later, 8_000),
+      assistantEvent(8_100),
+      turnEnd({ kind: 'completed' }, 8_200),
+    ])
+    expect(fold.ordinary.batch).toBe('batch-w2')
+    expect(fold.ordinary.lastWakeMs).toBe(8_000)
+  })
+})

@@ -122,9 +122,10 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
   // claim stage is only final when no admission ever follows.
   const claimedQueue = new Map<string, PersistedNotice>()
   const claimed: { timely: string[]; ordinary: string[] } = { timely: [], ordinary: [] }
-  const admittedSeq = new Map<NotificationLane, number>()
   /** Admission position per notice, for request-evidence settlement. */
   const admissionSeq = new Map<string, number>()
+  /** The trusted wake anchor per lane: the time of the newest admitted notice by log position, never a wall-clock maximum. */
+  const wakeAnchor = new Map<NotificationLane, { readonly seq: number; readonly time: number }>()
   /** Positions of events the loop appends only when a request was built and streamed. */
   const requestEvidenceSeq: number[] = []
   // Which turn each admission belongs to: the turn open at the admission's
@@ -236,8 +237,11 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       // The admission belongs to the turn open at this position; that turn's
       // own completed end is the only one that can settle it.
       admittedTurn.set(data.id, turnStartSeq)
-      const wake = lastWake.get(notice.binding.lane)
-      if (wake === undefined || event.time > wake) lastWake.set(notice.binding.lane, event.time)
+      // The anchor is the newest admitted notice by log position: a later
+      // event with a smaller wall-clock stamp is still the later wake, and
+      // wall-clock order never decides fact order.
+      const laneWake = wakeAnchor.get(notice.binding.lane)
+      if (laneWake === undefined || event.seq > laneWake.seq) wakeAnchor.set(notice.binding.lane, { seq: event.seq, time: event.time })
       continue
     }
   }
@@ -272,7 +276,7 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       admitted: admittedNotices,
       pending: pendingNotices,
       claimed: claimed[name],
-      lastWakeMs: lastWake.get(name),
+      lastWakeMs: wakeAnchor.get(name)?.time,
     }
   }
   return { timely: lane('timely'), ordinary: lane('ordinary') }
