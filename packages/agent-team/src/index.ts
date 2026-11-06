@@ -2880,7 +2880,11 @@ export default class AgentTeam extends TypertRemoteService {
             try {
               const info = await llm.resolveModelInfo(route.provider, route.model, signal)
               return { known: info?.context?.contextWindow !== undefined, contextWindow: info?.context?.contextWindow }
-            } catch {
+            } catch (error) {
+              // A cancelled lookup is not "unknown capacity": the admission is
+              // being torn down, and answering unknown would let a late pause
+              // be written for a cancelled admission.
+              if (signal?.aborted === true) throw error
               return { known: false, contextWindow: undefined }
             }
           },
@@ -2888,7 +2892,13 @@ export default class AgentTeam extends TypertRemoteService {
           onPause: detail => {
             // A stale generation's gate can still fire while its successor is
             // activating; only the live handle's pause reaches the projection.
+            // A Member that is no longer enabled, or a Host that stopped
+            // accepting, owns neither the session nor the diagnostic: the
+            // pause would outlive its owner, so it is dropped here.
             if (this.handles.get(member.memberId)?.agent !== agent) return
+            if (!this.accepting) return
+            const liveMember = this.requireLedger().getMember(member.memberId)
+            if (liveMember === undefined || liveMember.state !== 'enabled') return
             this.memberFailures.set(member.memberId, {
               ...this.memberFailures.get(member.memberId),
               routePause: Object.freeze({ class: 'route-admission-paused', detail }),

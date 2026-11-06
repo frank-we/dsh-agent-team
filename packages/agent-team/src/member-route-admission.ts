@@ -70,6 +70,8 @@ export type MemberRouteStop =
   | { readonly kind: 'route-diverged'; readonly detail?: string }
   /** The route change has no safe migration path, or the capacity is unknown or insufficient; the Session pauses for explicit recovery. */
   | { readonly kind: 'migration-unsafe'; readonly detail: string }
+  /** The Member retired or its live binding moved while this admission prepared; nothing is re-spliced and no pause is written. */
+  | { readonly kind: 'member-retired' }
 
 /** The error a stopped admission carries; the Host recognizes it and records no runtime failure. */
 export class MemberRouteAdmissionStop extends Error {
@@ -238,7 +240,13 @@ export function installRouteAdmission(
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail: pausedDetail })
     }
-    if (deps.retired()) return next()
+    if (deps.retired()) {
+      // A retired Member (or a gate whose live binding moved to a successor)
+      // stops here instead of preparing: continuing would send a request the
+      // lifecycle has already withdrawn. The input belongs to the canceller or
+      // the successor, so nothing is re-spliced and no pause is written.
+      throw new MemberRouteAdmissionStop({ kind: 'member-retired' })
+    }
     // Freeze per admission from the durable facts: one request, one snapshot.
     // The freeze also binds this step's assembled selection — the immutable
     // snapshot the prompt was actually built under — so a target that changed
