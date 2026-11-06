@@ -52,9 +52,7 @@ export interface TeamLatestThreadsState {
   readonly loaded: boolean
   /** Distinct currently visible Threads that gained Messages since the shown snapshot; the hint's number. */
   readonly newThreadCount: number
-  readonly snapshot: AgentTeamLatestSnapshot | undefined
   readonly hasMore: boolean
-  readonly busy: boolean
   readonly loadingMore: boolean
   readonly refreshing: boolean
   readonly error: TeamLatestError | undefined
@@ -83,7 +81,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
   const { workspaceId, projectRef, projectLatestThreads, projectLatestThreadsState, subscribeChanges } = options
   const [items, setItems] = useState<readonly AgentTeamLatestThreadItem[]>([])
   const [loaded, setLoaded] = useState(false)
-  const [snapshot, setSnapshot] = useState<AgentTeamLatestSnapshot>()
   const [hasMore, setHasMore] = useState(false)
   const [newThreadCount, setNewThreadCount] = useState(0)
   const [error, setError] = useState<TeamLatestError>()
@@ -91,7 +88,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
    * check run under the mount's registration, not under a fresh render, so the
    * state they read must live in refs. */
   const errorRef = useRef<TeamLatestError>()
-  const [busy, setBusy] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const mountedRef = useRef(false)
@@ -110,8 +106,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
     mountedRef.current && generationRef.current === generation
     && (scope === 'page' ? pageSeqRef.current === seq : stateSeqRef.current === seq)
 
-  const syncBusy = (): void => { setBusy(pageInFlightRef.current || stateInFlightRef.current) }
-
   /** Clears every shown row and its snapshot: only a Host refusal isolates this much. */
   const clearIsolated = (): void => {
     itemsRef.current = []
@@ -120,7 +114,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
     cursorRef.current = null
     setHasMore(false)
     snapshotRef.current = undefined
-    setSnapshot(undefined)
     setNewThreadCount(0)
   }
 
@@ -128,7 +121,13 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
     // A closed refusal (revoked, archived, unusable snapshot) isolates what was
     // shown; a transport failure proves neither access nor its loss, so the last
     // answer stays under a notice instead of being silently kept or dropped.
-    if (errorOf(failure).kind !== 'transport') clearIsolated()
+    if (errorOf(failure).kind !== 'transport') {
+      clearIsolated()
+      // The isolation left no cursor or snapshot to retry against, so a closed
+      // refusal's only honest retry is the rebuild itself: a new first page. This
+      // read of the refs is fine, and retry stays a working escape hatch.
+      action = 'refresh'
+    }
     failedActionRef.current = action
     errorRef.current = errorOf(failure)
     setError(errorOf(failure))
@@ -148,7 +147,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
     setItems(next)
     setLoaded(true)
     snapshotRef.current = result.snapshot
-    setSnapshot(result.snapshot)
     cursorRef.current = result.nextCursor
     setHasMore(result.hasMore)
     if (!append) setNewThreadCount(0)
@@ -156,7 +154,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
 
   const issueFirstPage = (generation: number, seq: number, replacing: boolean): void => {
     pageInFlightRef.current = true
-    setBusy(true)
     if (replacing) setRefreshing(true)
     void (async () => {
       try {
@@ -176,7 +173,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
           pageInFlightRef.current = false
           setRefreshing(false)
           setLoadingMore(false)
-          syncBusy()
         }
       }
     })()
@@ -190,7 +186,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
     pageSeqRef.current = seq
     pageInFlightRef.current = true
     setLoadingMore(true)
-    setBusy(true)
     void (async () => {
       try {
         const result = await projectLatestThreads({ workspaceId, projectRef, cursor })
@@ -210,7 +205,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
         if (isCurrent(generation, seq, 'page')) {
           pageInFlightRef.current = false
           setLoadingMore(false)
-          syncBusy()
         }
       }
     })()
@@ -227,7 +221,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
     stateInFlightRef.current = false
     trailingStateRef.current = false
     snapshotRef.current = undefined
-    setSnapshot(undefined)
     const seq = pageSeqRef.current + 1
     pageSeqRef.current = seq
     issueFirstPage(generation, seq, true)
@@ -241,7 +234,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
     const seq = stateSeqRef.current + 1
     stateSeqRef.current = seq
     stateInFlightRef.current = true
-    setBusy(true)
     void (async () => {
       try {
         const refs = itemsRef.current.map(item => item.card.threadRef)
@@ -287,8 +279,6 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
           if (trailingStateRef.current && mountedRef.current) {
             trailingStateRef.current = false
             runStateCheck()
-          } else {
-            syncBusy()
           }
         }
       }
@@ -336,7 +326,7 @@ export function useTeamLatestThreads(options: TeamLatestThreadsOptions): TeamLat
   }
 
   return {
-    items, loaded, newThreadCount, snapshot, hasMore, busy, loadingMore, refreshing, error,
+    items, loaded, newThreadCount, hasMore, loadingMore, refreshing, error,
     refresh, loadMore, retry,
   }
 }
