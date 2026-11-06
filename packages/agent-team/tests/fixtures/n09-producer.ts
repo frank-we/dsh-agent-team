@@ -16,6 +16,7 @@ import { requestId } from '../helpers/member-boot.ts'
 import { foldNotificationRecovery } from '../../src/notification-recovery.ts'
 import { logEventsOf } from '../../src/index.ts'
 import { agentTeamHumanActor } from '../../src/ledger.ts'
+import { TEAM_INBOX_NOTICE_SUMMARY } from '../../src/context-projection.ts'
 
 /** The producer's own trusted record, folded from its live Session prefix before the kill: the binding a recovery must re-attempt against. */
 function ownTrustedSource(agent: Parameters<typeof logEventsOf>[0]) {
@@ -201,10 +202,14 @@ async function main(): Promise<void> {
     await new Promise<never>(() => { /* hold forever; nothing flushed */ })
   }
   if (mode === 'omitted') {
-    // F14: a real Thread carries more direct mentions than one notice can
-    // expand, so the delivered notice's binding records omissions. The turns
+    // F14: two real Threads carry more direct mentions than one notice can
+    // expand, so the delivered notice's binding records omissions across
+    // Threads, and a followed Thread carries the ordinary lane's own unread:
+    // the debt the capped recovery must keep discoverable. The turns
     // complete, the batches settle, and a real writer flushes before the
-    // parent's SIGKILL.
+    // parent's SIGKILL. Every count the report states is read from a live
+    // medium — the adapter's own request list, the Session's own notice
+    // admissions, the ledger's own unread — never a stated constant.
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     const project = await boot.ctx.agentTeam.createProject({
@@ -216,34 +221,71 @@ async function main(): Promise<void> {
       presetId: 'team-member', projectRefs: [projectRef],
     })
     const agent = boot.ctx.agents.get(member.status.member.sessionId)!
-    const thread = await boot.ctx.agentTeam.startThread({
+    const first = await boot.ctx.agentTeam.startThread({
       requestId: requestId(`${tag}-thread`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@omitted-worker first body',
     })
+    const second = await boot.ctx.agentTeam.startThread({
+      requestId: requestId(`${tag}-thread-b`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@omitted-worker sibling body',
+    })
+    const refsByThread: { first: string[]; second: string[] } = { first: [first.message.messageRef], second: [second.message.messageRef] }
     const replies: string[] = []
-    let baseRevision = thread.thread.revision
-    for (let index = 0; index < 24; index += 1) {
-      adapter.enqueue(textResponse(`Acknowledged ${index}.`))
+    const mentionInto = async (threadRef: string, revision: number, target: 'first' | 'second', text: string) => {
+      adapter.enqueue(textResponse(`Acknowledged ${replies.length}.`))
       const reply = await boot.ctx.agentTeam.reply({
-        requestId: requestId(`${tag}-reply-${index}`), workspaceId: boot.workspaceId, threadRef: thread.thread.threadRef,
-        body: `@omitted-worker batch body ${index}`, baseRevision,
+        requestId: requestId(`${tag}-reply-${replies.length}`), workspaceId: boot.workspaceId, threadRef: threadRef as never,
+        body: `@omitted-worker ${text}`, baseRevision: revision,
       })
-      if (reply.kind !== 'committed') throw new Error(`omitted reply ${index} did not commit`)
-      baseRevision = reply.thread.revision
-      replies.push(`batch body ${index}`)
+      if (reply.kind !== 'committed') throw new Error(`omitted reply ${replies.length} did not commit`)
+      replies.push(text)
+      refsByThread[target].push(reply.message.messageRef)
+      return reply.thread.revision
     }
+    let revision = first.thread.revision
+    for (let index = 0; index < 12; index += 1) revision = await mentionInto(first.thread.threadRef, revision, 'first', `batch body ${index}`)
+    revision = second.thread.revision
+    for (let index = 0; index < 12; index += 1) revision = await mentionInto(second.thread.threadRef, revision, 'second', `sibling body ${index}`)
+    // The ordinary lane's own debt: a Thread the Member follows, with one
+    // reply it has never read. Presenting a notice never consumes unread, so
+    // the debt stands in the ledger across the crash.
+    const followed = await boot.ctx.agentTeam.startThread({
+      requestId: requestId(`${tag}-followed`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: 'The followed Thread opens.',
+    })
+    const follower = { kind: 'member' as const, memberId: member.status.member.memberId, handle: 'omitted-worker' }
+    const ledger = boot.ctx.agentTeam['ledger']!
+    await ledger.changeAttention({ requestId: requestId(`${tag}-follow`), workspaceId: boot.workspaceId, threadRef: followed.thread.threadRef, action: 'follow', actor: follower })
+    adapter.enqueue(textResponse('Acknowledged the ordinary fact.'))
+    const ordinaryReply = await boot.ctx.agentTeam.reply({
+      requestId: requestId(`${tag}-ordinary-reply`), workspaceId: boot.workspaceId, threadRef: followed.thread.threadRef,
+      body: 'An ordinary update the follower has not seen.', baseRevision: followed.thread.revision,
+    })
+    if (ordinaryReply.kind !== 'committed') throw new Error('the ordinary reply did not commit')
     await agent.whenIdle()
     let flushParticipants = 0
     const offFlush = boot.ctx.on('session/flush', () => { flushParticipants += 1 })
     const flushAllTrue = await boot.ctx.sessions.flush(agent.session)
     offFlush()
+    const trusted = ownTrustedSource(agent)
+    const liveEvents = agent.session.ownEvents() as unknown as ReadonlyArray<{ type: string; data?: { source?: { summary?: string } } }>
+    const coldNoticeAdmissions = liveEvents.filter(event => event.type === 'user/message'
+      && event.data?.source?.summary === TEAM_INBOX_NOTICE_SUMMARY).length
+    const inbox = boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId })
+    const unreadOn = (threadRef: string) => inbox.items.find(item => item.thread.threadRef === threadRef)?.unreadCount ?? 0
+    const omissionThreads = {
+      first: trusted.timely.omissions.filter(ref => refsByThread.first.includes(ref)).length,
+      second: trusted.timely.omissions.filter(ref => refsByThread.second.includes(ref)).length,
+      unattributed: trusted.timely.omissions.filter(ref => !refsByThread.first.includes(ref) && !refsByThread.second.includes(ref)).length,
+    }
     const report = {
       ok: true, mode, root: boot.root, ledgerSqlitePath: boot.ledgerSqlitePath,
       projectRef, memberId: String(member.status.member.memberId), sessionId: String(agent.session.id),
-      workspaceId: boot.workspaceId, handle: 'omitted-worker', threadRef: thread.thread.threadRef, targetMessageRef: thread.message.messageRef,
+      workspaceId: boot.workspaceId, handle: 'omitted-worker', threadRef: first.thread.threadRef, secondThreadRef: second.thread.threadRef,
+      ordinaryThreadRef: followed.thread.threadRef, targetMessageRef: first.message.messageRef,
       noticeId: undefined as string | undefined, liveAdmitted: true, livePending: false,
-      targetAdapterRequests: 25, completedTurnEnd: true, flushAllTrue, flushParticipants,
+      targetAdapterRequests: adapter.requests.length, completedTurnEnd: true, flushAllTrue, flushParticipants,
+      coldNoticeAdmissions, refsByThread, omissionThreads,
+      ledgerUnread: { first: unreadOn(first.thread.threadRef), second: unreadOn(second.thread.threadRef), ordinary: unreadOn(followed.thread.threadRef) },
       replies,
-      trusted: ownTrustedSource(agent),
+      trusted,
     }
     process.stdout.write(JSON.stringify(report) + '\n')
     await new Promise<never>(() => { /* hold forever */ })

@@ -58,6 +58,15 @@ interface N09Barrier {
   trusted?: { timely: { factRefs: string[]; omissions: string[] }; ordinary: { factRefs: string[]; omissions: string[] } }
 }
 
+interface N09OmissionBarrier extends N09Barrier {
+  readonly secondThreadRef: string
+  readonly ordinaryThreadRef: string
+  readonly coldNoticeAdmissions: number
+  readonly refsByThread: { readonly first: readonly string[]; readonly second: readonly string[] }
+  readonly omissionThreads: { readonly first: number; readonly second: number; readonly unattributed: number }
+  readonly ledgerUnread: { readonly first: number; readonly second: number; readonly ordinary: number }
+}
+
 interface N09ClaimBarrier extends N09Barrier {
   readonly noticeId: string
   readonly claimedNotices: readonly string[]
@@ -86,7 +95,7 @@ interface N09RecoveryReport {
   adapterRequestsBefore: number
   oldBodyRequested: boolean
   recoveryNotices?: ReadonlyArray<{ detail: readonly string[]; identity: readonly string[]; text: string }>
-  control?: { receiptListed: boolean; controlReadCommitted: boolean; ordinaryUnreadAfter: number }
+  control?: { receiptListed?: boolean; controlReadCommitted?: boolean; ordinaryUnreadAfter: number }
   newBodyRequested?: boolean
   oldBodyStillQueued?: boolean
   newRequestCount?: number
@@ -670,7 +679,7 @@ describe('N09 F12/F13 — the crash windows between commit, claim and admission'
 describe('N09 F14 — omission debt stays discoverable across the trusted recovery', () => {
   it('a real omission survives the kill; the settled batch stands down and a new fact renders the omitted debt as discoverable routes', async () => {
     const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f14', N09_MODE: 'omitted' })
-    const barrier = await boundedWait(spawned.report, 180_000, 'f14 barrier') as unknown as N09Barrier
+    const barrier = await boundedWait(spawned.report, 180_000, 'f14 barrier') as unknown as N09OmissionBarrier
     try {
       expect(barrier.ok).toBe(true)
       expect(barrier.liveAdmitted).toBe(true)
@@ -680,6 +689,22 @@ describe('N09 F14 — omission debt stays discoverable across the trusted recove
       expect(barrier.trusted).toBeDefined()
       expect(barrier.trusted!.timely.omissions.length).toBeGreaterThan(0)
       expect(barrier.trusted!.timely.factRefs.length).toBeGreaterThan(0)
+      // The counts are read from the live mediums, not stated: the adapter's
+      // own request list and the Session's own notice admissions, and every
+      // omission the source recorded belongs to one of the two Threads.
+      expect(barrier.targetAdapterRequests).toBeGreaterThan(0)
+      expect(barrier.coldNoticeAdmissions).toBeGreaterThanOrEqual(1)
+      expect(barrier.omissionThreads.unattributed).toBe(0)
+      // The omission debt spans both Threads: the source bound more facts
+      // than it rendered on each side, so the recovery's re-attempt is proven
+      // against a cross-Thread source, not a single-Thread stand-in.
+      expect(barrier.omissionThreads.first).toBeGreaterThan(0)
+      expect(barrier.omissionThreads.second).toBeGreaterThan(0)
+      // The ledger's own unread stands on every Thread the crash window must
+      // carry: both mention Threads and the followed ordinary Thread.
+      expect(barrier.ledgerUnread.first).toBeGreaterThan(0)
+      expect(barrier.ledgerUnread.second).toBeGreaterThan(0)
+      expect(barrier.ledgerUnread.ordinary).toBeGreaterThan(0)
       await killWithSigkill(spawned)
       const recovery = await runRecovery({
         N09_ROOT: barrier.root,
@@ -689,6 +714,7 @@ describe('N09 F14 — omission debt stays discoverable across the trusted recove
         N09_HANDLE: barrier.handle,
         N09_OLD_BODY: 'batch body 23',
         N09_ASSERT: 'new-fact',
+        N09_ORDINARY_THREAD: barrier.ordinaryThreadRef,
       })
       expect(recovery.ok).toBe(true)
       // N-C5: the trusted source's own binding drives the re-attempt. The
@@ -722,6 +748,12 @@ describe('N09 F14 — omission debt stays discoverable across the trusted recove
       // direct-signals-not-expanded footer, so the unread count is real.
       expect(recovery.omittedFooter).toBeDefined()
       expect(Number(recovery.omittedFooter)).toBeGreaterThan(0)
+      // The cross-Thread debt is re-attempted from both Threads the source
+      // recorded, and the ordinary Thread's own unread survives the capped
+      // activation: the ledger still owes what the one notice deferred.
+      expect(notice.detail.filter(ref => barrier.refsByThread.first.includes(ref)).length).toBeGreaterThan(0)
+      expect(notice.detail.filter(ref => barrier.refsByThread.second.includes(ref)).length).toBeGreaterThan(0)
+      expect(recovery.control?.ordinaryUnreadAfter).toBe(barrier.ledgerUnread.ordinary)
     } finally {
       if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
     }

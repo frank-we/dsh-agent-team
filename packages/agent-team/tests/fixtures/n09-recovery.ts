@@ -124,21 +124,28 @@ async function main(): Promise<void> {
       return { detail, identity }
     }
     const recoveryNotice = recoveryNotices.map(text => ({ ...noticeRefs(text), text }))
-    // F12: the recovery window's own evidence, read from the live process and
-    // the ledger — the Member's own control listing still names the receipt,
-    // the Member's own narrow control read confirms it, and the ordinary debt
-    // the capped activation deferred stays owed in the ledger.
-    let control: { receiptListed: boolean; controlReadCommitted: boolean; ordinaryUnreadAfter: number } | undefined
-    if (process.env.N09_RECEIPT_ACTIVITY !== undefined) {
-      const listing = boot.ctx.agentTeam.controlInboxForAgent(agent)
-      const receiptListed = listing.items.some(item => item.activityRef === process.env.N09_RECEIPT_ACTIVITY && item.kind === 'close')
-      const read = await boot.ctx.agentTeam.readControlFactForAgent(agent, {
-        requestId: requestId('n09-control-read'), activityRef: process.env.N09_RECEIPT_ACTIVITY as never,
-      })
+    // The recovery window's own evidence, read from the live process and the
+    // ledger. With N09_ORDINARY_THREAD the ledger's own unread on the Thread
+    // the capped activation deferred stays owed; with N09_RECEIPT_ACTIVITY the
+    // Member's own control listing still names the receipt and the Member's
+    // own narrow control read confirms it.
+    let control: { receiptListed?: boolean; controlReadCommitted?: boolean; ordinaryUnreadAfter: number } | undefined
+    if (process.env.N09_ORDINARY_THREAD !== undefined || process.env.N09_RECEIPT_ACTIVITY !== undefined) {
       const ordinaryThreadRef = process.env.N09_ORDINARY_THREAD
-      const ordinaryUnreadAfter = boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId }).items
-        .find(item => item.thread.threadRef === ordinaryThreadRef)?.unreadCount ?? 0
-      control = { receiptListed, controlReadCommitted: read.committed, ordinaryUnreadAfter }
+      const ordinaryUnreadAfter = ordinaryThreadRef === undefined ? 0
+        : boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId }).items
+          .find(item => item.thread.threadRef === ordinaryThreadRef)?.unreadCount ?? 0
+      const receiptActivity = process.env.N09_RECEIPT_ACTIVITY
+      if (receiptActivity === undefined) {
+        control = { ordinaryUnreadAfter }
+      } else {
+        const receiptListed = boot.ctx.agentTeam.controlInboxForAgent(agent).items
+          .some(item => item.activityRef === receiptActivity && item.kind === 'close')
+        const read = await boot.ctx.agentTeam.readControlFactForAgent(agent, {
+          requestId: requestId('n09-control-read'), activityRef: receiptActivity as never,
+        })
+        control = { ordinaryUnreadAfter, receiptListed, controlReadCommitted: read.committed }
+      }
     }
     let newBodyRequested = false
     let oldBodyStillQueued = false
