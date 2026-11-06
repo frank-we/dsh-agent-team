@@ -15,11 +15,14 @@ async function main(): Promise<void> {
   const tag = process.env.N09_TAG ?? 'admitted'
   const mode = process.env.N09_MODE ?? 'admitted'
   if (mode === 'claimed') {
-    // F13: the notice is claimed (removed from the durable queue, pre-step
-    // passed) but the gated Adapter holds the request, so no `user/message`
-    // admission ever lands. The claim splices and the turn boundaries are
-    // flushed with a real writer before the parent's SIGKILL.
-    const adapter = new GatedAdapter(1)
+    // F13: the notice is claimed (removed from the durable queue) and the
+    // Agent's pre-step hangs, so no `user/message` admission ever appends —
+    // the real claimed-never-admitted window, gated at the public pre-step
+    // seam rather than synthesized with adapter responses. The claim splice
+    // and the turn boundaries are flushed with a real writer before the
+    // parent's SIGKILL.
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('never reached'))
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     const project = await boot.ctx.agentTeam.createProject({
       requestId: requestId(`${tag}-project`), workspaceId: boot.workspaceId, name: `N09 ${tag}`, description: 'claimed window',
@@ -30,10 +33,21 @@ async function main(): Promise<void> {
       presetId: 'team-member', projectRefs: [projectRef],
     })
     const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+    let releasePreStep: (() => void) | undefined
+    const preStepGate = Promise.withResolvers<void>()
+    boot.ctx.on('agent/pre-step', async ({ agent: subject }, next) => {
+      if (subject !== agent) return next()
+      await preStepGate.promise
+      releasePreStep = () => { preStepGate.resolve() }
+      return next()
+    })
     const thread = await boot.ctx.agentTeam.startThread({
       requestId: requestId(`${tag}-thread`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@claimed-worker claimed window body',
     })
-    await adapter.started.promise // claimed, gated before admission
+    await new Promise(resolve => setTimeout(resolve, 100)) // the claim splice lands, the pre-step hangs
+    const liveEvents = agent.session.ownEvents() as unknown as Array<{ type: string; data: { id?: string } }>
+    const claimedObserved = liveEvents.some(event => event.type === 'agent/inbox/spliced')
+    const liveAdmitted = liveEvents.some(event => event.type === 'user/message')
     let flushParticipants = 0
     const offFlush = boot.ctx.on('session/flush', () => { flushParticipants += 1 })
     const flushAllTrue = await boot.ctx.sessions.flush(agent.session)
@@ -41,13 +55,14 @@ async function main(): Promise<void> {
     const report = {
       ok: true, mode, root: boot.root, ledgerSqlitePath: boot.ledgerSqlitePath,
       projectRef, memberId: String(member.status.member.memberId), sessionId: String(agent.session.id),
-      workspaceId: boot.workspaceId, threadRef: thread.thread.threadRef, targetMessageRef: thread.message.messageRef,
-      noticeId: undefined as string | undefined, liveAdmitted: false, livePending: false,
-      targetAdapterRequests: 1, completedTurnEnd: false, flushAllTrue, flushParticipants,
+      workspaceId: boot.workspaceId, handle: 'claimed-worker', threadRef: thread.thread.threadRef, targetMessageRef: thread.message.messageRef,
+      noticeId: undefined as string | undefined, liveAdmitted, livePending: false,
+      claimedObserved, targetAdapterRequests: adapter.requests.length, completedTurnEnd: false, flushAllTrue, flushParticipants,
     }
     process.stdout.write(JSON.stringify(report) + '\n')
     await new Promise<never>(() => { /* hold forever */ })
   }
+
   if (mode === 'unflushed') {
     // F12: the control commit is durable (SQLite autocommit) while the
     // Session's notice splice still sits unflushed in the dead process's

@@ -483,8 +483,9 @@ describe('N09 F12/F13 — the crash windows between commit, claim and admission'
     const barrier = await boundedWait(spawned.report, 120_000, 'f13 barrier') as unknown as N09Barrier
     try {
       expect(barrier.ok).toBe(true)
-      expect(barrier.targetAdapterRequests).toBe(1) // claimed, gated before admission
       expect(barrier.liveAdmitted).toBe(false)
+      expect((barrier as unknown as { claimedObserved: boolean }).claimedObserved).toBe(true)
+      expect(barrier.targetAdapterRequests).toBe(0) // the pre-step hangs before any request or admission
       expect(barrier.flushAllTrue).toBe(true) // the durable cold log holds the claim, no user/message
       await killWithSigkill(spawned)
       const recovery = await runRecovery({
