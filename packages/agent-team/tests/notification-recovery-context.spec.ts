@@ -78,7 +78,7 @@ describe('recovery notifications retain unread work within the whole-output budg
     // durable facts rederive through the bounded per-lane delivery — the
     // timely lane's notice carries the direct facts within the whole-output
     // budget, and the ordinary lane its routes.
-    type TeamNoticeMessage = { readonly source: { readonly kind: string; readonly form?: string; readonly summary?: string; readonly teamFacts?: { readonly lane?: string } }; readonly content: ReadonlyArray<{ readonly type: string; readonly text?: string }> }
+    type TeamNoticeMessage = { readonly role: string; readonly source: { readonly kind: string; readonly form?: string; readonly summary?: string; readonly teamFacts?: { readonly lane?: string } }; readonly content: ReadonlyArray<{ readonly type: string; readonly text?: string }> }
     const notices = (agent.session.deriveMessages() as unknown as ReadonlyArray<TeamNoticeMessage>).filter(message => message.role === 'user'
       && message.source.kind === '@contexera/dsh-agent-team' && message.source['form'] === 'notice')
     const instruction = notices.filter(message => message.source.summary === 'Recovery: continue your interrupted work.')
