@@ -31,11 +31,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ModelSelectionRef } from '@deepseek-ai/dsh-agent'
-import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
+import { toolPairingBalancedAfter, toolPairingBalancedBefore, type CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { LlmCallConfig, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { isDeepStrictEqual } from 'node:util'
+/** The durable commit and pause records the admission gate folds from the session log. */
+export { durableRouteMigrationVersion, durableRoutePauseDetail, recordRouteMigrationCommit, recordRoutePause } from './member-route-record.ts'
+export type { RouteMigrationCommitFacts } from './member-route-record.ts'
+
+import { durableRouteMigrationVersion, durableRoutePauseDetail, recordRouteMigrationCommit } from './member-route-record.ts'
 import { measureMemberInput, MEMBER_OUTPUT_RESERVE, MEMBER_SUMMARY_TOKENS } from './member-compaction.ts'
 import type { AgentTeamModelSelection } from './types.ts'
 
@@ -101,7 +106,7 @@ export interface MemberRouteAdmissionDeps {
 
 /** The public compaction surface a route migration may use inside an open turn. */
 export interface RouteMigrationEngine {
-  compactRegion(start: SessionSeq, end: SessionSeq, agent: Agent, signal?: AbortSignal): Promise<unknown>
+  compactRegion(start: SessionSeq, end: SessionSeq, agent: Agent, signal?: AbortSignal): Promise<CompactionResult>
   /** Provide ordered approved candidates for the pending migration summary; they stay armed across the call's summary retries. */
   setMigrationCandidates(candidates: readonly { route: AgentTeamModelSelection; contextWindow: number }[]): void
   /** Drop any pending candidates: a compaction call that ends without a completed send leaves none behind. */
@@ -162,8 +167,6 @@ export function routeMigrationRangeSafe(
   return toolPairingBalancedBefore(session, range.start) && toolPairingBalancedAfter(session, range.end)
 }
 
-/** No-op: the committed-migration tracking is in-memory per admission gate (see `migrationCommittedForVersion`). */
-
 /** The durable route of the last real ordinary request, read from the Session's persisted request header. */
 export function durableActualRoute(agent: Agent): AgentTeamModelSelection | null {
   const header = agent.session.requestHeader()
@@ -200,12 +203,20 @@ export function installRouteAdmission(
 ): MemberRouteAdmissionState {
   let claimed: readonly UserMessage[] = []
   let preparingNow = false
-  let pausedDetail: string | undefined
   let proven: { readonly version: number; readonly route: AgentTeamModelSelection } | undefined
   /** The step's assembled prompt, captured for the final normal's input re-verification. */
   let assembledPrompt: PromptAssembly | undefined
-  /** The target version whose migration already committed a compaction; cleared on target change. */
-  let migrationCommittedForVersion: number | undefined
+  /**
+   * The accepted target version whose migration committed durably, derived
+   * from the session's own log at activation and extended by this gate's
+   * commits — no in-memory flag decides a repeat.
+   */
+  let committedMigrationVersion = durableRouteMigrationVersion(agent.session)
+  /**
+   * The pause diagnostic this session's log supports: a restart or generation
+   * swap re-derives it instead of resuming, and nothing in M05 clears it.
+   */
+  let pausedDetail: string | undefined = durableRoutePauseDetail(agent.session)
 
   const restoreInput = (messages: readonly UserMessage[], signal: AbortSignal): void => {
     // A cancelled or retiring admission's inbox semantics belong to the
@@ -287,9 +298,10 @@ export function installRouteAdmission(
     }
     const early = stopOnFrozenChange()
     if (early !== undefined) {
-      // A new target version invalidates any prior migration's committed
-      // compaction: the next route change needs its own migration summary.
-      migrationCommittedForVersion = undefined
+      // A new target version (or a moved inherited route) makes any prior
+      // migration's committed compaction inapplicable: the next route change
+      // needs its own migration summary, which the derived version below
+      // decides.
       restoreInput(claimed, payload.signal)
       throw early
     }
@@ -317,14 +329,14 @@ export function installRouteAdmission(
           restoreInput(claimed, payload.signal)
           throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
-        // S15/18-C3: the in-memory flag tracks which target version's
-        // migration already committed a compaction. If the version matches
-        // the frozen version, the migration is already done for this route
-        // change — the summary checkpoint is on the surface and the
-        // compaction transaction is durable. If the version changed (a new
-        // target saved after the migration), the flag is stale and the
-        // migration re-runs for the new route change.
-        const alreadyCommitted = migrationCommittedForVersion === frozen.targetVersion
+        // S15/18-C3: the durable session log decides which target version's
+        // migration already committed a compaction. If the derived version
+        // matches the frozen version, the migration is already done for this
+        // route change — the summary checkpoint is on the surface and the
+        // commit reached durable storage. If the version changed (a new target
+        // saved after the migration), the derived value no longer matches and
+        // the migration re-runs for the new route change.
+        const alreadyCommitted = committedMigrationVersion === frozen.targetVersion
         const measurement = meter.measure(agent.session, agent.session.requestHeader())
         const range = alreadyCommitted ? null : selectRouteMigrationRange(agent.session, measurement)
         if (!alreadyCommitted && (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range))) {
@@ -358,17 +370,50 @@ export function installRouteAdmission(
         if (!alreadyCommitted) {
           engine!.setMigrationCandidates(candidates)
           try {
-            await engine!.compactRegion(range!.start, range!.end, agent, payload.signal)
-            // The migration's compaction committed for this target version.
-            migrationCommittedForVersion = frozen.targetVersion
+            const compacted = await engine!.compactRegion(range!.start, range!.end, agent, payload.signal)
+            // The three-way association goes to the session log before the
+            // durability barrier: accepted target version, the routes the
+            // summary bridged, and the compaction that landed — no in-memory
+            // flag represents it, so cold replay re-derives it.
+            recordRouteMigrationCommit(agent.session, {
+              targetVersion: frozen.targetVersion,
+              fromRoute: actual,
+              toRoute: frozen.route,
+              compactionId: compacted.compactionId,
+            })
+            // The append is not the commit: the barrier decides. A barrier
+            // that threw leaves the durability unknown — the Session pauses
+            // instead of assuming, and the log's own replay decides after a
+            // restart. A barrier with no persistence listener means the
+            // session log is the store of record, so the in-process
+            // association stands for this process's lifetime.
+            let barrier: boolean
+            try {
+              barrier = await ctx.sessions.flush(agent.session)
+            } catch (error) {
+              if (payload.signal.aborted || deps.retired()) throw error
+              const detail = `the migration commit's durability barrier failed (${error instanceof Error ? error.message : String(error)}); the Session pauses instead of assuming the commit`
+              pausedDetail = detail
+              deps.onPause(detail)
+              restoreInput(claimed, payload.signal)
+              throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+            }
+            const moved = stopOnFrozenChange()
+            if (moved !== undefined) {
+              restoreInput(claimed, payload.signal)
+              throw moved
+            }
+            // The association event is on the log either way: with a
+            // persistence listener it is durable, without one it lives as long
+            // as the session does — and the replayed log decides a restart.
+            committedMigrationVersion = frozen.targetVersion
             // Assembly–admission consistency (S03): this step's assembly captured
             // the pre-migration route (the loop assembles before the request
             // waterfall), so this step's prompt was built for the old route's
             // model. The admission ends here — the claimed input returns to the
             // pending Inbox and the next turn re-assembles on the migrated
-            // surface under the durable target. The next admission sees
-            // `migrationCommittedForVersion === frozen.targetVersion` and skips
-            // re-compaction.
+            // surface under the durable target. The next admission sees the
+            // derived commit version and skips re-compaction.
             restoreInput(claimed, payload.signal)
             throw new MemberRouteAdmissionStop({ kind: 'route-diverged' })
           } finally {

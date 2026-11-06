@@ -45,6 +45,7 @@ import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from 
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
 import { installRouteAdmission, MemberRouteAdmissionStop, type MemberRouteAdmissionState, type RouteMigrationEngine } from './member-route-admission.ts'
+import { durableRoutePauseDetail, recordRoutePause } from './member-route-record.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
 import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
@@ -2899,6 +2900,12 @@ export default class AgentTeam extends TypertRemoteService {
             if (!this.accepting) return
             const liveMember = this.requireLedger().getMember(member.memberId)
             if (liveMember === undefined || liveMember.state !== 'enabled') return
+            // The pause becomes a durable fact of the member's session: a
+            // restart or generation swap re-derives it instead of resuming,
+            // and only explicit recovery (M06's surface) clears it. The RAM
+            // mirror below is the projection's live view of that fact.
+            recordRoutePause(agent.session, detail)
+            void this.ctx.sessions.flush(agent.session).catch(() => undefined)
             this.memberFailures.set(member.memberId, {
               ...this.memberFailures.get(member.memberId),
               routePause: Object.freeze({ class: 'route-admission-paused', detail }),
@@ -2915,10 +2922,20 @@ export default class AgentTeam extends TypertRemoteService {
           },
           retired: () => this.retiringAgents.has(agent) || this.handles.get(member.memberId)?.agent !== agent,
         })
-        // A fresh generation re-decides every admission: a pause recorded by
-        // the retired generation's gate must not survive its own activation.
+        // A fresh generation re-derives every admission fact from the session
+        // log: a durable pause survives it (the fresh gate starts paused and
+        // the projection mirrors the durable diagnostic), and a clean log
+        // starts clean — no unverified resume, no inherited RAM state.
         this.routeAdmissions.set(member.memberId, admission)
-        this.clearMemberFailure(member.memberId, 'routePause')
+        const durablePause = durableRoutePauseDetail(agent.session)
+        if (durablePause !== undefined) {
+          this.memberFailures.set(member.memberId, {
+            ...this.memberFailures.get(member.memberId),
+            routePause: Object.freeze({ class: 'route-admission-paused', detail: durablePause }),
+          })
+        } else {
+          this.clearMemberFailure(member.memberId, 'routePause')
+        }
         agentCtx.on('agent/pre-step', async ({ agent }, next) => {
           // The original inbox insertion is the durable replay source even if
           // this driver already claimed it; requeueing can reorder later input.
