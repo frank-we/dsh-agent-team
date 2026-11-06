@@ -39,7 +39,7 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - ledger append 之后剩下的是 delivery 效果：commit listeners、Client change invalidation、participation notice。每个受影响的 Member 还会收到一次 wake。每一项都经过同一条边界：普通失败只记日志，不让操作本身失败，调用方仍收到 committed result。
 - 通知读取只在一次同步 read set 内共享 Thread/Main 未读材料，文本渲染复用本次 delivery plan，不跨 commit 缓存。`running` 边沿先从当前未读事实重新派生，再判断是否已经覆盖；读取之后不能仅凭上一条通知的 coverage 作此判断。
 - 一次提交影响至少 8 个身份时，通知 effect 延迟到 durable commit 和 Client invalidation 之后执行。同一 Member 按序处理；后续小批次遇到未完成队列时也加入，不能插队。不同 Member 独立调度。关闭时跳过尚未开始的 effect，activation 再从持久未读事实派生。队列排空只表示派发结束，不代表 Agent 已读取或回复通知。
-- 同步执行的 invariant divergence 仍会让调用方收到 reject；延迟通知中的 divergence 因 commit 已经返回，只记 error 级日志。失败的 Inbox wake 停止该 Member 的自动重试：失败连同其 lane 与原因被记录，该 lane 的 covered 被丢弃，facts 保持待偿等待显式恢复——transition 或 activation 清除该停止。DM 保留显式的 recorded-but-not-delivered 错误。
+- 同步执行的 invariant divergence 仍会让调用方收到 reject；延迟通知中的 divergence 因 commit 已经返回，只记 error 级日志。失败的 Inbox wake 停止该 Member 的自动重试：停止写明所处阶段（队列写入、持久性确认、恢复证据读取），该 lane 的 covered 被丢弃，facts 保持待偿。activation 或 transition 重跑失败阶段，只有该阶段成功才清除停止。DM 保留显式的 recorded-but-not-delivered 错误。
 
 ## 哪些操作会唤醒 Member，以及成员卡住时怎么选
 
@@ -52,7 +52,7 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 | `activation` | 一次新的 activation，有 carried input 时带上旧 Session id |
 | `running` | Member 自身 `agent/status` 转为 `running`——每次转换一次，不是每步一次 |
 
-唤醒不是第二权威，也不承诺恰好一次被模型处理。投递失败的 wake 停止该 Member 对失败 lane 的自动重试；其 durable facts 保持待偿，transition 或 activation 会在显式恢复下重新派生它们。
+唤醒不是第二权威，也不承诺恰好一次被模型处理。投递失败的 wake 停止该 Member 对失败阶段的自动重试；其 durable facts 保持待偿。transition 或 activation 重跑失败阶段——重启在呈现任何内容前，先从可信 Session 前缀重新推导 lane coverage。
 
 `recoverMember` 是人工入口，按顺序且只选一个：
 

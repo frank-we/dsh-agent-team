@@ -58,7 +58,7 @@ Member 上下文只有两个机制，且没有模型工具。preset 的 `member-
 
 #### What the model sees
 
-启用的 Member 在持久未读工作出现后，可能收到一次有界、合并的 context 通知。未读材料分成 timely lane——Member 自己的 mention、linked reply、责任 Activity、live control receipt 与有效 reminder——与 ordinary lane 两类，各自独立规划、记录 covered 并计算尝试；timely 投递会撤回该 Member 自己仍在排队的 ordinary 通知，flush 失败会停止该 Member 的自动重试，直到显式的 transition 或 activation。Structured direct mention 包含消息正文和来源；Task/Claim Activity 包含完整、不可变的事件；普通未读只包含 Thread-first 路由与数量，存在时附带 Task overlay。ordinary lane 是有界的：turn 运行期间，commit 只武装批次，在 Member 自己 turn 结束后投递——每个 completed turn 至多一批，期间无任何东西入 Inbox。两个时长都是 `ordinaryDelivery` Config group 的 volatile 字段。常见路径可以直接调用 `team_thread.read`；只有需要跨 Thread 分流时才调用 `team_inbox`。Direct 信号排在普通计数之前；通知的形态、排序和预算见 [`../../docs/team-collaboration/attention-and-messaging.zh.md`](../../docs/team-collaboration/attention-and-messaging.zh.md)。
+启用的 Member 在持久未读工作出现后，可能收到一次有界、合并的 context 通知。未读材料分成 timely lane——Member 自己的 mention、linked reply、责任 Activity、live control receipt 与有效 reminder——与 ordinary lane 两类，各自独立规划、记录 covered 并计算尝试；timely 投递会撤回该 Member 自己仍在排队的 ordinary 通知，恢复阶段检查失败会停止该 Member 的自动重试，直到重验成功；重启会从可信 Session 前缀重新推导 lane coverage。Structured direct mention 包含消息正文和来源；Task/Claim Activity 包含完整、不可变的事件；普通未读只包含 Thread-first 路由与数量，存在时附带 Task overlay。ordinary lane 是有界的：turn 运行期间，commit 只武装批次，在 Member 自己 turn 结束后投递——每个 completed turn 至多一批，期间无任何东西入 Inbox。两个时长都是 `ordinaryDelivery` Config group 的 volatile 字段。常见路径可以直接调用 `team_thread.read`；只有需要跨 Thread 分流时才调用 `team_inbox`。Direct 信号排在普通计数之前；通知的形态、排序和预算见 [`../../docs/team-collaboration/attention-and-messaging.zh.md`](../../docs/team-collaboration/attention-and-messaging.zh.md)。
 
 #### Token effect
 

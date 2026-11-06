@@ -49,9 +49,9 @@ ordinary 投递是有界的，执行中的 Member 永远不会被它打断：tur
 
 两个 ordinary 自动唤醒之间有六十秒限频。Member 自己的 read、presence 与 query 边缘、仅通知的 turn 结束以及 running 边缘都不武装；cutoff 是提示范围而不是已读覆盖，其后新出现的外部事实武装下一批。两个时长都是 `ordinaryDelivery` Config group 的 volatile 字段，默认 5000/60000 ms。显式恢复——activation、transition、失败 reissue——仍然立即投递重新派生的 lane；无法恢复上次唤醒的重启从第一次武装起开始限频。
 
-`covered` 签名保证同一批 durable facts 的重复派生不会花掉第二次尝试，每条 lane 一份。它只保存在进程内，因此 Host 重启后同一批 facts 可能再次送达——保证 at-least-once，而不是 durable 的投递记录。已入队但尚未被读取的通知会被替换而不是叠加，因此同一条 lane 上的一串提交只留下一条携带最新未读集合的通知。
+`covered` 签名保证同一批 durable facts 的重复派生不会花掉第二次尝试，每条 lane 一份。它只保存在进程内，重启时从可信 Session 前缀重新推导而不是继承：读回该 lane 最新的排队或已接纳通知，把其 batch 摘要与 ledger 未读事实的全新计划核对，只有核对通过的批次才静默——可信 cutoff 之外的事实、或结局从未结算的通知，每次 activation 至多重呈现一次。已入队但尚未被读取的通知会被替换而不是叠加，因此同一条 lane 上的一串提交只留下一条携带最新未读集合的通知。
 
-投递的 flush 失败——排队的通知既不能 steer 也不能 followup——时，该 Member 的自动重试停止：失败连同其 lane 与原因被记录，该 lane 的 covered 被丢弃，其 facts 保持待偿，等待显式恢复。transition 或 activation 清除该停止；其余任何路径都不会自行重试。
+恢复阶段检查失败时，该 Member 的自动重试停止，停止会写明所处阶段：无法 steer 或 followup 的队列写入、被拒绝／无 durability listener／无能力确认的持久性确认、或无法重新推导恢复证据的存储 Session 读取。facts 保持待偿，任何路径都不会自行重试。activation 或 transition 会把失败阶段重跑一次——只有该阶段真正成功才清除停止；证据读取被阻断时，呈现保持阻断直到 stored-prefix 读取成功。该停止以 Member 的 `notification-stopped` 诊断呈现。
 
 每条已送达的通知把自己的投递契约绑定到自己的 Session surface 上——lane、batch 摘要、hint cutoff，以及它渲染或省略的 fact refs——因此 recovery 可以重新推导该通知回答过什么，而不需要新的 ledger 事实。
 
