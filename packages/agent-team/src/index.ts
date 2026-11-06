@@ -44,7 +44,7 @@ import { TeamContextManagement, type TeamTransitionPlan } from './team-context-m
 import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from './wake-recycle.ts'
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
-import { installRouteAdmission, type MemberRouteAdmissionState } from './member-route-admission.ts'
+import { installRouteAdmission, MemberRouteAdmissionStop, type MemberRouteAdmissionState } from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
 import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
@@ -863,6 +863,14 @@ export default class AgentTeam extends TypertRemoteService {
     this.ctx.on('agent/error', ({ agent, error }) => {
       const member = this.memberForAgent(agent)
       if (member === undefined) return
+      // A stopped route admission is not a runtime failure: the gate paused the
+      // Session (or left the input pending for a re-read) by its own contract,
+      // and its diagnostic already names the reason. Recording it again as a
+      // runtime error would double-report the same refusal.
+      if (error instanceof MemberRouteAdmissionStop) {
+        this.ctx.logger.info(`agent-team: route admission stopped for ${this.memberScope(member.memberId, agent.id)} (${error.stop.kind}); the input stays ${error.stop.kind === 'migration-unsafe' ? 'paused with its diagnostic' : 'pending for the next preparation'}`)
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       this.setMemberFailure(member.memberId, 'runtime', message)
       // Every occurrence is classified here, including verdicts the coordinator reports no state change for;
@@ -2868,6 +2876,9 @@ export default class AgentTeam extends TypertRemoteService {
           hostDefault: () => this.ctx.agentDefaultModel.currentSelection(),
           engineFor: () => this.compactionEngineFor(agent),
           onPause: detail => {
+            // A stale generation's gate can still fire while its successor is
+            // activating; only the live handle's pause reaches the projection.
+            if (this.handles.get(member.memberId)?.agent !== agent) return
             this.memberFailures.set(member.memberId, {
               ...this.memberFailures.get(member.memberId),
               routePause: Object.freeze({ class: 'route-admission-paused', detail }),
@@ -2884,7 +2895,10 @@ export default class AgentTeam extends TypertRemoteService {
           },
           retired: () => this.retiringAgents.has(agent) || this.handles.get(member.memberId)?.agent !== agent,
         })
+        // A fresh generation re-decides every admission: a pause recorded by
+        // the retired generation's gate must not survive its own activation.
         this.routeAdmissions.set(member.memberId, admission)
+        this.clearMemberFailure(member.memberId, 'routePause')
         agentCtx.on('agent/pre-step', async ({ agent }, next) => {
           // The original inbox insertion is the durable replay source even if
           // this driver already claimed it; requeueing can reorder later input.
@@ -3949,6 +3963,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.memberIdle.forget(memberId)
     this.clearMemberFailure(memberId, 'activation')
     this.clearMemberFailure(memberId, 'preTurnCancellation')
+    this.clearMemberFailure(memberId, 'routePause')
   }
 
   private clearMemberRecoveryState(member: Pick<AgentTeamAgentMember, 'memberId' | 'sessionId'>): void {

@@ -1696,7 +1696,11 @@ describe('Agent Team Member lifecycle', () => {
 
   it('keeps a persisted Member session active after switching its model and restarting', async () => {
     const adapter = new ScriptedAdapter()
-    const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease(adapter)
+    // The real compaction stack backs the forced route migration the resumed
+    // Session's first admission runs: the quiet one-anchor meter cannot price
+    // a compactable surface, and the engine's `compactRegion` re-measures
+    // through the meter it isolates.
+    const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease(adapter, 'jsonl', undefined, true)
     const added = await ctx.agentTeam.addMember({
       requestId: requestId('persisted-model-add'), workspaceId, handle: 'builder',
       description: 'Builds the implementation', presetId: 'team-member', projectRefs: [],
@@ -1704,7 +1708,10 @@ describe('Agent Team Member lifecycle', () => {
     })
     const agent = ctx.agents.get(added.status.member.sessionId)!
     adapter.enqueue(textResponse('initial response'))
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Create a persisted transcript.' }], source: { kind: 'user' } }))
+    // A volume-bearing seed turn gives the migration a surface worth
+    // compacting: the retained tail is reachable, so the switched route's
+    // first admission after the restart can run its forced migration.
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'e'.repeat(240_000) }], source: { kind: 'user' } }))
     await agent.whenIdle()
 
     const edited = await ctx.agentTeam.updateMember({
@@ -1725,10 +1732,16 @@ describe('Agent Team Member lifecycle', () => {
       const restarted = ctx.agents.get(added.status.member.sessionId)
       return restarted !== undefined && restarted.status === 'idle' ? restarted : undefined
     })
+    // The resumed Session's durable header carries the creation-time route, so
+    // the gate's forced migration summarizes on that route first; the
+    // re-frozen admission after the migration sends the switched route.
+    adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+    adapter.enqueue(textResponse('Migration prepared the route change.'))
     adapter.enqueue(textResponse('after the restart.'))
     resumed.followup(createUserMessage({ content: [{ type: 'text', text: 'Use the switched model after the restart.' }], source: { kind: 'user' } }))
     await resumed.whenIdle()
-    expect(adapter.requests.at(-1)).toMatchObject({ provider: 'mock', model: 'switched-model' })
+    const purposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
+    expect(purposes, purposes.join('|')).toEqual(['normal:initial-model', 'compaction:initial-model', 'normal:switched-model'])
     expect(ctx.agentTeam.members().find(entry => entry.member.memberId === added.status.member.memberId)!.availability).toBe('active')
   })
 

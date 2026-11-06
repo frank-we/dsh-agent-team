@@ -85,31 +85,41 @@ export interface RouteMigrationEngine {
 export const ROUTE_MIGRATION_RETAIN_TOKENS = 16_384
 
 /**
- * Select the safe tool-paired range a route migration may compact: recent
- * history from the first non-system surface node up to a balanced boundary,
- * keeping at least the retained tail. `null` when no safe range exists —
- * the caller must block instead of inventing one.
+ * Select the safe tool-paired range a route migration may compact: the whole
+ * compactable surface from the first non-system node through the last, subject
+ * to the retained-tail policy. `null` when no safe range exists — the caller
+ * must block instead of inventing one.
+ *
+ * The gate offers only a range the meter itself can describe: the priced nodes
+ * must appear on the current surface, in order (the engine's `compactRegion`
+ * re-measures through the same meter and validates its span against that
+ * measurement, so a phantom span would only fail there). The total pressure
+ * must reach the retained tail, or there is nothing useful to compact.
  */
 export function selectRouteMigrationRange(
   session: Parameters<typeof toolPairingBalancedBefore>[0],
-  measurement: { readonly nodes: readonly { readonly seq: SessionSeq; readonly tokens: number }[] },
+  measurement: { readonly totalTokens?: number; readonly nodes: readonly { readonly seq: SessionSeq; readonly tokens: number }[] },
   retainTokens: number = ROUTE_MIGRATION_RETAIN_TOKENS,
 ): { readonly start: SessionSeq; readonly end: SessionSeq } | null {
   const surfaceNodes = session.surface.nodes
-  if (surfaceNodes.length === 0 || surfaceNodes.length !== measurement.nodes.length) return null
-  const head = session.eventAt(surfaceNodes[0]!)
-  const firstIdx = head?.type === 'system/message' ? 1 : 0
-  let keepFromIdx = surfaceNodes.length
-  let accumulated = 0
-  for (let index = surfaceNodes.length - 1; index >= 0; index -= 1) {
-    accumulated += measurement.nodes[index]?.tokens ?? 0
-    keepFromIdx = index
-    if (accumulated >= retainTokens) break
+  if (surfaceNodes.length === 0 || measurement.nodes.length === 0) return null
+  // The engine re-measures through its own meter and validates the range
+  // against that measurement, so the gate only offers a range the meter can
+  // describe: meter nodes must appear on the current surface, in order. A
+  // meter that prices anchors the surface does not carry yields no range and
+  // the admission pauses instead of compacting against a phantom span.
+  let cursor = 0
+  for (const node of measurement.nodes) {
+    const found = surfaceNodes.indexOf(node.seq, cursor)
+    if (found === -1) return null
+    cursor = found + 1
   }
-  if (keepFromIdx <= firstIdx) return null
-  while (keepFromIdx > firstIdx && !toolPairingBalancedBefore(session, surfaceNodes[keepFromIdx]!)) keepFromIdx -= 1
-  if (keepFromIdx <= firstIdx) return null
-  return { start: surfaceNodes[firstIdx]!, end: surfaceNodes[keepFromIdx - 1]! }
+  const totalTokens = measurement.totalTokens ?? measurement.nodes.reduce((total, node) => total + node.tokens, 0)
+  if (totalTokens < retainTokens) return null
+  const head = session.eventAt(surfaceNodes[0]!)
+  const startIdx = head?.type === 'system/message' ? 1 : 0
+  if (startIdx >= surfaceNodes.length - 1) return null
+  return { start: surfaceNodes[startIdx]!, end: surfaceNodes[surfaceNodes.length - 1]! }
 }
 
 /** Whether the proposed range stays a balanced replacement target right now. */
@@ -164,6 +174,8 @@ export function installRouteAdmission(
   let preparingNow = false
   let pausedDetail: string | undefined
   let proven: { readonly version: number; readonly route: AgentTeamModelSelection } | undefined
+  /** The open turn's migration already committed; its later steps re-freeze. */
+  let migratedThisTurn = false
 
   const restoreInput = (messages: readonly UserMessage[]): void => {
     if (messages.length === 0) return
@@ -181,6 +193,7 @@ export function installRouteAdmission(
       lastTurn = payload.turn
       frozen = undefined
       preparingNow = false
+      migratedThisTurn = false
     }
     return decision
   }, { prepend: true })
@@ -190,7 +203,10 @@ export function installRouteAdmission(
   // from the next turn instead of splitting the surfaces mid-request.
   ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const result = await next()
-    if (frozen !== undefined && selection.assembled !== undefined && !sameRoute(selection.assembled, frozen.route)) {
+    // A turn whose migration already committed carries no frozen route: its
+    // remaining steps assemble on the migrated surface under the re-read
+    // target, which the next request admission freezes.
+    if (!migratedThisTurn && frozen !== undefined && selection.assembled !== undefined && !sameRoute(selection.assembled, frozen.route)) {
       selection.assembled = { ...frozen.route }
     }
     return result
@@ -200,6 +216,7 @@ export function installRouteAdmission(
     if (payload.turn !== lastTurn) {
       lastTurn = payload.turn
       frozen = undefined
+      migratedThisTurn = false
     }
     // A paused Session admits no new normal: the input goes back to the
     // pending Inbox and the step stops before any preparation runs.
@@ -234,9 +251,21 @@ export function installRouteAdmission(
       preparingNow = true
       try {
         const engine = deps.engineFor()
-        const measurement = ctx.tokenMeter.measure(agent.session)
-        const range = selectRouteMigrationRange(agent.session, measurement)
-        if (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range)) {
+        // Read the meter through the engine's own scope when one is mounted:
+        // the preset group isolates its `compaction` service, so this scoped
+        // context's property read may not resolve the meter the engine's
+        // `compactRegion` will re-measure with. One meter, one measurement.
+        const engineCtx = engine === undefined ? undefined : (engine as { ctx?: Context }).ctx
+        const measurement = engineCtx !== undefined && engineCtx.get('tokenMeter') !== undefined
+          ? engineCtx.get('tokenMeter')!.measure(agent.session, agent.session.requestHeader())
+          : ctx.get('tokenMeter')?.measure(agent.session, agent.session.requestHeader())
+        const totalTokens = measurement?.totalTokens ?? measurement?.nodes.reduce((total, node) => total + node.tokens, 0) ?? 0
+        // A surface under the retained tail is trivially portable: the whole
+        // history is the working tail the migration would keep, so there is
+        // nothing that must be left behind and the request proceeds directly.
+        const needsCompaction = totalTokens >= ROUTE_MIGRATION_RETAIN_TOKENS
+        const range = measurement === undefined || !needsCompaction ? null : selectRouteMigrationRange(agent.session, measurement)
+        if (needsCompaction && (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range))) {
           const detail = engine === undefined
             ? 'no compaction engine is mounted for the route migration'
             : range === null ? 'no safe compactable history range exists for the route migration' : 'the selected migration range is not a balanced replacement target'
@@ -246,7 +275,29 @@ export function installRouteAdmission(
           restoreInput(claimed)
           throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
-        await engine.compactRegion(range.start, range.end, agent, payload.signal)
+        // `compactRegion` re-measures the surface through the same meter the
+        // gate just read; measuring under the durable header keeps the two
+        // reads on one contract so the engine's stability check can hold.
+        if (range !== null) await engine!.compactRegion(range.start, range.end, agent, payload.signal)
+        // The committed summary replaced the assembled history, and this
+        // step's assembly captured the pre-migration route (the loop assembles
+        // before the request waterfall): repoint the assembled snapshot at the
+        // frozen route so the harness's own request listener — which reads it
+        // after its core resolution — writes the migrated route onto the
+        // outgoing configuration.
+        selection.assembled = { ...frozen.route }
+        migratedThisTurn = true
+      } catch (error) {
+        // A migration engine failure (throw / reject / invalid summary) pauses
+        // this Session's new normal with its diagnostic — the input stays
+        // pending, the accepted target is not rolled back, and nothing retries.
+        if (!(error instanceof MemberRouteAdmissionStop)) {
+          pausedDetail = error instanceof Error ? error.message : String(error)
+          deps.onPause(pausedDetail)
+          frozen = undefined
+          restoreInput(claimed)
+        }
+        throw error
       } finally {
         preparingNow = false
       }

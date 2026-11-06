@@ -9,6 +9,7 @@ import Group from '@deepseek-ai/cordis-plugin-group'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import AgentPreset from '@deepseek-ai/dsh-agent-preset'
+import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import AgentPresetRegistry from '@deepseek-ai/dsh-agent-preset-registry'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session'
@@ -53,7 +54,7 @@ export interface TeamMemberHostOptions {
    * or `file:` URLs to fixtures beside its spec; this helper owns everything
    * else the preset needs to mount.
    */
-  readonly presetPlugins: ReadonlyArray<{ readonly id: string; readonly name: string }>
+  readonly presetPlugins: ReadonlyArray<{ readonly id: string; readonly name: string } | (PresetDefinition['plugins'] extends readonly (infer Row)[] ? Row : never)>
   /** The module-level disposers a spec drains in its `afterAll`. */
   readonly cleanups: Array<() => Promise<void>>
   /**

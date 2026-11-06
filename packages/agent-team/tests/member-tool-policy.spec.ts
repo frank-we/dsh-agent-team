@@ -14,6 +14,8 @@ import * as OfficialTeamTools from '@deepseek-ai/dsh-experimental-tool-agent-tea
 import AgentTeam, { AGENT_TEAM_TOOL_NAMES } from '../src/index.ts'
 import type { AgentTeamMemberCapabilities, AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
 import { mountTeamMemberHost, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import { textResponse } from './helpers/member-boot.ts'
 
 const sharedCleanups: Array<() => Promise<void>> = []
 /** Per-test disposers (LLM adapter registrations, ordinary sessions): drained after each test. */
@@ -130,12 +132,23 @@ function waitForRunning(ctx: Context, agent: Agent): Promise<void> {
 function buildSharedHarness() {
   return mountTeamMemberHost({
     cleanups: sharedCleanups,
-    prepare: provideQuietTokenMeter,
+    // The real TokenMeter backs the route-migration case below: the engine's
+    // `compactRegion` re-measures the surface itself and needs a meter that
+    // prices every surface node, which the one-anchor quiet meter cannot do.
+    prepare: ctx => { void ctx.plugin(TokenMeter) },
     // The distinguishable-tool fixture is a real module beside this spec,
     // where its own imports resolve.
     presetPlugins: [
       { id: 'member-context', name: '@contexera/dsh-agent-team/member-context' },
       { id: 'team-tools', name: pathToFileURL(join(import.meta.dirname, 'helpers', 'team-tools-fixture.mjs')).href },
+      // The route-migration case below compacts through the real engine seam:
+      // its `compactRegion` re-measures through the meter this preset row
+      // isolates, so the shared harness mounts the genuine MemberCompactionEngine.
+      // (preHook mounts the real TokenMeter; the quiet meter cannot describe a
+      // compactable surface.)
+      { id: 'compaction', name: 'cordis:group', group: true, isolate: { compaction: true }, config: [
+        { id: 'member-compaction-engine', name: '@contexera/dsh-agent-team/member-compaction-engine' },
+      ] },
     ],
     // working_directory is mounted for real: the allow-list union keeps it, and
     // the policy case below enters a second checkout through it.
@@ -673,16 +686,26 @@ describe('Agent Team member tool policy', () => {
     }
   })
 
-  it('pins a model edit onto the live turn route and clears it back to the Host default', async () => {
+  it('pins a model edit onto the live turn route through safe migration and clears it back to the Host default', async () => {
     const adapter = new ScriptedAdapter()
     useAdapter(adapter)
     const { ctx, workspaceId } = shared
     const member = await addMember(ctx, workspaceId, 't13-model')
     const agent = liveAgent(ctx, member)
 
+    // A seed turn on the initial route gives the migration a real durable
+    // actual route and a compactable surface: the seeded input carries real
+    // heuristic volume, so the retained tail is reachable and the pinned
+    // route's first turn has history worth migrating.
+    adapter.enqueue(textResponse('initial answer'))
+    const seedIdle = waitForIdle(ctx, agent)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'e'.repeat(240_000) }], source: { kind: 'user' } }))
+    await seedIdle
+
     // Pinning a model is a live effect: the stored override is accepted, the
     // response says the effect landed, and the same Session's next turn runs
-    // the pinned route.
+    // the pinned route — through the gate's forced safe migration, whose
+    // summary rides the old route itself.
     const pinned = await ctx.agentTeam.updateMember({
       requestId: requestId('t13-pin'), memberId: member.memberId, handle: 't13-model',
       description: 'Policy member', model: { provider: 'mock', model: 'pinned' },
@@ -692,17 +715,20 @@ describe('Agent Team member tool policy', () => {
     expect(pinned.status.member.sessionId).toBe(member.sessionId)
     expect(pinned.status.capabilityState).toBe('applied')
 
-    adapter.enqueue([
-      { type: 'block-start', index: 0, blockType: 'text' },
-      { type: 'text-delta', index: 0, text: 'done' },
-      { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } },
-      { type: 'usage', usage: { inputTokens: 10, outputTokens: 4 } },
-      { type: 'finish', reason: { kind: 'stop' } },
-    ])
+    // Two admissions ride this turn: the re-assembled migration step runs the
+    // old route one more time (the compaction summary call is separate), then
+    // the re-frozen admission sends the pinned route.
+    adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+    adapter.enqueue(textResponse('Migration prepared the route change.'))
+    adapter.enqueue(textResponse('done'))
     const firstIdle = waitForIdle(ctx, agent)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run' }], source: { kind: 'user' } }))
     await firstIdle
-    const firstRequest = adapter.requests.at(-1)
+    // The migration summary ran on the old actual route; the ordinary request
+    // after it carried the pinned route.
+    const purposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
+    expect(purposes, purposes.join('|')).toEqual(['normal:mock', 'compaction:mock', 'normal:pinned'])
+    const firstRequest = adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)
     expect(firstRequest?.provider).toBe('mock')
     expect(firstRequest?.model).toBe('pinned')
     expect(firstRequest?.sessionId).toBe(member.sessionId)
@@ -716,6 +742,10 @@ describe('Agent Team member tool policy', () => {
     expect(cleared.effect).toBe('applied')
     expect(cleared.status.member.model).toBeUndefined()
 
+    // Dropping the pin is a route change away from the pinned actual: the
+    // migration summarizes on the pinned route itself, and the next admission
+    // sends the Host default.
+    adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
     adapter.enqueue([
       { type: 'block-start', index: 0, blockType: 'text' },
       { type: 'text-delta', index: 0, text: 'again' },
@@ -723,12 +753,16 @@ describe('Agent Team member tool policy', () => {
       { type: 'usage', usage: { inputTokens: 10, outputTokens: 4 } },
       { type: 'finish', reason: { kind: 'stop' } },
     ])
+    // The unpin turn's input re-inflates the surface above the retained tail:
+    // the pin-turn migration already consumed the compactable history, so the
+    // second migration needs something safe to summarize.
     const secondIdle = waitForIdle(ctx, agent)
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'again' }], source: { kind: 'user' } }))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: `e${'e'.repeat(240_000)}` }], source: { kind: 'user' } }))
     await secondIdle
-    expect(adapter.requests.at(-1)?.provider).toBe('mock')
-    expect(adapter.requests.at(-1)?.model).toBe('mock')
-    expect(adapter.requests.at(-1)?.sessionId).toBe(member.sessionId)
+    const unpinPurposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
+    expect(unpinPurposes.at(-1), unpinPurposes.join('|')).toBe('normal:mock')
+    expect(adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)?.provider).toBe('mock')
+    expect(adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)?.sessionId).toBe(member.sessionId)
   })
 
   it('defers a skills edit to the turn boundary without interrupting the running turn', async () => {

@@ -36,6 +36,7 @@ import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../../src/index.ts'
 import { SqliteStorageBackend } from '../../src/vendor/storage-sqlite/index.ts'
@@ -265,14 +266,21 @@ export async function bootMemberHarness(
   await ctx.plugin(AgentLoop, { agents: [] })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
   const pressureState = { usageTokens: 0, bySession: new Map<string, number>(), failFor: new Set<string>() }
-  ctx.provide('tokenMeter', { estimateMessage: () => 0, measure: (session: { id: string }): { totalTokens: number; nodes: { seq: number; tokens: number }[] } => {
-    if (pressureState.failFor.has(session.id)) throw new Error('meter unavailable for this session')
-    // One node at the head of the surface, so any retained prefix through an
-    // anchor prices at the whole source's measured size - the shape the real
-    // meter reports, and what the engine prices a return off.
-    const totalTokens = pressureState.bySession.get(session.id) ?? pressureState.usageTokens
-    return { totalTokens, nodes: [{ seq: 0, tokens: totalTokens }] }
-  } })
+  if (realCompaction) {
+    // The real compaction stack needs the real meter: `compactRegion`
+    // re-measures the surface itself and validates its range against that
+    // measurement, so the one-node fake cannot drive a migration.
+    await ctx.plugin(TokenMeter)
+  } else {
+    ctx.provide('tokenMeter', { estimateMessage: () => 0, measure: (session: { id: string }): { totalTokens: number; nodes: { seq: number; tokens: number }[] } => {
+      if (pressureState.failFor.has(session.id)) throw new Error('meter unavailable for this session')
+      // One node at the head of the surface, so any retained prefix through an
+      // anchor prices at the whole source's measured size - the shape the real
+      // meter reports, and what the engine prices a return off.
+      const totalTokens = pressureState.bySession.get(session.id) ?? pressureState.usageTokens
+      return { totalTokens, nodes: [{ seq: 0, tokens: totalTokens }] }
+    } })
+  }
   // The generation swap's job guard reads the member-scoped jobs registry; a
   // writable fake keeps the service present.
   const jobsState: { jobs: Array<{ id: string; label: string; status: string; reported: boolean }> } = { jobs: [] }
