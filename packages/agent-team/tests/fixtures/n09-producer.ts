@@ -79,10 +79,14 @@ async function main(): Promise<void> {
       presetId: 'team-member', projectRefs: [projectRef],
     })
     const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+    // Gate the inbox insertion itself: the steering never completes, so the
+    // control commit is durable (SQLite autocommit) while the Agent inbox
+    // insertion — the notice splice — has not happened at all.
+    agent.steer = () => new Promise<never>(() => { /* hold forever */ }) as never
     const thread = await boot.ctx.agentTeam.startThread({
       requestId: requestId(`${tag}-thread`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@unflushed-worker unflushed body',
     })
-    await new Promise(resolve => setTimeout(resolve, 25)) // the commit lands; the splice stays buffered
+    await new Promise(resolve => setTimeout(resolve, 100)) // the commit lands; the insertion is still hung
     const report = {
       ok: true, mode, root: boot.root, ledgerSqlitePath: boot.ledgerSqlitePath,
       projectRef, memberId: String(member.status.member.memberId), sessionId: String(agent.session.id),
