@@ -604,7 +604,7 @@ describe('N09 F16 — an unreadable stored Session blocks the recovery rederivat
 })
 
 describe('N09 lifecycle narrowing — a gated verification result obeys suspend, replacement and the shutdown drain', () => {
-  it('a gated flush result cannot touch a suspended Member, and the shutdown drain owns the in-flight verification', async () => {
+  it('a gated flush result cannot touch a suspended Member, and the current shutdown drain owns the in-flight verification', async () => {
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('Acknowledged.'))
     const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
@@ -615,30 +615,28 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
     store.flush = async () => new Promise<boolean>((resolve, reject) => { gates.push({ resolve, reject }) })
     await test.teamFiber.dispose()
-    await test.ctx.plugin(AgentTeam)
-    const agent = test.ctx.agents.get(barrier.sessionId as never)!
-    await agent.whenIdle()
-    await vi.waitFor(() => { if (gates.length === 0) throw new Error('the verification has not reached the gated flush yet') })
-    expect(test.ctx.agentTeam['recoveryEffects'].size > 0).toBe(true)
-
-    // Suspend while the verification is in flight: the Member's notification
-    // state is torn down, and the late result must not resurrect a stop.
+    // Save the remounted fiber: the unload that races the result must be the
+    // CURRENT Host's, never the disposed first mount's.
+    const liveFiber = await test.ctx.plugin(AgentTeam)
+    const team = test.ctx.agentTeam
     await test.ctx.agentTeam.suspendMember({ requestId: requestId('n09-gate-suspend'), memberId: barrier.memberId as never })
-    expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
+    expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
 
-    // The shutdown drain owns the tracked promise: with the old flush still
-    // hanging, the unload must NOT finish draining — the effect stays owned
-    // even though the Member is already suspended and the result is
-    // superseded. (`fiber.dispose` returns nothing, so the drain is observed
-    // through the ownership set it must empty.)
-    void test.teamFiber.dispose()
+    // The current Host's shutdown starts while the old flush still hangs and
+    // the Member is already suspended: the drain waits for the owned effect
+    // (accepting is already false and the cleanup has not finished).
+    void liveFiber.dispose()
     await new Promise(resolve => setTimeout(resolve, 50))
-    expect(test.ctx.agentTeam['recoveryEffects'].size).toBe(1) // the drain is waiting on the owned in-flight effect
+    expect(team['recoveryEffects'].size).toBe(1) // the drain is waiting on the owned in-flight effect
     gates[0]!.reject(new Error('late flush rejection after suspend'))
-    await vi.waitFor(() => { if (test.ctx.agentTeam['recoveryEffects'].size !== 0) throw new Error('the drain has not finished') })
-    expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
-    const status = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+    await vi.waitFor(() => { if (team['recoveryEffects'].size !== 0) throw new Error('the drain has not finished') })
+    expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+    const status = team.members().find(entry => entry.member.memberId === barrier.memberId)!
     expect(status.presence).toBe('unavailable')
+    // The current Host finishes disposing only after every owned effect
+    // settled.
+    await test.ctx.fiber.dispose()
+    expect(test.ctx.agentTeam).toBeUndefined()
   })
 
   it('the operator recovery hangs on a gated flush: the current Host waits for the owned chain, and the detached teardown applies nothing', async () => {
