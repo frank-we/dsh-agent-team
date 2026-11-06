@@ -61,8 +61,12 @@ export interface MemberRouteFrozen {
 export type MemberRouteStop =
   /** The accepted target version changed while this admission was preparing; the next admission re-reads. */
   | { readonly kind: 'target-version-changed'; readonly fromVersion: number; readonly toVersion: number }
-  /** The resolved configuration diverged from the frozen route (provider/model/effort); never send a diverged route. */
-  | { readonly kind: 'route-diverged' }
+  /**
+   * The resolved configuration diverged from the frozen route (provider/model/effort), the step's assembled
+   * selection predates the frozen target, or a `null` target's inherited Host default moved; never send a
+   * diverged route.
+   */
+  | { readonly kind: 'route-diverged'; readonly detail?: string }
   /** The route change has no safe migration path, or the capacity is unknown or insufficient; the Session pauses for explicit recovery. */
   | { readonly kind: 'migration-unsafe'; readonly detail: string }
 
@@ -225,14 +229,44 @@ export function installRouteAdmission(
     }
     if (deps.retired()) return next()
     // Freeze per admission from the durable facts: one request, one snapshot.
+    // The freeze also binds this step's assembled selection — the immutable
+    // snapshot the prompt was actually built under — so a target that changed
+    // between assembly and admission is stopped before any migration work
+    // runs, instead of being caught only after the work is done.
     const { intent, version } = deps.target()
     const frozen: MemberRouteFrozen = { targetVersion: version, route: resolvedRoute(intent) }
-    const stopOnVersion = (): MemberRouteAdmissionStop | undefined => {
+    const assembled = selection.assembled === undefined
+      ? undefined
+      : {
+        provider: selection.assembled.provider,
+        model: selection.assembled.model,
+        ...(selection.assembled.reasoningEffort === undefined ? {} : { reasoningEffort: selection.assembled.reasoningEffort }),
+      }
+    const stopOnFrozenChange = (): MemberRouteAdmissionStop | undefined => {
       const fresh = deps.target()
-      if (fresh.version === frozen.targetVersion) return undefined
-      return new MemberRouteAdmissionStop({ kind: 'target-version-changed', fromVersion: frozen.targetVersion, toVersion: fresh.version })
+      if (fresh.version !== frozen.targetVersion) {
+        return new MemberRouteAdmissionStop({ kind: 'target-version-changed', fromVersion: frozen.targetVersion, toVersion: fresh.version })
+      }
+      // A `null` target inherits the Host default, whose change leaves the
+      // version untouched: compare the freshly resolved route, not the version
+      // alone, so an inherited-route move stops this admission like a target
+      // edit would.
+      if (!sameRoute(resolvedRoute(fresh.intent), frozen.route)) {
+        return new MemberRouteAdmissionStop({ kind: 'route-diverged', detail: 'the admission\'s resolved route moved while it was preparing' })
+      }
+      return undefined
     }
-    const early = stopOnVersion()
+    if (assembled !== undefined && !sameSelection(assembled, frozen.route)) {
+      // The prompt above this request was assembled under another selection:
+      // sending would pair the frozen route with a stale assembly. The input
+      // stays pending; the next turn assembles under the frozen target.
+      restoreInput(claimed, payload.signal)
+      throw new MemberRouteAdmissionStop({
+        kind: 'route-diverged',
+        detail: `the step's assembly captured '${assembled.provider}/${assembled.model}' while the admission froze '${frozen.route.provider}/${frozen.route.model}'`,
+      })
+    }
+    const early = stopOnFrozenChange()
     if (early !== undefined) {
       // A new target version invalidates any prior migration's committed
       // compaction: the next route change needs its own migration summary.
@@ -291,6 +325,13 @@ export function installRouteAdmission(
         const candidates: { route: AgentTeamModelSelection; contextWindow: number }[] = []
         for (const route of [frozen.route, actual]) {
           const capacity = await deps.routeCapacity(route, payload.signal)
+          // The capacity lookup awaited: the frozen target may have moved while
+          // it ran, and a summary armed for a stale target must not go out.
+          const moved = stopOnFrozenChange()
+          if (moved !== undefined) {
+            restoreInput(claimed, payload.signal)
+            throw moved
+          }
           if (capacity.known && capacity.contextWindow !== undefined) {
             candidates.push({ route, contextWindow: capacity.contextWindow })
           }
@@ -340,7 +381,7 @@ export function installRouteAdmission(
         preparingNow = false
       }
     }
-    const late = stopOnVersion()
+    const late = stopOnFrozenChange()
     if (late !== undefined) {
       restoreInput(claimed, payload.signal)
       throw late
@@ -357,7 +398,7 @@ export function installRouteAdmission(
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'route-diverged' })
     }
-    const post = stopOnVersion()
+    const post = stopOnFrozenChange()
     if (post !== undefined) {
       restoreInput(claimed, payload.signal)
       throw post
