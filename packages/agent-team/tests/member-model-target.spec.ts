@@ -11,7 +11,8 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { isDeepStrictEqual } from 'node:util'
-import { bootMemberHarness, requestId, ScriptedAdapter, type MemberBootResult } from './helpers/member-boot.ts'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { bootMemberHarness, requestId, ScriptedAdapter, textResponse, type MemberBootResult } from './helpers/member-boot.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamLedger } from '../src/ledger.ts'
 import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamSubmitMemberModelTargetResult, AgentTeamTargetVersion } from '../src/types.ts'
@@ -308,27 +309,31 @@ describe('M04: the echo tri-state separates the fault windows', () => {
     expect(read.application.kind).toBe('pending')
   })
 
-  it('proves applied only from a real assembled request, never from the selection read', async () => {
-    const { harness, team } = await boot()
+  it('proves applied only from a real ordinary request, never from the selection read (M05 durable proof)', async () => {
+    const { harness, adapter, team } = await boot()
     const workspaceId = harness.workspaceId
     const memberId = await addMember(team, workspaceId, 'applied')
     await team.submitMemberModelTarget({
-      requestId: requestId('m04-applied-1'), memberId,
+      requestId: requestId('m05-applied-1'), memberId,
       model: selection('real-model'), expectedTargetVersion: version(0),
     })
     const selections = selectionsOf({ harness, adapter: undefined as never, team })
-    // Only the route a real request assembled proves applied.
+    // M05 strengthened the proof: an assembled snapshot alone proves nothing —
+    // only a real ordinary request's durable header route, taken under the
+    // accepted version, does. A poke without a real request stays pending.
     selections.get(memberId)!.assembled = selection('real-model')
+    const poked = team.memberModelTarget({ memberId, workspaceId })
+    expect(poked.application.kind).toBe('pending')
+
+    // A real ordinary request under the frozen target proves applied.
+    const agent = harness.ctx.agents.get(team.members().find(status => status.member.memberId === memberId)!.member.sessionId)!
+    adapter.enqueue(textResponse('Acknowledged.'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take the first look.' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
     const applied = team.memberModelTarget({ memberId, workspaceId })
     expect(applied.application.kind).toBe('applied')
     expect(applied.lastActual).toEqual(selection('real-model'))
     expect(isDeepStrictEqual(applied.target, applied.lastActual)).toBe(true)
-
-    // A different assembled route stays honest: pending, with the real lastActual.
-    selections.get(memberId)!.assembled = selection('older-real-route')
-    const diverged = team.memberModelTarget({ memberId, workspaceId })
-    expect(diverged.application.kind).toBe('pending')
-    expect(diverged.lastActual).toEqual(selection('older-real-route'))
   })
 })
 

@@ -44,6 +44,7 @@ import { TeamContextManagement, type TeamTransitionPlan } from './team-context-m
 import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from './wake-recycle.ts'
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
+import { installRouteAdmission, type MemberRouteAdmissionState } from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
 import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
@@ -404,6 +405,8 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly handles = new Map<AgentTeamMemberId, AgentHandle>()
   /** Live selection refs let model edits take effect without disposing the Session. */
   private readonly modelSelections = new Map<AgentTeamMemberId, ModelSelectionRef>()
+  /** Per-Member route admission state: frozen turn routes, pause diagnostics, and route proofs (M05). */
+  private readonly routeAdmissions = new Map<AgentTeamMemberId, MemberRouteAdmissionState>()
   /** Agent ids with a turn in flight; restarts must wait for the boundary. */
   private readonly runningAgents = new Set<SessionId>()
   /**
@@ -435,6 +438,8 @@ export default class AgentTeam extends TypertRemoteService {
     preTurnCancellation?: AgentTeamMemberDiagnostic
     /** The post-commit configuration apply failed; the stored row is ahead of the live surface. */
     capabilityApply?: AgentTeamMemberDiagnostic
+    /** Route admission paused this Session's new normal (M05); explicit recovery or a generation swap clears it. */
+    routePause?: AgentTeamMemberDiagnostic
   }>()
   /** Team notice ids waiting for a turn boundary, keyed by the live Agent message id. `lane` names the Inbox notice's lane; recovery and acceptance notices carry none. */
   private readonly pendingTeamWakes = new Map<string, { readonly memberId: AgentTeamMemberId; readonly sessionId: SessionId; readonly lane?: NotificationLane }>()
@@ -954,6 +959,7 @@ export default class AgentTeam extends TypertRemoteService {
         await Promise.all([...this.handles.values()].map(handle => this.disposeWithWakeGuard(handle)))
         this.handles.clear()
         this.modelSelections.clear()
+        this.routeAdmissions.clear()
         this.memberRuntime.disposeAll()
         this.runningAgents.clear()
         await domain.close()
@@ -1472,6 +1478,7 @@ export default class AgentTeam extends TypertRemoteService {
       () => this.disposeWithWakeGuard(active))
     this.handles.delete(memberId)
     this.modelSelections.delete(memberId)
+    this.routeAdmissions.delete(memberId)
     this.memberRuntime.forgetMember(memberId)
     this.clearMemberFailure(memberId, 'activation')
     this.dropInboxCoverage(memberId)
@@ -1806,11 +1813,28 @@ export default class AgentTeam extends TypertRemoteService {
    * target's. An echo or a selection read never does, and M04 reaches neither
    * `preparing` nor `paused` — safe admission is a later package.
    */
+  /**
+   * Derive how an accepted target has been applied. Only a real ordinary
+   * request proves `applied`: the durable request header the request appended
+   * must carry the target's route and the admission's frozen version. A
+   * migration running right now is `preparing`; a paused migration or failed
+   * preparation is `paused` with its diagnostic. An echo or a selection read
+   * never proves anything.
+   */
   private deriveModelApplication(memberId: AgentTeamMemberId, target: AgentTeamMemberModelIntent): AgentTeamMemberModelApplicationState {
     if (target === null) return Object.freeze({ kind: 'idle' })
+    const admission = this.routeAdmissions.get(memberId)
+    const paused = admission?.paused()
+    if (paused !== undefined) {
+      return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused })
+    }
+    if (admission?.preparing() === true) return Object.freeze({ kind: 'preparing' })
     const assembled = this.modelSelections.get(memberId)?.assembled
     if (assembled === undefined) return Object.freeze({ kind: 'pending' })
-    return isDeepStrictEqual(assembled, target) ? Object.freeze({ kind: 'applied' }) : Object.freeze({ kind: 'pending' })
+    const provenVersion = admission?.appliedVersion()
+    return assembled !== undefined && isDeepStrictEqual(assembled, target) && provenVersion !== undefined && provenVersion === this.requireLedger().modelTargetOf(memberId).targetVersion
+      ? Object.freeze({ kind: 'applied' })
+      : Object.freeze({ kind: 'pending' })
   }
 
   /**
@@ -2834,6 +2858,33 @@ export default class AgentTeam extends TypertRemoteService {
           agentCtx, agent, () => this.memberCompactionConfig(),
           () => this.compactionEngineFor(agent), () => this.retiringAgents.has(agent),
         )
+        // The admission gate reads the ledger at request time, so a mid-turn
+        // target change is seen by the version re-reads instead of a stale copy.
+        const admission = installRouteAdmission(agentCtx, agent, selected, {
+          target: () => {
+            const { target, targetVersion } = this.requireLedger().modelTargetOf(member.memberId)
+            return { intent: target, version: targetVersion }
+          },
+          hostDefault: () => this.ctx.agentDefaultModel.currentSelection(),
+          engineFor: () => this.compactionEngineFor(agent),
+          onPause: detail => {
+            this.memberFailures.set(member.memberId, {
+              ...this.memberFailures.get(member.memberId),
+              routePause: Object.freeze({ class: 'route-admission-paused', detail }),
+            })
+            const live = this.handles.get(member.memberId)
+            if (live !== undefined) this.emitMemberPresenceChanged({ ...member, sessionId: live.agent.session.id })
+          },
+          onResume: () => {
+            const failures = this.memberFailures.get(member.memberId)
+            if (failures === undefined) return
+            const { routePause: _paused, ...rest } = failures
+            if (Object.keys(rest).length === 0) this.memberFailures.delete(member.memberId)
+            else this.memberFailures.set(member.memberId, rest)
+          },
+          retired: () => this.retiringAgents.has(agent) || this.handles.get(member.memberId)?.agent !== agent,
+        })
+        this.routeAdmissions.set(member.memberId, admission)
         agentCtx.on('agent/pre-step', async ({ agent }, next) => {
           // The original inbox insertion is the durable replay source even if
           // this driver already claimed it; requeueing can reorder later input.
@@ -2908,6 +2959,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (this.handles.get(member.memberId) === created) this.handles.delete(member.memberId)
       }
       this.modelSelections.delete(member.memberId)
+      this.routeAdmissions.delete(member.memberId)
       this.memberRuntime.forgetMember(member.memberId)
       const message = error instanceof Error ? error.message : String(error)
       this.ctx.logger.warn(`agent-team: activation failed for member '${this.memberLabel(member.memberId)}': ${message}`)
@@ -2930,6 +2982,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (stale !== undefined) {
         this.handles.delete(memberId)
         this.modelSelections.delete(memberId)
+        this.routeAdmissions.delete(memberId)
         this.memberRuntime.forgetMember(memberId)
         // The composition-loss diagnostic this heal answers is stale once the
         // rebuild starts; a later activation must not resurface it.
@@ -2995,6 +3048,10 @@ export default class AgentTeam extends TypertRemoteService {
       return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: { class: 'preset-composition' as const, detail: ORPHANED_MEMBER_DIAGNOSTIC } })
     }
     if (failures?.runtime !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: { class: 'runtime' as const, detail: failures.runtime } })
+    // A route pause keeps the Member runnable for its paused input: the
+    // projection surfaces the diagnostic, and the admission gate stops new
+    // normal until explicit recovery or a generation swap.
+    if (failures?.routePause !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.routePause })
     if (failures?.preTurnCancellation !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.preTurnCancellation })
     // A failed apply outranks the plain success row but not a live runtime
     // error: the Member runs, yet its stored configuration is ahead of the
@@ -3048,7 +3105,7 @@ export default class AgentTeam extends TypertRemoteService {
     return { class: 'activation' as const, detail: error instanceof Error ? error.message : String(error) }
   }
 
-  private clearMemberFailure(memberId: AgentTeamMemberId, slot: 'activation' | 'runtime' | 'preTurnCancellation' | 'capabilityApply'): boolean {
+  private clearMemberFailure(memberId: AgentTeamMemberId, slot: 'activation' | 'runtime' | 'preTurnCancellation' | 'capabilityApply' | 'routePause'): boolean {
     const failures = this.memberFailures.get(memberId)
     if (failures === undefined || failures[slot] === undefined) return false
     if (Object.keys(failures).length === 1) this.memberFailures.delete(memberId)
@@ -3887,6 +3944,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.handles.delete(memberId)
     }
     this.modelSelections.delete(memberId)
+    this.routeAdmissions.delete(memberId)
     this.memberRuntime.forgetMember(memberId)
     this.memberIdle.forget(memberId)
     this.clearMemberFailure(memberId, 'activation')

@@ -133,6 +133,7 @@ export type AgentTeamMemberDiagnosticClass =
   | 'runtime' // live runtime or compaction failure
   | 'activation' // unclassified activation failure
   | 'capability-apply' // post-commit configuration apply failed at the runtime
+  | 'route-admission-paused' // route migration paused this Session's new normal; input stays pending (M05)
 
 /** One Member failure's structured reason; rendered, never persisted. */
 export interface AgentTeamMemberDiagnostic {
