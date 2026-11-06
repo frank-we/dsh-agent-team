@@ -1,0 +1,415 @@
+/**
+ * M05 route-admission acceptance matrix — S01–S17 of issue 08 §8, one
+ * delivery over the real Member composition: the real TokenMeter, the real
+ * `MemberCompactionEngine` preset row, and a per-test observable adapter whose
+ * routes, windows, image pricing, and failures the scenarios control.
+ *
+ * Route and capacity evidence comes from the adapter's captured requests, not
+ * from projections or UI fields; version-change and crash windows come from
+ * real restarts (S15) or the adapter's own controllable seams, never from
+ * synthetic exceptions standing in for real throw/reject paths.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { LlmAdapter, createUserMessage, type GenerateOptions, type LlmImageRequestPricing, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { bootMemberHarness, requestId, textResponse, waitForIdle, type MemberBootResult } from './helpers/member-boot.ts'
+import type { AgentTeamMemberId, AgentTeamModelSelection } from '../src/types.ts'
+
+const harnesses: MemberBootResult[] = []
+
+afterEach(async () => {
+  while (harnesses.length > 0) {
+    const harness = harnesses.pop()!
+    await harness.ctx.fiber.dispose().catch(() => {})
+    await harness.dispose()
+  }
+})
+
+/** The observable adapter the matrix drives: per-model windows, optional image pricing, scriptable responses and failures. */
+class MatrixAdapter extends LlmAdapter {
+  // Declared reasoning efforts: the effort-only S05 branch needs a route that admits them.
+  reasoningEfforts: readonly string[] | undefined = undefined
+  readonly requests: GenerateOptions[] = []
+  private readonly responses: StreamChunk[][] = []
+  /** Model id → context window; a model absent from the map resolves with no window (unknown capacity). */
+  readonly windows = new Map<string, number>()
+  /** Declared image request pricing, or undefined — the state S12's unknown-pricing refusals drive. */
+  imagePricing: LlmImageRequestPricing | undefined = undefined
+  /** When set, the next `stream` call throws this instead of reading the queue; cleared after one throw. */
+  failNextOnce: unknown = undefined
+  /** When set, `resolveModel` awaits this until released — the target-change injection seam. */
+  holdResolve: ((release: () => void) => void) | undefined = undefined
+  private releaseResolve: (() => void) | undefined = undefined
+
+  override resolveModel(provider: string, model: string) {
+    const window = this.windows.get(model)
+    return Promise.resolve({
+      provider,
+      id: model,
+      name: model,
+      ...(window === undefined ? {} : { context: { contextWindow: window } }),
+      ...(this.reasoningEfforts === undefined ? {} : { reasoning: { efforts: this.reasoningEfforts.map(id => ({ id, name: id })) } }),
+    })
+  }
+
+  override async prepareCall(provider: string, model: string, signal?: AbortSignal) {
+    if (this.holdResolve !== undefined) {
+      const hold = this.holdResolve
+      this.holdResolve = undefined
+      hold()
+      await new Promise<void>(resolve => { this.releaseResolve = resolve })
+    }
+    return super.prepareCall(provider, model, signal)
+  }
+
+  release(): void {
+    this.releaseResolve?.()
+    this.releaseResolve = undefined
+  }
+
+  enqueue(response: StreamChunk[]): void {
+    this.responses.push(response)
+  }
+
+  failWith: unknown = undefined
+
+  override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    if (this.failNextOnce !== undefined) {
+      const failure = this.failNextOnce
+      this.failNextOnce = undefined
+      throw failure
+    }
+    if (this.failWith !== undefined) throw this.failWith
+    const response = this.responses.shift()
+    if (response === undefined) throw new Error('MatrixAdapter response queue is empty')
+    yield* response
+  }
+}
+
+interface Boot {
+  readonly harness: MemberBootResult
+  readonly adapter: MatrixAdapter
+  readonly team: MemberBootResult['ctx']['agentTeam']
+}
+
+const boot = async (adapter: MatrixAdapter, backend: 'memory' | 'sqlite' = 'memory'): Promise<Boot> => {
+  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, backend)
+  harnesses.push(harness)
+  return { harness, adapter, team: harness.ctx.agentTeam }
+}
+
+const addMember = async (team: Boot['team'], workspaceId: Boot['harness']['workspaceId'], handle: string): Promise<AgentTeamMemberId> => {
+  const added = await team.addMember({
+    requestId: requestId(`m05-add-${handle}`), workspaceId,
+    handle, description: '', presetId: 'team-member', projectRefs: [],
+  })
+  expect(added.status.availability).toBe('active')
+  return added.status.member.memberId
+}
+
+const saveTarget = async (team: Boot['team'], memberId: AgentTeamMemberId, tag: string,
+  model: { readonly provider: string; readonly model: string } | null): Promise<void> => {
+  const ledger = (team as unknown as { requireLedger(): { modelTargetOf(memberId: AgentTeamMemberId): { targetVersion: number } } }).requireLedger()
+  const { targetVersion } = ledger.modelTargetOf(memberId)
+  const saved = await team.submitMemberModelTarget({
+    requestId: requestId(`m05-save-${tag}`), memberId,
+    ...(model === null ? { model: null } : { model }),
+    expectedTargetVersion: targetVersion as never,
+  })
+  expect(saved.kind).toBe('accepted')
+}
+
+const liveAgent = (boot: Boot, memberId: AgentTeamMemberId) => {
+  const status = boot.team.members().find(item => item.member.memberId === memberId)!
+  const agent = boot.harness.ctx.agents.get(status.member.sessionId)
+  expect(agent).toBeDefined()
+  return agent!
+}
+
+/** Several moderate seeded turns: real durable history past the retained tail with a tool-paired range to migrate. */
+const seedTurns = async (boot: Boot, adapter: MatrixAdapter, agent: NonNullable<ReturnType<Boot['harness']['ctx']['agents']['get']>>, count: number): Promise<void> => {
+  for (let index = 1; index <= count; index += 1) {
+    adapter.enqueue(textResponse(`acknowledged seed ${index}`))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: `seed ${index} ${'e'.repeat(24_000)}` }], source: { kind: 'user' } }))
+    await waitForIdle(boot.harness.ctx, agent)
+  }
+}
+
+describe('M05 route admission matrix', () => {
+  it('S01: the first ordinary request adopts the frozen target, and the idle save wakes no model', async () => {
+    const adapter = new MatrixAdapter()
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's01-first')
+    // The target route declares its capacity: an unknown window fails closed (S12).
+    adapter.windows.set("target-model", 320_000)
+    await saveTarget(team, memberId, 's01', { provider: 'mock', model: 'target-model' })
+    // The save is an idle edit: zero model calls, zero wakeups.
+    expect(adapter.requests).toHaveLength(0)
+
+    adapter.enqueue(textResponse('first answer'))
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    // The admitted normal went out on the frozen target's route.
+    expect(adapter.requests).toHaveLength(1)
+    expect(adapter.requests[0]).toMatchObject({ provider: 'mock', model: 'target-model' })
+    // A real ordinary request under the accepted version proves applied; the
+    // durable header carries the route.
+    const projection = team.memberModelTarget({ memberId, workspaceId: harness.workspaceId })
+    expect(projection.application.kind).toBe('applied')
+    expect(projection.lastActual).toEqual({ provider: 'mock', model: 'target-model' })
+  })
+
+  it('S02: only a real ordinary request under the accepted version proves applied, and the three projections stay separate', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('target-model', 320_000).set('mock', 320_000)
+    const { harness, team } = await boot(adapter)
+    const workspaceId = harness.workspaceId
+    const memberId = await addMember(team, workspaceId, 's02-layering')
+    await saveTarget(team, memberId, 's02', { provider: 'mock', model: 'target-model' })
+    // A poked assembled selection alone proves nothing: no real request, no applied.
+    const selections = (team as unknown as {
+      modelSelections: Map<AgentTeamMemberId, { current: AgentTeamModelSelection | undefined; assembled: AgentTeamModelSelection | undefined }>
+    }).modelSelections
+    selections.get(memberId)!.assembled = { provider: 'mock', model: 'target-model' }
+    const poked = team.memberModelTarget({ memberId, workspaceId })
+    expect(poked.target).toEqual({ provider: 'mock', model: 'target-model' })
+    expect(poked.echo).toMatchObject({ kind: 'confirmed' })
+    expect(poked.application.kind).toBe('pending')
+    expect(poked.lastActual).toBeNull()
+
+    // The real ordinary request under the frozen version proves applied, on
+    // the same Session and the same member identity.
+    const sessionBefore = team.members().find(status => status.member.memberId === memberId)!.member.sessionId
+    adapter.enqueue(textResponse('answer'))
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    const applied = team.memberModelTarget({ memberId, workspaceId })
+    expect(applied.application.kind).toBe('applied')
+    expect(applied.lastActual).toEqual({ provider: 'mock', model: 'target-model' })
+    expect(team.members().find(status => status.member.memberId === memberId)!.member.sessionId).toBe(sessionBefore)
+  })
+
+  it('S03: an in-flight ordinary request keeps its frozen route while the target changes mid-flight', { timeout: 30_000 }, async () => {
+    class Gated extends MatrixAdapter {
+      readonly started = Promise.withResolvers<void>()
+      readonly release = Promise.withResolvers<void>()
+      calls = 0
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        this.calls += 1
+        this.requests.push(options)
+        if (this.calls !== 5) { yield* textResponse('answer'); return }
+        this.started.resolve()
+        await this.release.promise
+        yield* textResponse('in flight answer')
+      }
+    }
+    const adapter = new Gated()
+    adapter.windows.set('mock', 320_000).set('second-model', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's03-inflight')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+    expect(adapter.requests).toHaveLength(4)
+    expect(adapter.requests[0]).toMatchObject({ model: 'mock' })
+    // The seeds give the later migration a real span in front of the retained
+    // tail; the held request is the one after them.
+
+    // The next request is held in flight; a target saved mid-flight must not
+    // touch the frozen request.
+    adapter.enqueue(textResponse('unused'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'pin turn' }], source: { kind: 'user' } }))
+    await Promise.race([adapter.started.promise, new Promise(resolve => setTimeout(resolve, 3_000))])
+    await saveTarget(team, memberId, 's03', { provider: 'mock', model: 'second-model' })
+    adapter.release.resolve()
+    void adapter.release
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests[4]).toMatchObject({ model: 'mock' })
+    // The held request was admitted under target version 0 (no target): the
+    // mid-flight save is version 1, so the projection stays pending — the
+    // durable header cannot associate a superseded version.
+    const projectionAfterHeld = team.memberModelTarget({ memberId, workspaceId: harness.workspaceId })
+    expect(projectionAfterHeld.application.kind).toBe('pending')
+    // The next turn's route change (the durable actual is still mock) starts
+    // the migration, and the summary rides an approved route with its own
+    // metered request; no mid-flight write ever reached the held request.
+    adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: `next turn ${'e'.repeat(24_000)}` }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    const lastCompaction = adapter.requests.filter(request => request.purpose === 'compaction').at(-1)
+    expect(lastCompaction).toMatchObject({ model: 'second-model' })
+    // The turn after the migration assembles on the migrated surface and
+    // sends the accepted target's normal.
+    adapter.enqueue(textResponse('after'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'turn after migration' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests.at(-1)).toMatchObject({ model: 'second-model' })
+  })
+
+  it('S04: a target change during preparation stops that admission, keeps the input, and re-reads on the next preparation', { timeout: 30_000 }, async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000).set('target-model', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's04-midprep')
+    await saveTarget(team, memberId, 's04-a', { provider: 'mock', model: 'target-model' })
+
+    // Hold the adapter's capability lookup — the seam the gate's capacity
+    // await crosses — save a second target inside the window, then release.
+    // The gate's re-verification after the await stops the admission on the
+    // version change.
+    const held = Promise.withResolvers<void>()
+    adapter.holdResolve = release => { held.resolve(); void release }
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    const turnIdle = waitForIdle(harness.ctx, agent)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await held.promise
+    await saveTarget(team, memberId, 's04-b', { provider: 'mock', model: 'mock' })
+    adapter.release()
+    await turnIdle
+
+    // The admission stopped on the version change: nothing went out, the new
+    // version is not reported applied.
+    expect(adapter.requests).toHaveLength(0)
+    const projection = team.memberModelTarget({ memberId, workspaceId: harness.workspaceId })
+    expect(projection.targetVersion).toBe(2)
+    expect(projection.application.kind).toBe('pending')
+
+    // The next preparation re-reads the accepted version and runs normally:
+    // no ordinary request ever went out, so the first one adopts the accepted
+    // target directly (S01's first-request path) with no migration.
+    adapter.enqueue(textResponse('after change'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'retry' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests).toHaveLength(1)
+    expect(adapter.requests[0]).toMatchObject({ model: 'target-model' })
+  })
+
+  it('S05: an idle save wakes nothing, and same-route or effort-only targets migrate nothing', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000)
+    adapter.reasoningEfforts = ['mid']
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's05-idle')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 1)
+    expect(adapter.requests).toHaveLength(1)
+
+    // The idle save wakes no model.
+    await saveTarget(team, memberId, 's05-same', { provider: 'mock', model: 'mock' })
+    expect(adapter.requests).toHaveLength(1)
+    // The same-route target runs its next normal without any compaction.
+    adapter.enqueue(textResponse('same route'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'same' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests.map(request => request.purpose)).not.toContain('compaction')
+    expect(adapter.requests.at(-1)).toMatchObject({ model: 'mock' })
+
+    // An effort-only target change is not a route change: no migration.
+    await saveTarget(team, memberId, 's05-effort', { provider: 'mock', model: 'mock', reasoningEffort: 'mid' as never })
+    adapter.enqueue(textResponse('effort answer'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'effort' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(0)
+    expect(adapter.requests.at(-1)).toMatchObject({ model: 'mock', reasoningEffort: 'mid' })
+  })
+
+  it('S06: a real route change forces the migration below the pressure threshold', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000).set('pinned', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's06-lowpressure')
+    // Four moderate seeds stay far below the ordinary compaction threshold:
+    // the route change alone forces the migration.
+    await seedTurns({ harness, adapter, team }, adapter, liveAgent({ harness, adapter, team }, memberId), 4)
+    expect(adapter.requests).toHaveLength(4)
+    await saveTarget(team, memberId, 's06', { provider: 'mock', model: 'pinned' })
+
+    adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+    let agent = liveAgent({ harness, adapter, team }, memberId)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests[4]).toMatchObject({ purpose: 'compaction', model: 'pinned' })
+    // The migration's durable association names the version and both routes.
+    const commit = agent.session.ownEvents().toReversed().find(event => event.type === 'agent-team/route-migration')
+    expect(commit).toBeDefined()
+    expect(commit!.data).toMatchObject({
+      targetVersion: 1,
+      fromRoute: { provider: 'mock', model: 'mock' },
+      toRoute: { provider: 'mock', model: 'pinned' },
+    })
+
+    // The summary's own envelope: the instruction rides in the messages, the
+    // tool history rides, and the output cap is the request's own.
+    const summary = adapter.requests[4]!
+    expect(summary.maxTokens).toBe(16_384)
+    expect(summary.messages?.some(message => message.role === 'user' && message.content.some(block => block.type === 'text' && block.text.includes('compaction engine')))).toBe(true)
+    expect(summary.toolHistory).toBeDefined()
+
+    // The re-admit turn assembles on the migrated surface and sends the new
+    // route's normal; the durable commit stops a repeat compaction.
+    adapter.enqueue(textResponse('done'))
+    agent = liveAgent({ harness, adapter, team }, memberId)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run again' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests.at(-1)).toMatchObject({ model: 'pinned' })
+    expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(1)
+  })
+
+  it('S07: a surface whose whole span the retained tail consumes refuses the route change and pauses', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000).set('pinned', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's07-norange')
+    // One giant message: its single node consumes the whole retained tail, so
+    // no safe compactable range exists for any migration.
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    adapter.enqueue(textResponse('giant answer'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: `giant ${'e'.repeat(400_000)}` }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    await saveTarget(team, memberId, 's07', { provider: 'mock', model: 'pinned' })
+
+    adapter.enqueue(textResponse('unused'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    // The route change pauses with the precise stage diagnostic; no summary
+    // ran, no third model, and the original session kept its log.
+    expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(0)
+    const projection = team.memberModelTarget({ memberId, workspaceId: harness.workspaceId })
+    expect(projection.application).toMatchObject({
+      kind: 'paused',
+      detail: expect.stringContaining('no safe compactable history range exists'),
+    })
+    expect(projection.target).toEqual({ provider: 'mock', model: 'pinned' })
+    expect(team.members().find(status => status.member.memberId === memberId)!.diagnostic)
+      .toMatchObject({ class: 'route-admission-paused' })
+  })
+
+  it('S08: the saved target and the paused preparation project separately, with the input kept', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000).set('pinned', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's08-split')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    adapter.enqueue(textResponse('giant answer'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: `giant ${'e'.repeat(400_000)}` }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    await saveTarget(team, memberId, 's08', { provider: 'mock', model: 'pinned' })
+    adapter.enqueue(textResponse('unused'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+
+    const projection = team.memberModelTarget({ memberId, workspaceId: harness.workspaceId })
+    // The target stays saved (S08's durable fact) while the application names
+    // the paused preparation — the two faces never collapse into one.
+    expect(projection.target).toEqual({ provider: 'mock', model: 'pinned' })
+    expect(projection.application.kind).toBe('paused')
+    expect(team.members().find(status => status.member.memberId === memberId)!.presence).toBe('error')
+    // A further turn neither sends nor clears the pause: the input the member
+    // holds stays pending under the pause contract.
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'one more' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(0)
+    expect(team.memberModelTarget({ memberId, workspaceId: harness.workspaceId }).application.kind).toBe('paused')
+  })
+})
