@@ -14,6 +14,7 @@
  */
 
 import { bootMemberHarness, ScriptedAdapter, requestId } from '../helpers/member-boot.ts'
+import { StoredSessionReader } from '../../src/stored-session-reader.ts'
 
 const env = (key: string): string => {
   const value = process.env[key]
@@ -30,6 +31,20 @@ async function main(): Promise<void> {
   const oldBody = env('N09_OLD_BODY')
   const assertNewFact = process.env.N09_ASSERT === 'new-fact'
   const handle = env('N09_HANDLE')
+  // A deterministic corrupt-read window inside the fresh recovery process:
+  // the stored-prefix fold's evidence read fails for one Session, so the
+  // recovery must block its rederivation instead of presenting anything.
+  const corruptReadFor = process.env.N09_CORRUPT_READ
+  if (corruptReadFor !== undefined) {
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: string) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: string; detail: string } }>
+    }
+    const originalRead = prototype.read
+    prototype.read = async function (id: string) {
+      if (id === corruptReadFor) return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'recovery-process corrupt read (test seam)' } }
+      return originalRead.call(this, id)
+    }
+  }
 
   const adapter = new ScriptedAdapter()
   const boot = await bootMemberHarness(adapter, 'jsonl', { root }, false, 'sqlite')
@@ -44,6 +59,7 @@ async function main(): Promise<void> {
     })()
     await agent.whenIdle()
 
+    const status = boot.ctx.agentTeam.members().find(entry => entry.member.memberId === (process.env.N09_MEMBER ?? ''))!
     const queuedBefore = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => message.id)
     const requestsBefore = adapter.requests.length
     const oldBodyRequestedBefore = adapter.requests.some(request => JSON.stringify(request).includes(oldBody))
@@ -72,6 +88,7 @@ async function main(): Promise<void> {
     const report = {
       ok: true,
       activated: true,
+      diagnosticClass: status?.diagnostic?.class ?? null,
       queuedBefore: queuedBefore.length,
       queuedTextsBefore,
       adapterRequestsBefore: requestsBefore,

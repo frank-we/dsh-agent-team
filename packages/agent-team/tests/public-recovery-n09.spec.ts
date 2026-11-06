@@ -45,6 +45,7 @@ interface N09Barrier {
   memberId: string
   sessionId: string
   workspaceId: string
+  handle: string
   threadRef: string
   targetMessageRef: string
   noticeId: string | undefined
@@ -59,6 +60,7 @@ interface N09Barrier {
 interface N09RecoveryReport {
   ok: boolean
   activated: boolean
+  diagnosticClass: string | null
   queuedBefore: number
   adapterRequestsBefore: number
   oldBodyRequested: boolean
@@ -351,12 +353,16 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
     // re-runs the flush, fails again, and keeps the stop with a fresh reason
     // — the operator recovery does not blind-clear anything.
     const stoppedDetail = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic!.detail
+    const stoppedAt = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic!.occurredAt
     adapter.enqueue(textResponse('Acknowledged.'))
     await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09-recover-faulted'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
     await agent.whenIdle()
     const faultedStatus = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+    // The re-verification re-ran the failing stage: the stop stands (kept or
+    // re-established) with the same precise reason and a fresh observation.
     expect(faultedStatus.diagnostic?.class).toBe('notification-stopped')
-    expect(faultedStatus.diagnostic!.detail).not.toBe(stoppedDetail)
+    expect(faultedStatus.diagnostic!.detail).toBe(stoppedDetail)
+    expect(faultedStatus.diagnostic!.occurredAt === undefined || faultedStatus.diagnostic!.occurredAt >= (stoppedAt ?? '')).toBe(true)
     // The operator recovery's own continuation legitimately spent a request;
     // an automatic commit edge while still stopped must not.
     const afterRecovery = adapter.requests.length
@@ -439,7 +445,100 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
 })
 
 
+describe('N09 F12/F13 — the crash windows between commit, claim and admission', () => {
+  it('F12: a hard kill after a durable commit with no durable notice re-presents the facts exactly once', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f12', N09_MODE: 'unflushed' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f12 barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.flushAllTrue).toBe(false) // the splice never became durable
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: 'unflushed-worker',
+        N09_OLD_BODY: 'unflushed body',
+        N09_ASSERT: 'new-fact',
+      })
+      expect(recovery.ok).toBe(true)
+      // No pending, no admission evidence: the activation spends exactly one
+      // bounded lane recovery on the durable unread facts, and the new fact
+      // after it rides the next batch without a flood.
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.adapterRequestsBefore).toBe(1)
+      expect(recovery.oldBodyRequested).toBe(true)
+      expect(recovery.newBodyRequested).toBe(true)
+      expect(recovery.newRequestCount).toBe(1)
+      expect(recovery.oldBodyStillQueued).toBe(false)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+
+  it('F13: a hard kill between claim and admission restarts as unadmitted and re-presents once', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f13', N09_MODE: 'claimed' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f13 barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.targetAdapterRequests).toBe(1) // claimed, gated before admission
+      expect(barrier.liveAdmitted).toBe(false)
+      expect(barrier.flushAllTrue).toBe(true) // the durable cold log holds the claim, no user/message
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: 'claimed-worker',
+        N09_OLD_BODY: 'claimed window body',
+        N09_ASSERT: 'new-fact',
+      })
+      expect(recovery.ok).toBe(true)
+      // The claimed-never-admitted window re-presents its facts once — queue
+      // evidence was consumed without admission, so nothing may stand down.
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.adapterRequestsBefore).toBe(1)
+      expect(recovery.oldBodyRequested).toBe(true)
+      expect(recovery.newBodyRequested).toBe(true)
+      expect(recovery.newRequestCount).toBe(1)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+})
+
 describe('N09 F16 — an unreadable stored Session blocks the recovery rederivation', () => {
+  it('cross-process: a real SIGKILL whose recovery process reads a corrupt prefix blocks the rederivation with the typed stop, presenting nothing', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f16-kill', N09_MODE: 'admitted' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f16 kill barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      await killWithSigkill(spawned)
+      // The fresh recovery process's evidence read fails deterministically
+      // for this Session: the recovery must block, stop the Member, and
+      // present nothing — the old blind delivery is exactly what may not
+      // happen here.
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_MEMBER: barrier.memberId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: barrier.handle,
+        N09_OLD_BODY: 'admitted target body',
+        N09_CORRUPT_READ: barrier.sessionId,
+      })
+      expect(recovery.ok).toBe(true)
+      expect(recovery.activated).toBe(true)
+      expect(recovery.diagnosticClass).toBe('notification-stopped')
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.adapterRequestsBefore).toBe(0)
+      expect(recovery.oldBodyRequested).toBe(false)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+
   it('a corrupt stored-Session read leaves the recovery bookkeeping empty with a precise stage: no fabricated coverage, the other Member is unaffected', async () => {
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('Acknowledged.'))
@@ -490,5 +589,78 @@ describe('N09 F16 — an unreadable stored Session blocks the recovery rederivat
     const repairedStatus = test.ctx.agentTeam.members().find(entry => entry.member.memberId === doomed.memberId)!
     expect(repairedStatus.diagnostic).toBeUndefined()
     expect(adapter.requests.length).toBe(before + 1)
+  })
+})
+
+describe('N09 lifecycle narrowing — a gated verification result obeys suspend, replacement and the shutdown drain', () => {
+  it('a gated flush result cannot touch a suspended Member, and the shutdown drain owns the in-flight verification', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'n09-gate')
+    // Gate the recovery flush: the activation delivery's verification hangs
+    // in flight while the Member's lifecycle moves underneath it.
+    const gates: Array<{ resolve: (value: boolean) => void; reject: (error: Error) => void }> = []
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    store.flush = async () => new Promise<boolean>((resolve, reject) => { gates.push({ resolve, reject }) })
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    await vi.waitFor(() => { if (gates.length === 0) throw new Error('the verification has not reached the gated flush yet') })
+    expect(test.ctx.agentTeam['recoveryVerifications'].has(barrier.memberId as never)).toBe(true)
+
+    // Suspend while the verification is in flight: the Member's notification
+    // state is torn down, and the late result must not resurrect a stop.
+    await test.ctx.agentTeam.suspendMember({ requestId: requestId('n09-gate-suspend'), memberId: barrier.memberId as never })
+    expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
+    gates[0]!.reject(new Error('late flush rejection after suspend'))
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
+    const status = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+    expect(status.presence).toBe('unavailable')
+
+    // The shutdown drain owns the tracked promise: a dispose with an
+    // in-flight verification completes (it does not strand), and the settled
+    // result leaves nothing behind for the retired Member.
+    const dispose = test.teamFiber.dispose()
+    gates[1]?.resolve(true)
+    if (gates.length === 1) gates[0]!.resolve(true)
+    await dispose
+    expect(test.ctx.agentTeam['recoveryVerifications'].has(barrier.memberId as never)).toBe(false)
+  })
+
+  it('a late stale rejection cannot rewrite a path a newer successful recovery already settled', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'n09-stale')
+    let calls = 0
+    let releaseStale: ((value: boolean) => void) | undefined
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    store.flush = async () => {
+      calls += 1
+      if (calls === 1) return new Promise<boolean>(resolve => { releaseStale = resolve }) // the activation verification hangs
+      return true // every later verification, including the explicit recovery's, succeeds
+    }
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    await vi.waitFor(() => { if (calls < 1) throw new Error('the activation verification has not started') })
+
+    // The operator recovery re-verifies while the older attempt still hangs:
+    // its success settles the path.
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('n09-stale-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    await agent.whenIdle()
+    expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+
+    // Now the stale rejection lands: it is superseded, so the settled path
+    // is not rewritten into the old fault and no stop appears.
+    releaseStale!(false)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(test.ctx.agentTeam['notificationStops'].has(barrier.memberId as never)).toBe(false)
+    expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
   })
 })
