@@ -44,7 +44,9 @@ export interface LaneRecovery {
    * The batch digest of the newest notice the prefix shows queued or admitted
    * on this lane — the fact set its delivery attempt answered. `undefined`
    * when the lane holds no such notice: nothing attests presentation, and the
-   * fresh process must not stand its rederivation down.
+   * fresh process must not stand its rederivation down. Also `undefined` when
+   * the queue was poisoned by a record the real projection would reject: the
+   * batch is withheld with `settled`, so no coverage may be seeded from it.
    */
   readonly batch: string | undefined
   /** Whether that newest notice was admitted (presented) rather than still queued. */
@@ -140,7 +142,6 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
   // unrelated turn says nothing about it.
   const admittedTurn = new Map<string, number>()
   const openTurns: number[] = []
-  let lastCompletedTurnEndSeq = -1
   const completedTurnEnds: Array<{ startSeq: number; endSeq: number }> = []
   let turnStartSeq = -1
   const lastWake = new Map<NotificationLane, number>()
@@ -158,7 +159,6 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       const reason = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind
       const startSeq = openTurns.pop() ?? turnStartSeq
       if (reason === 'completed') {
-        lastCompletedTurnEndSeq = event.seq
         completedTurnEnds.push({ startSeq, endSeq: event.seq })
       }
       continue
@@ -167,8 +167,11 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       // Same-source validation as the durable inbox projection: safe
       // integers, in-range positions, and no duplicate identity across the
       // two queues. A record the real projection would reject cannot be
-      // trusted by the fold either — it marks the queue untrusted and stops
-      // applying later records, so no coverage may stand on it.
+      // trusted by the fold either — it marks the queue untrusted, and an
+      // untrusted lane withholds the two projections that could stand
+      // coverage down (`batch` and `settled`), so no coverage may stand on
+      // it. The fold itself keeps folding later records: they feed only the
+      // claimed/admitted diagnostics and the cooldown anchor.
       const splice = spliceShape(event.data, lists['next-step'].length, lists['next-turn'].length, queuedIds)
       if (splice === undefined) {
         untrustedQueue = true
@@ -252,7 +255,6 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       continue
     }
   }
-  void lastCompletedTurnEndSeq
   const hasRequestEvidenceAfter = (noticeId: string): boolean => {
     const at = admissionSeq.get(noticeId)
     if (at === undefined) return false
