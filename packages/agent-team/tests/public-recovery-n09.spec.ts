@@ -573,6 +573,69 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
     expect(adapter.requests.length).toBeGreaterThan(before)
   })
 })
+  it('a Member whose Host composes no durability capability stops the recovery path with the typed flush stop, and heals through explicit recovery when the capability exists', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f09c')
+    // The restart's re-presentation rides the recovery entry. The host's
+    // durability capability reads through the reflect store; removing the
+    // entry puts this mount in exactly the composed-absence the typed stop
+    // names — the queued notice could be lost to a crash, so the recovery
+    // path must stop instead of standing the Member down.
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    void store
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    const reflect = (test.ctx as unknown as { reflect: { store: Record<symbol, { name: string; value: unknown }> } }).reflect
+    const { symbols } = await import('@deepseek-ai/cordis')
+    const isolateMap: Record<string, symbol> = (test.ctx as unknown as Record<symbol, Record<string, symbol>>)[symbols.isolate]!
+    const storeKey: symbol = isolateMap.sessions!
+    const savedImpl = reflect.store[storeKey]
+    if (savedImpl === undefined) throw new Error('the sessions capability is not in the reflect store')
+    delete reflect.store[storeKey]
+    try {
+      // The operator recovery re-verifies the recovery-read and durability
+      // stages explicitly: with the capability absent, its flush check meets
+      // the composed absence and stops with the typed no-capability reason.
+      await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09c-recover-absent'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await agent.whenIdle()
+      await vi.waitFor(() => {
+        const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+        if (status.diagnostic?.class !== 'notification-stopped') throw new Error(`the no-capability stop has not surfaced yet: diagnostic=${JSON.stringify(status.diagnostic)}`)
+      })
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      expect(status.diagnostic!.detail).toBe('flush: no durability capability is composed to confirm queued notices against')
+
+      // While the capability is missing, the automatic path stays stopped: a
+      // fresh commit touches the Member but never queues another notice.
+      const before = adapter.requests.length
+      await test.ctx.agentTeam.startThread({
+        requestId: requestId('f09c-still-stopped'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+        kind: 'discussion', body: `@${barrier.handle} another mention while stopped`,
+      })
+      await agent.whenIdle()
+      expect(adapter.requests.length).toBe(before)
+    } finally {
+      reflect.store[storeKey] = savedImpl
+    }
+
+    // The capability exists again: the next explicit recovery re-verifies
+    // successfully, releases the stop, and the automatic path re-arms.
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09c-recover-healed'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    const healedStatus = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+    expect(healedStatus.diagnostic).toBeUndefined()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const armed = await test.ctx.agentTeam.startThread({
+      requestId: requestId('f09c-armed'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} mention after the heal`,
+    })
+    expect(armed.kind).toBe('committed')
+    await agent.whenIdle()
+  })
 
 
 describe('N09 F12/F13 — the crash windows between commit, claim and admission', () => {
