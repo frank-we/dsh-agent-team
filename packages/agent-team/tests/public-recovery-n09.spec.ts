@@ -19,7 +19,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { appendFile, readdir } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -882,12 +882,18 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
 
     // The current Host's shutdown starts while the old flush still hangs and
     // the Member is already suspended: the drain waits for the owned effect
-    // (accepting is already false and the cleanup has not finished).
-    void liveFiber.dispose()
+    // (accepting is already false and the cleanup has not finished). The
+    // dispose promise itself is the observable: it has not settled while the
+    // gated effect hangs, and it settles only once the drain finished.
+    const disposed = liveFiber.dispose()
+    let drainSettled = false
+    void disposed.then(() => { drainSettled = true }, () => { drainSettled = true })
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(team['recoveryEffects'].size).toBe(1) // the drain is waiting on the owned in-flight effect
+    expect(drainSettled).toBe(false) // the dispose promise waits for the gated effect
     gates[0]!.reject(new Error('late flush rejection after suspend'))
     await vi.waitFor(() => { if (team['recoveryEffects'].size !== 0) throw new Error('the drain has not finished') })
+    await vi.waitFor(() => { if (!drainSettled) throw new Error('the dispose promise has not settled') })
     expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
     const status = team.members().find(entry => entry.member.memberId === barrier.memberId)!
     expect(status.presence).toBe('unavailable')
@@ -925,11 +931,17 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     // accepting and the teardown begins — the service detaches from the
     // context immediately, but it cannot finish, because the drain waits for
     // the owned lifecycle chain. The instance is captured above, so its
-    // state stays assertable while the context already sees it gone.
-    void liveFiber.dispose()
+    // state stays assertable while the context already sees it gone. The
+    // dispose promise itself is the observable: it has not settled while the
+    // gated chain hangs, even though the service is already detached.
+    const disposed = liveFiber.dispose()
+    let drainSettled = false
+    void disposed.then(() => { drainSettled = true }, () => { drainSettled = true })
     await vi.waitFor(() => {
       if (test.ctx.agentTeam !== undefined) throw new Error('the teardown has not detached the service yet')
     })
+    expect(team['accepting']).toBe(false) // the Host stopped accepting while the chain hangs
+    expect(drainSettled).toBe(false) // the dispose promise waits for the owned chain
     expect(team['memberLifecycleTails'].has(barrier.memberId as never)).toBe(true) // the drain waits for the chain
 
     // The gated flushes answer after the detach: every result is superseded —
@@ -940,6 +952,8 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
     expect(info.mock.calls.map(String).join('\n')).not.toContain('operator recovery continuation steered')
     expect(team['memberLifecycleTails'].has(barrier.memberId as never)).toBe(false) // the chain drained
+    expect(team['pendingTeamWakes'].size).toBe(0) // zero late continuation or queued wake
+    await vi.waitFor(() => { if (!drainSettled) throw new Error('the dispose promise has not settled') }) // it settles only after the chain drained
     info.mockRestore()
     // The current Host finishes disposing only after every owned effect
     // settled: awaiting the root fiber completes the whole teardown, and the
@@ -947,6 +961,70 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     await test.ctx.fiber.dispose()
     expect(test.ctx.agentTeam).toBeUndefined()
   })
+
+  it('a gated stored-prefix read holds the drain through a removal: the dispose promise settles only after the chain drains, and the removed Member applies nothing late', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'n09-readgate')
+    // The stored-prefix read is gated at the recovery re-verification: the
+    // boot's own cold pricing and rederivation reads pass through (the boot
+    // awaits them, so gating them would pin the boot), and the operator
+    // recovery's evidence read is the chain stage that hangs.
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }>
+    }
+    const originalRead = prototype.read
+    let readsSeen = 0
+    const releaseReads: Array<() => void> = []
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      readsSeen += 1
+      if (readsSeen <= 2) return originalRead.call(this, id)
+      return new Promise(resolve => { releaseReads.push(() => { void originalRead.call(this, id).then(resolve) }) })
+    }
+    try {
+      await test.teamFiber.dispose()
+      const liveFiber = await test.ctx.plugin(AgentTeam)
+      const team = test.ctx.agentTeam
+      // The boot's own activation completed its reads; the operator recovery
+      // hangs on the gated third read, inside the Member's lifecycle chain.
+      const recovery = team.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await vi.waitFor(() => {
+        if (releaseReads.length === 0) throw new Error(`the re-verification has not reached the gated read yet (reads=${String(readsSeen)})`)
+      }, { timeout: 20_000 })
+      // The Human removes the Member while the chain hangs on the read: the
+      // removal queues behind the owned chain instead of tearing through it.
+      const removal = team.removeMember({ requestId: requestId('n09-readgate-remove'), memberId: barrier.memberId as never })
+      // The unload starts while the chain hangs on the read: accepting is
+      // false, the service detaches, and the drain waits — the dispose
+      // promise has not settled.
+      const disposed = liveFiber.dispose()
+      let drainSettled = false
+      void disposed.then(() => { drainSettled = true }, () => { drainSettled = true })
+      await vi.waitFor(() => {
+        if (test.ctx.agentTeam !== undefined) throw new Error('the teardown has not detached the service yet')
+      }, { timeout: 20_000 })
+      expect(team['accepting']).toBe(false)
+      expect(drainSettled).toBe(false)
+
+      // The read answers after the detach: the re-verification's outcome is
+      // superseded — no stop, no queued wake, no late continuation — and the
+      // removal applies once the chain drained.
+      for (const release of releaseReads) release()
+      await recovery.catch(() => undefined)
+      const removalOutcome = await Promise.race([removal.then(() => 'committed', () => 'rejected'), new Promise<string>(resolve => setTimeout(() => resolve('REMOVAL-TIMEOUT-30s'), 30_000))])
+      expect(removalOutcome).toBe('committed')
+      await vi.waitFor(() => { if (!drainSettled) throw new Error('the dispose promise has not settled') }, { timeout: 30_000 })
+      expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+      expect(team['pendingTeamWakes'].size).toBe(0)
+      // The root fiber finishes only after the owned chain settled.
+      await test.ctx.fiber.dispose()
+      expect(test.ctx.agentTeam).toBeUndefined()
+    } finally {
+      prototype.read = originalRead
+    }
+  }, 120_000)
 })
 
 describe('N09 F15/F17 — the read fences hold across the recovery window', () => {
