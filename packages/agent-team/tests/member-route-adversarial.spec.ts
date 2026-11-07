@@ -149,9 +149,13 @@ const run = async (journey: Journey, text: string, answers = 4): Promise<void> =
   await journey.agent.whenIdle()
 }
 
+let saveCounter = 0
 const save = async (journey: Journey, model: AgentTeamModelSelection, version = 0): Promise<void> => {
+  // A fresh requestId each time: the identity check precedes the version fence,
+  // so a reused id with a changed payload answers conflict, not acceptance.
+  saveCounter += 1
   const answer = await journey.team.submitMemberModelTarget({
-    requestId: requestId(`adversary-save-${journey.adapter.requests.length}`), memberId: journey.memberId,
+    requestId: requestId(`adversary-save-${saveCounter}`), memberId: journey.memberId,
     model, expectedTargetVersion: version as never,
   })
   expect(answer.kind).toBe('accepted')
@@ -188,6 +192,139 @@ const coldBoot = async (root: string, hostDefault?: { readonly provider: string;
 }
 
 describe('M05 adversarial journeys', () => {
+  it('B1: a zero-send header never becomes the actual route, so a target change after it does not fake a migration', async () => {
+    const journey = await setup('b1-stale-header')
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // A header the request never completed: cancel at the header, as A1 does.
+    const off = journey.harness.ctx.on('session/event', (session, event) => {
+      if (session === journey.agent.session && event.type === 'request/header') journey.agent.cancel({ kind: 'user' })
+    })
+    await run(journey, 'the request that never runs')
+    off()
+    await drain(journey)
+    // No real request ran, so this Session has no actual route at all.
+    expect(projection(journey).lastActual).toBeNull()
+    // A different target now: the gate must not read the dead header as the
+    // actual route and fake a migration it cannot summarize.
+    await save(journey, { provider: 'mock', model: 'mock' }, 1)
+    await run(journey, 'the first real request')
+    await drain(journey)
+    expect(normals(journey).at(-1)).toMatchObject({ model: 'mock' })
+    expect(projection(journey).application.kind).not.toBe('paused')
+  })
+
+  it('B2: cancelling while the predecessor writer is held releases this admission instead of pinning it', async () => {
+    const journey = await setup('b2-cancel-drain')
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    const held = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let first = true
+    const off = journey.harness.ctx.on('session/flush', session => {
+      if (session !== journey.agent.session || !first) return
+      first = false
+      held.resolve()
+      return release.promise
+    })
+    try {
+      await run(journey, 'first')
+      await held.promise
+      // Start a second turn — it waits for the held writer — and cancel it: the
+      // wait must be interruptible, so the Agent reaches idle.
+      journey.adapter.enqueue(textResponse('cancelled answer'))
+      journey.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'cancelled while waiting' }], source: { kind: 'user' } }))
+      await new Promise(resolve => { setTimeout(resolve, 200) })
+      journey.agent.cancel({ kind: 'user' })
+      await journey.agent.whenIdle()
+      expect(journey.agent.status).toBe('idle')
+    } finally {
+      release.resolve()
+      off()
+      await journey.agent.whenIdle()
+      await drain(journey)
+    }
+  })
+
+  it('B3: a cold boot completes a migration whose Session transaction is durable but whose ledger commit was refused', async () => {
+    const journey = await setup('b3-cold-commit')
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // Refuse the ledger's migration-commit put: the compaction and the Session
+    // flush are real and land, only the completion record is refused.
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    let refused = false
+    ;(table as unknown as { put: (key: string, value: unknown) => Promise<void> }).put = async (key: string, value: unknown) => {
+      const kind = (value as { kind?: unknown }).kind
+      if (!refused && kind === 'team/route-migration-committed') {
+        refused = true
+        throw new Error('b3 refused the migration commit')
+      }
+      return put(key, value)
+    }
+    await run(journey, 'migrate')
+    await drain(journey)
+    ;(table as unknown as { put: typeof put }).put = put
+    // The original Session holds the real compaction transaction.
+    const markers = journey.agent.session.ownEvents().filter(event => event.type === 'compaction/start' || event.type === 'compaction/end')
+    expect(markers.length).toBeGreaterThanOrEqual(2)
+    const root = await tearDown(journey)
+
+    const cold = await coldBoot(root)
+    // The cold boot claims the durable transaction instead of pausing over it:
+    // the migration is complete on the medium, so the next normal runs on it.
+    await run(cold, 'the first real request after the cold boot', 4)
+    await drain(cold)
+    expect(attemptsOf(cold).filter(view => view.status === 'committed')).toHaveLength(1)
+    expect(normals(cold).at(-1)).toMatchObject({ model: 'pinned' })
+    expect(projection(cold).application.kind).not.toBe('paused')
+  })
+
+  it('B4: a cancelled turn whose summary already reached the adapter stops the next normal', async () => {
+    const journey = await setup('b4-cancel-effect')
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // The summary request reaches the real adapter and is then cancelled: the
+    // external effect is unknown, so the Session may not send a second one.
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    journey.adapter.holdResolve = () => { reached.resolve() }
+    const turn = (async () => {
+      journey.adapter.enqueue(textResponse('never completed'))
+      journey.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'migrate and cancel' }], source: { kind: 'user' } }))
+      await journey.agent.whenIdle()
+    })()
+    await reached.promise
+    journey.agent.cancel({ kind: 'user' })
+    journey.adapter.release()
+    await turn
+    await drain(journey)
+    const held = compactions(journey).length
+    await run(journey, 'the normal after the cancelled summary')
+    await drain(journey)
+    // Exactly one summary ever went out: the cancelled one, and no second.
+    expect(compactions(journey)).toHaveLength(held)
+    expect(normals(journey)).toHaveLength(0)
+    expect(projection(journey).application.kind).toBe('paused')
+  })
+
+  it('B5: the final normal is verified against the request\'s own output cap, not a fixed reserve', async () => {
+    const journey = await setup('b5-output-cap')
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // The route declares a window far below the request's own output cap: the
+    // final re-verification must refuse before the adapter ever sees it.
+    journey.adapter.windows.set('pinned', 8_000)
+    const before = journey.adapter.requests.length
+    await run(journey, 'migrate')
+    await run(journey, 'the normal whose output cap cannot fit', 4)
+    await drain(journey)
+    const normalsAfter = journey.adapter.requests.filter(request => request.purpose !== 'compaction').length
+    expect(journey.adapter.requests.length).toBeGreaterThan(before)
+    // The summary ran on a route that could meter; the normal did not go out on
+    // a route whose window cannot hold the request's own output allowance.
+    expect(normalsAfter).toBe(0)
+    expect(projection(journey).application.kind).toBe('paused')
+    expect(JSON.stringify(projection(journey).application)).toContain('exceeds the frozen route')
+  })
+
+
   it('A1: a header whose request never reached the adapter proves nothing', async () => {
     const journey = await setup('a1-header-cancel')
     await save(journey, { provider: 'mock', model: 'pinned' })
