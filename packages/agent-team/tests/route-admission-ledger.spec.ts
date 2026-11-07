@@ -18,6 +18,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
+import { derivePausedDetail, deriveUnresolvedMigration } from '../src/member-route-admission.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import type {
   AgentTeamMemberId,
@@ -241,6 +242,37 @@ describe('route admission ledger records', () => {
     })).rejects.toThrow(/is unknown to this ledger/)
   })
 
+  it('derives the pause and the unresolved-migration window from the fold alone', async () => {
+    const { ledger } = await openLedger()
+    const member = ledger.getMember(memberId)
+    if (member === undefined) throw new Error('the seeded Member must exist')
+    const paused = attemptOf('attempt:derive-paused', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: paused, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({
+      actor: host, attemptId: paused.attemptId, stage: 'summary-failed', detail: 'the summary did not shrink the shadowed content',
+    })
+    // A paused attempt left open in the fold is a pause, not a resumable idle:
+    // the newest paused attempt's diagnostic is what a restart re-derives.
+    expect(derivePausedDetail(viewsOf(ledger, memberId))).toBe('the summary did not shrink the shadowed content')
+
+    // A prepared migration the fold never closed is the crash window: a
+    // restart reads it as commit-uncertain rather than admitting a normal.
+    const stuck = attemptOf('attempt:derive-stuck', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: stuck, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, pendingMessageIds: [],
+    })
+    const views = viewsOf(ledger, memberId)
+    expect(deriveUnresolvedMigration(views, member.sessionId)?.attempt.attemptId).toBe('attempt:derive-stuck')
+    // Another Session generation's attempt is not this generation's window.
+    expect(deriveUnresolvedMigration(views, SessionId('session:other'))).toBeUndefined()
+
+    // Closing the attempt closes the window: the same fold no longer holds it.
+    await ledger.recordRouteAdmissionStopped({ actor: agentTeamHostActor(), attemptId: stuck.attemptId, detail: 'the admission stopped before any effect ran' })
+    expect(deriveUnresolvedMigration(viewsOf(ledger, memberId), member.sessionId)).toBeUndefined()
+  })
+
   it('produces no collaboration notice for any route record', async () => {
     const { ledger } = await openLedger()
     const attempt = attemptOf('attempt:quiet', 'receipt:route-target' as AgentTeamReceiptRef)
@@ -271,6 +303,26 @@ describe('route admission ledger records', () => {
     }
   })
 })
+
+/** The fold views of one Member's attempts, in the shape the gate and the projection consume. */
+function viewsOf(ledger: AgentTeamLedger, member: AgentTeamMemberId): readonly import('../src/member-route-admission.ts').MemberRouteAttemptView[] {
+  const views: import('../src/member-route-admission.ts').MemberRouteAttemptView[] = []
+  for (const view of ledger.routeAttemptStates().values()) {
+    if (view.attempt.memberId !== member) continue
+    views.push({
+      attempt: {
+        attemptId: view.attempt.attemptId, sessionId: view.attempt.sessionId,
+        targetVersion: view.attempt.targetVersion, route: view.attempt.route, intent: view.attempt.intent,
+        ...(view.attempt.receiptRef === undefined ? {} : { receiptRef: view.attempt.receiptRef }),
+        ...(view.attempt.fromRoute === undefined ? {} : { fromRoute: view.attempt.fromRoute }),
+      },
+      status: view.status, phase: view.phase,
+      ...(view.stage === undefined ? {} : { stage: view.stage }),
+      ...(view.detail === undefined ? {} : { detail: view.detail }),
+    })
+  }
+  return views
+}
 
 /** The one stored record a receipt refers to. */
 function storedOperationOf(ledger: AgentTeamLedger, operationId: AgentTeamOperationId): AgentTeamOperation {

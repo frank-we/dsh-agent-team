@@ -46,6 +46,7 @@ import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-co
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
 import {
   derivePausedDetail,
+  deriveUnresolvedMigration,
   installRouteAdmission,
   MemberRouteAdmissionStop,
   type MemberRouteAdmissionState,
@@ -1843,12 +1844,28 @@ export default class AgentTeam extends TypertRemoteService {
     // Preparing and paused are live admission states of the current session —
     // they outrank the target shape: a `null` target (an unpin) must not
     // present a preparing migration or a paused failure as a clean idle.
+    // Both re-derive from the ledger fold, so a restart or a generation swap
+    // reads the durable facts instead of whatever the last process held.
     const admission = this.routeAdmissions.get(memberId)
-    const paused = admission?.paused()
+    const member = this.requireLedger().getMember(memberId)
+    const fold = this.routeAttemptViews(memberId)
+    const paused = admission?.paused() ?? derivePausedDetail(fold)
     if (paused !== undefined) {
       return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused })
     }
     if (admission?.preparing() === true) return Object.freeze({ kind: 'preparing' })
+    // A prepared migration the fold never closed is a crash window, not an
+    // idle Member: its effect may have partially run, so the projection stops
+    // instead of admitting a normal that could double it.
+    if (member !== undefined) {
+      const unresolved = deriveUnresolvedMigration(fold, member.sessionId)
+      if (unresolved !== undefined) {
+        return Object.freeze({
+          kind: 'paused', code: 'commit-uncertain',
+          detail: `the route admission '${unresolved.attempt.attemptId}' was prepared and never closed; its commit outcome cannot be proven, so the Session stays stopped for explicit recovery`,
+        })
+      }
+    }
     if (target === null) return Object.freeze({ kind: 'idle' })
     const assembled = this.modelSelections.get(memberId)?.assembled
     if (assembled === undefined) return Object.freeze({ kind: 'pending' })
@@ -2942,7 +2959,7 @@ export default class AgentTeam extends TypertRemoteService {
         // the projection mirrors the durable diagnostic), and a clean log
         // starts clean — no unverified resume, no inherited RAM state.
         this.routeAdmissions.set(member.memberId, admission)
-        const durablePause = derivePausedDetail(this.routeAttemptViews(member.memberId), agent.session.id)
+        const durablePause = derivePausedDetail(this.routeAttemptViews(member.memberId))
         if (durablePause !== undefined) {
           this.memberFailures.set(member.memberId, {
             ...this.memberFailures.get(member.memberId),

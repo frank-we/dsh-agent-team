@@ -306,7 +306,7 @@ export function installRouteAdmission(
    * The pause diagnostic the ledger fold supports: a restart or generation swap
    * re-derives it instead of resuming, and nothing in M05 clears it.
    */
-  let pausedDetail: string | undefined = derivePausedDetail(deps.attempts(), agent.session.id)
+  let pausedDetail: string | undefined = derivePausedDetail(deps.attempts())
 
   /** The attempt id derived from the durable facts that name one attempt. */
   const attemptIdFor = (sessionId: SessionId, targetVersion: number, route: AgentTeamModelSelection, cutoffSeq: number): string =>
@@ -774,18 +774,35 @@ export function deriveCommittedMigrationVersion(attempts: readonly MemberRouteAt
 }
 
 /**
- * The pause diagnostic the ledger fold supports for this Session generation,
- * from the newest paused attempt: a restart or generation swap re-derives it
- * instead of resuming, and nothing in M05 clears it — explicit recovery is a
- * later package's surface.
+ * The pause diagnostic the ledger fold supports, from the newest paused
+ * attempt of this Member: a pause is a durable fact of the Member's new
+ * normal, so a restart AND a generation swap re-derive it instead of resuming,
+ * and nothing in M05 clears it — explicit recovery is a later package's
+ * surface. The fold's own replay order is the recency order.
  */
-export function derivePausedDetail(attempts: readonly MemberRouteAttemptView[], sessionId: SessionId): string | undefined {
+export function derivePausedDetail(attempts: readonly MemberRouteAttemptView[]): string | undefined {
   let detail: string | undefined
   for (const view of attempts) {
-    if (view.attempt.sessionId !== sessionId || view.status !== 'paused' || view.detail === undefined) continue
+    if (view.status !== 'paused' || view.detail === undefined) continue
     detail = view.detail
   }
   return detail
+}
+
+/**
+ * The newest attempt of this Member's exact Session generation the fold holds
+ * as prepared but never closed: an unresolved admission whose external effect
+ * may have partially run. A crash between the prepared record and its
+ * completion reads as this, and the conservative answer is a safe stop — never
+ * a silent resume on the next request.
+ */
+export function deriveUnresolvedMigration(attempts: readonly MemberRouteAttemptView[], sessionId: SessionId): MemberRouteAttemptView | undefined {
+  let unresolved: MemberRouteAttemptView | undefined
+  for (const view of attempts) {
+    if (view.attempt.sessionId !== sessionId || view.phase !== 'migration' || view.status !== 'prepared') continue
+    unresolved = view
+  }
+  return unresolved
 }
 
 /** Resume a paused Session: explicit recovery (M06) or a generation swap clears the pause. */
