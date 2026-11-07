@@ -36,6 +36,8 @@ This applies to any fresh environment: a new clone **or a `git worktree`**. A wo
 
 **No stray `node_modules` above the working tree.** TypeScript `typeRoots` and Node module resolution both walk ancestor directories, so a leftover `node_modules\@types` in a home directory (from an accidental `npm install` run there once) silently injects its types into every compile. The harness build showed this as React-19-typed errors against a React-18 lockfile. If a fresh checkout fails typecheck with type errors the lockfile cannot explain, check each ancestor directory for a stray `node_modules` before debugging the code.
 
+**Worktrees share one dependency store.** The worktree hook links each worktree's `node_modules` to the main checkout's, so a dependency change in any tree rebuilds that store's metadata for every tree that reads it. A suite that goes red the moment a sibling worktree was touched is suspected of that shared state first: check the store's mtime before debugging the diff.
+
 **The checkout pointer is centralized and fails fast. ** `scripts/harness-dir.mjs` is the single source of truth every consumer (Vitest, `sync-paths`, `build-client`, `generate-typert`, the browser/preview runners) resolves through. `DSH_HARNESS_DIR` wins when set, then the `.generated-harness` marker that `sync-paths` writes (so tests follow the same checkout the facades were generated against — a forgotten env var after a cert-run generation cannot split them), then the default sibling name.
 
 A resolved checkout that does not exist aborts immediately with the sibling Harness checkouts that do exist and pointers to the fix, instead of surfacing as the far-away symptoms above.
