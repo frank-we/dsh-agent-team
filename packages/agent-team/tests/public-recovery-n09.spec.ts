@@ -23,6 +23,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamHumanActor } from '../src/ledger.ts'
 import { StoredSessionReader } from '../src/stored-session-reader.ts'
 import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
@@ -711,6 +712,127 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
     gated.release.resolve()
     await agent.whenIdle()
   })
+  it('F07: after a generation swap, the carried input rides before the rederived Inbox notice — the rederivation never overtakes the carried turn', async () => {
+    // A retired generation's log that still records an unanswered message
+    // (the carried input) is replayed into the successor; the successor's
+    // own recovery rederivation then presents the durable facts. The order is
+    // the contract: the carried input keeps its own turn, and the rederived
+    // notice follows it instead of overtaking it.
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-07T00:00:00Z'))
+      const adapter = new ScriptedAdapter()
+      const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+      const project = await test.ctx.agentTeam.createProject({
+        requestId: requestId('f07-project'), workspaceId: test.workspaceId, name: 'engineering', description: 'Engineering work',
+      })
+      const added = await test.ctx.agentTeam.addMember({
+        requestId: requestId('f07-member'), workspaceId: test.workspaceId, handle: 'carried-worker', description: 'carries work',
+        presetId: 'team-member', projectRefs: [project.project.projectRef],
+      })
+      const memberId = added.status.member.memberId
+      const sessionId = added.status.member.sessionId
+      const agent = test.ctx.agents.get(sessionId)!
+      adapter.enqueue(textResponse('First look done.'))
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+
+      // The retired rollover log: its intent parked on a durable result, an
+      // ordinary message arrived while it was parked, and the turn that
+      // claimed that message never answered it — so the message is carried
+      // input, not a Team notice.
+      const carried = createUserMessage({ content: [{ type: 'text', text: 'the carried question' }], source: { kind: 'user' } })
+      const session = agent.session
+      const turn = session.ownEvents().filter(event => event.type === 'turn/start').length + 1
+      session.append('turn/start', { turn })
+      session.append('step/start', { turn, step: 1 })
+      session.append('assistant/message', {
+        turn, step: 1, stream: [],
+        message: {
+          id: 'assistant-carried', role: 'assistant', source: { kind: 'model', provider: 'mock', model: 'mock' },
+          content: [{ type: 'tool-call', id: 'call-carried', name: 'context_rollover', arguments: JSON.stringify({ handoff: 'carry it' }) }],
+        },
+      } as never, { surfaceOp: 'append' })
+      session.append('tool/call', { turn, step: 1, callId: 'call-carried' as never, name: 'context_rollover', arguments: JSON.stringify({ handoff: 'carry it' }) })
+      session.append('tool/result', {
+        turn, step: 1,
+        message: createToolResultMessage({ callId: 'call-carried' as never, content: [{ type: 'text', text: 'ok' }], isError: false }),
+      }, { surfaceOp: 'append' })
+      session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 0, inserted: [carried] })
+      session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
+      session.append('step/end', { turn, step: 1 })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      await test.ctx.sessionPersistence.flush()
+
+      // The cold generation is priced over its context budget and has idled
+      // past the wake threshold: the next commit swaps it for a fresh one.
+      test.pressureState.bySession.set(sessionId, 130_000)
+      await vi.advanceTimersByTimeAsync(61 * 60 * 1000)
+      adapter.enqueue(textResponse('Reading the carried question.'))
+      adapter.enqueue(textResponse('Reading the carried question.'))
+      // The wake that swaps the cold generation: the mention opens the new
+      // generation with the carried input riding into it.
+      await test.ctx.agentTeam.startThread({
+        kind: 'discussion', requestId: requestId('f07-mention'), workspaceId: test.workspaceId,
+        projectRef: project.project.projectRef, body: '@carried-worker pick this up',
+      })
+
+      const successor = await vi.waitFor(() => {
+        const current = test.ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!
+        if (current.member.sessionId === sessionId) throw new Error('the swap has not applied yet')
+        return current.member.sessionId
+      }, { timeout: 20_000 })
+      const successorRequests = () => adapter.requests.filter(request => request.sessionId === successor)
+      await vi.waitFor(() => {
+        if (successorRequests().length === 0) throw new Error('the successor has not run a turn yet')
+      }, { timeout: 20_000 })
+      // The successor then owes an ordinary fact — a Thread it follows, with
+      // a reply it has never seen — so it has a Team notice to present AFTER
+      // the carried input, and the order between them is the contract.
+      const followed = await test.ctx.agentTeam.startThread({
+        requestId: requestId('f07-followed'), workspaceId: test.workspaceId, projectRef: project.project.projectRef,
+        kind: 'discussion', body: 'The followed Thread opens.',
+      })
+      const ledger = test.ctx.agentTeam['ledger']!
+      await ledger.changeAttention({
+        requestId: requestId('f07-follow'), workspaceId: test.workspaceId, threadRef: followed.thread.threadRef,
+        action: 'follow', actor: { kind: 'member', memberId, handle: 'carried-worker' },
+      })
+      await test.ctx.agentTeam.reply({
+        requestId: requestId('f07-ordinary-reply'), workspaceId: test.workspaceId, threadRef: followed.thread.threadRef,
+        body: 'An ordinary update the follower has not seen.', baseRevision: followed.thread.revision,
+      })
+      // The ordinary lane's own window releases the debt, so the clock
+      // advances until the successor presents it.
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+        if (!successorRequests().some(request => JSON.stringify(request.messages).includes('Team Inbox has unread work'))) {
+          throw new Error('the successor has not received the rederived notice yet')
+        }
+      }, { timeout: 20_000, interval: 100 })
+      // The carried input rides first: the request that carries the Inbox
+      // notice also carries the carried question, and the carried question
+      // comes BEFORE the notice in that request — the rederivation never
+      // overtakes the carried turn.
+      const requests = successorRequests()
+      const carriedIndex = requests.findIndex(request => JSON.stringify(request.messages).includes('the carried question'))
+      const noticeIndex = requests.findIndex(request => JSON.stringify(request.messages).includes('Team Inbox has unread work'))
+      expect(carriedIndex).toBeGreaterThanOrEqual(0)
+      expect(noticeIndex).toBeGreaterThanOrEqual(0)
+      // The carried input's own request comes first: the rederivation never
+      // overtakes the carried turn.
+      expect(carriedIndex).toBeLessThan(noticeIndex)
+      const noticeRequest = requests[noticeIndex]!
+      const messages = (noticeRequest.messages as ReadonlyArray<{ readonly content?: ReadonlyArray<{ readonly text?: string }> }>)
+      const carriedInNotice = messages.findIndex(message => JSON.stringify(message).includes('the carried question'))
+      const noticeInRequest = messages.findIndex(message => JSON.stringify(message).includes('Team Inbox has unread work'))
+      expect(noticeInRequest).toBeGreaterThanOrEqual(0)
+      if (carriedInNotice >= 0) expect(carriedInNotice).toBeLessThan(noticeInRequest)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
 
 describe('N09 F12/F13 — the crash windows between commit, claim and admission', () => {
   it('F12: a hard kill after a real control commit with no durable notice re-presents the receipt exactly once, and the own control read confirms it', async () => {
