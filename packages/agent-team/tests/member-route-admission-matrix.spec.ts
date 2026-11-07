@@ -96,8 +96,10 @@ interface Boot {
   readonly team: MemberBootResult['ctx']['agentTeam']
 }
 
-const boot = async (adapter: MatrixAdapter, backend: 'memory' | 'sqlite' = 'memory'): Promise<Boot> => {
-  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, backend)
+const boot = async (adapter: MatrixAdapter, backend: 'memory' | 'sqlite' = 'memory',
+  hostDefaultSelection?: { readonly provider: string; readonly model: string }): Promise<Boot> => {
+  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, backend,
+    hostDefaultSelection === undefined ? undefined : { hostDefaultSelection })
   harnesses.push(harness)
   return { harness, adapter, team: harness.ctx.agentTeam }
 }
@@ -124,7 +126,9 @@ const saveTarget = async (team: Boot['team'], memberId: AgentTeamMemberId, tag: 
     ...(model === null ? { model: null } : { model }),
     expectedTargetVersion: targetVersion as never,
   })
-  expect(saved.kind).toBe('accepted')
+  // Saving `null` on a Member that already inherits is a documented no-op; any
+  // other save must be a fresh acceptance.
+  expect(saved.kind).toBe(model === null ? 'unchanged' : 'accepted')
 }
 
 const liveAgent = (boot: Boot, memberId: AgentTeamMemberId) => {
@@ -485,6 +489,60 @@ describe('M05 route admission matrix', () => {
     expect(committed[0]).toMatchObject({
       attempt: { targetVersion: 1, route: { provider: 'mock', model: 'tiny' }, fromRoute: { provider: 'mock', model: 'mock' } },
     })
+  })
+
+  it('S16: a null target keeps Host-default inheritance, and an inherited real route change forces the low-pressure migration', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000).set('pinned', 320_000)
+    // The Host default moves to the pinned route AFTER the seeds: the Member
+    // still runs on the old actual, so the inherited change is a real one.
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's16-inherit')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+    harness.hostDefaultState.current = { provider: 'mock', model: 'pinned' }
+    // An unpinned target inherits the default: no fake migration on save.
+    await saveTarget(team, memberId, 's16-null', null)
+    expect(team.memberModelTarget({ memberId, workspaceId: harness.workspaceId }).target).toBeNull()
+
+    adapter.enqueue(textResponse('inherited checkpoint'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    // The inherited route differs from the durable actual route, so the real
+    // change migrates even below the pressure threshold — exactly as a pinned
+    // target would.
+    const compactions = adapter.requests.filter(request => request.purpose === 'compaction')
+    expect(compactions).toHaveLength(1)
+    expect(compactions[0]).toMatchObject({ model: 'pinned' })
+    const committed = [...routeAttemptsOf(team).values()].filter(view => view.status === 'committed')
+    expect(committed).toHaveLength(1)
+    expect(committed[0]).toMatchObject({
+      attempt: { targetVersion: 0, route: { provider: 'mock', model: 'pinned' }, fromRoute: { provider: 'mock', model: 'mock' } },
+    })
+    // `null` is not an explicit third model: the version stayed at 0 and no
+    // receipt was accepted for it.
+    expect(committed[0]?.attempt.targetVersion).toBe(0)
+  })
+
+  it('S16b: an inherited route equal to the actual migrates nothing, and clearing an idle target wakes no model', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000)
+    // The harness default is the route the Member already runs on: inheriting
+    // it is not a route change and must not fake a migration.
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's16-same')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+    const requestsBefore = adapter.requests.length
+    const attemptsBefore = [...routeAttemptsOf(team).values()].length
+    await saveTarget(team, memberId, 's16b-null', null)
+    // An idle save wakes nothing: no request, no compaction, no new admission.
+    expect(adapter.requests).toHaveLength(requestsBefore)
+    expect([...routeAttemptsOf(team).values()].length).toBe(attemptsBefore)
+    // Inheriting the route the Member already runs on is not a route change:
+    // no attempt in the fold is a migration.
+    expect([...routeAttemptsOf(team).values()].some(view => view.phase === 'migration')).toBe(false)
+    expect(team.memberModelTarget({ memberId, workspaceId: harness.workspaceId }).application.kind).toBe('idle')
   })
 
   it('S13: a compaction that cannot shrink refuses, and an oversized pending input after a real migration pauses the next normal', async () => {
