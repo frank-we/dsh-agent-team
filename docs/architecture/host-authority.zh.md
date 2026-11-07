@@ -68,6 +68,10 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 
 Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲染。它由活动 surface 派生、不落盘。Host 重启后只有在有东西唤醒该 Member 时才会重新派生，所以一个没有被唤醒的 Member 在下次被操作触及前不显示原因。
 
+有一个类别来自 route 准入而不是活动 surface：`route-admission-paused` 表示一次准入的结果无法证明——普通请求最终失败、流被弃、持久写入被拒，或旧进程死在 Session 事件与 ledger 记录之间——于是该 Session 在显式恢复前不再接纳新 normal，输入照旧保留。
+
+它的来源是持久的（ledger 持有那条 prepared attempt，能写时也持有 pause），因此重启后重新导出同一个停机，而不是从它上面恢复。被取消的回合是例外，因为取消者拥有结局与输入。
+
 ## 变更流与 Projection
 - `changes()` 是流式 Remote，可声明一个 scope（workspace/project/thread/presence）。省略 scope 时观察共享 Team 投影变化，不包含 presence。Host 先注册监听，再发送当前基线，之后只发送匹配的变更通知。消费者暂停期间，只保留最新待发送版本。取消或 Host 释放时关闭订阅。
 - Thread read 与 `team/dm-sent` 不改变共享投影：既不推进版本，也不唤醒订阅者。私有 reminder 会使其 Task Thread scope 失效，从而让已打开的 Human Inbox 得知提醒；它不会因此成为公开 Thread 历史。Presence 使用进程内 epoch，其他 scope 使用最近一次共享投影提交的 ledger sequence。版本只在同一 scope 和 Host 生命周期内有意义。Host 只为受 operation 影响的 Members 重算 Inbox hints。

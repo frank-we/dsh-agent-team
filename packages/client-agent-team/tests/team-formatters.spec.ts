@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentTeamActivity, AgentTeamClaim, AgentTeamClientMemberStatus, AgentTeamMemberDiagnostic, AgentTeamMemberId } from '@contexera/dsh-agent-team/types'
 import { AGENT_TEAM_HUMAN_HANDLE } from '@contexera/dsh-agent-team/host'
 import { MENTION_BODY_FIXTURE } from '../../agent-team/tests/fixtures/mention-bodies.ts'
-import { zh } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 import type { TeamConversationProps } from '../src/client/slots.ts'
 import { bodyMentionsHuman, formatClockTime, containsMention, firstSentence, formatAbsoluteTime, formatActivity, formatInboxTime, formatMessageTime, HUMAN_HISTORIC_HANDLE, HUMAN_MEMBER_ID, isPlainTextBody, isSingleBrandedRef, mentionNamesOf, formatRiskClass, mentionedMemberIds, plainGist, planMessageBody, shouldClampMessage, splitBrandedRefs, splitMentionNames, taskStatusDot } from '../src/client/team-formatters.ts'
 
@@ -38,10 +38,14 @@ describe('Team presentation formatters', () => {
     expect(formatRiskClass(status('rollover'), t).label).toBe('上下文交接中')
     expect(formatRiskClass(status('runtime'), t).label).toBe('运行时故障')
     expect(formatRiskClass(status('activation'), t).label).toBe('激活失败')
+    // A paused route admission is its own class word, not the runtime catch-all.
+    expect(formatRiskClass(status('route-admission-paused'), t)).toEqual({ label: '模型迁移暂停', sentenceKey: 'riskRouteAdmissionPaused' })
     // A Member carrying no diagnostic still gets a class word, never a hole.
     expect(formatRiskClass(status(), t)).toEqual({ label: '运行时故障', sentenceKey: 'riskRuntime' })
     // The sentence key keeps its placeholder so the row can supply the handle.
     expect(zh[formatRiskClass(status('rollover'), t).sentenceKey]).toContain('{member}')
+    expect(zh[formatRiskClass(status('route-admission-paused'), t).sentenceKey]).toContain('{member}')
+    expect(en[formatRiskClass(status('route-admission-paused'), t).sentenceKey]).toContain('{member}')
   })
 
   it('keeps a risk row to the Host diagnostic first sentence', () => {

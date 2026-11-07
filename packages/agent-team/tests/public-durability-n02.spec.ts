@@ -322,6 +322,15 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
       expect(barrier.mode).toBe('m06full')
       // The aggregate flush failed because a sibling listener threw...
       expect(barrier.flushRejected).toBe(true)
+      // ...and the flush under test really had pending data: the producer appended
+      // a genuine unsaved suffix after every other writer was quiesced, and
+      // verified against the original medium that nothing had committed it yet.
+      expect(Number(barrier.eventCountBefore)).toBeLessThan(Number(barrier.liveEventCount))
+      // The real writer wrote that suffix within the SAME failing allSettled,
+      // measured on the original medium after the flush's consequences settled —
+      // not inferred from the source, and not rescued by a later clean flush.
+      expect(barrier.suffixCommitted).toBe(true)
+      expect(Number(barrier.durableEventCount)).toBe(Number(barrier.liveEventCount))
       // ...and there is NO clean flush before the kill (the producer only holds).
       await killWithSigkill(held)
       const recovery = await runObserver({
@@ -333,6 +342,10 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
       expect(recovery.eventCount).toBe(barrier.liveEventCount)
       expect(recovery.operationCount).toBe(barrier.liveOperationCount)
       expect(Number(recovery.eventCount)).toBeGreaterThan(0)
+      // The suffix the failing flush wrote is what a fresh process reads back, so
+      // the recovered prefix is strictly past the pre-suffix control: the effect
+      // under test is the one inside that flush, not an earlier successful one.
+      expect(Number(recovery.eventCount)).toBeGreaterThan(Number(barrier.eventCountBefore))
     } finally {
       if (held.child.exitCode === null && held.child.signalCode === null) held.child.kill('SIGKILL')
       await rm(String(barrier.root), { recursive: true, force: true })

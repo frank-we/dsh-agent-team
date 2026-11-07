@@ -73,6 +73,10 @@ An error-state Member with a live handle is the last row: `recoverMember` steers
 
 A Member's current failure reason is carried on its status as a `diagnostic` and rendered by the Client. It is derived from the live surface, not persisted: after a Host restart it is re-derived only if something wakes the Member, so an un-woken Member shows no reason until the next operation touches it.
 
+One class comes from route admission instead: `route-admission-paused` states that an admission's outcome cannot be proven — a final provider failure, an abandoned stream, a durable write refusal, or a cold process that died between the Session events and the ledger record — so this Session admits no new normal until explicit recovery, with its input kept.
+
+Its source is durable (the ledger holds the prepared attempt and, where it could be written, the pause), so a restart re-derives the same stop rather than resuming over it. A cancelled turn is the exception, because its canceller owns the outcome and the input.
+
 ## Projections and the change stream
 - The `contextContinuity` unit folds live Session events through the Harness projection registry. It retains only the legacy intent, checkpoint, continuation and unanswered-input facts needed for recovery; activation and retired-Session recovery can also fold an inspected log in full.
 - The Member clock baseline uses `session-event-cursor.ts` to consume only appended events. The cursor restarts when the Session identity, inherited prefix, length or anchor event changes. Its guard relies on the append-only log contract; an in-place replacement with the same sequence and event type is not detected.
