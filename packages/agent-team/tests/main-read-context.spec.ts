@@ -6,6 +6,35 @@ import { realHarnessFastRelease, cleanups, realHarness, ScriptedAdapter, textRes
 
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
 
+/** Route attempts the ledger fold holds, for the per-admission accounts below. */
+function routeAttemptsOf(team: unknown): readonly { readonly status: string }[] {
+  return [...(team as { requireLedger(): { routeAttemptStates(): Map<string, { readonly status: string }> } }).requireLedger().routeAttemptStates().values()]
+}
+
+/**
+ * The window's whole operation delta is the ordinary admissions it really ran,
+ * each one exactly its prepared and associated pair — nothing else, so a read,
+ * a notice, or an Inbox marker inside the window would break this instead of
+ * being absorbed by it.
+ */
+function expectAccountedAdmissions(team: unknown, operationCountBefore: number, attemptsBefore: number): void {
+  const attempts = routeAttemptsOf(team)
+  const gained = attempts.length - attemptsBefore
+  expect(gained, 'every admission in the window is accounted for').toBeGreaterThan(0)
+  // An admission closes only by a header the loop logged after its own cut. The
+  // Session log reuses one series' header for the requests that follow it, so a
+  // window whose later requests append none leaves those attempts prepared —
+  // unproven, exactly as the gate reports it, and never silently applied.
+  for (const view of attempts.slice(attemptsBefore)) {
+    expect(['associated', 'prepared'], 'each window admission is closed or honestly unproven').toContain(view.status)
+  }
+  // One prepared record per admission, plus one association record only where a
+  // header the loop logged after that admission's cut closes it.
+  const associated = attempts.slice(attemptsBefore).filter(view => view.status === 'associated').length
+  expect((team as { status(): { operationCount: number } }).status().operationCount, 'the window appended only the admission records').toBe(operationCountBefore + gained + associated)
+}
+
+
 async function mainStream() {
   const adapter = new ScriptedAdapter()
   const test = await realHarnessFastRelease(adapter)
@@ -159,7 +188,11 @@ describe('Main read uses the current Session context', () => {
     const { ctx, agent, post, call } = await mainStream()
     const message = await post('Release checks need the signed package and a Windows path with spaces.')
     await call('read')
+    // The read's own window is measured against the admissions it really ran:
+    // each ordinary request in it leaves its prepared and associated pair, and
+    // the Host read itself must leave nothing at all.
     const operationCount = ctx.agentTeam.status().operationCount
+    const attemptsBefore = routeAttemptsOf(ctx.agentTeam).length
     const nodes = agent.session.surface.nodes.slice(1)
     agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Summary: continue release checks.' }], source: { kind: 'user' } }), {
       surfaceOp: { op: 'replace', startSeq: SessionSeq(nodes[0]!), endSeq: SessionSeq(nodes.at(-1)!) }, sourceEventSeqs: [...nodes],
@@ -167,12 +200,12 @@ describe('Main read uses the current Session context', () => {
     const restored = await call('read')
     expect(restored).toContain('Background — not newly acknowledged')
     expect(restored).toContain(message.body)
-    expect(ctx.agentTeam.status().operationCount).toBe(operationCount)
+    expectAccountedAdmissions(ctx.agentTeam, operationCount, attemptsBefore)
     const repeated = await call('read')
     expect(repeated).not.toContain(message.body)
     expect(repeated).not.toContain('Background — not newly acknowledged')
     expect(repeated).not.toContain('Main stream is empty')
-    expect(ctx.agentTeam.status().operationCount).toBe(operationCount)
+    expectAccountedAdmissions(ctx.agentTeam, operationCount, attemptsBefore)
   })
 
   it('does not skip an unread Message hidden behind more than a page of Task cards', async () => {

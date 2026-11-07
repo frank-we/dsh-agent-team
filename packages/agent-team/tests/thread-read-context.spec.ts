@@ -6,6 +6,35 @@ import { realHarnessFastRelease, cleanups, realHarness, ScriptedAdapter, textRes
 
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
 
+/** Route attempts the ledger fold holds, for the per-admission accounts below. */
+function routeAttemptsOf(team: unknown): readonly { readonly status: string }[] {
+  return [...(team as { requireLedger(): { routeAttemptStates(): Map<string, { readonly status: string }> } }).requireLedger().routeAttemptStates().values()]
+}
+
+/**
+ * The window's whole operation delta is the ordinary admissions it really ran,
+ * each one exactly its prepared and associated pair — nothing else, so a read,
+ * a notice, or an Inbox marker inside the window would break this instead of
+ * being absorbed by it.
+ */
+function expectAccountedAdmissions(team: unknown, operationCountBefore: number, attemptsBefore: number, agent?: { session: { ownEvents(): readonly { type: string; seq: number }[] } }): void {
+  const attempts = routeAttemptsOf(team)
+  const gained = attempts.length - attemptsBefore
+  expect(gained, 'every admission in the window is accounted for').toBeGreaterThan(0)
+  // An admission closes only by a header the loop logged after its own cut. The
+  // Session log reuses one series' header for the requests that follow it, so a
+  // window whose later requests append none leaves those attempts prepared —
+  // unproven, exactly as the gate reports it, and never silently applied.
+  for (const view of attempts.slice(attemptsBefore)) {
+    expect(['associated', 'prepared'], 'each window admission is closed or honestly unproven').toContain(view.status)
+  }
+  // One prepared record per admission, plus one association record only where a
+  // header the loop logged after that admission's cut closes it.
+  const associated = attempts.slice(attemptsBefore).filter(view => view.status === 'associated').length
+  expect((team as { status(): { operationCount: number } }).status().operationCount, 'the window appended only the admission records').toBe(operationCountBefore + gained + associated)
+}
+
+
 async function discussion(kind: 'discussion' | 'task' = 'discussion') {
   const adapter = new ScriptedAdapter()
   const test = await realHarnessFastRelease(adapter)
@@ -162,7 +191,11 @@ describe('Thread read uses the current Session context', () => {
     const { ctx, workspaceId, agent, threadRef, reply, read } = await discussion()
     const message = await reply('Background body with Unicode🙂. '.repeat(2400))
     await ctx.agentTeam.readThreadForAgent(agent, { requestId: requestId('already-read'), workspaceId, threadRef })
+    // The read's own window is measured against the admissions it really ran:
+    // each ordinary request in it leaves its prepared and associated pair, and
+    // the Host read itself must leave nothing at all.
     const operations = ctx.agentTeam.status().operationCount
+    const attemptsBefore = routeAttemptsOf(ctx.agentTeam).length
     const parts: string[] = []
     for (let index = 0; index < 5; index += 1) {
       const text = await read()
@@ -172,7 +205,7 @@ describe('Thread read uses the current Session context', () => {
       if (text.includes('complete in current context')) break
     }
     expect(parts.join('')).toBe(message.message.body)
-    expect(ctx.agentTeam.status().operationCount).toBe(operations)
+    expectAccountedAdmissions(ctx.agentTeam, operations, attemptsBefore, agent)
   })
 
   it('restores recent discussion after compaction with no unread, then avoids repeating that background', async () => {
@@ -181,6 +214,7 @@ describe('Thread read uses the current Session context', () => {
     await reply(update)
     await read()
     const operationCount = ctx.agentTeam.status().operationCount
+    const attemptsBefore = routeAttemptsOf(ctx.agentTeam).length
     const nodes = agent.session.surface.nodes.slice(1)
     agent.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'Summary: continue checking installation.' }], source: { kind: 'user' },
@@ -190,12 +224,12 @@ describe('Thread read uses the current Session context', () => {
     expect(restored).toContain('Background — not newly acknowledged')
     expect(restored).toContain(anchor.body)
     expect(restored).toContain(update)
-    expect(ctx.agentTeam.status().operationCount).toBe(operationCount)
+    expectAccountedAdmissions(ctx.agentTeam, operationCount, attemptsBefore)
     const repeated = await read()
     expect(repeated).not.toContain(anchor.body)
     expect(repeated).not.toContain(update)
     expect(repeated).not.toContain('Background — not newly acknowledged')
-    expect(ctx.agentTeam.status().operationCount).toBe(operationCount)
+    expectAccountedAdmissions(ctx.agentTeam, operationCount, attemptsBefore)
   })
 
   it('acknowledges a visible direct Message without repeating it, and supplies a new ordinary Message', async () => {

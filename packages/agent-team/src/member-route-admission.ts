@@ -78,6 +78,7 @@ export class MemberRouteAdmissionStop extends Error {
   constructor(readonly stop: MemberRouteStop) {
     super(`agent-team: route admission stopped (${stop.kind})`)
     this.name = 'MemberRouteAdmissionStop'
+    console.log('DBG-STOP', JSON.stringify(stop))
   }
 }
 
@@ -301,6 +302,10 @@ export function installRouteAdmission(
    * association, and a paused or stopped attempt is never associated after.
    */
   let associationTarget: RouteAttemptRef | undefined
+  /** The session offset the associated attempt cut at: a header before it is a reuse, not this call's evidence. */
+  let associationCutoff = 0
+  /** Waterfalls this gate is inside: a nested auxiliary call is no admission. */
+  let admissionDepth = 0
   const associatedAttempts = new Set<string>()
   /**
    * The pause diagnostic the ledger fold supports: a restart or generation swap
@@ -374,6 +379,8 @@ export function installRouteAdmission(
   }, { prepend: true })
 
   ctx.on('agent/request', async (payload, next) => {
+    // Only the outermost request of a step is an ordinary normal.
+    const outermost = admissionDepth === 0
     // A paused Session admits no new normal: the input goes back to the
     // pending Inbox and the step stops before any preparation runs.
     if (pausedDetail !== undefined) {
@@ -438,21 +445,21 @@ export function installRouteAdmission(
     // migration summarizing the paired range is the only path; without one the
     // Session pauses instead of switching models directly. The trigger reads
     // provider/model only — an effort-only change is not a route change.
+    // A prepared attempt claims effects only after the cut it opens with.
+    const cutoffSeq = agent.session.seq
     const actual = durableActualRoute(agent)
-    if (actual !== null && !sameRoute(actual, frozen.route)) {
-      // The attempt opens before any external effect: its identity, the frozen
-      // target receipt and version, the routes it bridges, and the cutoff the
-      // cold claim requires effects after are durable in the ledger first.
-      const cutoffSeq = agent.session.seq
-      const attempt: RouteAttemptIdentity = {
-        attemptId: attemptIdFor(agent.session.id, frozen.targetVersion, frozen.route, cutoffSeq),
-        sessionId: agent.session.id,
-        targetVersion: frozen.targetVersion,
-        ...(frozen.targetVersion === 0 ? {} : { receiptRef: deps.targetReceiptRef() }),
-        intent,
-        route: frozen.route,
-        fromRoute: actual,
-      }
+    // Only a route change migrates, and its attempt opens before its effect.
+    const migrating = actual !== null && !sameRoute(actual, frozen.route)
+    const attempt: RouteAttemptIdentity = {
+      attemptId: attemptIdFor(agent.session.id, frozen.targetVersion, frozen.route, cutoffSeq),
+      sessionId: agent.session.id,
+      targetVersion: frozen.targetVersion,
+      ...(frozen.targetVersion === 0 ? {} : { receiptRef: deps.targetReceiptRef() }),
+      intent,
+      route: frozen.route,
+      ...(actual === null ? {} : { fromRoute: actual }),
+    }
+    if (migrating) {
       preparingNow = true
       try {
         await deps.records.prepared({
@@ -468,6 +475,9 @@ export function installRouteAdmission(
         restoreInput(claimed, payload.signal)
         throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
       }
+      associationTarget = attempt
+    }
+    if (actual !== null && !sameRoute(actual, frozen.route)) {
       const stopBeforeEffect = (stage: RoutePauseStage, detail: string): never => {
         // The attempt is prepared and no effect ran: the pause is the durable
         // terminal fact of this attempt, and the input stays pending.
@@ -634,7 +644,28 @@ export function installRouteAdmission(
       restoreInput(claimed, payload.signal)
       throw late
     }
+    // Durable before the header this call appends. A migrating admission
+    // already opened its attempt above; a nested auxiliary call opens nothing.
+    if (outermost && !migrating) {
+      const phase: 'first' | 'same' | 'effort-only' = actual === null
+        ? 'first'
+        : sameSelection(actual, frozen.route) ? 'same' : 'effort-only'
+      try {
+        await deps.records.prepared({ attempt, phase, sessionCutoffSeq: cutoffSeq, pendingMessageIds: claimed.map(message => message.id) })
+      } catch (error) {
+        if (payload.signal.aborted || deps.retired()) throw error
+        const detail = `the route attempt could not be recorded as prepared (${error instanceof Error ? error.message : String(error)}); the Session pauses`
+        await pauseAdmission(undefined, 'commit-unknown', detail, payload.signal)
+        restoreInput(claimed, payload.signal)
+        throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+      }
+      associationTarget = attempt
+      associationCutoff = cutoffSeq
+    }
     let resolved: LlmCallConfig
+    // The waterfall below is where an auxiliary call re-enters this gate: the
+    // depth is held for the whole of it and released either way.
+    admissionDepth += 1
     try {
       resolved = await next()
     } catch (error) {
@@ -647,6 +678,8 @@ export function installRouteAdmission(
       deps.onPause(pausedDetail)
       restoreInput(claimed, payload.signal)
       throw error
+    } finally {
+      admissionDepth -= 1
     }
     // Final normal re-verification (S10/S12/S13): the request that actually
     // goes out is checked against the frozen route's live capacity itself —
@@ -727,7 +760,9 @@ export function installRouteAdmission(
       // reconciliation may still claim from the same header — nothing here
       // records a success it did not observe.
       const target = associationTarget
-      if (target !== undefined && !associatedAttempts.has(target.attemptId)) {
+      // A header logged before this admission's cut is a reuse: it proves
+      // nothing about this call, so it closes no attempt.
+      if (target !== undefined && !associatedAttempts.has(target.attemptId) && event.seq > associationCutoff) {
         associatedAttempts.add(target.attemptId)
         try {
           await deps.records.associated(target, event.seq)
