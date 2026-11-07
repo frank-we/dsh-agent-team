@@ -44,8 +44,16 @@ import { TeamContextManagement, type TeamTransitionPlan } from './team-context-m
 import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from './wake-recycle.ts'
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
-import { installRouteAdmission, MemberRouteAdmissionStop, type MemberRouteAdmissionState, type RouteMigrationEngine } from './member-route-admission.ts'
-import { durableRoutePauseDetail, recordRoutePause } from './member-route-record.ts'
+import {
+  deriveCommittedMigrationVersion,
+  derivePausedDetail,
+  installRouteAdmission,
+  MemberRouteAdmissionStop,
+  type MemberRouteAdmissionState,
+  type MemberRouteAttemptRecords,
+  type RouteAttemptIdentity,
+  type RouteMigrationEngine,
+} from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
 import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
@@ -121,6 +129,7 @@ import type {
   AgentTeamMemberId,
   AgentTeamMemberResult,
   AgentTeamMembersRequest,
+  AgentTeamRouteAttempt,
   AgentTeamMessageRef,
   AgentTeamResolveMessageRefsRequest,
   AgentTeamResolveMessageRefsResult,
@@ -2895,6 +2904,10 @@ export default class AgentTeam extends TypertRemoteService {
             }
           },
           engineFor: () => this.compactionEngineFor(agent) as RouteMigrationEngine | undefined,
+          memberId: member.memberId,
+          targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
+          attempts: () => this.routeAttemptViews(member.memberId),
+          records: this.routeAttemptRecords(member.memberId, member.workspaceId),
           onPause: detail => {
             // A stale generation's gate can still fire while its successor is
             // activating; only the live handle's pause reaches the projection.
@@ -2905,12 +2918,11 @@ export default class AgentTeam extends TypertRemoteService {
             if (!this.accepting) return
             const liveMember = this.requireLedger().getMember(member.memberId)
             if (liveMember === undefined || liveMember.state !== 'enabled') return
-            // The pause becomes a durable fact of the member's session: a
-            // restart or generation swap re-derives it instead of resuming,
-            // and only explicit recovery (M06's surface) clears it. The RAM
-            // mirror below is the projection's live view of that fact.
-            recordRoutePause(agent.session, detail)
-            void this.ctx.sessions.flush(agent.session).catch(() => undefined)
+            // The pause is a durable fact of the member's route attempt in the
+            // Team ledger, and this RAM mirror is the projection's live view of
+            // it. A restart or generation swap re-derives it from the fold
+            // instead of resuming, and only explicit recovery (M06's surface)
+            // clears it.
             this.memberFailures.set(member.memberId, {
               ...this.memberFailures.get(member.memberId),
               routePause: Object.freeze({ class: 'route-admission-paused', detail }),
@@ -2932,7 +2944,7 @@ export default class AgentTeam extends TypertRemoteService {
         // the projection mirrors the durable diagnostic), and a clean log
         // starts clean — no unverified resume, no inherited RAM state.
         this.routeAdmissions.set(member.memberId, admission)
-        const durablePause = durableRoutePauseDetail(agent.session)
+        const durablePause = derivePausedDetail(this.routeAttemptViews(member.memberId), agent.session.id)
         if (durablePause !== undefined) {
           this.memberFailures.set(member.memberId, {
             ...this.memberFailures.get(member.memberId),
@@ -3199,6 +3211,45 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.warn(`agent-team: Task reminder evaluation failed: ${failureDetail(error)}`)
     })
     return this.reminderEvaluationTail
+  }
+
+  /** The gate's read of every route attempt the ledger fold derives, in the shape the gate consumes. */
+  private routeAttemptViews(memberId: AgentTeamMemberId): readonly import('./member-route-admission.ts').MemberRouteAttemptView[] {
+    const views: import('./member-route-admission.ts').MemberRouteAttemptView[] = []
+    for (const view of this.requireLedger().routeAttemptStates().values()) {
+      if (view.attempt.memberId !== memberId) continue
+      views.push({
+        attempt: {
+          attemptId: view.attempt.attemptId, sessionId: view.attempt.sessionId,
+          targetVersion: view.attempt.targetVersion, route: view.attempt.route,
+          intent: view.attempt.intent,
+          ...(view.attempt.receiptRef === undefined ? {} : { receiptRef: view.attempt.receiptRef }),
+          ...(view.attempt.fromRoute === undefined ? {} : { fromRoute: view.attempt.fromRoute }),
+        },
+        status: view.status, phase: view.phase,
+        ...(view.stage === undefined ? {} : { stage: view.stage }),
+        ...(view.detail === undefined ? {} : { detail: view.detail }),
+      })
+    }
+    return views
+  }
+
+  /**
+   * The ledger writes the Member's admission gate performs, in the ruling's
+   * cross-store order. Every write resolves only once the ledger holds the
+   * record; a write the ledger refuses rejects here, and the gate turns that
+   * into a pause rather than an unrecorded effect.
+   */
+  private routeAttemptRecords(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): MemberRouteAttemptRecords {
+    const actor = agentTeamHostActor()
+    const attemptOf = (attempt: RouteAttemptIdentity): AgentTeamRouteAttempt => ({ ...attempt, memberId })
+    return {
+      prepared: async record => { await this.requireLedger().recordRouteAdmissionPrepared({ actor, ...record, attempt: attemptOf(record.attempt), workspaceId }) },
+      stopped: async (attempt, detail) => { await this.requireLedger().recordRouteAdmissionStopped({ actor, attempt: attemptOf(attempt), detail }) },
+      committed: async (attempt, record) => { await this.requireLedger().recordRouteMigrationCommitted({ actor, attempt: attemptOf(attempt), ...record }) },
+      associated: async (attempt, headerSeq) => { await this.requireLedger().recordRouteRequestAssociated({ actor, attempt: attemptOf(attempt), headerSeq }) },
+      paused: async (attempt, stage, detail) => { await this.requireLedger().recordRouteAdmissionPaused({ actor, attempt: attemptOf(attempt), stage, detail }) },
+    }
   }
 
   private requireLedger(): AgentTeamLedger {

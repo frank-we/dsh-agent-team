@@ -756,7 +756,6 @@ const routePrepared: Op<'team/route-admission-prepared'> = {
     workspaceId: alpha,
     phase: 'migration',
     sessionCutoffSeq: 7,
-    range: { startSeq: 8, endSeq: 12 },
     pendingMessageIds: ['message:protocol-pending'],
   },
 }
@@ -1098,7 +1097,6 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         workspaceId: routePrepared.data.workspaceId,
         phase: routePrepared.data.phase,
         sessionCutoffSeq: routePrepared.data.sessionCutoffSeq,
-        ...(routePrepared.data.range === undefined ? {} : { range: routePrepared.data.range }),
         pendingMessageIds: routePrepared.data.pendingMessageIds,
       }),
       // A different admission branch under the same attempt identity is a

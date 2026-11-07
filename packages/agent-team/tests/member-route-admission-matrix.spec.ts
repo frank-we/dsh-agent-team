@@ -111,6 +111,10 @@ const addMember = async (team: Boot['team'], workspaceId: Boot['harness']['works
   return added.status.member.memberId
 }
 
+/** Every route admission attempt the Team ledger derives, for the durable-association assertions. */
+const routeAttemptsOf = (team: Boot['team']): ReadonlyMap<string, { readonly status: string; readonly phase: string; readonly attempt: { readonly targetVersion: number; readonly route: AgentTeamModelSelection; readonly fromRoute?: AgentTeamModelSelection | undefined }; readonly compactionId?: string; readonly startSeq?: number; readonly endSeq?: number; readonly flushParticipated?: boolean; readonly stage?: string; readonly detail?: string }> =>
+  (team as unknown as { requireLedger(): { routeAttemptStates(): ReadonlyMap<string, never> } }).requireLedger().routeAttemptStates() as never
+
 const saveTarget = async (team: Boot['team'], memberId: AgentTeamMemberId, tag: string,
   model: AgentTeamModelSelection | null): Promise<void> => {
   const ledger = (team as unknown as { requireLedger(): { modelTargetOf(memberId: AgentTeamMemberId): { targetVersion: number } } }).requireLedger()
@@ -336,14 +340,23 @@ describe('M05 route admission matrix', () => {
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
     await waitForIdle(harness.ctx, agent)
     expect(adapter.requests[4]).toMatchObject({ purpose: 'compaction', model: 'pinned' })
-    // The migration's durable association names the version and both routes.
-    const commit = agent.session.ownEvents().toReversed().find(event => event.type === 'agent-team/route-migration')
-    expect(commit).toBeDefined()
-    expect(commit!.data).toMatchObject({
-      targetVersion: 1,
-      fromRoute: { provider: 'mock', model: 'mock' },
-      toRoute: { provider: 'mock', model: 'pinned' },
+    // The migration's durable association is a Team ledger fact: one committed
+    // attempt naming the accepted version and both routes it bridged, with the
+    // real compaction transaction and a barrier a persistence listener joined.
+    const committed = [...routeAttemptsOf(team).values()].filter(view => view.status === 'committed')
+    expect(committed).toHaveLength(1)
+    expect(committed[0]).toMatchObject({
+      phase: 'migration',
+      attempt: {
+        targetVersion: 1,
+        route: { provider: 'mock', model: 'pinned' },
+        fromRoute: { provider: 'mock', model: 'mock' },
+      },
+      flushParticipated: true,
     })
+    expect(committed[0]?.startSeq).toBeTypeOf('number')
+    expect(committed[0]?.endSeq).toBeTypeOf('number')
+    expect(committed[0]?.compactionId).toBeTypeOf('string')
 
     // The summary's own envelope: the instruction rides in the messages, the
     // tool history rides, and the output cap is the request's own.

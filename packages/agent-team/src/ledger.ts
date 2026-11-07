@@ -544,7 +544,6 @@ interface RouteAttemptFoldState {
   readonly attempt: AgentTeamRouteAttempt
   readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
   readonly sessionCutoffSeq: number
-  readonly range?: { readonly startSeq: number; readonly endSeq: number }
   readonly pendingMessageIds: readonly string[]
   /** How far the attempt has durably progressed; terminal states stop further progress. */
   readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused'
@@ -1267,8 +1266,7 @@ export class AgentTeamLedger {
       if (existing !== undefined) {
         if (existing.kind !== 'team/route-admission-prepared'
           || !isDeepStrictEqual(existing.data.attempt, request.attempt)
-          || existing.data.phase !== request.phase
-          || !isDeepStrictEqual(existing.data.range ?? null, request.range ?? null)) {
+          || existing.data.phase !== request.phase) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
@@ -1283,7 +1281,6 @@ export class AgentTeamLedger {
           workspaceId: request.workspaceId,
           phase: request.phase,
           sessionCutoffSeq: request.sessionCutoffSeq,
-          ...(request.range === undefined ? {} : { range: request.range }),
           pendingMessageIds: Object.freeze([...request.pendingMessageIds]),
         }),
       })
@@ -1342,7 +1339,7 @@ export class AgentTeamLedger {
       this.requireHostActor(request.actor)
       this.assertRouteAttemptMember(request.attempt)
       const live = this.state.routeAttempts.get(request.attempt.attemptId)
-      if (live === undefined || live.status !== 'prepared' || live.phase !== 'migration' || live.range === undefined) {
+      if (live === undefined || live.status !== 'prepared' || live.phase !== 'migration') {
         throw new Error(`the route attempt '${request.attempt.attemptId}' is not a prepared migration`)
       }
       if (request.compactionId.trim() === '' || !Number.isSafeInteger(request.startSeq) || !Number.isSafeInteger(request.endSeq)
@@ -4318,11 +4315,11 @@ export class AgentTeamLedger {
         || (operation.data.attempt.targetVersion > 0 && operation.data.attempt.receiptRef === undefined)
         || (operation.data.attempt.targetVersion > 0
           && operation.data.attempt.targetVersion > (projection.modelTargetVersions.get(member.memberId) ?? 0) + 1)
-        // A migration is the only phase that plans a range, and every phase may
-        // name the durable actual it starts from — the actual exists with or
-        // without an accepted target, so its presence is not the phase's tell.
-        || (operation.data.phase !== 'migration') !== (operation.data.range === undefined)
-        || (operation.data.range !== undefined && operation.data.range.startSeq > operation.data.range.endSeq)) {
+        // Every phase may name the durable actual it starts from — the actual
+        // exists with or without an accepted target, so its presence is not the
+        // phase's tell. No phase claims a range here: the completion names the
+        // exact compaction transaction it observed.
+        ) {
         throw new Error('invalid route admission prepared operation')
       }
       return
@@ -4337,7 +4334,6 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/route-migration-committed') {
       const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
       if (prior === undefined || prior.status !== 'prepared' || prior.phase !== 'migration'
-        || prior.range === undefined
         || !Number.isSafeInteger(operation.data.startSeq) || !Number.isSafeInteger(operation.data.endSeq)
         || operation.data.startSeq >= operation.data.endSeq
         || operation.data.startSeq < prior.sessionCutoffSeq
@@ -4790,7 +4786,6 @@ export class AgentTeamLedger {
         attempt: operation.data.attempt,
         phase: operation.data.phase,
         sessionCutoffSeq: operation.data.sessionCutoffSeq,
-        ...(operation.data.range === undefined ? {} : { range: operation.data.range }),
         pendingMessageIds: operation.data.pendingMessageIds,
         status: 'prepared',
       })

@@ -225,8 +225,6 @@ export interface AgentTeamRouteAdmissionPreparedOperation extends AgentTeamOpera
     readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
     /** Session log offset the attempt cut at; cold claims require effects after it. */
     readonly sessionCutoffSeq: number
-    /** The safe tool-paired range a migration will summarize, when this phase is one. */
-    readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
     /** Message identities of the pending input the attempt carries; never their bodies. */
     readonly pendingMessageIds: readonly string[]
   }
@@ -284,7 +282,6 @@ export interface AgentTeamHostRouteAttemptRequest {
   readonly workspaceId: WorkspaceId
   readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
   readonly sessionCutoffSeq: number
-  readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
   readonly pendingMessageIds: readonly string[]
 }
 
