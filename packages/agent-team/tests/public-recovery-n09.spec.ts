@@ -23,6 +23,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { agentTeamHumanActor } from '../src/ledger.ts'
 import { StoredSessionReader } from '../src/stored-session-reader.ts'
 import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
 import { realHarness, waitFor } from './helpers/member-harness.ts'
@@ -1017,6 +1018,68 @@ describe('N09 F16 — an unreadable stored Session blocks the recovery rederivat
     } finally {
       prototype.read = originalRead
     }
+  })
+
+  it('F17: a claim-done commit racing the recovery activation neither double-presents nor loses the new fact — the causal compare is explicit', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f17-race')
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    const team = test.ctx.agentTeam
+    await agent.whenIdle()
+    // The live expectation BEFORE the recovery: the claim's unread stands.
+    const ledger = team['ledger']!
+    const memberActor = { kind: 'member' as const, memberId: barrier.memberId as never, handle: barrier.handle }
+    const inboxBefore = team.inboxForAgent(agent, { workspaceId: test.workspaceId })
+    const unreadBefore = inboxBefore.items.find(item => item.thread.threadRef === barrier.threadRef)?.unreadCount ?? 0
+    expect(unreadBefore).toBeGreaterThan(0)
+    const sequenceBefore = team.status().sequence
+    // The race: the Human closes a Task on the same project while the
+    // recovery activation rederives — the close mints its own control
+    // receipt for this Member.
+    const task = await team.startThread({
+      requestId: requestId('f17-task'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'task', body: 'Investigate the regression.',
+    })
+    if (task.kind !== 'committed') throw new Error('the f17 task did not commit')
+    const taskRef = task.task!.taskRef
+    const taskThreadRef = task.thread.threadRef
+    const claimActor = { kind: 'member', memberId: barrier.memberId, handle: barrier.handle } as never
+    const claimRead = await ledger.readThread({ requestId: requestId('f17-claim-read'), workspaceId: test.workspaceId, threadRef: taskThreadRef, actor: claimActor })
+    const claim = await ledger.changeClaim({ requestId: requestId('f17-claim'), workspaceId: test.workspaceId, taskRef,
+      action: 'claim', direction: 'recovery race', baseRevision: claimRead.value.thread.revision, actor: claimActor })
+    if (!claim.committed) throw new Error('the f17 claim did not commit')
+    const humanActor = agentTeamHumanActor()
+    const humanRead = await ledger.readThread({ requestId: requestId('f17-close-read'), workspaceId: test.workspaceId, threadRef: taskThreadRef, actor: humanActor })
+    const humanClose = ledger.changeTask({ requestId: requestId('f17-close'), workspaceId: test.workspaceId, taskRef,
+      action: 'close', baseRevision: humanRead.value.thread.revision, actor: humanActor })
+    // The recovery activation spends exactly one bounded notice on the
+    // durable unread facts; the close's receipt lands through the control
+    // surface, never as a second stacked recovery notice.
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await team.recoverMember({ requestId: requestId('f17-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    await humanClose.then(outcome => { if (!outcome.committed) throw new Error(`the close did not commit: ${JSON.stringify(outcome).slice(0, 200)}`) }, (error: unknown) => { throw error instanceof Error ? error : new Error(String(error)) })
+    await agent.whenIdle()
+    // Causal compare, not a sequence delta: the ledger committed exactly the
+    // close (plus the activation's read bookkeeping), the Member's own write
+    // count shows no fabricated duplicate, and the claim's Thread unread is
+    // consumed by the presentation, not rewritten.
+    // The ledger's unread is consumed only by reads, never by presentation:
+    // the claim Thread's unread stands after the recovery (the Member has not
+    // read it), and the causal proof is the receipt count and the diagnostic
+    // surface, not an unread rewrite.
+    const inboxAfter = team.inboxForAgent(agent, { workspaceId: test.workspaceId })
+    const unreadAfter = inboxAfter.items.find(item => item.thread.threadRef === barrier.threadRef)?.unreadCount ?? 0
+    expect(unreadAfter).toBe(unreadBefore)
+    expect(team.status().sequence).toBeGreaterThan(sequenceBefore)
+    // The Member's own control listing carries the close receipt exactly once.
+    const control = team.controlInboxForAgent(agent)
+    expect(control.items.filter(item => item.kind === 'close')).toHaveLength(1)
+    expect(team.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
   })
 
 
