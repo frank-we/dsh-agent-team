@@ -1,0 +1,246 @@
+/**
+ * Route admission ledger records — the batch-A narrow surface of M05.
+ *
+ * The five route kinds are Host-authority facts in the append-only operation
+ * ledger: these tests pin that they append, fold, re-derive identically after a
+ * cold restart, collide on a reused identity with a different payload, and
+ * produce no collaboration notice (no Message, Activity, Inbox delta or
+ * Attention change) while they do it. The gate that drives them, the Host
+ * projection, and the acceptance matrix keep their own suites; nothing here
+ * re-implements the Session-side effect.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import Storage from '@deepseek-ai/dsh-storage'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
+import { agentTeamDomainSpec } from '../src/spec.ts'
+import type {
+  AgentTeamMemberId,
+  AgentTeamOperation,
+  AgentTeamOperationId,
+  AgentTeamReceiptRef,
+  AgentTeamRouteAttempt,
+  AgentTeamTargetVersion,
+} from '../src/types.ts'
+
+const alpha = WorkspaceId('workspace:alpha')
+const human = agentTeamHumanActor()
+const host = agentTeamHostActor()
+const cleanups: Array<() => Promise<void>> = []
+const memberId = 'member:route' as AgentTeamMemberId
+
+afterEach(async () => {
+  await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
+})
+
+type Table = KvTable<AgentTeamOperationId, AgentTeamOperation>
+
+/** A fresh memory domain: the same Table object is handed to a second ledger to model a cold restart. */
+async function openLedger(pool: MemoryMediaPool = new MemoryMediaPool()): Promise<{ readonly pool: MemoryMediaPool; readonly table: Table; readonly ledger: AgentTeamLedger }> {
+  const ctx = new Context()
+  await ctx.plugin(Storage)
+  ctx.storage.backend.register('memory', new MemoryStorageBackend(pool))
+  const facility = new DomainFacility(ctx, { backend: 'memory', routes: {} })
+  ctx.storage.mount('domain', facility)
+  ctx.provide('storageDomain', facility)
+  cleanups.push(async () => { await facility.closeAll() })
+  const domain = await ctx.storageDomain.open(agentTeamDomainSpec)
+  const table = domain.table('operations') as unknown as Table
+  const ledger = new AgentTeamLedger(table)
+  await ledger.initialize()
+  await ledger.addMember({
+    requestId: 'request:route-add-member' as AgentTeamOperation['requestId'], actor: human, workspaceId: alpha,
+    handle: 'route-agent', description: 'Route admission probe', presetId: 'team-member', projectRefs: [],
+    member: {
+      memberId, sessionId: SessionId('session:protocol'), workspaceId: alpha, handle: 'route-agent',
+      description: 'Route admission probe', presetId: 'team-member', privateMemoryPath: '/tmp/route-member', state: 'enabled',
+    },
+  })
+  const saved = await ledger.submitMemberModelTarget({
+    requestId: 'request:route-target' as AgentTeamOperation['requestId'], actor: human, memberId,
+    model: { provider: 'protocol', model: 'protocol-large' }, expectedTargetVersion: 0 as AgentTeamTargetVersion,
+  })
+  if (saved.value.kind !== 'accepted') throw new Error(`the target submission must be accepted, received '${saved.value.kind}'`)
+  return { pool, table, ledger }
+}
+
+const attemptOf = (attemptId: string, receiptRef: AgentTeamReceiptRef): AgentTeamRouteAttempt => ({
+  attemptId,
+  memberId,
+  sessionId: SessionId('session:protocol'),
+  targetVersion: 1,
+  receiptRef,
+  intent: { provider: 'protocol', model: 'protocol-large' },
+  route: { provider: 'protocol', model: 'protocol-large' },
+  fromRoute: { provider: 'protocol', model: 'protocol-small' },
+})
+
+describe('route admission ledger records', () => {
+  it('appends one attempt through prepare, migration commit and request association', async () => {
+    const { ledger } = await openLedger()
+    const prepared = await ledger.recordRouteAdmissionPrepared({
+      actor: host,
+      attempt: attemptOf('attempt:migration', 'receipt:route-target' as AgentTeamReceiptRef),
+      workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 7,
+      range: { startSeq: 8, endSeq: 12 }, pendingMessageIds: ['message:route-pending'],
+    })
+    expect(prepared.committed).toBe(true)
+
+    const committed = await ledger.recordRouteMigrationCommitted({
+      actor: host, attempt: attemptOf('attempt:migration', 'receipt:route-target' as AgentTeamReceiptRef),
+      compactionId: 'compaction:route-1', startSeq: 8, endSeq: 12, flushParticipated: true,
+    })
+    expect(committed.committed).toBe(true)
+
+    const associated = await ledger.recordRouteRequestAssociated({
+      actor: host, attempt: attemptOf('attempt:migration', 'receipt:route-target' as AgentTeamReceiptRef), headerSeq: 13,
+    })
+    expect(associated.committed).toBe(true)
+
+    const state = ledger.routeAttemptStates().get('attempt:migration')
+    expect(state).toMatchObject({
+      phase: 'migration', sessionCutoffSeq: 7, status: 'associated', headerSeq: 13,
+      compactionId: 'compaction:route-1', startSeq: 8, endSeq: 12, flushParticipated: true,
+    })
+    expect(state?.range).toEqual({ startSeq: 8, endSeq: 12 })
+    expect(state?.pendingMessageIds).toEqual(['message:route-pending'])
+  })
+
+  it('folds a stopped attempt and a paused attempt as terminal states', async () => {
+    const { ledger } = await openLedger()
+    const stoppedAttempt = attemptOf('attempt:stopped', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: stoppedAttempt, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 3, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionStopped({ actor: host, attempt: stoppedAttempt, detail: 'the target changed under the admission' })
+    expect(ledger.routeAttemptStates().get('attempt:stopped')).toMatchObject({
+      status: 'stopped', detail: 'the target changed under the admission',
+    })
+
+    const pausedAttempt = attemptOf('attempt:paused', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: pausedAttempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 5,
+      range: { startSeq: 6, endSeq: 9 }, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({
+      actor: host, attempt: pausedAttempt, stage: 'summary-failed', detail: 'the summary did not shrink the shadowed content',
+    })
+    expect(ledger.routeAttemptStates().get('attempt:paused')).toMatchObject({
+      status: 'paused', stage: 'summary-failed', detail: 'the summary did not shrink the shadowed content',
+    })
+  })
+
+  it('re-derives every attempt identity identically after a cold restart', async () => {
+    const opened = await openLedger()
+    const { pool, table, ledger } = opened
+    const migration = attemptOf('attempt:cold-migration', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: migration, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2,
+      range: { startSeq: 3, endSeq: 5 }, pendingMessageIds: ['message:cold'],
+    })
+    await ledger.recordRouteMigrationCommitted({
+      actor: host, attempt: migration, compactionId: 'compaction:cold-1', startSeq: 3, endSeq: 5, flushParticipated: false,
+    })
+    await ledger.recordRouteRequestAssociated({ actor: host, attempt: migration, headerSeq: 6 })
+    const paused = attemptOf('attempt:cold-paused', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: paused, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: host, attempt: paused, stage: 'capacity-unknown', detail: 'no route declared its window' })
+    const hot = new Map(ledger.routeAttemptStates())
+
+    const reopened = new AgentTeamLedger(table)
+    reopened.validate()
+    expect([...reopened.routeAttemptStates()]).toEqual([...hot])
+  })
+
+  it('resolves a retried identity with the stored receipt and refuses a different payload', async () => {
+    const { ledger } = await openLedger()
+    const attempt = attemptOf('attempt:retry', 'receipt:route-target' as AgentTeamReceiptRef)
+    const first = await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 4,
+      range: { startSeq: 5, endSeq: 8 }, pendingMessageIds: ['message:retry'],
+    })
+    const again = await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 4,
+      range: { startSeq: 5, endSeq: 8 }, pendingMessageIds: ['message:retry'],
+    })
+    expect(again.committed).toBe(false)
+    expect(again.value).toEqual(first.value)
+    // One attempt, one prepared record: the retry did not append a second one.
+    expect(ledger.routeAttemptStates().size).toBe(1)
+
+    await expect(ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 4, pendingMessageIds: ['message:retry'],
+    })).rejects.toThrow(/was reused with a different operation or payload/)
+  })
+
+  it('refuses a request association whose attempt has no committed migration, on replay or on write', async () => {
+    const { table, ledger } = await openLedger()
+    const attempt = attemptOf('attempt:orphan', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2,
+      range: { startSeq: 3, endSeq: 4 }, pendingMessageIds: [],
+    })
+    const recordsBefore = storedRecordsOf(ledger).length
+    await expect(ledger.recordRouteRequestAssociated({ actor: host, attempt, headerSeq: 5 }))
+      .rejects.toThrow(/has no committed migration to associate a request with/)
+
+    // A cold ledger re-derives the same refusal: the folded state still holds
+    // the attempt as prepared, so the next association is judged against it and
+    // appends nothing.
+    const reopened = new AgentTeamLedger(table)
+    expect(reopened.routeAttemptStates().get('attempt:orphan')).toMatchObject({ status: 'prepared' })
+    await expect(reopened.recordRouteRequestAssociated({ actor: host, attempt, headerSeq: 5 }))
+      .rejects.toThrow(/has no committed migration to associate a request with/)
+    expect(storedRecordsOf(reopened).length, 'a refused write appends nothing').toBe(recordsBefore)
+  })
+
+  it('produces no collaboration notice for any route record', async () => {
+    const { ledger } = await openLedger()
+    const attempt = attemptOf('attempt:quiet', 'receipt:route-target' as AgentTeamReceiptRef)
+    const prepared = await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 1,
+      range: { startSeq: 2, endSeq: 3 }, pendingMessageIds: [],
+    })
+    const committed = await ledger.recordRouteMigrationCommitted({
+      actor: host, attempt, compactionId: 'compaction:quiet', startSeq: 2, endSeq: 3, flushParticipated: true,
+    })
+    const associated = await ledger.recordRouteRequestAssociated({ actor: host, attempt, headerSeq: 4 })
+    const paused = attemptOf('attempt:quiet-paused', 'receipt:route-target' as AgentTeamReceiptRef)
+    const pausePrepared = await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: paused, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, pendingMessageIds: [],
+    })
+    const pausedOut = await ledger.recordRouteAdmissionPaused({ actor: host, attempt: paused, stage: 'retired', detail: 'the Member left' })
+    const stopped = attemptOf('attempt:quiet-stopped', 'receipt:route-target' as AgentTeamReceiptRef)
+    const stoppedPrepared = await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: stopped, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, pendingMessageIds: [],
+    })
+    const stoppedOut = await ledger.recordRouteAdmissionStopped({ actor: host, attempt: stopped, detail: 'stopped before the effect' })
+
+    for (const record of [prepared, committed, associated, pausePrepared, pausedOut, stoppedPrepared, stoppedOut]) {
+      const operation = storedOperationOf(ledger, record.value.operationId)
+      expect('inbox' in operation.data, 'no route record carries an Inbox delta').toBe(false)
+      const scopes = ledger.changeScopesOf(operation)
+      expect(scopes, 'a route record wakes exactly the scopes it changed').toBeDefined()
+      for (const scope of scopes ?? []) expect(scope.kind, 'a route record wakes only its workspace').toBe('workspace')
+    }
+  })
+})
+
+/** The one stored record a receipt refers to. */
+function storedOperationOf(ledger: AgentTeamLedger, operationId: AgentTeamOperationId): AgentTeamOperation {
+  const found = storedRecordsOf(ledger).find(operation => operation.operationId === operationId)
+  if (found === undefined) throw new Error(`no stored operation '${operationId}'`)
+  return found
+}
+
+function storedRecordsOf(ledger: AgentTeamLedger): readonly AgentTeamOperation[] {
+  const internals = ledger as unknown as { readonly state: { readonly ordered: readonly AgentTeamOperation[] } }
+  return internals.state.ordered
+}

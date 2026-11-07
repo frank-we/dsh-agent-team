@@ -193,6 +193,134 @@ export interface AgentTeamMemberUpdatedOperation extends AgentTeamOperationBase 
 }
 
 /**
+ * Stable identity of one route admission attempt. The attempt names the exact
+ * Session/generation it prepares and the accepted target version it freezes,
+ * so a cold replay claims its effects by identity, never by a bare version.
+ */
+export interface AgentTeamRouteAttempt {
+  /** Opaque identity this attempt is known by across prepare, effect, and completion. */
+  readonly attemptId: string
+  readonly memberId: AgentTeamMemberId
+  /** The exact live Session the attempt prepares; its log owns the effect facts. */
+  readonly sessionId: SessionId
+  /** The accepted target version frozen at admission; version 0 has no receipt. */
+  readonly targetVersion: number
+  /** Stable reference to the acceptance this attempt froze under; absent for version 0. */
+  readonly receiptRef?: AgentTeamReceiptRef | undefined
+  /** The intent frozen at admission — a selection, or `null` to inherit the Host default. */
+  readonly intent: AgentTeamModelSelection | null
+  /** The resolved route the admission froze, Host default already applied. */
+  readonly route: AgentTeamModelSelection
+  /** The durable actual route the attempt starts from, when one exists. */
+  readonly fromRoute?: AgentTeamModelSelection | undefined
+}
+
+/** One prepared route admission attempt, durable before any external effect runs. */
+export interface AgentTeamRouteAdmissionPreparedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/route-admission-prepared'
+  readonly data: {
+    readonly attempt: AgentTeamRouteAttempt
+    readonly workspaceId: WorkspaceId
+    /** Which admission branch this attempt is: only a route change migrates. */
+    readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
+    /** Session log offset the attempt cut at; cold claims require effects after it. */
+    readonly sessionCutoffSeq: number
+    /** The safe tool-paired range a migration will summarize, when this phase is one. */
+    readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
+    /** Message identities of the pending input the attempt carries; never their bodies. */
+    readonly pendingMessageIds: readonly string[]
+  }
+}
+
+/** One attempt ended before any external effect ran (a fence stop the ledger records as stopped-before-effect). */
+export interface AgentTeamRouteAdmissionStoppedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/route-admission-stopped'
+  readonly data: {
+    readonly attempt: AgentTeamRouteAttempt
+    readonly detail: string
+  }
+}
+
+/** One migration summary committed, associated by attempt identity and the real Session transaction. */
+export interface AgentTeamRouteMigrationCommittedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/route-migration-committed'
+  readonly data: {
+    readonly attempt: AgentTeamRouteAttempt
+    /** The exact compaction the parent engine committed; only it may be claimed. */
+    readonly compactionId: string
+    /** The Session sequences of the marker pair that proves the real transaction. */
+    readonly startSeq: number
+    readonly endSeq: number
+    /** Whether a real persistence listener participated in the barrier that preceded this record. */
+    readonly flushParticipated: boolean
+  }
+}
+
+/** One real ordinary request associated with its admission attempt by durable evidence. */
+export interface AgentTeamRouteRequestAssociatedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/route-request-associated'
+  readonly data: {
+    readonly attempt: AgentTeamRouteAttempt
+    /** The header/series position the real request logged after this admission. */
+    readonly headerSeq: number
+  }
+}
+
+/** One admission failure paused the Member's new normal, with its structured diagnostic. */
+export interface AgentTeamRouteAdmissionPausedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/route-admission-paused'
+  readonly data: {
+    readonly attempt: AgentTeamRouteAttempt
+    /** Structured stage the failure landed in; never a raw error string alone. */
+    readonly stage: 'capacity-unknown' | 'summary-failed' | 'commit-unknown' | 'normal-capacity' | 'target-changed' | 'retired'
+    readonly detail: string
+  }
+}
+
+/** Host-authority write of one prepared route admission attempt. Not a Remote surface: the admission gate calls the ledger directly. */
+export interface AgentTeamHostRouteAttemptRequest {
+  readonly actor: AgentTeamHostActor
+  readonly attempt: AgentTeamRouteAttempt
+  readonly workspaceId: WorkspaceId
+  readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
+  readonly sessionCutoffSeq: number
+  readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
+  readonly pendingMessageIds: readonly string[]
+}
+
+/** Host-authority write of one attempt stopped before any external effect ran. */
+export interface AgentTeamHostRouteStopRequest {
+  readonly actor: AgentTeamHostActor
+  readonly attempt: AgentTeamRouteAttempt
+  readonly detail: string
+}
+
+/** Host-authority write of one migration summary's durable association with its attempt. */
+export interface AgentTeamHostRouteCommitRequest {
+  readonly actor: AgentTeamHostActor
+  readonly attempt: AgentTeamRouteAttempt
+  readonly compactionId: string
+  readonly startSeq: number
+  readonly endSeq: number
+  readonly flushParticipated: boolean
+}
+
+/** Host-authority write of one real ordinary request's association with its attempt. */
+export interface AgentTeamHostRouteAssociationRequest {
+  readonly actor: AgentTeamHostActor
+  readonly attempt: AgentTeamRouteAttempt
+  readonly headerSeq: number
+}
+
+/** Host-authority write of one admission failure as a durable pause. */
+export interface AgentTeamHostRoutePauseRequest {
+  readonly actor: AgentTeamHostActor
+  readonly attempt: AgentTeamRouteAttempt
+  readonly stage: 'capacity-unknown' | 'summary-failed' | 'commit-unknown' | 'normal-capacity' | 'target-changed' | 'retired'
+  readonly detail: string
+}
+
+/**
  * Durable acceptance of one Member's persistent model target through the narrow
  * Team interface (edit-Agent entry, or a legacy entry delegated by the Host).
  * The acceptance moves the Member's model fact, bumps the per-Member target
@@ -532,6 +660,11 @@ export type AgentTeamOperation =
   | AgentTeamProjectUpdatedOperation
   | AgentTeamMemberUpdatedOperation
   | AgentTeamMemberModelTargetSubmittedOperation
+  | AgentTeamRouteAdmissionPreparedOperation
+  | AgentTeamRouteAdmissionStoppedOperation
+  | AgentTeamRouteMigrationCommittedOperation
+  | AgentTeamRouteRequestAssociatedOperation
+  | AgentTeamRouteAdmissionPausedOperation
   | AgentTeamProjectMemberAddedOperation
   | AgentTeamProjectMemberRemovedOperation
   | AgentTeamMemberWorkspaceJoinedOperation

@@ -58,6 +58,7 @@ import type {
   AgentTeamOperationReceipt,
   AgentTeamReceiptRef,
   AgentTeamRequestId,
+  AgentTeamRouteAttempt,
   AgentTeamTargetVersion,
   AgentTeamTask,
   AgentTeamTaskRef,
@@ -729,6 +730,65 @@ const memberModelTargetSubmitted: Op<'team/member-model-target-submitted'> = {
   },
 }
 
+/**
+ * Route admission fixtures. Their request ids are the derived identities the
+ * Host write path itself computes from the attempt, so the retry harness that
+ * injects a stored record under its request id exercises the real comparator
+ * instead of a fabricated one.
+ */
+const routeAttempt: AgentTeamRouteAttempt = {
+  attemptId: 'attempt:protocol-1',
+  memberId,
+  sessionId: SessionId('session:protocol'),
+  targetVersion: 1,
+  receiptRef: 'receipt:protocol-route' as AgentTeamReceiptRef,
+  intent: { provider: 'protocol', model: 'protocol-large' },
+  route: { provider: 'protocol', model: 'protocol-large' },
+  fromRoute: { provider: 'protocol', model: 'protocol-small' },
+}
+
+const routePrepared: Op<'team/route-admission-prepared'> = {
+  ...opBase('operation:protocol-route-prepared', 'agent-team:route-prepared:attempt:protocol-1', 42, hostActor),
+  previousOperationId,
+  kind: 'team/route-admission-prepared',
+  data: {
+    attempt: routeAttempt,
+    workspaceId: alpha,
+    phase: 'migration',
+    sessionCutoffSeq: 7,
+    range: { startSeq: 8, endSeq: 12 },
+    pendingMessageIds: ['message:protocol-pending'],
+  },
+}
+
+const routeStopped: Op<'team/route-admission-stopped'> = {
+  ...opBase('operation:protocol-route-stopped', 'agent-team:route-stopped:attempt:protocol-1', 43, hostActor),
+  previousOperationId,
+  kind: 'team/route-admission-stopped',
+  data: { attempt: routeAttempt, detail: 'the admission stopped before any effect ran' },
+}
+
+const routeCommitted: Op<'team/route-migration-committed'> = {
+  ...opBase('operation:protocol-route-committed', 'agent-team:route-committed:attempt:protocol-1', 44, hostActor),
+  previousOperationId,
+  kind: 'team/route-migration-committed',
+  data: { attempt: routeAttempt, compactionId: 'compaction:protocol-1', startSeq: 8, endSeq: 12, flushParticipated: true },
+}
+
+const routeAssociated: Op<'team/route-request-associated'> = {
+  ...opBase('operation:protocol-route-associated', 'agent-team:route-associated:attempt:protocol-1', 45, hostActor),
+  previousOperationId,
+  kind: 'team/route-request-associated',
+  data: { attempt: routeAttempt, headerSeq: 13 },
+}
+
+const routePaused: Op<'team/route-admission-paused'> = {
+  ...opBase('operation:protocol-route-paused', 'agent-team:route-paused:attempt:protocol-1', 46, hostActor),
+  previousOperationId,
+  kind: 'team/route-admission-paused',
+  data: { attempt: routeAttempt, stage: 'summary-failed', detail: 'the summary did not shrink the shadowed content' },
+}
+
 const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
   'team/initialized': {
     stored: initialized,
@@ -1024,6 +1084,99 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         expectedTargetVersion: memberModelTargetSubmitted.data.targetVersion as AgentTeamTargetVersion,
       }),
       changedOutcome: 'resolved-conflict',
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/route-admission-prepared': {
+    stored: routePrepared,
+    legacyShapes: [],
+    retry: {
+      same: async () => await ledger.recordRouteAdmissionPrepared({
+        actor: hostActor,
+        attempt: routePrepared.data.attempt,
+        workspaceId: routePrepared.data.workspaceId,
+        phase: routePrepared.data.phase,
+        sessionCutoffSeq: routePrepared.data.sessionCutoffSeq,
+        ...(routePrepared.data.range === undefined ? {} : { range: routePrepared.data.range }),
+        pendingMessageIds: routePrepared.data.pendingMessageIds,
+      }),
+      // A different admission branch under the same attempt identity is a
+      // collision, not a second prepared attempt.
+      changed: () => ledger.recordRouteAdmissionPrepared({
+        actor: hostActor,
+        attempt: routePrepared.data.attempt,
+        workspaceId: routePrepared.data.workspaceId,
+        phase: 'same',
+        sessionCutoffSeq: routePrepared.data.sessionCutoffSeq,
+        pendingMessageIds: routePrepared.data.pendingMessageIds,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/route-admission-stopped': {
+    stored: routeStopped,
+    legacyShapes: [],
+    retry: {
+      same: async () => await ledger.recordRouteAdmissionStopped({
+        actor: hostActor, attempt: routeStopped.data.attempt, detail: routeStopped.data.detail,
+      }),
+      changed: () => ledger.recordRouteAdmissionStopped({
+        actor: hostActor, attempt: routeStopped.data.attempt, detail: 'a different diagnostic for the same stop',
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/route-migration-committed': {
+    stored: routeCommitted,
+    legacyShapes: [],
+    retry: {
+      same: async () => await ledger.recordRouteMigrationCommitted({
+        actor: hostActor,
+        attempt: routeCommitted.data.attempt,
+        compactionId: routeCommitted.data.compactionId,
+        startSeq: routeCommitted.data.startSeq,
+        endSeq: routeCommitted.data.endSeq,
+        flushParticipated: routeCommitted.data.flushParticipated,
+      }),
+      changed: () => ledger.recordRouteMigrationCommitted({
+        actor: hostActor,
+        attempt: routeCommitted.data.attempt,
+        compactionId: routeCommitted.data.compactionId,
+        startSeq: routeCommitted.data.startSeq,
+        endSeq: 11,
+        flushParticipated: routeCommitted.data.flushParticipated,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/route-request-associated': {
+    stored: routeAssociated,
+    legacyShapes: [],
+    retry: {
+      same: async () => await ledger.recordRouteRequestAssociated({
+        actor: hostActor, attempt: routeAssociated.data.attempt, headerSeq: routeAssociated.data.headerSeq,
+      }),
+      changed: () => ledger.recordRouteRequestAssociated({
+        actor: hostActor, attempt: routeAssociated.data.attempt, headerSeq: 12,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/route-admission-paused': {
+    stored: routePaused,
+    legacyShapes: [],
+    retry: {
+      same: async () => await ledger.recordRouteAdmissionPaused({
+        actor: hostActor, attempt: routePaused.data.attempt, stage: routePaused.data.stage, detail: routePaused.data.detail,
+      }),
+      changed: () => ledger.recordRouteAdmissionPaused({
+        actor: hostActor, attempt: routePaused.data.attempt, stage: 'capacity-unknown', detail: routePaused.data.detail,
+      }),
     },
     legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'derived', inbox: 'none' },

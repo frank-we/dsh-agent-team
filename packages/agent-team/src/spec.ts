@@ -16,6 +16,7 @@ import type {
   AgentTeamOperationId,
   AgentTeamReceiptRef,
   AgentTeamRequestId,
+  AgentTeamRouteAttempt,
   AgentTeamTargetVersion,
   AgentTeamTaskRef,
   AgentTeamThreadRef,
@@ -61,6 +62,30 @@ const modelSelectionSchema = z.object({
   provider,
   model,
   ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+}))
+
+const routeAdmissionPhaseSchema = z.enum(['first', 'same', 'effort-only', 'migration'])
+
+const routePauseStageSchema = z.enum(['capacity-unknown', 'summary-failed', 'commit-unknown', 'normal-capacity', 'target-changed', 'retired'])
+
+const routeAttemptSchema = z.object({
+  attemptId: z.string().min(1),
+  memberId: memberIdSchema,
+  sessionId: sessionIdSchema,
+  targetVersion: z.number().int().nonnegative(),
+  receiptRef: receiptRefSchema.optional(),
+  intent: z.union([modelSelectionSchema, z.null()]),
+  route: modelSelectionSchema,
+  fromRoute: modelSelectionSchema.optional(),
+}).strict().transform(({ attemptId, memberId, sessionId, targetVersion, receiptRef, intent, route, fromRoute }): AgentTeamRouteAttempt => ({
+  attemptId,
+  memberId,
+  sessionId,
+  targetVersion,
+  ...(receiptRef === undefined ? {} : { receiptRef }),
+  intent,
+  route,
+  ...(fromRoute === undefined ? {} : { fromRoute }),
 }))
 
 // Allow-list entries are plain strings, never validated against known names here: committing must survive Harness upgrades that rename or remove tools, so divergence is derived at activation (see AgentTeamCapabilityWarning).
@@ -539,6 +564,49 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
       targetVersion: targetVersionSchema,
       receipt: receiptRefSchema,
     }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/route-admission-prepared'),
+    data: z.object({
+      attempt: routeAttemptSchema,
+      workspaceId: workspaceIdSchema,
+      phase: routeAdmissionPhaseSchema,
+      sessionCutoffSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      range: z.object({ startSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), endSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict().optional(),
+      pendingMessageIds: z.array(z.string().min(1)),
+    }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/route-admission-stopped'),
+    data: z.object({ attempt: routeAttemptSchema, detail: z.string().min(1) }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/route-migration-committed'),
+    data: z.object({
+      attempt: routeAttemptSchema,
+      compactionId: z.string().min(1),
+      startSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      endSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      flushParticipated: z.boolean(),
+    }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/route-request-associated'),
+    data: z.object({ attempt: routeAttemptSchema, headerSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/route-admission-paused'),
+    data: z.object({ attempt: routeAttemptSchema, stage: routePauseStageSchema, detail: z.string().min(1) }).strict(),
   }).strict(),
   z.object({
     ...operationBase,
