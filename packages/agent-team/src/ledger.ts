@@ -1266,7 +1266,10 @@ export class AgentTeamLedger {
       if (existing !== undefined) {
         if (existing.kind !== 'team/route-admission-prepared'
           || !isDeepStrictEqual(existing.data.attempt, request.attempt)
-          || existing.data.phase !== request.phase) {
+          || existing.data.phase !== request.phase
+          || existing.data.workspaceId !== request.workspaceId
+          || existing.data.sessionCutoffSeq !== request.sessionCutoffSeq
+          || !isDeepStrictEqual(existing.data.pendingMessageIds, [...request.pendingMessageIds])) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
@@ -1293,24 +1296,22 @@ export class AgentTeamLedger {
   /** Record one attempt that ended before any external effect ran; no effect record may follow it. */
   recordRouteAdmissionStopped(request: AgentTeamHostRouteStopRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
     return this.enqueue(async () => {
-      const requestId = `agent-team:route-stopped:${request.attempt.attemptId}` as AgentTeamRequestId
+      const requestId = `agent-team:route-stopped:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
-        if (existing.kind !== 'team/route-admission-stopped' || !isDeepStrictEqual(existing.data.attempt, request.attempt)
-          || existing.data.detail !== request.detail) {
+        if (existing.kind !== 'team/route-admission-stopped' || existing.data.detail !== request.detail) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
       }
       this.requireHostActor(request.actor)
-      this.assertRouteAttemptMember(request.attempt)
       if (request.detail.trim() === '') throw new Error('a stopped route attempt needs its diagnostic detail')
-      const live = this.state.routeAttempts.get(request.attempt.attemptId)
-      if (live === undefined || live.status !== 'prepared') throw new Error(`the route attempt '${request.attempt.attemptId}' is not prepared`)
+      const attempt = this.routeAttemptForWrite(request.attemptId, 'prepared')
+      this.assertRouteAttemptMember(attempt)
       const operation: AgentTeamRouteAdmissionStoppedOperation = Object.freeze({
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-admission-stopped',
-        data: Object.freeze({ attempt: request.attempt, detail: request.detail }),
+        data: Object.freeze({ attempt, detail: request.detail }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1326,22 +1327,29 @@ export class AgentTeamLedger {
    */
   recordRouteMigrationCommitted(request: AgentTeamHostRouteCommitRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
     return this.enqueue(async () => {
-      const requestId = `agent-team:route-committed:${request.attempt.attemptId}` as AgentTeamRequestId
+      const requestId = `agent-team:route-committed:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
-        if (existing.kind !== 'team/route-migration-committed' || !isDeepStrictEqual(existing.data.attempt, request.attempt)
+        if (existing.kind !== 'team/route-migration-committed'
           || existing.data.compactionId !== request.compactionId
-          || existing.data.startSeq !== request.startSeq || existing.data.endSeq !== request.endSeq) {
+          || existing.data.startSeq !== request.startSeq || existing.data.endSeq !== request.endSeq
+          || existing.data.flushParticipated !== request.flushParticipated) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
       }
       this.requireHostActor(request.actor)
-      this.assertRouteAttemptMember(request.attempt)
-      const live = this.state.routeAttempts.get(request.attempt.attemptId)
-      if (live === undefined || live.status !== 'prepared' || live.phase !== 'migration') {
-        throw new Error(`the route attempt '${request.attempt.attemptId}' is not a prepared migration`)
-      }
+      // A completion is durable only when a real persistence listener joined
+      // the barrier that preceded it: `false` is refused here, never folded as
+      // a committed migration.
+      if (request.flushParticipated !== true) throw new Error('a migration commit requires a barrier a persistence listener joined')
+      // The completion is the transition itself: the attempt must still be the
+      // prepared migration this ledger holds, and only a migration phase closes
+      // this way.
+      const attempt = this.routeAttemptForWrite(request.attemptId, 'prepared')
+      const live = this.state.routeAttempts.get(request.attemptId)!
+      if (live.phase !== 'migration') throw new Error(`the route attempt '${request.attemptId}' is not a prepared migration`)
+      this.assertRouteAttemptMember(attempt)
       if (request.compactionId.trim() === '' || !Number.isSafeInteger(request.startSeq) || !Number.isSafeInteger(request.endSeq)
         || request.startSeq >= request.endSeq || request.startSeq < live.sessionCutoffSeq) {
         throw new Error('the migration completion names an unusable compaction transaction')
@@ -1350,7 +1358,7 @@ export class AgentTeamLedger {
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-migration-committed',
         data: Object.freeze({
-          attempt: request.attempt,
+          attempt,
           compactionId: request.compactionId,
           startSeq: request.startSeq,
           endSeq: request.endSeq,
@@ -1366,28 +1374,25 @@ export class AgentTeamLedger {
   /** Record that one real ordinary request went out under its attempt, by the header position it logged. */
   recordRouteRequestAssociated(request: AgentTeamHostRouteAssociationRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
     return this.enqueue(async () => {
-      const requestId = `agent-team:route-associated:${request.attempt.attemptId}` as AgentTeamRequestId
+      const requestId = `agent-team:route-associated:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
-        if (existing.kind !== 'team/route-request-associated' || !isDeepStrictEqual(existing.data.attempt, request.attempt)
-          || existing.data.headerSeq !== request.headerSeq) {
+        if (existing.kind !== 'team/route-request-associated' || existing.data.headerSeq !== request.headerSeq) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
       }
       this.requireHostActor(request.actor)
-      this.assertRouteAttemptMember(request.attempt)
-      const live = this.state.routeAttempts.get(request.attempt.attemptId)
-      if (live === undefined || live.status !== 'committed') {
-        throw new Error(`the route attempt '${request.attempt.attemptId}' has no committed migration to associate a request with`)
-      }
+      const attempt = this.routeAttemptForAssociation(request.attemptId)
+      this.assertRouteAttemptMember(attempt)
+      const live = this.state.routeAttempts.get(request.attemptId)!
       if (!Number.isSafeInteger(request.headerSeq) || request.headerSeq <= live.sessionCutoffSeq) {
         throw new Error('the request association names an unusable header position')
       }
       const operation: AgentTeamRouteRequestAssociatedOperation = Object.freeze({
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-request-associated',
-        data: Object.freeze({ attempt: request.attempt, headerSeq: request.headerSeq }),
+        data: Object.freeze({ attempt, headerSeq: request.headerSeq }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1398,24 +1403,22 @@ export class AgentTeamLedger {
   /** Record one admission failure as a durable pause of the Member's new normal. */
   recordRouteAdmissionPaused(request: AgentTeamHostRoutePauseRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
     return this.enqueue(async () => {
-      const requestId = `agent-team:route-paused:${request.attempt.attemptId}` as AgentTeamRequestId
+      const requestId = `agent-team:route-paused:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
-        if (existing.kind !== 'team/route-admission-paused' || !isDeepStrictEqual(existing.data.attempt, request.attempt)
+        if (existing.kind !== 'team/route-admission-paused'
           || existing.data.stage !== request.stage || existing.data.detail !== request.detail) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
       }
       this.requireHostActor(request.actor)
-      this.assertRouteAttemptMember(request.attempt)
       if (request.detail.trim() === '') throw new Error('a paused route attempt needs its diagnostic detail')
-      const live = this.state.routeAttempts.get(request.attempt.attemptId)
-      if (live === undefined || live.status !== 'prepared') throw new Error(`the route attempt '${request.attempt.attemptId}' is not prepared`)
+      const attempt = this.routeAttemptForWrite(request.attemptId, 'prepared')
       const operation: AgentTeamRouteAdmissionPausedOperation = Object.freeze({
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-admission-paused',
-        data: Object.freeze({ attempt: request.attempt, stage: request.stage, detail: request.detail }),
+        data: Object.freeze({ attempt, stage: request.stage, detail: request.detail }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1433,6 +1436,40 @@ export class AgentTeamLedger {
   }
 
   /**
+   * The attempt a later route record belongs to, as this ledger's own prepared
+   * record holds it. A record naming an attempt the fold does not hold in the
+   * state its kind requires is refused, and the stored record carries the
+   * prepared identity — never a caller's restatement of it.
+   */
+  private routeAttemptForWrite(attemptId: string, expected: 'prepared' | 'committed'): AgentTeamRouteAttempt {
+    const live = this.state.routeAttempts.get(attemptId)
+    if (live === undefined) throw new Error(`the route attempt '${attemptId}' is unknown to this ledger`)
+    if (expected === 'prepared' && live.status !== 'prepared') throw new Error(`the route attempt '${attemptId}' is not prepared`)
+    if (expected === 'committed' && (live.status !== 'committed' || live.phase !== 'migration')) {
+      throw new Error(`the route attempt '${attemptId}' has no committed migration`)
+    }
+    return live.attempt
+  }
+
+  /**
+   * The attempt a request association belongs to: a migration's real request
+   * closes only after its migration committed, while a first, same, or
+   * effort-only admission closes straight from its prepared attempt — those
+   * phases run no compaction, so demanding a commit would leave them open
+   * forever.
+   */
+  private routeAttemptForAssociation(attemptId: string): AgentTeamRouteAttempt {
+    const live = this.state.routeAttempts.get(attemptId)
+    if (live === undefined) throw new Error(`the route attempt '${attemptId}' is unknown to this ledger`)
+    if (live.phase === 'migration') {
+      if (live.status !== 'committed') throw new Error(`the route attempt '${attemptId}' has no committed migration to associate a request with`)
+      return live.attempt
+    }
+    if (live.status !== 'prepared' && live.status !== 'associated') throw new Error(`the route attempt '${attemptId}' is not an open admission`)
+    return live.attempt
+  }
+
+  /**
    * The live attempt one later route record belongs to, as the fold derives it
    * from the records before it. The validator refuses a log whose record
    * arrives without the attempt it names, so a missing or terminal attempt
@@ -1443,6 +1480,19 @@ export class AgentTeamLedger {
     const prior = target.routeAttempts.get(attemptId)
     if (prior === undefined || (liveStatus === 'prepare' && prior.status !== 'prepared') || (liveStatus === 'commit' && prior.status !== 'committed')) {
       throw new Error(`the route record for attempt '${attemptId}' names an attempt the ledger does not hold as ${liveStatus}d`)
+    }
+    return prior
+  }
+
+  /**
+   * The attempt one request association closes: a migration's request after its
+   * migration committed, any other phase's request straight from its prepared
+   * attempt. Mirrors the validator so a validated log never folds differently.
+   */
+  private routeAttemptForAssociationFold(target: Projection, attemptId: string): RouteAttemptFoldState {
+    const prior = target.routeAttempts.get(attemptId)
+    if (prior === undefined || (prior.phase === 'migration' ? prior.status !== 'committed' : prior.status !== 'prepared')) {
+      throw new Error(`the request association for attempt '${attemptId}' names an attempt this ledger does not hold open for it`)
     }
     return prior
   }
@@ -4338,14 +4388,18 @@ export class AgentTeamLedger {
         || operation.data.startSeq >= operation.data.endSeq
         || operation.data.startSeq < prior.sessionCutoffSeq
         || operation.data.compactionId.trim() === ''
-        || typeof operation.data.flushParticipated !== 'boolean') {
+        || operation.data.flushParticipated !== true) {
         throw new Error('invalid route migration committed operation')
       }
       return
     }
     if (operation.kind === 'team/route-request-associated') {
+      // A migration's request closes only after its migration committed; a
+      // first, same, or effort-only admission closes straight from its prepared
+      // attempt, and one association is all an attempt ever carries.
       const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
-      if (prior === undefined || prior.status !== 'committed'
+      if (prior === undefined
+        || (prior.phase === 'migration' ? prior.status !== 'committed' : prior.status !== 'prepared' && prior.status !== 'associated')
         || !Number.isSafeInteger(operation.data.headerSeq) || operation.data.headerSeq <= prior.sessionCutoffSeq) {
         throw new Error('invalid route request associated operation')
       }
@@ -4815,7 +4869,7 @@ export class AgentTeamLedger {
     }
     if (operation.kind === 'team/route-request-associated') {
       // A real ordinary request associates with its attempt by header position.
-      const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'commit')
+      const prior = this.routeAttemptForAssociationFold(target, operation.data.attempt.attemptId)
       target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'associated', headerSeq: operation.data.headerSeq })
       return
     }

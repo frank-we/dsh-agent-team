@@ -1118,10 +1118,10 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     legacyShapes: [],
     retry: {
       same: async () => await ledger.recordRouteAdmissionStopped({
-        actor: hostActor, attempt: routeStopped.data.attempt, detail: routeStopped.data.detail,
+        actor: hostActor, attemptId: routeStopped.data.attempt.attemptId, detail: routeStopped.data.detail,
       }),
       changed: () => ledger.recordRouteAdmissionStopped({
-        actor: hostActor, attempt: routeStopped.data.attempt, detail: 'a different diagnostic for the same stop',
+        actor: hostActor, attemptId: routeStopped.data.attempt.attemptId, detail: 'a different diagnostic for the same stop',
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },
@@ -1133,7 +1133,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     retry: {
       same: async () => await ledger.recordRouteMigrationCommitted({
         actor: hostActor,
-        attempt: routeCommitted.data.attempt,
+        attemptId: routeCommitted.data.attempt.attemptId,
         compactionId: routeCommitted.data.compactionId,
         startSeq: routeCommitted.data.startSeq,
         endSeq: routeCommitted.data.endSeq,
@@ -1141,7 +1141,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
       }),
       changed: () => ledger.recordRouteMigrationCommitted({
         actor: hostActor,
-        attempt: routeCommitted.data.attempt,
+        attemptId: routeCommitted.data.attempt.attemptId,
         compactionId: routeCommitted.data.compactionId,
         startSeq: routeCommitted.data.startSeq,
         endSeq: 11,
@@ -1156,10 +1156,10 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     legacyShapes: [],
     retry: {
       same: async () => await ledger.recordRouteRequestAssociated({
-        actor: hostActor, attempt: routeAssociated.data.attempt, headerSeq: routeAssociated.data.headerSeq,
+        actor: hostActor, attemptId: routeAssociated.data.attempt.attemptId, headerSeq: routeAssociated.data.headerSeq,
       }),
       changed: () => ledger.recordRouteRequestAssociated({
-        actor: hostActor, attempt: routeAssociated.data.attempt, headerSeq: 12,
+        actor: hostActor, attemptId: routeAssociated.data.attempt.attemptId, headerSeq: 12,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },
@@ -1170,10 +1170,10 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     legacyShapes: [],
     retry: {
       same: async () => await ledger.recordRouteAdmissionPaused({
-        actor: hostActor, attempt: routePaused.data.attempt, stage: routePaused.data.stage, detail: routePaused.data.detail,
+        actor: hostActor, attemptId: routePaused.data.attempt.attemptId, stage: routePaused.data.stage, detail: routePaused.data.detail,
       }),
       changed: () => ledger.recordRouteAdmissionPaused({
-        actor: hostActor, attempt: routePaused.data.attempt, stage: 'capacity-unknown', detail: routePaused.data.detail,
+        actor: hostActor, attemptId: routePaused.data.attempt.attemptId, stage: 'capacity-unknown', detail: routePaused.data.detail,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

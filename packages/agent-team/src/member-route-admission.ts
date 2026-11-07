@@ -36,7 +36,7 @@ import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { LlmCallConfig, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { isDeepStrictEqual } from 'node:util'
-import { measureMemberInput, MEMBER_OUTPUT_RESERVE, MEMBER_SUMMARY_TOKENS } from './member-compaction.ts'
+import { measureMemberInput, MEMBER_OUTPUT_RESERVE } from './member-compaction.ts'
 import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamReceiptRef } from './types.ts'
 
 /** Routes equal on the fields that make one route a different provider destination. */
@@ -440,7 +440,6 @@ export function installRouteAdmission(
     // provider/model only — an effort-only change is not a route change.
     const actual = durableActualRoute(agent)
     if (actual !== null && !sameRoute(actual, frozen.route)) {
-      preparingNow = true
       // The attempt opens before any external effect: its identity, the frozen
       // target receipt and version, the routes it bridges, and the cutoff the
       // cold claim requires effects after are durable in the ledger first.
@@ -454,6 +453,7 @@ export function installRouteAdmission(
         route: frozen.route,
         fromRoute: actual,
       }
+      preparingNow = true
       try {
         await deps.records.prepared({
           attempt,

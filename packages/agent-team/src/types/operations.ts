@@ -285,17 +285,21 @@ export interface AgentTeamHostRouteAttemptRequest {
   readonly pendingMessageIds: readonly string[]
 }
 
-/** Host-authority write of one attempt stopped before any external effect ran. */
+/**
+ * Host-authority write of one attempt stopped before any external effect ran.
+ * The attempt is named by identity only: the ledger stores the attempt its own
+ * prepared record holds, so no later record can restate or rewrite it.
+ */
 export interface AgentTeamHostRouteStopRequest {
   readonly actor: AgentTeamHostActor
-  readonly attempt: AgentTeamRouteAttempt
+  readonly attemptId: string
   readonly detail: string
 }
 
 /** Host-authority write of one migration summary's durable association with its attempt. */
 export interface AgentTeamHostRouteCommitRequest {
   readonly actor: AgentTeamHostActor
-  readonly attempt: AgentTeamRouteAttempt
+  readonly attemptId: string
   readonly compactionId: string
   readonly startSeq: number
   readonly endSeq: number
@@ -305,14 +309,14 @@ export interface AgentTeamHostRouteCommitRequest {
 /** Host-authority write of one real ordinary request's association with its attempt. */
 export interface AgentTeamHostRouteAssociationRequest {
   readonly actor: AgentTeamHostActor
-  readonly attempt: AgentTeamRouteAttempt
+  readonly attemptId: string
   readonly headerSeq: number
 }
 
 /** Host-authority write of one admission failure as a durable pause. */
 export interface AgentTeamHostRoutePauseRequest {
   readonly actor: AgentTeamHostActor
-  readonly attempt: AgentTeamRouteAttempt
+  readonly attemptId: string
   readonly stage: 'capacity-unknown' | 'summary-failed' | 'commit-unknown' | 'normal-capacity' | 'target-changed' | 'retired'
   readonly detail: string
 }

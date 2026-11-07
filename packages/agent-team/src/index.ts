@@ -45,13 +45,11 @@ import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from 
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
 import {
-  deriveCommittedMigrationVersion,
   derivePausedDetail,
   installRouteAdmission,
   MemberRouteAdmissionStop,
   type MemberRouteAdmissionState,
   type MemberRouteAttemptRecords,
-  type RouteAttemptIdentity,
   type RouteMigrationEngine,
 } from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
@@ -3242,13 +3240,12 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private routeAttemptRecords(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): MemberRouteAttemptRecords {
     const actor = agentTeamHostActor()
-    const attemptOf = (attempt: RouteAttemptIdentity): AgentTeamRouteAttempt => ({ ...attempt, memberId })
     return {
-      prepared: async record => { await this.requireLedger().recordRouteAdmissionPrepared({ actor, ...record, attempt: attemptOf(record.attempt), workspaceId }) },
-      stopped: async (attempt, detail) => { await this.requireLedger().recordRouteAdmissionStopped({ actor, attempt: attemptOf(attempt), detail }) },
-      committed: async (attempt, record) => { await this.requireLedger().recordRouteMigrationCommitted({ actor, attempt: attemptOf(attempt), ...record }) },
-      associated: async (attempt, headerSeq) => { await this.requireLedger().recordRouteRequestAssociated({ actor, attempt: attemptOf(attempt), headerSeq }) },
-      paused: async (attempt, stage, detail) => { await this.requireLedger().recordRouteAdmissionPaused({ actor, attempt: attemptOf(attempt), stage, detail }) },
+      prepared: async record => { await this.requireLedger().recordRouteAdmissionPrepared({ actor, ...record, attempt: { ...record.attempt, memberId }, workspaceId }) },
+      stopped: async (attempt, detail) => { await this.requireLedger().recordRouteAdmissionStopped({ actor, attemptId: attempt.attemptId, detail }) },
+      committed: async (attempt, record) => { await this.requireLedger().recordRouteMigrationCommitted({ actor, attemptId: attempt.attemptId, ...record }) },
+      associated: async (attempt, headerSeq) => { await this.requireLedger().recordRouteRequestAssociated({ actor, attemptId: attempt.attemptId, headerSeq }) },
+      paused: async (attempt, stage, detail) => { await this.requireLedger().recordRouteAdmissionPaused({ actor, attemptId: attempt.attemptId, stage, detail }) },
     }
   }
 
