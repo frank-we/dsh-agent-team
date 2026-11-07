@@ -87,7 +87,7 @@ describe('route admission ledger records', () => {
     const prepared = await ledger.recordRouteAdmissionPrepared({
       actor: host,
       attempt: attemptOf('attempt:migration', 'receipt:route-target' as AgentTeamReceiptRef),
-      workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 7, pendingMessageIds: ['message:route-pending'],
+      workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 7, turn: 2, step: 1, pendingMessageIds: ['message:route-pending'],
     })
     expect(prepared.committed).toBe(true)
 
@@ -98,13 +98,14 @@ describe('route admission ledger records', () => {
     expect(committed.committed).toBe(true)
 
     const associated = await ledger.recordRouteRequestAssociated({
-      actor: host, attemptId: 'attempt:migration', headerSeq: 13,
+      actor: host, attemptId: 'attempt:migration',
+      settlementType: 'assistant/message', settlementSeq: 13, turn: 2, step: 1,
     })
     expect(associated.committed).toBe(true)
 
     const state = ledger.routeAttemptStates().get('attempt:migration')
     expect(state).toMatchObject({
-      phase: 'migration', sessionCutoffSeq: 7, status: 'associated', headerSeq: 13,
+      phase: 'migration', sessionCutoffSeq: 7, turn: 2, step: 1, status: 'associated', settlementSeq: 13,
       compactionId: 'compaction:route-1', startSeq: 8, endSeq: 12, flushParticipated: true,
     })
     expect(state?.pendingMessageIds).toEqual(['message:route-pending'])
@@ -114,7 +115,7 @@ describe('route admission ledger records', () => {
     const { ledger } = await openLedger()
     const stoppedAttempt = attemptOf('attempt:stopped', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: stoppedAttempt, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 3, pendingMessageIds: [],
+      actor: host, attempt: stoppedAttempt, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 3, turn: 2, step: 1, pendingMessageIds: [],
     })
     await ledger.recordRouteAdmissionStopped({ actor: host, attemptId: stoppedAttempt.attemptId, detail: 'the target changed under the admission' })
     expect(ledger.routeAttemptStates().get('attempt:stopped')).toMatchObject({
@@ -123,7 +124,7 @@ describe('route admission ledger records', () => {
 
     const pausedAttempt = attemptOf('attempt:paused', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: pausedAttempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 5, pendingMessageIds: [],
+      actor: host, attempt: pausedAttempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 5, turn: 2, step: 1, pendingMessageIds: [],
     })
     await ledger.recordRouteAdmissionPaused({
       actor: host, attemptId: pausedAttempt.attemptId, stage: 'summary-failed', detail: 'the summary did not shrink the shadowed content',
@@ -138,15 +139,16 @@ describe('route admission ledger records', () => {
     const { pool, table, ledger } = opened
     const migration = attemptOf('attempt:cold-migration', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: migration, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, pendingMessageIds: ['message:cold'],
+      actor: host, attempt: migration, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, turn: 2, step: 1, pendingMessageIds: ['message:cold'],
     })
     await ledger.recordRouteMigrationCommitted({
       actor: host, attemptId: migration.attemptId, compactionId: 'compaction:cold-1', startSeq: 3, endSeq: 5, flushParticipated: true,
     })
-    await ledger.recordRouteRequestAssociated({ actor: host, attemptId: migration.attemptId, headerSeq: 6 })
+    await ledger.recordRouteRequestAssociated({ actor: host, attemptId: migration.attemptId,
+      settlementType: 'assistant/message', settlementSeq: 6, turn: 2, step: 1 })
     const paused = attemptOf('attempt:cold-paused', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: paused, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, pendingMessageIds: [],
+      actor: host, attempt: paused, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, turn: 2, step: 1, pendingMessageIds: [],
     })
     await ledger.recordRouteAdmissionPaused({ actor: host, attemptId: paused.attemptId, stage: 'capacity-unknown', detail: 'no route declared its window' })
     const hot = new Map(ledger.routeAttemptStates())
@@ -160,10 +162,10 @@ describe('route admission ledger records', () => {
     const { ledger } = await openLedger()
     const attempt = attemptOf('attempt:retry', 'receipt:route-target' as AgentTeamReceiptRef)
     const first = await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 4, pendingMessageIds: ['message:retry'],
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 4, turn: 2, step: 1, pendingMessageIds: ['message:retry'],
     })
     const again = await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 4, pendingMessageIds: ['message:retry'],
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 4, turn: 2, step: 1, pendingMessageIds: ['message:retry'],
     })
     expect(again.committed).toBe(false)
     expect(again.value).toEqual(first.value)
@@ -171,7 +173,7 @@ describe('route admission ledger records', () => {
     expect(ledger.routeAttemptStates().size).toBe(1)
 
     await expect(ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 4, pendingMessageIds: ['message:retry'],
+      actor: host, attempt, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 4, turn: 2, step: 1, pendingMessageIds: ['message:retry'],
     })).rejects.toThrow(/was reused with a different operation or payload/)
   })
 
@@ -179,10 +181,11 @@ describe('route admission ledger records', () => {
     const { table, ledger } = await openLedger()
     const attempt = attemptOf('attempt:orphan', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, pendingMessageIds: [],
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, turn: 2, step: 1, pendingMessageIds: [],
     })
     const recordsBefore = storedRecordsOf(ledger).length
-    await expect(ledger.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId, headerSeq: 5 }))
+    await expect(ledger.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId,
+      settlementType: 'assistant/message', settlementSeq: 5, turn: 2, step: 1 }))
       .rejects.toThrow(/has no committed migration to associate a request with/)
 
     // A cold ledger re-derives the same refusal: the folded state still holds
@@ -190,7 +193,8 @@ describe('route admission ledger records', () => {
     // appends nothing.
     const reopened = new AgentTeamLedger(table)
     expect(reopened.routeAttemptStates().get('attempt:orphan')).toMatchObject({ status: 'prepared' })
-    await expect(reopened.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId, headerSeq: 5 }))
+    await expect(reopened.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId,
+      settlementType: 'assistant/message', settlementSeq: 5, turn: 2, step: 1 }))
       .rejects.toThrow(/has no committed migration to associate a request with/)
     expect(storedRecordsOf(reopened).length, 'a refused write appends nothing').toBe(recordsBefore)
   })
@@ -199,7 +203,7 @@ describe('route admission ledger records', () => {
     const { table, ledger } = await openLedger()
     const attempt = attemptOf('attempt:no-listener', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, pendingMessageIds: [],
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, turn: 2, step: 1, pendingMessageIds: [],
     })
     const recordsBefore = storedRecordsOf(ledger).length
     // A completion nobody witnessed is not durable: the write is refused, and
@@ -222,13 +226,14 @@ describe('route admission ledger records', () => {
     const { ledger } = await openLedger()
     const first = attemptOf('attempt:first-normal', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: first, workspaceId: alpha, phase: 'first', sessionCutoffSeq: 4, pendingMessageIds: [],
+      actor: host, attempt: first, workspaceId: alpha, phase: 'first', sessionCutoffSeq: 4, turn: 2, step: 1, pendingMessageIds: [],
     })
     // No compaction runs for a first, same, or effort-only admission: the real
     // request's own header position closes the prepared attempt.
-    const associated = await ledger.recordRouteRequestAssociated({ actor: host, attemptId: first.attemptId, headerSeq: 9 })
+    const associated = await ledger.recordRouteRequestAssociated({ actor: host, attemptId: first.attemptId,
+      settlementType: 'assistant/message', settlementSeq: 9, turn: 2, step: 1 })
     expect(associated.committed).toBe(true)
-    expect(ledger.routeAttemptStates().get('attempt:first-normal')).toMatchObject({ status: 'associated', headerSeq: 9 })
+    expect(ledger.routeAttemptStates().get('attempt:first-normal')).toMatchObject({ status: 'associated', settlementSeq: 9, turn: 2, step: 1 })
   })
 
   it('refuses a later record that names an attempt the fold does not hold open', async () => {
@@ -248,7 +253,7 @@ describe('route admission ledger records', () => {
     if (member === undefined) throw new Error('the seeded Member must exist')
     const paused = attemptOf('attempt:derive-paused', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: paused, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 1, pendingMessageIds: [],
+      actor: host, attempt: paused, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 1, turn: 2, step: 1, pendingMessageIds: [],
     })
     await ledger.recordRouteAdmissionPaused({
       actor: host, attemptId: paused.attemptId, stage: 'summary-failed', detail: 'the summary did not shrink the shadowed content',
@@ -261,7 +266,7 @@ describe('route admission ledger records', () => {
     // restart reads it as commit-uncertain rather than admitting a normal.
     const stuck = attemptOf('attempt:derive-stuck', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: stuck, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, pendingMessageIds: [],
+      actor: host, attempt: stuck, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, turn: 2, step: 1, pendingMessageIds: [],
     })
     const views = viewsOf(ledger, memberId)
     expect(deriveUnresolvedMigration(views, member.sessionId)?.attempt.attemptId).toBe('attempt:derive-stuck')
@@ -277,20 +282,21 @@ describe('route admission ledger records', () => {
     const { ledger } = await openLedger()
     const attempt = attemptOf('attempt:quiet', 'receipt:route-target' as AgentTeamReceiptRef)
     const prepared = await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 1, pendingMessageIds: [],
+      actor: host, attempt, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 1, turn: 2, step: 1, pendingMessageIds: [],
     })
     const committed = await ledger.recordRouteMigrationCommitted({
       actor: host, attemptId: attempt.attemptId, compactionId: 'compaction:quiet', startSeq: 2, endSeq: 3, flushParticipated: true,
     })
-    const associated = await ledger.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId, headerSeq: 4 })
+    const associated = await ledger.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId,
+      settlementType: 'assistant/message', settlementSeq: 4, turn: 2, step: 1 })
     const paused = attemptOf('attempt:quiet-paused', 'receipt:route-target' as AgentTeamReceiptRef)
     const pausePrepared = await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: paused, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, pendingMessageIds: [],
+      actor: host, attempt: paused, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, turn: 2, step: 1, pendingMessageIds: [],
     })
     const pausedOut = await ledger.recordRouteAdmissionPaused({ actor: host, attemptId: paused.attemptId, stage: 'retired', detail: 'the Member left' })
     const stopped = attemptOf('attempt:quiet-stopped', 'receipt:route-target' as AgentTeamReceiptRef)
     const stoppedPrepared = await ledger.recordRouteAdmissionPrepared({
-      actor: host, attempt: stopped, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, pendingMessageIds: [],
+      actor: host, attempt: stopped, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, turn: 2, step: 1, pendingMessageIds: [],
     })
     const stoppedOut = await ledger.recordRouteAdmissionStopped({ actor: host, attemptId: stopped.attemptId, detail: 'stopped before the effect' })
 

@@ -544,6 +544,8 @@ interface RouteAttemptFoldState {
   readonly attempt: AgentTeamRouteAttempt
   readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
   readonly sessionCutoffSeq: number
+  readonly turn: number
+  readonly step: number
   readonly pendingMessageIds: readonly string[]
   /** How far the attempt has durably progressed; terminal states stop further progress. */
   readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused'
@@ -554,6 +556,8 @@ interface RouteAttemptFoldState {
   readonly headerSeq?: number
   readonly stage?: string
   readonly detail?: string
+  readonly settlementType?: 'assistant/message' | 'assistant/attempt'
+  readonly settlementSeq?: number
 }
 
 /** Kinds a rules-version-1 segment rejects (owner operations carry their own check), and the one kind version 2 stops writing. */
@@ -1269,6 +1273,7 @@ export class AgentTeamLedger {
           || existing.data.phase !== request.phase
           || existing.data.workspaceId !== request.workspaceId
           || existing.data.sessionCutoffSeq !== request.sessionCutoffSeq
+          || existing.data.turn !== request.turn || existing.data.step !== request.step
           || !isDeepStrictEqual(existing.data.pendingMessageIds, [...request.pendingMessageIds])) {
           this.throwRequestCollision(requestId)
         }
@@ -1284,6 +1289,8 @@ export class AgentTeamLedger {
           workspaceId: request.workspaceId,
           phase: request.phase,
           sessionCutoffSeq: request.sessionCutoffSeq,
+          turn: request.turn,
+          step: request.step,
           pendingMessageIds: Object.freeze([...request.pendingMessageIds]),
         }),
       })
@@ -1377,7 +1384,13 @@ export class AgentTeamLedger {
       const requestId = `agent-team:route-associated:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
-        if (existing.kind !== 'team/route-request-associated' || existing.data.headerSeq !== request.headerSeq) {
+        // §17.3: the retry compares the whole frozen association payload — a
+        // field that may be undefined on both sides proves nothing.
+        if (existing.kind !== 'team/route-request-associated'
+          || existing.data.settlementType !== request.settlementType
+          || existing.data.settlementSeq !== request.settlementSeq
+          || existing.data.turn !== request.turn || existing.data.step !== request.step
+          || (existing.data.headerSeq ?? null) !== (request.headerSeq ?? null)) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
@@ -1386,13 +1399,23 @@ export class AgentTeamLedger {
       const attempt = this.routeAttemptForAssociation(request.attemptId)
       this.assertRouteAttemptMember(attempt)
       const live = this.state.routeAttempts.get(request.attemptId)!
-      if (!Number.isSafeInteger(request.headerSeq) || request.headerSeq <= live.sessionCutoffSeq) {
-        throw new Error('the request association names an unusable header position')
+      // §15: the settlement identity must be this attempt's own call — its turn
+      // and step, and a position at or after the cut the record opened with.
+      if (!Number.isSafeInteger(request.settlementSeq) || request.settlementSeq < live.sessionCutoffSeq
+        || request.turn !== live.turn || request.step !== live.step) {
+        throw new Error('the request association names an unusable settlement identity')
       }
       const operation: AgentTeamRouteRequestAssociatedOperation = Object.freeze({
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-request-associated',
-        data: Object.freeze({ attempt, headerSeq: request.headerSeq }),
+        data: Object.freeze({
+          attempt,
+          settlementType: request.settlementType,
+          settlementSeq: request.settlementSeq,
+          ...(request.headerSeq === undefined ? {} : { headerSeq: request.headerSeq }),
+          turn: request.turn,
+          step: request.step,
+        }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -4360,6 +4383,7 @@ export class AgentTeamLedger {
         || operation.data.attempt.attemptId.trim() === ''
         || operation.data.attempt.sessionId.trim() === ''
         || !Number.isSafeInteger(operation.data.sessionCutoffSeq) || operation.data.sessionCutoffSeq < 0
+        || !Number.isSafeInteger(operation.data.turn) || !Number.isSafeInteger(operation.data.step)
         || !Number.isSafeInteger(operation.data.attempt.targetVersion) || operation.data.attempt.targetVersion < 0
         || (operation.data.attempt.targetVersion === 0 && operation.data.attempt.receiptRef !== undefined)
         || (operation.data.attempt.targetVersion > 0 && operation.data.attempt.receiptRef === undefined)
@@ -4400,7 +4424,9 @@ export class AgentTeamLedger {
       const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
       if (prior === undefined
         || (prior.phase === 'migration' ? prior.status !== 'committed' : prior.status !== 'prepared' && prior.status !== 'associated')
-        || !Number.isSafeInteger(operation.data.headerSeq) || operation.data.headerSeq <= prior.sessionCutoffSeq) {
+        || !Number.isSafeInteger(operation.data.settlementSeq) || operation.data.settlementSeq < prior.sessionCutoffSeq
+        || operation.data.turn !== prior.turn || operation.data.step !== prior.step
+        || (operation.data.headerSeq !== undefined && operation.data.headerSeq < 0)) {
         throw new Error('invalid route request associated operation')
       }
       return
@@ -4840,6 +4866,8 @@ export class AgentTeamLedger {
         attempt: operation.data.attempt,
         phase: operation.data.phase,
         sessionCutoffSeq: operation.data.sessionCutoffSeq,
+        turn: operation.data.turn,
+        step: operation.data.step,
         pendingMessageIds: operation.data.pendingMessageIds,
         status: 'prepared',
       })
@@ -4868,9 +4896,16 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/route-request-associated') {
-      // A real ordinary request associates with its attempt by header position.
+      // A real ordinary request associates with its attempt by the settlement
+      // that proves the call, plus the header in force at that moment.
       const prior = this.routeAttemptForAssociationFold(target, operation.data.attempt.attemptId)
-      target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'associated', headerSeq: operation.data.headerSeq })
+      target.routeAttempts.set(prior.attempt.attemptId, {
+        ...prior,
+        status: 'associated',
+        settlementType: operation.data.settlementType,
+        settlementSeq: operation.data.settlementSeq,
+        ...(operation.data.headerSeq === undefined ? {} : { headerSeq: operation.data.headerSeq }),
+      })
       return
     }
     if (operation.kind === 'team/route-admission-paused') {

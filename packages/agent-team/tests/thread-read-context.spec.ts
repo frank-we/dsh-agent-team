@@ -7,8 +7,8 @@ import { realHarnessFastRelease, cleanups, realHarness, ScriptedAdapter, textRes
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
 
 /** Route attempts the ledger fold holds, for the per-admission accounts below. */
-function routeAttemptsOf(team: unknown): readonly { readonly status: string }[] {
-  return [...(team as { requireLedger(): { routeAttemptStates(): Map<string, { readonly status: string }> } }).requireLedger().routeAttemptStates().values()]
+function routeAttemptsOf(team: unknown): readonly { readonly status: string; readonly phase: string }[] {
+  return [...(team as { requireLedger(): { routeAttemptStates(): Map<string, { readonly status: string; readonly phase: string }> } }).requireLedger().routeAttemptStates().values()]
 }
 
 /**
@@ -21,12 +21,14 @@ function expectAccountedAdmissions(team: unknown, operationCountBefore: number, 
   const attempts = routeAttemptsOf(team)
   const gained = attempts.length - attemptsBefore
   expect(gained, 'every admission in the window is accounted for').toBeGreaterThan(0)
-  // An admission closes only by a header the loop logged after its own cut. The
-  // Session log reuses one series' header for the requests that follow it, so a
-  // window whose later requests append none leaves those attempts prepared —
-  // unproven, exactly as the gate reports it, and never silently applied.
+  // §15: a successful normal closes by its own committed settlement, not by a
+  // header — the Session reuses one series' header, and a header proves nothing
+  // about a call. Every admission in this window settled successfully.
+  // A migration-phase admission closes through its §13 commit, not through a
+  // normal's settlement; every other phase in this window settled successfully.
   for (const view of attempts.slice(attemptsBefore)) {
-    expect(['associated', 'prepared'], 'each window admission is closed or honestly unproven').toContain(view.status)
+    if (view.phase === 'migration') continue
+    expect(view.status, 'each normal admission closed by its own settlement').toBe('associated')
   }
   // One prepared record per admission, plus one association record only where a
   // header the loop logged after that admission's cut closes it.
@@ -191,6 +193,10 @@ describe('Thread read uses the current Session context', () => {
     const { ctx, workspaceId, agent, threadRef, reply, read } = await discussion()
     const message = await reply('Background body with Unicode🙂. '.repeat(2400))
     await ctx.agentTeam.readThreadForAgent(agent, { requestId: requestId('already-read'), workspaceId, threadRef })
+    // The window's start is pinned only after the writers of the reads before it
+    // have drained: an in-flight association appends its record after the
+    // capture and would enter this window from outside the measured action.
+    await (ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     // The read's own window is measured against the admissions it really ran:
     // each ordinary request in it leaves its prepared and associated pair, and
     // the Host read itself must leave nothing at all.
@@ -205,6 +211,7 @@ describe('Thread read uses the current Session context', () => {
       if (text.includes('complete in current context')) break
     }
     expect(parts.join('')).toBe(message.message.body)
+    await (ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     expectAccountedAdmissions(ctx.agentTeam, operations, attemptsBefore, agent)
   })
 
@@ -213,6 +220,10 @@ describe('Thread read uses the current Session context', () => {
     const update = 'A new package fixes paths with spaces; retest the signed installer.'
     await reply(update)
     await read()
+    // The window's start is pinned only after the writers of the reads before it
+    // have drained: an in-flight association appends its record after the
+    // capture and would enter this window from outside the measured action.
+    await (ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     const operationCount = ctx.agentTeam.status().operationCount
     const attemptsBefore = routeAttemptsOf(ctx.agentTeam).length
     const nodes = agent.session.surface.nodes.slice(1)
@@ -224,11 +235,13 @@ describe('Thread read uses the current Session context', () => {
     expect(restored).toContain('Background — not newly acknowledged')
     expect(restored).toContain(anchor.body)
     expect(restored).toContain(update)
+    await (ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     expectAccountedAdmissions(ctx.agentTeam, operationCount, attemptsBefore)
     const repeated = await read()
     expect(repeated).not.toContain(anchor.body)
     expect(repeated).not.toContain(update)
     expect(repeated).not.toContain('Background — not newly acknowledged')
+    await (ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     expectAccountedAdmissions(ctx.agentTeam, operationCount, attemptsBefore)
   })
 

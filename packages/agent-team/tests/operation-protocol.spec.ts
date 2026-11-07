@@ -756,6 +756,8 @@ const routePrepared: Op<'team/route-admission-prepared'> = {
     workspaceId: alpha,
     phase: 'migration',
     sessionCutoffSeq: 7,
+    turn: 3,
+    step: 1,
     pendingMessageIds: ['message:protocol-pending'],
   },
 }
@@ -778,7 +780,7 @@ const routeAssociated: Op<'team/route-request-associated'> = {
   ...opBase('operation:protocol-route-associated', 'agent-team:route-associated:attempt:protocol-1', 45, hostActor),
   previousOperationId,
   kind: 'team/route-request-associated',
-  data: { attempt: routeAttempt, headerSeq: 13 },
+  data: { attempt: routeAttempt, settlementType: 'assistant/message', settlementSeq: 13, headerSeq: 9, turn: 3, step: 1 },
 }
 
 const routePaused: Op<'team/route-admission-paused'> = {
@@ -1097,6 +1099,8 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         workspaceId: routePrepared.data.workspaceId,
         phase: routePrepared.data.phase,
         sessionCutoffSeq: routePrepared.data.sessionCutoffSeq,
+        turn: routePrepared.data.turn,
+        step: routePrepared.data.step,
         pendingMessageIds: routePrepared.data.pendingMessageIds,
       }),
       // A different admission branch under the same attempt identity is a
@@ -1107,6 +1111,8 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         workspaceId: routePrepared.data.workspaceId,
         phase: 'same',
         sessionCutoffSeq: routePrepared.data.sessionCutoffSeq,
+        turn: routePrepared.data.turn,
+        step: routePrepared.data.step,
         pendingMessageIds: routePrepared.data.pendingMessageIds,
       }),
     },
@@ -1156,10 +1162,14 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     legacyShapes: [],
     retry: {
       same: async () => await ledger.recordRouteRequestAssociated({
-        actor: hostActor, attemptId: routeAssociated.data.attempt.attemptId, headerSeq: routeAssociated.data.headerSeq,
+        actor: hostActor, attemptId: routeAssociated.data.attempt.attemptId,
+        settlementType: routeAssociated.data.settlementType, settlementSeq: routeAssociated.data.settlementSeq,
+        headerSeq: routeAssociated.data.headerSeq, turn: routeAssociated.data.turn, step: routeAssociated.data.step,
       }),
       changed: () => ledger.recordRouteRequestAssociated({
-        actor: hostActor, attemptId: routeAssociated.data.attempt.attemptId, headerSeq: 12,
+        actor: hostActor, attemptId: routeAssociated.data.attempt.attemptId,
+        settlementType: routeAssociated.data.settlementType, settlementSeq: routeAssociated.data.settlementSeq + 1,
+        turn: routeAssociated.data.turn, step: routeAssociated.data.step,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

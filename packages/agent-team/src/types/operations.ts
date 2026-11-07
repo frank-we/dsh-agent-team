@@ -225,6 +225,9 @@ export interface AgentTeamRouteAdmissionPreparedOperation extends AgentTeamOpera
     readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
     /** Session log offset the attempt cut at; cold claims require effects after it. */
     readonly sessionCutoffSeq: number
+    /** The logical admission's turn and step, so a cold claim matches the exact call. */
+    readonly turn: number
+    readonly step: number
     /** Message identities of the pending input the attempt carries; never their bodies. */
     readonly pendingMessageIds: readonly string[]
   }
@@ -259,8 +262,14 @@ export interface AgentTeamRouteRequestAssociatedOperation extends AgentTeamOpera
   readonly kind: 'team/route-request-associated'
   readonly data: {
     readonly attempt: AgentTeamRouteAttempt
-    /** The header/series position the real request logged after this admission. */
-    readonly headerSeq: number
+    /** The durable settlement that proves this call: its exact type and sequence. */
+    readonly settlementType: 'assistant/message' | 'assistant/attempt'
+    readonly settlementSeq: number
+    /** The header in force at settlement time; it may predate the attempt's cut. */
+    readonly headerSeq?: number | undefined
+    /** The logical admission's turn and step the settlement belongs to. */
+    readonly turn: number
+    readonly step: number
   }
 }
 
@@ -282,6 +291,8 @@ export interface AgentTeamHostRouteAttemptRequest {
   readonly workspaceId: WorkspaceId
   readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
   readonly sessionCutoffSeq: number
+  readonly turn: number
+  readonly step: number
   readonly pendingMessageIds: readonly string[]
 }
 
@@ -310,7 +321,12 @@ export interface AgentTeamHostRouteCommitRequest {
 export interface AgentTeamHostRouteAssociationRequest {
   readonly actor: AgentTeamHostActor
   readonly attemptId: string
-  readonly headerSeq: number
+  readonly settlementType: 'assistant/message' | 'assistant/attempt'
+  readonly settlementSeq: number
+  /** The header in force at settlement time; may predate the attempt's cut. */
+  readonly headerSeq?: number | undefined
+  readonly turn: number
+  readonly step: number
 }
 
 /** Host-authority write of one admission failure as a durable pause. */

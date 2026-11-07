@@ -416,6 +416,12 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly modelSelections = new Map<AgentTeamMemberId, ModelSelectionRef>()
   /** Per-Member route admission state: frozen turn routes, pause diagnostics, and route proofs (M05). */
   private readonly routeAdmissions = new Map<AgentTeamMemberId, MemberRouteAdmissionState>()
+  /**
+   * The in-flight route-writer chains: an admission's settle → flush → ledger
+   * association, tracked so a dispose waits for them instead of racing a late
+   * association (ar §15.2 item 4). A listener's return value never stands in.
+   */
+  private readonly routeWriters = new Set<Promise<unknown>>()
   /** Agent ids with a turn in flight; restarts must wait for the boundary. */
   private readonly runningAgents = new Set<SessionId>()
   /**
@@ -979,6 +985,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.routeAdmissions.clear()
         this.memberRuntime.disposeAll()
         this.runningAgents.clear()
+        await this.drainRouteWriters()
         await domain.close()
         await this.backend?.close()
       } catch (error) {
@@ -2923,6 +2930,7 @@ export default class AgentTeam extends TypertRemoteService {
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
           attempts: () => this.routeAttemptViews(member.memberId),
           records: this.routeAttemptRecords(member.memberId, member.workspaceId),
+          trackWriter: chain => { this.trackRouteWriter(chain) },
           onPause: detail => {
             // A stale generation's gate can still fire while its successor is
             // activating; only the live handle's pause reaches the projection.
@@ -3258,12 +3266,38 @@ export default class AgentTeam extends TypertRemoteService {
   private routeAttemptRecords(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): MemberRouteAttemptRecords {
     const actor = agentTeamHostActor()
     return {
-      prepared: async record => { await this.requireLedger().recordRouteAdmissionPrepared({ actor, ...record, attempt: { ...record.attempt, memberId }, workspaceId }) },
+      prepared: async record => { await this.requireLedger().recordRouteAdmissionPrepared({ actor, attempt: { ...record.attempt, memberId }, workspaceId, phase: record.phase, sessionCutoffSeq: record.sessionCutoffSeq, turn: record.turn, step: record.step, pendingMessageIds: record.pendingMessageIds }) },
       stopped: async (attempt, detail) => { await this.requireLedger().recordRouteAdmissionStopped({ actor, attemptId: attempt.attemptId, detail }) },
       committed: async (attempt, record) => { await this.requireLedger().recordRouteMigrationCommitted({ actor, attemptId: attempt.attemptId, ...record }) },
-      associated: async (attempt, headerSeq) => { await this.requireLedger().recordRouteRequestAssociated({ actor, attemptId: attempt.attemptId, headerSeq }) },
+      associated: async (attempt, settlement) => { await this.requireLedger().recordRouteRequestAssociated({
+        actor, attemptId: attempt.attemptId,
+        settlementType: settlement.settlementType, settlementSeq: settlement.settlementSeq,
+        turn: settlement.turn, step: settlement.step,
+        ...(settlement.headerSeq === undefined ? {} : { headerSeq: settlement.headerSeq }),
+      }) },
       paused: async (attempt, stage, detail) => { await this.requireLedger().recordRouteAdmissionPaused({ actor, attemptId: attempt.attemptId, stage, detail }) },
     }
+  }
+
+  /**
+   * Track one route-writer chain; the promise leaves the set however it ends.
+   */
+  private trackRouteWriter(chain: Promise<unknown>): void {
+    this.routeWriters.add(chain)
+    // Both arms consume the outcome: a rejected chain must not surface elsewhere.
+    void chain.then(
+      () => { this.routeWriters.delete(chain) },
+      () => { this.routeWriters.delete(chain) },
+    )
+  }
+
+  /** Await every in-flight route-writer chain; tests and dispose both use it. */
+  drainRouteWriters(): Promise<void> {
+    return this.drainRouteWritersNow()
+  }
+
+  private async drainRouteWritersNow(): Promise<void> {
+    while (this.routeWriters.size > 0) await Promise.allSettled([...this.routeWriters])
   }
 
   private requireLedger(): AgentTeamLedger {

@@ -38,6 +38,16 @@ async function main(): Promise<void> {
   adapter.enqueue(textResponse('full done'))
   agent.followup(userMessage('m06 full-write body'))
   await agent.whenIdle()
+  // Quiesce the other writers BEFORE the live snapshot. An admission's
+  // settlement association is written from an async stream listener the loop
+  // does not await, so a snapshot taken at idle can still be one ledger record
+  // short: the record lands after the capture and after the report, and the
+  // recovery process would then read one MORE operation than this producer
+  // claims — a raced oracle, not a real partial medium. Draining first puts the
+  // live snapshot and the durable medium at the same instant.
+  await (boot.ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
+  // Two separate stores, two separate counts: the Session event count and the
+  // ledger operation count are never derived from one another.
   const liveEventCount = agent.session.ownEvents().length
   const liveOperationCount = operationCount(boot)
 

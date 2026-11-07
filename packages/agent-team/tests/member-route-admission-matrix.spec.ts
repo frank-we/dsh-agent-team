@@ -113,6 +113,12 @@ const addMember = async (team: Boot['team'], workspaceId: Boot['harness']['works
   return added.status.member.memberId
 }
 
+/** Await the Host's in-flight route-writer chains (settle → flush → ledger association). */
+const drainRouteWriters = async (team: Boot['team']): Promise<void> => {
+  const owner = team as unknown as { drainRouteWriters(): Promise<void> }
+  await owner.drainRouteWriters()
+}
+
 /** Every route admission attempt the Team ledger derives, for the durable-association assertions. */
 const routeAttemptsOf = (team: Boot['team']): ReadonlyMap<string, { readonly status: string; readonly phase: string; readonly attempt: { readonly targetVersion: number; readonly route: AgentTeamModelSelection; readonly fromRoute?: AgentTeamModelSelection | undefined }; readonly compactionId?: string; readonly startSeq?: number; readonly endSeq?: number; readonly flushParticipated?: boolean; readonly stage?: string; readonly detail?: string }> =>
   (team as unknown as { requireLedger(): { routeAttemptStates(): ReadonlyMap<string, never> } }).requireLedger().routeAttemptStates() as never
@@ -603,6 +609,34 @@ describe('M05 route admission matrix', () => {
     await waitForIdle(harness.ctx, agent)
     expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(1)
     expect(team.memberModelTarget({ memberId, workspaceId: harness.workspaceId }).application.kind).toBe('paused')
+  })
+
+  it('S15b: a second same-route normal with no new header still closes its attempt by its settlement', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's15b-settlement')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+    const headersBefore = agent.session.ownEvents().filter(event => event.type === 'request/header').length
+
+    // Two ordinary normals on the same route: the Session reuses one header, so
+    // the second call appends none — and must still close its attempt through
+    // its own committed stream settlement (§15).
+    adapter.enqueue(textResponse('first normal'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'one' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    adapter.enqueue(textResponse('second normal'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'two' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+
+    // One header for the whole pair: the second call reuses the same series.
+    expect(agent.session.ownEvents().filter(event => event.type === 'request/header')).toHaveLength(headersBefore + 2)
+    // The association chain settles, flushes, and writes the ledger; the test
+    // waits for that writer to drain rather than for a wall-clock guess.
+    await drainRouteWriters(team)
+    const associated = [...routeAttemptsOf(team).values()].filter(view => view.status === 'associated')
+    expect(associated.length, 'both normals closed by their own settlements').toBeGreaterThanOrEqual(2)
   })
 
   it('S15: a restart after a durable migration commit skips the repeat compaction and resumes on the new route', async () => {
