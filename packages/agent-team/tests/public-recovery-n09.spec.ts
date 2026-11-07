@@ -923,6 +923,69 @@ describe('N09 F16 — an unreadable stored Session blocks the recovery rederivat
     expect(adapter.requests.length).toBe(before + 1)
   })
 })
+  it('a late failed read of an older re-verification cannot rebuild a stop a newer success already cleared', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f16-epoch')
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const team = test.ctx.agentTeam
+    // The FIRST recovery's evidence read hangs in flight; the SECOND recovery
+    // runs while the first still hangs and its read succeeds — a newer
+    // re-verification on the same Member.
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }>
+    }
+    const originalRead = prototype.read
+    const releaseReads: Array<(result: { ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }) => void> = []
+    let gated = 0
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      gated += 1
+      // The boot's own reads already ran before the mock was installed; every
+      // read this mock sees is a re-verification's evidence read.
+      return new Promise(resolve => { releaseReads.push(result => resolve(result)) })
+    }
+    try {
+      // The first recovery's evidence read hangs; the read it holds is the
+      // older epoch.
+      const first = team.recoverMember({ requestId: requestId('f16-epoch-first'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await vi.waitFor(() => { if (releaseReads.length === 0) throw new Error(`the first re-verification has not reached the gated read yet (reads=${String(gated)})`) })
+      // The newer re-verification cannot run through the same chain while the
+      // first hangs, so the newer success is driven directly through the same
+      // re-verification entry the operator recovery uses, one epoch newer.
+      const newerCall = (team as unknown as {
+        recoverNotificationBookkeeping: (member: unknown, agent: unknown) => Promise<'applied' | 'superseded'>
+      }).recoverNotificationBookkeeping(
+        team.members().find(entry => entry.member.memberId === barrier.memberId)!.member,
+        agent,
+      )
+      await vi.waitFor(() => { if (releaseReads.length < 2) throw new Error(`the newer call has not reached its gated read yet (reads=${String(gated)})`) }, { timeout: 10_000 })
+      // The newer read answers with the REAL reader's result: the same live
+      // log the boot's own reads saw, so the fold rederives honestly.
+      releaseReads[1]!(await originalRead.call(test.ctx.agentTeam['sessionReader'], barrier.sessionId as never))
+      const newerApplied = await newerCall
+      expect(newerApplied).toBe('applied')
+      expect(releaseReads.length).toBe(2)
+      expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+      // The FIRST read now answers with a failure — later than the newer
+      // success. The read epoch makes its outcome superseded: the stop is
+      // never rebuilt over a success a newer re-verification already cleared.
+      releaseReads[0]!({ ok: false, failure: { kind: 'corrupt', sessionId: barrier.sessionId as never, detail: 'late failure of the superseded re-verification' } })
+      await first.catch(() => undefined)
+      await agent.whenIdle()
+      expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+      const status = team.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(status.diagnostic).toBeUndefined()
+      expect(gated).toBe(2)
+    } finally {
+      prototype.read = originalRead
+    }
+  })
+
 
 describe('N09 lifecycle narrowing — a gated verification result obeys suspend, replacement and the shutdown drain', () => {
   it('a gated flush result cannot touch a suspended Member, and the current shutdown drain owns the in-flight verification', async () => {
