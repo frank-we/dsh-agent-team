@@ -4,10 +4,9 @@
  * candidates armed, its own request metering, and the refusal a route with no
  * declared image price produces.
  *
- * The end-to-end route (a user message's image block reaching a Team Member's
- * session surface) is not constructible in this repository's current dependency
- * set — no package here declares an attachment plugin — so this spec drives the
- * refusal at the layer that owns it and records the gap as a known limitation.
+ * 本 spec 覆盖 **engine 层的未知 image price 拒绝**（public `summarize`＋真实计量）；它不代证整段真实图旅程——
+ * S12 的端到端旅程在 `m05-image-path.spec.ts`：测试在独立 Context 用官方 `LocalAttachmentStore` 真实生成 durable
+ * ref 后交 Member followup（raw bytes 的 admission／storage 归 Harness 挂载方，Team 只消费已 admitted 的 ImageBlock）。
  */
 import { Context } from '@deepseek-ai/cordis'
 import { installModelSelection, type Agent, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
