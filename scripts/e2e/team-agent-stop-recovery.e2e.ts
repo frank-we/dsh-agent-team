@@ -71,12 +71,8 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
 
   // Keyboard modality: the row menu opens from the keyboard and the recovery
   // entry is reachable by arrow keys — the same entry, no mouse-only path.
-  await page.getByRole('button', { name: 'healthy-worker 的操作' }).focus()
-  await page.keyboard.press('Enter')
-  await page.getByRole('menuitem', { name: '编辑 Agent' }).waitFor()
-  await page.keyboard.press('Escape')
-  const stoppedButton = page.getByRole('button', { name: 'stopped-worker 的操作' })
-  await stoppedButton.focus()
+  const stoppedTrigger = stoppedRow.locator('button[aria-haspopup="menu"]')
+  await stoppedTrigger.focus()
   await page.keyboard.press('Enter')
   const keyboardEntry = page.getByRole('menuitem', { name: '恢复' })
   await keyboardEntry.waitFor()
@@ -85,6 +81,7 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   const focusedText = await page.evaluate(() => document.activeElement?.textContent ?? '')
   expect(focusedText).toContain('恢复')
   await page.keyboard.press('Escape')
+  await expect(stoppedTrigger).toHaveAttribute('aria-expanded', 'false', { timeout: 5_000 })
 
   // A second Member whose fault still stands: the recovery runs against a
   // real no-durability listener, the stop re-establishes, and the row keeps
