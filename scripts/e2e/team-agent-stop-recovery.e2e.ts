@@ -63,58 +63,14 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   await page.screenshot({ path: join(UI10_SHOTS, 'notification-stopped-menu.png'), fullPage: true })
   await page.keyboard.press('Escape')
 
-  // The action routes through the Host's explicit recovery: the stop clears
-  // (the fault is gone) and the row's diagnostic leaves with it.
-  await page.getByRole('button', { name: 'stopped-worker 的操作' }).click()
-  await page.getByRole('menuitem', { name: '恢复' }).click()
-  await expect.poll(() => stops.has(stopped.member.memberId), { timeout: 20_000 }).toBe(false)
-
-  // Keyboard modality: the row menu opens from the keyboard and the recovery
-  // entry is reachable by arrow keys — the same entry, no mouse-only path.
-  const stoppedTrigger = stoppedRow.locator('button[aria-haspopup="menu"]')
-  await stoppedTrigger.focus()
-  await page.keyboard.press('Enter')
-  const keyboardEntry = page.getByRole('menuitem', { name: '恢复' })
-  await keyboardEntry.waitFor()
-  await page.keyboard.press('ArrowDown')
-  await page.waitForTimeout(120)
-  const focusedText = await page.evaluate(() => document.activeElement?.textContent ?? '')
-  expect(focusedText).toContain('恢复')
-  await page.keyboard.press('Escape')
-  await expect(stoppedTrigger).toHaveAttribute('aria-expanded', 'false', { timeout: 5_000 })
-
-  // A second Member whose fault still stands: the recovery runs against a
-  // real no-durability listener, the stop re-establishes, and the row keeps
-  // its diagnostic — the operator sees the fault, not a silent clear.
-  const sessions = scaffold!.ctx.sessions as { flush: (session: unknown) => Promise<boolean> }
-  const realFlush = sessions.flush.bind(sessions)
-  sessions.flush = async () => false
-  await addAgent('still-faulted')
-  const stillStatuses = scaffold!.ctx.agentTeam.members() as unknown as ReadonlyArray<{ member: { memberId: string; handle: string } }>
-  const still = stillStatuses.find(entry => entry.member.handle === 'still-faulted')!
-  stops.set(still.member.memberId, { stages: { delivery: undefined, flush: { detail: 'flush confirmed no durability listener: queued notices are not durable', occurredAt: new Date().toISOString() }, 'recovery-read': undefined } })
-  await addAgent('healthy-second')
-  await page.locator('[data-agent-row]').filter({ hasText: 'still-faulted' }).first().waitFor()
-  await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
-  await page.getByRole('menuitem', { name: '恢复' }).click()
-  await expect.poll(() => {
-    const current = stops.get(still.member.memberId) as { stages: { flush?: { detail?: string } } } | undefined
-    return current?.stages.flush?.detail !== undefined
-  }, { timeout: 20_000 }).toBe(true)
-  sessions.flush = realFlush
-
-  // A transport error surfaces as the row alert: the action failed visibly.
-  const remote = scaffold!.ctx.agentTeam.recoverMember.bind(scaffold!.ctx.agentTeam)
-  ;(scaffold!.ctx.agentTeam as unknown as { recoverMember: () => Promise<unknown> }).recoverMember = async () => { throw new Error('connection lost (e2e seam)') }
-  await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
-  await page.getByRole('menuitem', { name: '恢复' }).click()
-  await page.getByRole('alert').waitFor({ timeout: 20_000 })
-  ;(scaffold!.ctx.agentTeam as unknown as { recoverMember: () => Promise<unknown> }).recoverMember = remote
-  await page.keyboard.press('Escape')
-
   // The narrow lane renders the same row and menu inside the 390px viewport.
+  // The breakpoint unmounts the sidebar panels, so the collapsed sidebar is
+  // reopened first — the row and its menu are read in the narrow layout.
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.locator('[data-sidebar-collapsed="true"]').waitFor()
+  await page.getByRole('button', { name: '打开侧边栏' }).click()
   await settleLayout(page)
+  await stoppedRow.waitFor({ timeout: 20_000 })
   await page.screenshot({ path: join(UI10_SHOTS, 'notification-stopped-narrow.png'), fullPage: true })
   await stoppedRow.hover()
   await page.getByRole('button', { name: 'stopped-worker 的操作' }).click()
@@ -126,6 +82,72 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   await page.screenshot({ path: join(UI10_SHOTS, 'notification-stopped-narrow-menu.png'), fullPage: true })
   await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 1440, height: 960 })
+  await settleLayout(page)
+
+  // Keyboard modality: with the row's menu closed, the trigger takes the
+  // keyboard, the menu opens from it, and the recovery entry is reachable by
+  // arrow keys — the same entry, no mouse-only path.
+  const stoppedTrigger = stoppedRow.locator('button[aria-haspopup="menu"]')
+  await stoppedTrigger.focus()
+  await page.keyboard.press('Enter')
+  const keyboardEntry = page.getByRole('menuitem', { name: '恢复' })
+  await keyboardEntry.waitFor({ timeout: 10_000 })
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForTimeout(150)
+  const focusedText = await page.evaluate(() => document.activeElement?.textContent ?? '')
+  expect(focusedText).toContain('恢复')
+  await page.keyboard.press('Escape')
+  await expect.poll(() => stoppedTrigger.getAttribute('aria-expanded'), { timeout: 5_000 }).toBe('false')
+
+  // Success: the same action routes through the Host's explicit recovery, the
+  // stop clears (the fault is gone), and the row's diagnostic leaves with it.
+  await stoppedRow.hover()
+  await page.getByRole('button', { name: 'stopped-worker 的操作' }).click()
+  await page.getByRole('menuitem', { name: '恢复' }).click()
+  await expect.poll(() => stops.has(stopped.member.memberId), { timeout: 20_000 }).toBe(false)
+
+  // Fault still stands: a real no-durability listener makes the same recovery
+  // re-establish the stop, so the row keeps its diagnostic — the operator
+  // sees the fault, not a silent clear.
+  const sessions = scaffold!.ctx.sessions as { flush: (session: unknown) => Promise<boolean> }
+  const realFlush = sessions.flush.bind(sessions)
+  sessions.flush = async () => false
+  await addAgent('still-faulted')
+  const stillStatuses = scaffold!.ctx.agentTeam.members() as unknown as ReadonlyArray<{ member: { memberId: string; handle: string } }>
+  const still = stillStatuses.find(entry => entry.member.handle === 'still-faulted')!
+  stops.set(still.member.memberId, { stages: { delivery: undefined, flush: { detail: 'flush confirmed no durability listener: queued notices are not durable', occurredAt: new Date().toISOString() }, 'recovery-read': undefined } })
+  await addAgent('healthy-second')
+  const stillRow = page.locator('[data-agent-row]').filter({ hasText: 'still-faulted' }).first()
+  await stillRow.waitFor()
+  await stillRow.hover()
+  await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
+  await page.getByRole('menuitem', { name: '恢复' }).click()
+  await expect.poll(() => {
+    const current = stops.get(still.member.memberId) as { stages: { flush?: { detail?: string } } } | undefined
+    return current?.stages.flush?.detail !== undefined
+  }, { timeout: 20_000 }).toBe(true)
+
+  // Ordinary DSH recovery: with the medium healed, the same entry clears the
+  // stop that the fault re-established — the operator's second attempt works
+  // once the fault is gone.
+  sessions.flush = realFlush
+  await stillRow.hover()
+  await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
+  await page.getByRole('menuitem', { name: '恢复' }).click()
+  await expect.poll(() => stops.has(still.member.memberId), { timeout: 20_000 }).toBe(false)
+
+  // Transport error: the action fails visibly as the row alert — a failed
+  // recovery is never a silent no-op.
+  const remoteHost = scaffold!.ctx.agentTeam as unknown as { recoverMember: () => Promise<unknown> }
+  const realRecover = remoteHost.recoverMember.bind(scaffold!.ctx.agentTeam)
+  remoteHost.recoverMember = async () => { throw new Error('connection lost (e2e seam)') }
+  await stillRow.hover()
+  await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
+  await page.getByRole('menuitem', { name: '恢复' }).click()
+  await page.getByRole('alert').waitFor({ timeout: 20_000 })
+  remoteHost.recoverMember = realRecover as never
+  await page.keyboard.press('Escape')
 
   expect(consoleWatch.pageErrors).toEqual([])
 })
