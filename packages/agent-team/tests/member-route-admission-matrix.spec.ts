@@ -10,7 +10,7 @@
  * synthetic exceptions standing in for real throw/reject paths.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { LlmAdapter, createUserMessage, type GenerateOptions, type LlmImageRequestPricing, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, createUserMessage, type GenerateOptions, type LlmImageRequestPricing, type ReasoningEffortId, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { bootMemberHarness, requestId, textResponse, waitForIdle, type MemberBootResult } from './helpers/member-boot.ts'
 import type { AgentTeamMemberId, AgentTeamModelSelection } from '../src/types.ts'
 
@@ -47,7 +47,7 @@ class MatrixAdapter extends LlmAdapter {
       id: model,
       name: model,
       ...(window === undefined ? {} : { context: { contextWindow: window } }),
-      ...(this.reasoningEfforts === undefined ? {} : { reasoning: { efforts: this.reasoningEfforts.map(id => ({ id, name: id })) } }),
+      ...(this.reasoningEfforts === undefined ? {} : { reasoning: { efforts: this.reasoningEfforts.map(id => ({ id: id as ReasoningEffortId, name: id })) } }),
     })
   }
 
@@ -55,8 +55,12 @@ class MatrixAdapter extends LlmAdapter {
     if (this.holdResolve !== undefined) {
       const hold = this.holdResolve
       this.holdResolve = undefined
-      hold()
-      await new Promise<void>(resolve => { this.releaseResolve = resolve })
+      await new Promise<void>(resolve => {
+        this.releaseResolve = resolve
+        // The seam receives the release callback it may hold; `release()` stays
+        // the ordinary way to end the await.
+        hold(resolve)
+      })
     }
     return super.prepareCall(provider, model, signal)
   }
@@ -108,7 +112,7 @@ const addMember = async (team: Boot['team'], workspaceId: Boot['harness']['works
 }
 
 const saveTarget = async (team: Boot['team'], memberId: AgentTeamMemberId, tag: string,
-  model: { readonly provider: string; readonly model: string } | null): Promise<void> => {
+  model: AgentTeamModelSelection | null): Promise<void> => {
   const ledger = (team as unknown as { requireLedger(): { modelTargetOf(memberId: AgentTeamMemberId): { targetVersion: number } } }).requireLedger()
   const { targetVersion } = ledger.modelTargetOf(memberId)
   const saved = await team.submitMemberModelTarget({
@@ -194,14 +198,16 @@ describe('M05 route admission matrix', () => {
   it('S03: an in-flight ordinary request keeps its frozen route while the target changes mid-flight', { timeout: 30_000 }, async () => {
     class Gated extends MatrixAdapter {
       readonly started = Promise.withResolvers<void>()
-      readonly release = Promise.withResolvers<void>()
+      // The held fifth request opens this gate; `MatrixAdapter.release()` stays
+      // the base seam that ends a held `prepareCall`.
+      readonly gate = Promise.withResolvers<void>()
       calls = 0
       override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
         this.calls += 1
         this.requests.push(options)
         if (this.calls !== 5) { yield* textResponse('answer'); return }
         this.started.resolve()
-        await this.release.promise
+        await this.gate.promise
         yield* textResponse('in flight answer')
       }
     }
@@ -222,8 +228,8 @@ describe('M05 route admission matrix', () => {
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'pin turn' }], source: { kind: 'user' } }))
     await Promise.race([adapter.started.promise, new Promise(resolve => setTimeout(resolve, 3_000))])
     await saveTarget(team, memberId, 's03', { provider: 'mock', model: 'second-model' })
-    adapter.release.resolve()
-    void adapter.release
+    adapter.gate.resolve()
+    void adapter.gate
     await waitForIdle(harness.ctx, agent)
     expect(adapter.requests[4]).toMatchObject({ model: 'mock' })
     // The held request was admitted under target version 0 (no target): the
