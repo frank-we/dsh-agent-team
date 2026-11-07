@@ -671,6 +671,46 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
     }
   }, 240_000)
 
+  it('F03: after the recovery, the two lanes\u2019 pending notices keep their own order — the timely summons is queued alone and the ordinary debt never hops into its turn', async () => {
+    // A real crash window that leaves BOTH lanes owing: the claim-rejected
+    // mention is the timely lane\u2019s pending, and the followed Thread\u2019s
+    // unseen reply is the ordinary lane\u2019s debt.
+    const gated = new GatedAdapter(1)
+    const test = await realHarness(gated, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f03', { ordinaryDebt: true })
+    expect(barrier.ordinaryThreadRef).toBeDefined()
+    // Every notice that enters the durable queue is recorded with its own
+    // lane binding, in the order the Host queued it.
+    const inserted: Array<{ lane: string | undefined }> = []
+    test.ctx.on('agent/inbox/inserted', ((payload: { message: { source?: { teamFacts?: { lane?: string } } } }) => {
+      inserted.push({ lane: payload.message.source?.teamFacts?.lane })
+    }) as never)
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await gated.started.promise
+    const team = test.ctx.agentTeam
+    // The recovery queued the timely lane\u2019s own summons alone: the
+    // ordinary lane\u2019s pending never hops into the same turn, and no
+    // second notice stacks behind it.
+    expect(inserted.map(entry => entry.lane)).toEqual(['timely'])
+    // The ordinary lane\u2019s debt is still owed in the ledger, not queued
+    // into the timely wake: the two lanes keep their own pending standing.
+    const owed = team.inboxForAgent(agent, { workspaceId: test.workspaceId }).items
+      .find(item => item.thread.threadRef === barrier.ordinaryThreadRef)
+    expect(owed?.unreadCount).toBeGreaterThan(0)
+    // The queued timely notice is the claim\u2019s own fact, and the ordinary
+    // route never rides its text.
+    const notices = (gated.requests[0]!.messages as ReadonlyArray<{
+      readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
+      readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+    }>).filter(message => message.source?.form === 'notice')
+      .map(message => ({ lane: message.source!.teamFacts?.lane, text: message.content?.map(part => part.text ?? '').join('\n') ?? '' }))
+    expect(notices.filter(notice => notice.lane === 'timely')).toHaveLength(1)
+    expect(notices.filter(notice => notice.lane === 'ordinary')).toHaveLength(0)
+    gated.release.resolve()
+    await agent.whenIdle()
+  })
 
 describe('N09 F12/F13 — the crash windows between commit, claim and admission', () => {
   it('F12: a hard kill after a real control commit with no durable notice re-presents the receipt exactly once, and the own control read confirms it', async () => {
