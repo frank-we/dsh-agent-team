@@ -449,8 +449,14 @@ export function installRouteAdmission(
     admissionTurn = payload.turn
     admissionStep = payload.step
     const actual = durableActualRoute(agent)
-    // Only a route change migrates, and its attempt opens before its effect.
-    const migrating = actual !== null && !sameRoute(actual, frozen.route)
+    // Only a route change migrates, and its attempt opens before its effect. A
+    // route change whose migration ALREADY committed for this version is not a
+    // new one: the next normal runs on the committed route while the durable
+    // actual still names the pre-migration request (a compaction summary appends
+    // no `request/header`). A second migration-phase attempt there would stay
+    // prepared forever with an unprovable association, stopping the Session
+    // exactly where a migration succeeded.
+    const migrating = actual !== null && !sameRoute(actual, frozen.route) && committedMigrationVersion !== frozen.targetVersion
     let openedAttempt: RouteAttemptIdentity | undefined
     const attempt: RouteAttemptIdentity = {
       attemptId: attemptIdFor(agent.session.id, frozen.targetVersion, frozen.route, cutoffSeq),
@@ -647,9 +653,15 @@ export function installRouteAdmission(
     // Durable before the header this call appends. A migrating admission
     // already opened its attempt above; a nested auxiliary call opens nothing.
     if (outermost && !migrating) {
+      // The phase names the route this request carries: a frozen route whose
+      // migration already committed for this version is the committed route,
+      // even while the durable actual still reads the pre-migration request —
+      // calling it effort-only would claim a change that is already applied.
       const phase: 'first' | 'same' | 'effort-only' = actual === null
         ? 'first'
-        : sameSelection(actual, frozen.route) ? 'same' : 'effort-only'
+        : sameSelection(actual, frozen.route) || committedMigrationVersion === frozen.targetVersion
+          ? 'same'
+          : 'effort-only'
       try {
         await deps.records.prepared({
           attempt, phase, sessionCutoffSeq: cutoffSeq, turn: admissionTurn, step: admissionStep,

@@ -676,4 +676,210 @@ describe('M05 route admission matrix', () => {
     expect(reopened.requests.filter(request => request.purpose === 'compaction')).toHaveLength(0)
     expect(reopened.requests.at(-1)).toMatchObject({ model: 'pinned' })
   })
+
+  it('S10: the post-commit normal is re-verified before it sends, a mid-window target change stops it with the input kept, and only a real new-route normal proves applied', { timeout: 120_000 }, async () => {
+    /**
+     * Each journey is its own boot, because each ends in its own durable
+     * outcome: four seeds, a real route change whose migration commits, then the
+     * normal that must be re-verified against the frozen version — optionally
+     * through an injected Session-flush or ledger-put failure inside that
+     * normal's association chain. Route and capacity evidence is the adapter's
+     * captured requests, never a projection field; the failure injections are
+     * real throw sites, not synthetic stand-ins.
+     */
+    interface Journey {
+      readonly harness: MemberBootResult
+      readonly adapter: MatrixAdapter
+      readonly team: Boot['team']
+      readonly agent: NonNullable<ReturnType<MemberBootResult['ctx']['agents']['get']>>
+      readonly memberId: AgentTeamMemberId
+      /** Non-compaction requests that had gone out when the commit landed. */
+      readonly normalsAfterCommit: number
+      /** Attempts the fold already held when the commit landed. */
+      readonly attemptsAtCommit: number
+    }
+
+    const commitJourney = async (tag: string): Promise<Journey> => {
+      const adapter = new MatrixAdapter()
+      adapter.windows.set('mock', 320_000).set('pinned', 320_000).set('other', 320_000)
+      const { harness, team } = await boot(adapter)
+      const memberId = await addMember(team, harness.workspaceId, `s10-${tag}`)
+      const agent = liveAgent({ harness, adapter, team }, memberId)
+      await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+      await saveTarget(team, memberId, `s10-${tag}`, { provider: 'mock', model: 'pinned' })
+
+      // The migration commits durably: the real metered summary request rides the
+      // approved new route, the marker pair is verified, and a real listener
+      // joined the flush barrier.
+      adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+      await waitForIdle(harness.ctx, agent)
+      const compactions = adapter.requests.filter(request => request.purpose === 'compaction')
+      expect(compactions).toHaveLength(1)
+      expect(compactions[0]).toMatchObject({ model: 'pinned' })
+      const committed = [...routeAttemptsOf(team).values()].filter(view => view.status === 'committed')
+      expect(committed).toHaveLength(1)
+      expect(committed[0]).toMatchObject({ flushParticipated: true })
+      await drainRouteWriters(team)
+
+      // A durable commit proves nothing about application: no new-route normal
+      // has run yet, so the projection stays pending rather than applied.
+      const afterCommit = team.memberModelTarget({ memberId, workspaceId: harness.workspaceId })
+      expect(afterCommit.application.kind).toBe('pending')
+      return {
+        harness, adapter, team, agent, memberId,
+        normalsAfterCommit: adapter.requests.filter(request => request.purpose !== 'compaction').length,
+        attemptsAtCommit: [...routeAttemptsOf(team).values()].length,
+      }
+    }
+
+    /**
+     * Send the post-commit normal and wait for its turns to end. The commit turn
+     * stopped with its own input kept, so this window really holds two normals:
+     * the restored one and this turn's. Both are answered on purpose — a real
+     * adapter throw here is a failure settlement, which §17.3 leaves unresolved.
+     */
+    const sendPostCommitNormal = async (journey: Journey, text = 'continue the work'): Promise<void> => {
+      // The queue must not run dry inside this window: a real adapter throw is a
+      // failure settlement, which §17.3 leaves unresolved — that path has its own
+      // segments below, and a dry queue here would test it by accident.
+      for (let index = 0; index < 4; index += 1) journey.adapter.enqueue(textResponse(`post-commit normal ${index}`))
+      journey.agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+      await waitForIdle(journey.harness.ctx, journey.agent)
+    }
+
+    const normals = (journey: Journey): readonly GenerateOptions[] =>
+      journey.adapter.requests.filter(request => request.purpose !== 'compaction')
+
+    /** The input ids a stopped admission put back: the pending Inbox, either queue. */
+    const pendingInput = (journey: Journey): readonly string[] => [
+      ...journey.agent.inbox.nextStep.map(message => message.id),
+      ...journey.agent.inbox.nextTurn.map(message => message.id),
+    ]
+
+    // --- 1. the re-verified normal sends on the frozen route, and only it
+    // proves application. ------------------------------------------------
+    const verified = await commitJourney('reverified')
+    await sendPostCommitNormal(verified)
+    // The turn after the commit re-assembles on the migrated surface: the input
+    // the stopped admission kept plus the one this turn added are sent there,
+    // each re-verified against the frozen version before it could go out.
+    expect(normals(verified).length).toBeGreaterThanOrEqual(verified.normalsAfterCommit + 1)
+    expect(normals(verified).slice(verified.normalsAfterCommit).every(request => request.model === 'pinned')).toBe(true)
+    expect(normals(verified).at(-1)).toMatchObject({ model: 'pinned' })
+    await drainRouteWriters(verified.team)
+    const verifiedAttempts = [...routeAttemptsOf(verified.team).values()].slice(verified.attemptsAtCommit)
+    expect(verifiedAttempts.length).toBeGreaterThanOrEqual(2)
+    // Every normal this window admitted closed by its own settlement, and every
+    // admission sent exactly one normal: nothing closed as stopped (a settlement
+    // that failed is not an effect-before-stop, and none of these failed).
+    expect(verifiedAttempts.filter(view => view.status === 'associated').length).toBe(verifiedAttempts.length)
+    expect(verifiedAttempts.filter(view => view.status === 'stopped')).toHaveLength(0)
+    expect(normals(verified).length - verified.normalsAfterCommit).toBe(verifiedAttempts.length)
+    const applied = verified.team.memberModelTarget({ memberId: verified.memberId, workspaceId: verified.harness.workspaceId })
+    expect(applied.application.kind).toBe('applied')
+    expect(applied.lastActual).toEqual({ provider: 'mock', model: 'pinned' })
+
+    // --- 2. a target change inside the post-commit window stops that admission
+    // and keeps its input. ------------------------------------------------
+    const midwindow = await commitJourney('midwindow')
+    // A second real route change after the committed migration starts its own
+    // migration; the summary request it meters inside the gate is the window a
+    // third save can land in.
+    await saveTarget(midwindow.team, midwindow.memberId, 's10-midwindow-second', { provider: 'mock', model: 'other' })
+    const held = Promise.withResolvers<void>()
+    midwindow.adapter.holdResolve = release => { held.resolve(); void release }
+    const heldTurn = (async () => {
+      midwindow.adapter.enqueue(textResponse('never sent'))
+      midwindow.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'second migration' }], source: { kind: 'user' } }))
+      await waitForIdle(midwindow.harness.ctx, midwindow.agent)
+    })()
+    await held.promise
+    await saveTarget(midwindow.team, midwindow.memberId, 's10-midwindow-third', { provider: 'mock', model: 'pinned' })
+    midwindow.adapter.release()
+    await heldTurn
+    await drainRouteWriters(midwindow.team)
+    // The admission stopped inside the window: no normal went out on the
+    // superseded route, and the input is still pending for the next preparation.
+    expect(normals(midwindow).length).toBe(midwindow.normalsAfterCommit)
+    expect(pendingInput(midwindow).length, 'the stopped admission keeps its input').toBeGreaterThanOrEqual(1)
+    // The stopped migration left its attempt prepared and never closed: the
+    // compaction it armed may have partially run, so the conservative answer is
+    // a commit-uncertain stop — never a claim that this version applied, and
+    // never a repeated compaction either (still exactly the one committed above).
+    const stoppedProjection = midwindow.team.memberModelTarget({ memberId: midwindow.memberId, workspaceId: midwindow.harness.workspaceId })
+    expect(stoppedProjection.targetVersion).toBe(3)
+    expect(stoppedProjection.application.kind).toBe('paused')
+    expect(stoppedProjection.application).toMatchObject({ code: 'commit-uncertain' })
+    const midwindowAttempts = [...routeAttemptsOf(midwindow.team).values()]
+    expect(midwindowAttempts.filter(view => view.status === 'stopped')).toHaveLength(0)
+    expect(midwindowAttempts.filter(view => view.status === 'committed')).toHaveLength(1)
+    expect(midwindowAttempts.filter(view => view.status === 'prepared' && view.phase === 'migration')).toHaveLength(1)
+    // Two summary requests in total — the committed migration's and the stopped
+    // one's — because the stopped migration's summary had already reached the
+    // adapter before the version check. That partial effect is precisely why its
+    // attempt stays prepared and the Session stops instead of resuming on an
+    // unproven commit: no compaction was repeated for the same route change.
+    expect(midwindow.adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(2)
+
+    // --- 3. a real Session-flush failure inside the association chain latches
+    // the Session instead of pretending success. --------------------------
+    const flushFailed = await commitJourney('flushfail')
+    const boom = new Error('s10 flushfail session flush failed')
+    const offFlush = flushFailed.harness.ctx.on('session/flush', () => { throw boom })
+    await sendPostCommitNormal(flushFailed)
+    offFlush()
+    await drainRouteWriters(flushFailed.team)
+    // The request itself already went out under the frozen route; the failure is
+    // in proving it durably, so the attempt stays unresolved and the Session stops.
+    expect(normals(flushFailed).at(-1)).toMatchObject({ model: 'pinned' })
+    const flushAttempts = [...routeAttemptsOf(flushFailed.team).values()].slice(flushFailed.attemptsAtCommit)
+    expect(flushAttempts.length).toBeGreaterThanOrEqual(1)
+    expect(flushAttempts.filter(view => view.status === 'associated')).toHaveLength(0)
+    expect(flushAttempts.filter(view => view.status === 'stopped')).toHaveLength(0)
+    const flushPaused = flushAttempts.filter(view => view.status === 'paused')
+    // The kept input of the stopped commit admission rides this same turn, so
+    // the window can hold more than one admission; every one of them is a
+    // commit-unknown pause of this failure, and none is fabricated success.
+    expect(flushPaused.length).toBeGreaterThanOrEqual(1)
+    expect(flushPaused.every(view => view.stage === 'commit-unknown')).toBe(true)
+    expect(flushPaused.every(view => (view.detail ?? '').includes('s10 flushfail session flush failed'))).toBe(true)
+    const flushProjection = flushFailed.team.memberModelTarget({ memberId: flushFailed.memberId, workspaceId: flushFailed.harness.workspaceId })
+    expect(flushProjection.application.kind).toBe('paused')
+    expect(flushProjection.application).toMatchObject({ detail: expect.stringContaining('s10 flushfail session flush failed') })
+    // The latched Session admits no further normal and keeps the next input.
+    const heldRequests = flushFailed.adapter.requests.length
+    await sendPostCommitNormal(flushFailed, 'one more after the latch')
+    expect(flushFailed.adapter.requests).toHaveLength(heldRequests)
+    expect(pendingInput(flushFailed).length, 'the latched Session keeps the next input').toBeGreaterThanOrEqual(1)
+
+    // --- 4. a real ledger-put failure inside the same chain latches the same
+    // way: the durable record never claimed an association it did not write. --
+    const ledgerFailed = await commitJourney('ledgerfail')
+    const ledger = (ledgerFailed.team as unknown as {
+      requireLedger(): { recordRouteRequestAssociated: (request: unknown) => Promise<unknown> }
+    }).requireLedger()
+    ledger.recordRouteRequestAssociated = async () => {
+      // Every association write of this journey refuses: the durable record must
+      // never claim an association it did not write, however many admissions
+      // this turn holds.
+      throw new Error('s10 ledgerfail ledger put failed')
+    }
+    await sendPostCommitNormal(ledgerFailed)
+    await drainRouteWriters(ledgerFailed.team)
+    expect(normals(ledgerFailed).at(-1)).toMatchObject({ model: 'pinned' })
+    const ledgerAttempts = [...routeAttemptsOf(ledgerFailed.team).values()].slice(ledgerFailed.attemptsAtCommit)
+    expect(ledgerAttempts.length).toBeGreaterThanOrEqual(1)
+    expect(ledgerAttempts.filter(view => view.status === 'associated')).toHaveLength(0)
+    expect(ledgerAttempts.filter(view => view.status === 'stopped')).toHaveLength(0)
+    const ledgerPaused = ledgerAttempts.filter(view => view.status === 'paused')
+    expect(ledgerPaused.length).toBeGreaterThanOrEqual(1)
+    expect(ledgerPaused.every(view => view.stage === 'commit-unknown')).toBe(true)
+    expect(ledgerPaused.every(view => (view.detail ?? '').includes('s10 ledgerfail ledger put failed'))).toBe(true)
+    expect(ledgerFailed.team.memberModelTarget({ memberId: ledgerFailed.memberId, workspaceId: ledgerFailed.harness.workspaceId }).application.kind).toBe('paused')
+    const ledgerHeldRequests = ledgerFailed.adapter.requests.length
+    await sendPostCommitNormal(ledgerFailed, 'one more after the ledger latch')
+    expect(ledgerFailed.adapter.requests).toHaveLength(ledgerHeldRequests)
+    expect(pendingInput(ledgerFailed).length, 'the latched Session keeps the next input').toBeGreaterThanOrEqual(1)
+  })
 })
