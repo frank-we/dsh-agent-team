@@ -637,6 +637,39 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
     await agent.whenIdle()
   })
 
+  it('F04: a recovery that restores the trusted wake anchor arms exactly one remaining-deadline timer, never a polling loop', async () => {
+    // The producer completes a real admitted journey (the trusted ordinary
+    // wake anchor sits in the stored prefix) and SIGKILLs; the recovery
+    // process rederives the anchor and the next commit's release honors the
+    // restored cooldown — one deadline, no spin.
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f04', N09_MODE: 'admitted' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f04 barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      expect(barrier.completedTurnEnd).toBe(true)
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: barrier.handle,
+        N09_OLD_BODY: 'admitted target body',
+        N09_ASSERT: 'new-fact',
+      })
+      expect(recovery.ok).toBe(true)
+      // The settled admitted batch stands down (no recovery notice before the
+      // new fact), and the new fact's release is exactly one request: the
+      // trusted anchor's cooldown is the Member's own again, so the release
+      // rides the restored window instead of stacking a second notice.
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.newBodyRequested).toBe(true)
+      expect(recovery.newRequestCount).toBe(1)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+
 
 describe('N09 F12/F13 — the crash windows between commit, claim and admission', () => {
   it('F12: a hard kill after a real control commit with no durable notice re-presents the receipt exactly once, and the own control read confirms it', async () => {
