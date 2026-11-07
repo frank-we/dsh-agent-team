@@ -450,6 +450,7 @@ export function installRouteAdmission(
     const actual = durableActualRoute(agent)
     // Only a route change migrates, and its attempt opens before its effect.
     const migrating = actual !== null && !sameRoute(actual, frozen.route)
+    let openedAttempt: RouteAttemptIdentity | undefined
     const attempt: RouteAttemptIdentity = {
       attemptId: attemptIdFor(agent.session.id, frozen.targetVersion, frozen.route, cutoffSeq),
       sessionId: agent.session.id,
@@ -460,6 +461,7 @@ export function installRouteAdmission(
       ...(actual === null ? {} : { fromRoute: actual }),
     }
     if (migrating) {
+      openedAttempt = attempt
       preparingNow = true
       try {
         await deps.records.prepared({
@@ -630,8 +632,8 @@ export function installRouteAdmission(
         // canceller owns the inbox semantics, and the pause must not leak to
         // the successor as a stale diagnostic.
         if (!(error instanceof MemberRouteAdmissionStop) && !payload.signal.aborted && !deps.retired()) {
-          pausedDetail = error instanceof Error ? error.message : String(error)
-          deps.onPause(pausedDetail)
+          const detail = error instanceof Error ? error.message : String(error)
+          await pauseAdmission(openedAttempt, 'summary-failed', detail, payload.signal)
           restoreInput(claimed, payload.signal)
         }
         throw error
@@ -661,6 +663,7 @@ export function installRouteAdmission(
       }
       associationTarget = attempt
       associationCutoff = cutoffSeq
+      openedAttempt = attempt
     }
     let resolved: LlmCallConfig
     // The waterfall below is where an auxiliary call re-enters this gate: the
@@ -674,8 +677,8 @@ export function installRouteAdmission(
       // diagnostic and the input stays pending, exactly like a migration
       // failure. A cancelled or retiring admission belongs to its canceller.
       if (error instanceof MemberRouteAdmissionStop || payload.signal.aborted || deps.retired()) throw error
-      pausedDetail = error instanceof Error ? error.message : String(error)
-      deps.onPause(pausedDetail)
+      const detail = error instanceof Error ? error.message : String(error)
+      await pauseAdmission(openedAttempt, 'normal-capacity', detail, payload.signal)
       restoreInput(claimed, payload.signal)
       throw error
     } finally {

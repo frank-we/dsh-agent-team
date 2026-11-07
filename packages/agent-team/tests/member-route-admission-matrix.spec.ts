@@ -431,4 +431,157 @@ describe('M05 route admission matrix', () => {
     expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(0)
     expect(team.memberModelTarget({ memberId, workspaceId: harness.workspaceId }).application.kind).toBe('paused')
   })
+
+  it('S09: the approved new route carries the summary when its window fits, and the audit records the real route', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000).set('pinned', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's09-newfirst')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+    await saveTarget(team, memberId, 's09', { provider: 'mock', model: 'pinned' })
+
+    adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    // The ordered candidates put the approved new route first, and its window
+    // fits: the summary rides the new route, not the still-approved old one.
+    const compactions = adapter.requests.filter(request => request.purpose === 'compaction')
+    expect(compactions).toHaveLength(1)
+    expect(compactions[0]).toMatchObject({ model: 'pinned' })
+    // The durable association names both routes and the exact transaction.
+    const committed = [...routeAttemptsOf(team).values()].filter(view => view.status === 'committed')
+    expect(committed).toHaveLength(1)
+    expect(committed[0]).toMatchObject({
+      phase: 'migration',
+      attempt: { targetVersion: 1, route: { provider: 'mock', model: 'pinned' }, fromRoute: { provider: 'mock', model: 'mock' } },
+      flushParticipated: true,
+    })
+    expect(committed[0]?.compactionId).toBeTypeOf('string')
+  })
+
+  it('S11: when the approved new route cannot fit the metered summary, the still-approved old route carries it', async () => {
+    const adapter = new MatrixAdapter()
+    // The pinned route is real but tiny: the metered summary request cannot fit
+    // it, so the ordered candidates fall back to the still-approved old route.
+    adapter.windows.set('mock', 320_000).set('tiny', 2_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's11-oldfall')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+    await saveTarget(team, memberId, 's11', { provider: 'mock', model: 'tiny' })
+
+    adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    const compactions = adapter.requests.filter(request => request.purpose === 'compaction')
+    expect(compactions).toHaveLength(1)
+    expect(compactions[0]).toMatchObject({ model: 'mock' })
+    // The durable association still names the accepted target and the actual
+    // route the summary really ran on: the fallback is a recorded fact, not a
+    // silent route swap.
+    const committed = [...routeAttemptsOf(team).values()].filter(view => view.status === 'committed')
+    expect(committed).toHaveLength(1)
+    expect(committed[0]).toMatchObject({
+      attempt: { targetVersion: 1, route: { provider: 'mock', model: 'tiny' }, fromRoute: { provider: 'mock', model: 'mock' } },
+    })
+  })
+
+  it('S13: a compaction that cannot shrink refuses, and an oversized pending input after a real migration pauses the next normal', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000).set('pinned', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's13-shrink')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+    await saveTarget(team, memberId, 's13', { provider: 'mock', model: 'pinned' })
+
+    adapter.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(1)
+
+    // The next normal carries a pending input too large for the frozen route's
+    // live window: the final re-verification pauses instead of sending an
+    // over-capacity request. The window shrinks here, exactly as a provider
+    // shrinking a model's context would.
+    const normals = adapter.requests.filter(request => request.purpose !== 'compaction').length
+    adapter.windows.set('pinned', 8_000)
+    adapter.enqueue(textResponse('unused'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: `oversized ${'e'.repeat(400_000)}` }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests.filter(request => request.purpose !== 'compaction')).toHaveLength(normals)
+    expect(team.memberModelTarget({ memberId, workspaceId: harness.workspaceId }).application).toMatchObject({
+      kind: 'paused',
+      detail: expect.stringContaining('exceeds the frozen route'),
+    })
+  })
+
+  it('S14: a real adapter throw during the summary pauses the session with the input kept and no retry', async () => {
+    const adapter = new MatrixAdapter()
+    adapter.windows.set('mock', 320_000).set('pinned', 320_000)
+    const { harness, team } = await boot(adapter)
+    const memberId = await addMember(team, harness.workspaceId, 's14-throw')
+    const agent = liveAgent({ harness, adapter, team }, memberId)
+    await seedTurns({ harness, adapter, team }, adapter, agent, 4)
+    await saveTarget(team, memberId, 's14', { provider: 'mock', model: 'pinned' })
+
+    adapter.failNextOnce = new Error('adapter exploded mid-summary')
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    // One failed summary attempt: no automatic retry, no third model, no normal.
+    expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(1)
+    expect(team.memberModelTarget({ memberId, workspaceId: harness.workspaceId }).application).toMatchObject({
+      kind: 'paused',
+      detail: expect.stringContaining('adapter exploded mid-summary'),
+    })
+    // The pause is a durable ledger fact of the attempt, not an in-memory flag.
+    const paused = [...routeAttemptsOf(team).values()].filter(view => view.status === 'paused')
+    expect(paused).toHaveLength(1)
+    expect(paused[0]).toMatchObject({ stage: 'summary-failed' })
+    // A further turn neither sends nor changes the state.
+    adapter.enqueue(textResponse('unused'))
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'one more' }], source: { kind: 'user' } }))
+    await waitForIdle(harness.ctx, agent)
+    expect(adapter.requests.filter(request => request.purpose === 'compaction')).toHaveLength(1)
+    expect(team.memberModelTarget({ memberId, workspaceId: harness.workspaceId }).application.kind).toBe('paused')
+  })
+
+  it('S15: a restart after a durable migration commit skips the repeat compaction and resumes on the new route', async () => {
+    const first = new MatrixAdapter()
+    first.windows.set('mock', 320_000).set('pinned', 320_000)
+    const boot0 = await boot(first, 'sqlite')
+    const memberId = await addMember(boot0.team, boot0.harness.workspaceId, 's15-restart')
+    const agent0 = liveAgent(boot0, memberId)
+    await seedTurns(boot0, first, agent0, 4)
+    await saveTarget(boot0.team, memberId, 's15', { provider: 'mock', model: 'pinned' })
+    first.enqueue(textResponse('Durable checkpoint: continue the requested work.'))
+    agent0.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await waitForIdle(boot0.harness.ctx, agent0)
+    expect(first.requests.filter(request => request.purpose === 'compaction')).toHaveLength(1)
+    expect([...routeAttemptsOf(boot0.team).values()].filter(view => view.status === 'committed')).toHaveLength(1)
+    const root = boot0.harness.root
+    await boot0.harness.ctx.fiber.dispose().catch(() => {})
+    await boot0.harness.storageDomain.closeAll()
+    harnesses.splice(harnesses.indexOf(boot0.harness), 1)
+
+    // A cold restart re-derives the committed migration from the Team ledger:
+    // the next route-change admission skips the repeat compaction and the
+    // summary checkpoint is still the surface the new route resumes on.
+    const reopened = new MatrixAdapter()
+    reopened.windows.set('mock', 320_000).set('pinned', 320_000)
+    const boot1 = await bootMemberHarness(reopened, 'jsonl', { root }, true, 'sqlite')
+    harnesses.push(boot1)
+    const status = boot1.ctx.agentTeam.members().find(item => item.member.memberId === memberId)!
+    expect(status.member.model).toEqual({ provider: 'mock', model: 'pinned' })
+    const reopenedAttempts = [...routeAttemptsOf(boot1.ctx.agentTeam).values()]
+    expect(reopenedAttempts.filter(view => view.status === 'committed')).toHaveLength(1)
+    const agent1 = boot1.ctx.agents.get(status.member.sessionId)
+    expect(agent1).toBeDefined()
+    reopened.enqueue(textResponse('resumed answer'))
+    agent1!.followup(createUserMessage({ content: [{ type: 'text', text: 'resume work' }], source: { kind: 'user' } }))
+    await waitForIdle(boot1.ctx, agent1!)
+    expect(reopened.requests.filter(request => request.purpose === 'compaction')).toHaveLength(0)
+    expect(reopened.requests.at(-1)).toMatchObject({ model: 'pinned' })
+  })
 })
