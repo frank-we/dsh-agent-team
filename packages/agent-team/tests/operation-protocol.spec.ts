@@ -1169,7 +1169,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
       changed: () => ledger.recordRouteRequestAssociated({
         actor: hostActor, attemptId: routeAssociated.data.attempt.attemptId,
         settlementType: routeAssociated.data.settlementType, settlementSeq: routeAssociated.data.settlementSeq + 1,
-        turn: routeAssociated.data.turn, step: routeAssociated.data.step,
+        headerSeq: routeAssociated.data.headerSeq, turn: routeAssociated.data.turn, step: routeAssociated.data.step,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

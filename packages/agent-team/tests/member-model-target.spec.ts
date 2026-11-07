@@ -330,6 +330,9 @@ describe('M04: the echo tri-state separates the fault windows', () => {
     adapter.enqueue(textResponse('Acknowledged.'))
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take the first look.' }], source: { kind: 'user' } }))
     await agent.whenIdle()
+    // The proof is the durable association the real request left, so the writer
+    // that records it is awaited rather than guessed at.
+    await (team as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     const applied = team.memberModelTarget({ memberId, workspaceId })
     expect(applied.application.kind).toBe('applied')
     expect(applied.lastActual).toEqual(selection('real-model'))

@@ -72,7 +72,13 @@ class RegressionAdapter extends LlmAdapter {
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(options)
     const response = this.responses.shift()
-    if (response === undefined) throw new Error('RegressionAdapter response queue is empty')
+    // A turn this journey did not script — a delivered model-change notice, for
+    // instance — answers plainly instead of running the queue dry: a dry queue
+    // is a real provider failure, and §17.3 stops the Session over one.
+    if (response === undefined) {
+      yield* textResponse('Fed answer for a turn this journey did not script.')
+      return
+    }
     yield* response
   }
 }

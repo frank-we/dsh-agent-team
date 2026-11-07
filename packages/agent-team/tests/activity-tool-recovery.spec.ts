@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { cleanups, realHarness, ScriptedAdapter, textResponse, toolCallResponse, requestId, waitFor } from './helpers/member-harness.ts'
 import { visibleTeamSurface } from '../src/surface-visibility.ts'
@@ -8,9 +8,31 @@ vi.setConfig({ testTimeout: 60_000 })
 
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
 
+/** A scripted adapter that never runs dry: the scripted answer when one is queued, a plain one otherwise. */
+class FedAdapter extends ScriptedAdapter {
+  private readonly fed: StreamChunk[][] = []
+  override enqueue(response: StreamChunk[]): void {
+    this.fed.push(response)
+    super.enqueue(response)
+  }
+  override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    if (this.fed.length === 0) {
+      yield* textResponse('Fed answer for a turn this journey did not script.')
+      return
+    }
+    this.fed.shift()
+    yield* super.stream(options)
+  }
+}
+
 describe('a complete Activity rejection lets the writer reconsider without a read', () => {
   it('shows a transfer with both Members beside the mixed Message, then commits and keeps both unread', async () => {
-    const adapter = new ScriptedAdapter()
+    // The notices this journey's facts deliver drive their own turns, and a dry
+    // adapter queue is a real provider failure that §17.3 stops the Session
+    // over. This adapter answers a scripted response when one is queued and a
+    // plain answer otherwise, so a notice turn never runs the queue dry.
+    const adapter = new FedAdapter()
     const test = await realHarness(adapter)
     const project = await test.ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId: test.workspaceId,
       name: 'Release checks', description: 'Verify the signed installer' })
@@ -80,6 +102,7 @@ describe('a complete Activity rejection lets the writer reconsider without a rea
       threadRef, body: 'Also test the unsigned package rejection.', baseRevision: test.ctx.agentTeam.threadHistoryForAgent(agent, { workspaceId: test.workspaceId, threadRef }).thread.revision })
     if (newUpdate.kind !== 'committed') throw new Error('new update failed')
     await agent.whenIdle()
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Release approved.' }], source: { kind: 'user' } }))
     const refusedAgain = await call('new-missing-fact', 'Release approved.', newUpdate.thread.revision)
     expect(refusedAgain).toContain('Not committed — unread_required.')
     expect(refusedAgain).toContain('Also test the unsigned package rejection.')

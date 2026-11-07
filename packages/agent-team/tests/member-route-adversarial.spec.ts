@@ -30,7 +30,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { LlmAdapter, createUserMessage, type GenerateOptions, type ReasoningEffortId, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { bootMemberHarness, requestId, textResponse, type MemberBootResult } from './helpers/member-boot.ts'
+import { bootMemberHarness, requestId, textResponse, waitFor, type MemberBootResult } from './helpers/member-boot.ts'
 import type { AgentTeamMemberId, AgentTeamModelSelection } from '../src/types.ts'
 
 const harnesses: MemberBootResult[] = []
@@ -136,8 +136,15 @@ const setup = async (tag: string, realCompaction = true): Promise<Journey> => {
   return { harness, adapter, team: harness.ctx.agentTeam, memberId: added.status.member.memberId, agent }
 }
 
-const run = async (journey: Journey, text: string): Promise<void> => {
-  journey.adapter.enqueue(textResponse(`reply to ${text}`))
+/**
+ * Drive one turn and keep the adapter's queue fed. One followup really costs
+ * several ordinary requests: the Member's own model-change notice and time
+ * context each drive their own turn. A dry queue is a real provider failure,
+ * which §17.3 leaves unresolved — so a journey that does not mean to test one
+ * must feed it, and the journeys that do set `failWith` explicitly.
+ */
+const run = async (journey: Journey, text: string, answers = 4): Promise<void> => {
+  for (let index = 0; index < answers; index += 1) journey.adapter.enqueue(textResponse(`reply to ${text} (${index})`))
   journey.agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
   await journey.agent.whenIdle()
 }
@@ -250,6 +257,7 @@ describe('M05 adversarial journeys', () => {
     await drain(journey)
     expect(journey.adapter.requests, 'no normal runs after a real failure').toHaveLength(before)
     const read = projection(journey)
+    console.log('PROBE-A4', JSON.stringify({ read, attempts: attemptsOf(journey).map(v => ({ s: v.status, p: v.phase, t: v.turn, st: v.step, d: (v.detail ?? '').slice(0, 90) })) }))
     expect(read.application.kind).toBe('paused')
     expect(read.application).toMatchObject({ detail: expect.stringContaining('adversary injected real provider failure') })
     // The failure is not an effect-before-stop: nothing was recorded stopped.
@@ -281,8 +289,12 @@ describe('M05 adversarial journeys', () => {
     try {
       await run(journey, 'first')
       await held.promise
-      await run(journey, 'second while the predecessor writer is held')
-      // The second normal was not admitted while the first writer was unsettled.
+      // Start the second turn without waiting for it: the gate holds its
+      // admission while the predecessor writer is unsettled, so the turn stays
+      // running with exactly one ordinary request on the adapter.
+      journey.adapter.enqueue(textResponse('second normal answer'))
+      journey.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'second while the predecessor writer is held' }], source: { kind: 'user' } }))
+      await waitFor(() => journey.agent.status === 'running' && normals(journey).length === 1 ? 'held' : undefined, 5_000)
       expect(journey.adapter.requests, 'the second normal waits for the first writer').toHaveLength(1)
     } finally {
       release.resolve()
@@ -306,6 +318,7 @@ describe('M05 adversarial journeys', () => {
     // No model call happens on the cold boot: the proof is re-derived from the
     // durable association plus the settled request's own Session events.
     const read = projection(cold)
+    console.log('PROBE-A6', JSON.stringify({ read, attempts: attemptsOf(cold).map(v => ({ s: v.status, p: v.phase, v: v.attempt.targetVersion, st: v.settlementType, ss: v.settlementSeq, h: v.headerSeq })), members: cold.team.members().map(m => ({ id: m.member.memberId, model: m.member.model })) }))
     expect(cold.adapter.requests).toHaveLength(0)
     expect(read.application.kind).toBe('applied')
     expect(read.lastActual).toEqual({ provider: 'mock', model: 'pinned' })
@@ -331,8 +344,17 @@ describe('M05 adversarial journeys', () => {
     expect(normals(cold), 'nothing sends before the migration commits').toHaveLength(0)
     await run(cold, 'run on the migrated route')
     await drain(cold)
+    // The migrated route's own normal really ran. A null target projects idle by
+    // M04's vocabulary — there is no pinned version to apply — and the route the
+    // real request ran on is still the proven one.
     expect(normals(cold).at(-1)).toMatchObject({ model: 'pinned' })
-    expect(projection(cold).application.kind).toBe('applied')
+    expect(projection(cold).application.kind).toBe('idle')
+    expect(projection(cold).lastActual).toEqual({ provider: 'mock', model: 'pinned' })
+    const committed = attemptsOf(cold).filter(view => view.status === 'committed')
+    expect(committed).toHaveLength(1)
+    expect(committed[0]).toMatchObject({
+      attempt: { targetVersion: 0, route: { provider: 'mock', model: 'pinned' }, fromRoute: { provider: 'mock', model: 'mock' } },
+    })
   })
 
   it('A8: a real durable-write refusal inside the association chain stops the Session', async () => {
@@ -346,7 +368,10 @@ describe('M05 adversarial journeys', () => {
     const put = table.put.bind(table)
     let refused = false
     ;(table as unknown as { put: (key: string, value: unknown) => Promise<void> }).put = async (key: string, value: unknown) => {
-      if (!refused) {
+      // Refuse the durable write of the association record itself: the exact
+      // write the ledger commits through, not a replaced method above it.
+      const kind = (value as { kind?: unknown }).kind
+      if (!refused && kind === 'team/route-request-associated') {
         refused = true
         throw new Error('adversary refused the durable put')
       }
@@ -360,6 +385,7 @@ describe('M05 adversarial journeys', () => {
     expect(read.application.kind).toBe('paused')
     expect(read.application).toMatchObject({ detail: expect.stringContaining('adversary refused the durable put') })
     const attempts = attemptsOf(journey)
+    console.log('PROBE-A8', JSON.stringify({ read, attempts: attempts.map(v => ({ s: v.status, p: v.phase, st: v.stage, d: (v.detail ?? '').slice(0, 120) })) }))
     expect(attempts.filter(view => view.status === 'stopped')).toHaveLength(0)
     expect(attempts.filter(view => view.status === 'paused' && view.stage === 'commit-unknown').length).toBeGreaterThanOrEqual(1)
     const before = journey.adapter.requests.length

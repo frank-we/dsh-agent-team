@@ -99,7 +99,7 @@ describe('route admission ledger records', () => {
 
     const associated = await ledger.recordRouteRequestAssociated({
       actor: host, attemptId: 'attempt:migration',
-      settlementType: 'assistant/message', settlementSeq: 13, turn: 2, step: 1,
+      settlementType: 'assistant/message', settlementSeq: 13, headerSeq: 9, turn: 2, step: 1,
     })
     expect(associated.committed).toBe(true)
 
@@ -145,7 +145,7 @@ describe('route admission ledger records', () => {
       actor: host, attemptId: migration.attemptId, compactionId: 'compaction:cold-1', startSeq: 3, endSeq: 5, flushParticipated: true,
     })
     await ledger.recordRouteRequestAssociated({ actor: host, attemptId: migration.attemptId,
-      settlementType: 'assistant/message', settlementSeq: 6, turn: 2, step: 1 })
+      settlementType: 'assistant/message', settlementSeq: 6, headerSeq: 9, turn: 2, step: 1 })
     const paused = attemptOf('attempt:cold-paused', 'receipt:route-target' as AgentTeamReceiptRef)
     await ledger.recordRouteAdmissionPrepared({
       actor: host, attempt: paused, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, turn: 2, step: 1, pendingMessageIds: [],
@@ -185,7 +185,7 @@ describe('route admission ledger records', () => {
     })
     const recordsBefore = storedRecordsOf(ledger).length
     await expect(ledger.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId,
-      settlementType: 'assistant/message', settlementSeq: 5, turn: 2, step: 1 }))
+      settlementType: 'assistant/message', settlementSeq: 5, headerSeq: 9, turn: 2, step: 1 }))
       .rejects.toThrow(/has no committed migration to associate a request with/)
 
     // A cold ledger re-derives the same refusal: the folded state still holds
@@ -194,7 +194,7 @@ describe('route admission ledger records', () => {
     const reopened = new AgentTeamLedger(table)
     expect(reopened.routeAttemptStates().get('attempt:orphan')).toMatchObject({ status: 'prepared' })
     await expect(reopened.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId,
-      settlementType: 'assistant/message', settlementSeq: 5, turn: 2, step: 1 }))
+      settlementType: 'assistant/message', settlementSeq: 5, headerSeq: 9, turn: 2, step: 1 }))
       .rejects.toThrow(/has no committed migration to associate a request with/)
     expect(storedRecordsOf(reopened).length, 'a refused write appends nothing').toBe(recordsBefore)
   })
@@ -231,7 +231,7 @@ describe('route admission ledger records', () => {
     // No compaction runs for a first, same, or effort-only admission: the real
     // request's own header position closes the prepared attempt.
     const associated = await ledger.recordRouteRequestAssociated({ actor: host, attemptId: first.attemptId,
-      settlementType: 'assistant/message', settlementSeq: 9, turn: 2, step: 1 })
+      settlementType: 'assistant/message', settlementSeq: 9, headerSeq: 9, turn: 2, step: 1 })
     expect(associated.committed).toBe(true)
     expect(ledger.routeAttemptStates().get('attempt:first-normal')).toMatchObject({ status: 'associated', settlementSeq: 9, turn: 2, step: 1 })
   })
@@ -288,7 +288,7 @@ describe('route admission ledger records', () => {
       actor: host, attemptId: attempt.attemptId, compactionId: 'compaction:quiet', startSeq: 2, endSeq: 3, flushParticipated: true,
     })
     const associated = await ledger.recordRouteRequestAssociated({ actor: host, attemptId: attempt.attemptId,
-      settlementType: 'assistant/message', settlementSeq: 4, turn: 2, step: 1 })
+      settlementType: 'assistant/message', settlementSeq: 4, headerSeq: 9, turn: 2, step: 1 })
     const paused = attemptOf('attempt:quiet-paused', 'receipt:route-target' as AgentTeamReceiptRef)
     const pausePrepared = await ledger.recordRouteAdmissionPrepared({
       actor: host, attempt: paused, workspaceId: alpha, phase: 'same', sessionCutoffSeq: 1, turn: 2, step: 1, pendingMessageIds: [],
@@ -323,6 +323,11 @@ function viewsOf(ledger: AgentTeamLedger, member: AgentTeamMemberId): readonly i
         ...(view.attempt.fromRoute === undefined ? {} : { fromRoute: view.attempt.fromRoute }),
       },
       status: view.status, phase: view.phase,
+      sessionCutoffSeq: view.sessionCutoffSeq, turn: view.turn, step: view.step,
+      ...(view.range === undefined ? {} : { range: view.range }),
+      ...(view.settlementType === undefined ? {} : { settlementType: view.settlementType }),
+      ...(view.settlementSeq === undefined ? {} : { settlementSeq: view.settlementSeq }),
+      ...(view.headerSeq === undefined ? {} : { headerSeq: view.headerSeq }),
       ...(view.stage === undefined ? {} : { stage: view.stage }),
       ...(view.detail === undefined ? {} : { detail: view.detail }),
     })

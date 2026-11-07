@@ -164,6 +164,11 @@ describe('Agent Team Member lifecycle', () => {
       vi.setSystemTime(new Date('2026-10-25T08:00:00Z'))
       const adapter = new ScriptedAdapter()
       const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
+      // The Members' first wake turns are real ordinary requests: the adapter
+      // answers them up front. A dry queue is a real provider failure, which
+      // §17.3 leaves unresolved and the Session stops over — not something a
+      // reminder journey can carry silently.
+      for (let index = 0; index < 4; index += 1) adapter.enqueue(textResponse(`initial notice ${index}`))
       const project = await ctx.agentTeam.createProject({ requestId: requestId('reminder-project'), workspaceId, name: 'engineering', description: '' })
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('reminder-add'), workspaceId, handle: 'builder', description: '', presetId: 'team-member', projectRefs: [projectRef] })
@@ -586,27 +591,39 @@ describe('Agent Team Member lifecycle', () => {
     const project = await ctx.agentTeam.createProject({ requestId: requestId('restart-project'), workspaceId, name: 'engineering', description: '' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('restart-add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const memberId = added.status.member.memberId
-    await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('restart-send'), workspaceId, projectRef: project.project.projectRef, body: '@builder go' })
+    const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('restart-send'), workspaceId, projectRef: project.project.projectRef, body: '@builder go' })
+    expect(started.kind).toBe('committed')
     await ctx.agents.get(added.status.member.sessionId)!.whenIdle()
     const before = ctx.agentTeam.members().find(status => status.member.memberId === memberId)
     expect(before?.presence).toBe('error')
     expect(before?.diagnostic?.detail).toContain('401')
 
+    const requestsBeforeRestart = adapter.requests.length
     await teamFiber.dispose()
     await ctx.plugin(AgentTeam)
 
-    // Straight after the boot the Member has already been woken by the
-    // restart, so it is working rather than still marked failed — the error
-    // presence returns once that turn settles on the same durable failure.
+    // The failed admission is a durable guard, not a process-local flag
+    // (§17.3): the restart's wake is stopped over it instead of re-sending a
+    // request whose outcome this Session cannot prove. The Member reports the
+    // paused route admission from the boot, and no model call is made — the
+    // durable Team facts stay unread for the explicit recovery M06 owns.
     const booting = ctx.agentTeam.members().find(status => status.member.memberId === memberId)
     expect(booting?.availability).toBe('active')
-    expect(booting?.presence).toBe('working')
+    expect(booting?.presence).toBe('error')
+    expect(booting?.diagnostic).toMatchObject({ class: 'route-admission-paused' })
+    expect(booting?.diagnostic?.detail).toContain('gateway answered 401')
     const agent = ctx.agents.get(booting!.member.sessionId)!
     await agent.whenIdle()
-    const after = ctx.agentTeam.members().find(status => status.member.memberId === memberId)
-    expect(after?.presence).toBe('error')
-    expect(after?.diagnostic).toMatchObject({ class: 'runtime' })
-    expect(after?.diagnostic?.detail).toContain('401')
+    // No normal ran after the restart over the unresolved failure: the request
+    // count is exactly what the pre-restart turn left.
+    expect(adapter.requests.filter(request => request.purpose !== 'compaction')).toHaveLength(requestsBeforeRestart)
+    // The wake's durable facts are untouched: the notice is still there for the
+    // explicit recovery to deliver.
+    // The wake's durable facts are untouched: the inbox still holds them for the
+    // explicit recovery to deliver.
+    const unread = ctx.agentTeam.inboxForAgent(agent, { workspaceId })
+      .items.reduce((total, item) => total + item.unreadCount, 0)
+    expect(unread).toBeGreaterThanOrEqual(1)
   })
 
   it('reports an unexpected Team wake cancellation before turn start without blaming ordinary notice replacement', async () => {

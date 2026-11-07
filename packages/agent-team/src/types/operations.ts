@@ -228,6 +228,8 @@ export interface AgentTeamRouteAdmissionPreparedOperation extends AgentTeamOpera
     /** The logical admission's turn and step, so a cold claim matches the exact call. */
     readonly turn: number
     readonly step: number
+    /** The safe range this attempt selected for its migration, when one did. */
+    readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
     /** Message identities of the pending input the attempt carries; never their bodies. */
     readonly pendingMessageIds: readonly string[]
   }
@@ -265,8 +267,8 @@ export interface AgentTeamRouteRequestAssociatedOperation extends AgentTeamOpera
     /** The durable settlement that proves this call: its exact type and sequence. */
     readonly settlementType: 'assistant/message' | 'assistant/attempt'
     readonly settlementSeq: number
-    /** The header in force at settlement time; it may predate the attempt's cut. */
-    readonly headerSeq?: number | undefined
+    /** The request header in force at settlement time: the route evidence a settlement cannot carry. */
+    readonly headerSeq: number
     /** The logical admission's turn and step the settlement belongs to. */
     readonly turn: number
     readonly step: number
@@ -293,6 +295,7 @@ export interface AgentTeamHostRouteAttemptRequest {
   readonly sessionCutoffSeq: number
   readonly turn: number
   readonly step: number
+  readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
   readonly pendingMessageIds: readonly string[]
 }
 
@@ -323,8 +326,8 @@ export interface AgentTeamHostRouteAssociationRequest {
   readonly attemptId: string
   readonly settlementType: 'assistant/message' | 'assistant/attempt'
   readonly settlementSeq: number
-  /** The header in force at settlement time; may predate the attempt's cut. */
-  readonly headerSeq?: number | undefined
+  /** The request header in force at settlement time: the route evidence a settlement cannot carry. */
+  readonly headerSeq: number
   readonly turn: number
   readonly step: number
 }

@@ -546,6 +546,8 @@ interface RouteAttemptFoldState {
   readonly sessionCutoffSeq: number
   readonly turn: number
   readonly step: number
+  /** The safe range this attempt selected before its effect ran, when one did. */
+  readonly range?: { readonly startSeq: number; readonly endSeq: number }
   readonly pendingMessageIds: readonly string[]
   /** How far the attempt has durably progressed; terminal states stop further progress. */
   readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused'
@@ -1274,6 +1276,8 @@ export class AgentTeamLedger {
           || existing.data.workspaceId !== request.workspaceId
           || existing.data.sessionCutoffSeq !== request.sessionCutoffSeq
           || existing.data.turn !== request.turn || existing.data.step !== request.step
+          || (existing.data.range?.startSeq ?? null) !== (request.range?.startSeq ?? null)
+          || (existing.data.range?.endSeq ?? null) !== (request.range?.endSeq ?? null)
           || !isDeepStrictEqual(existing.data.pendingMessageIds, [...request.pendingMessageIds])) {
           this.throwRequestCollision(requestId)
         }
@@ -1291,6 +1295,7 @@ export class AgentTeamLedger {
           sessionCutoffSeq: request.sessionCutoffSeq,
           turn: request.turn,
           step: request.step,
+          ...(request.range === undefined ? {} : { range: Object.freeze({ startSeq: request.range.startSeq, endSeq: request.range.endSeq }) }),
           pendingMessageIds: Object.freeze([...request.pendingMessageIds]),
         }),
       })
@@ -1401,7 +1406,11 @@ export class AgentTeamLedger {
       const live = this.state.routeAttempts.get(request.attemptId)!
       // §15: the settlement identity must be this attempt's own call — its turn
       // and step, and a position at or after the cut the record opened with.
+      // The header in force then is the route evidence the settlement cannot
+      // carry (a model source names provider and model, never the effort), so it
+      // is part of the association identity, not an optional annotation.
       if (!Number.isSafeInteger(request.settlementSeq) || request.settlementSeq < live.sessionCutoffSeq
+        || !Number.isSafeInteger(request.headerSeq) || request.headerSeq < 0
         || request.turn !== live.turn || request.step !== live.step) {
         throw new Error('the request association names an unusable settlement identity')
       }
@@ -1412,7 +1421,7 @@ export class AgentTeamLedger {
           attempt,
           settlementType: request.settlementType,
           settlementSeq: request.settlementSeq,
-          ...(request.headerSeq === undefined ? {} : { headerSeq: request.headerSeq }),
+          headerSeq: request.headerSeq,
           turn: request.turn,
           step: request.step,
         }),
@@ -4391,8 +4400,14 @@ export class AgentTeamLedger {
           && operation.data.attempt.targetVersion > (projection.modelTargetVersions.get(member.memberId) ?? 0) + 1)
         // Every phase may name the durable actual it starts from — the actual
         // exists with or without an accepted target, so its presence is not the
-        // phase's tell. No phase claims a range here: the completion names the
-        // exact compaction transaction it observed.
+        // phase's tell. A named range is the safe history this attempt selected
+        // before its effect ran: a cold claim must be able to find the exact
+        // transaction inside it, so its endpoints must be ordered and lie after
+        // the cut the attempt opened with.
+        || (operation.data.range !== undefined
+          && (!Number.isSafeInteger(operation.data.range.startSeq) || !Number.isSafeInteger(operation.data.range.endSeq)
+            || operation.data.range.startSeq >= operation.data.range.endSeq
+            || operation.data.range.startSeq < operation.data.sessionCutoffSeq))
         ) {
         throw new Error('invalid route admission prepared operation')
       }
@@ -4426,7 +4441,7 @@ export class AgentTeamLedger {
         || (prior.phase === 'migration' ? prior.status !== 'committed' : prior.status !== 'prepared' && prior.status !== 'associated')
         || !Number.isSafeInteger(operation.data.settlementSeq) || operation.data.settlementSeq < prior.sessionCutoffSeq
         || operation.data.turn !== prior.turn || operation.data.step !== prior.step
-        || (operation.data.headerSeq !== undefined && operation.data.headerSeq < 0)) {
+        || !Number.isSafeInteger(operation.data.headerSeq) || operation.data.headerSeq < 0) {
         throw new Error('invalid route request associated operation')
       }
       return
@@ -4868,6 +4883,7 @@ export class AgentTeamLedger {
         sessionCutoffSeq: operation.data.sessionCutoffSeq,
         turn: operation.data.turn,
         step: operation.data.step,
+        ...(operation.data.range === undefined ? {} : { range: operation.data.range }),
         pendingMessageIds: operation.data.pendingMessageIds,
         status: 'prepared',
       })
@@ -4904,7 +4920,7 @@ export class AgentTeamLedger {
         status: 'associated',
         settlementType: operation.data.settlementType,
         settlementSeq: operation.data.settlementSeq,
-        ...(operation.data.headerSeq === undefined ? {} : { headerSeq: operation.data.headerSeq }),
+        headerSeq: operation.data.headerSeq,
       })
       return
     }

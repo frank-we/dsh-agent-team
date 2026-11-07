@@ -1874,10 +1874,14 @@ export default class AgentTeam extends TypertRemoteService {
       }
     }
     if (target === null) return Object.freeze({ kind: 'idle' })
-    const assembled = this.modelSelections.get(memberId)?.assembled
-    if (assembled === undefined) return Object.freeze({ kind: 'pending' })
+    // The proof is the durable association of a request that really ran under
+    // the accepted version, re-derived from the ledger fold and that request's
+    // own Session events — never a live assembled snapshot, which a cold boot
+    // has not rebuilt and which a poke can fake anyway.
     const provenVersion = admission?.appliedVersion()
-    return assembled !== undefined && isDeepStrictEqual(assembled, target) && provenVersion !== undefined && provenVersion === this.requireLedger().modelTargetOf(memberId).targetVersion
+    const provenRoute = admission?.lastActual() ?? null
+    return provenVersion !== undefined && provenVersion === this.requireLedger().modelTargetOf(memberId).targetVersion
+      && provenRoute !== null && isDeepStrictEqual(provenRoute, target)
       ? Object.freeze({ kind: 'applied' })
       : Object.freeze({ kind: 'pending' })
   }
@@ -2967,6 +2971,11 @@ export default class AgentTeam extends TypertRemoteService {
         // the projection mirrors the durable diagnostic), and a clean log
         // starts clean — no unverified resume, no inherited RAM state.
         this.routeAdmissions.set(member.memberId, admission)
+        // Every writer a live predecessor started has settled before the cold
+        // reconciliation reads the fold: a still-prepared attempt is then a
+        // crash window, never a writer that has not landed yet.
+        await this.drainRouteWriters()
+        await admission.reconcile()
         const durablePause = derivePausedDetail(this.routeAttemptViews(member.memberId))
         if (durablePause !== undefined) {
           this.memberFailures.set(member.memberId, {
@@ -3250,6 +3259,11 @@ export default class AgentTeam extends TypertRemoteService {
           ...(view.attempt.fromRoute === undefined ? {} : { fromRoute: view.attempt.fromRoute }),
         },
         status: view.status, phase: view.phase,
+        sessionCutoffSeq: view.sessionCutoffSeq, turn: view.turn, step: view.step,
+        ...(view.range === undefined ? {} : { range: view.range }),
+        ...(view.settlementType === undefined ? {} : { settlementType: view.settlementType }),
+        ...(view.settlementSeq === undefined ? {} : { settlementSeq: view.settlementSeq }),
+        ...(view.headerSeq === undefined ? {} : { headerSeq: view.headerSeq }),
         ...(view.stage === undefined ? {} : { stage: view.stage }),
         ...(view.detail === undefined ? {} : { detail: view.detail }),
       })
@@ -3272,8 +3286,8 @@ export default class AgentTeam extends TypertRemoteService {
       associated: async (attempt, settlement) => { await this.requireLedger().recordRouteRequestAssociated({
         actor, attemptId: attempt.attemptId,
         settlementType: settlement.settlementType, settlementSeq: settlement.settlementSeq,
+        headerSeq: settlement.headerSeq,
         turn: settlement.turn, step: settlement.step,
-        ...(settlement.headerSeq === undefined ? {} : { headerSeq: settlement.headerSeq }),
       }) },
       paused: async (attempt, stage, detail) => { await this.requireLedger().recordRouteAdmissionPaused({ actor, attemptId: attempt.attemptId, stage, detail }) },
     }

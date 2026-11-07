@@ -142,7 +142,8 @@ export interface MemberRouteAttemptRecords {
   readonly associated: (attempt: RouteAttemptRef, settlement: {
     readonly settlementType: 'assistant/message' | 'assistant/attempt'
     readonly settlementSeq: number
-    readonly headerSeq?: number | undefined
+    /** The request header in force at settlement time: the route evidence a settlement cannot carry. */
+    readonly headerSeq: number
     readonly turn: number
     readonly step: number
   }) => Promise<void>
@@ -154,6 +155,17 @@ export interface MemberRouteAttemptView {
   readonly attempt: RouteAttemptIdentity
   readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused'
   readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
+  /** Session log offset the attempt cut at; cold claims require effects after it. */
+  readonly sessionCutoffSeq: number
+  /** The logical admission's turn and step, so a cold claim matches the exact call. */
+  readonly turn: number
+  readonly step: number
+  /** The safe range this attempt selected before its effect ran. */
+  readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
+  /** The settlement that proves this call, once it associated, and its header. */
+  readonly settlementType?: 'assistant/message' | 'assistant/attempt' | undefined
+  readonly settlementSeq?: number | undefined
+  readonly headerSeq?: number | undefined
   /** The structured stage and diagnostic a paused attempt landed in. */
   readonly stage?: string | undefined
   readonly detail?: string | undefined
@@ -258,6 +270,124 @@ export function durableActualRoute(agent: Agent): AgentTeamModelSelection | null
   return reasoningEffort === undefined ? { provider, model } : { provider, model, reasoningEffort }
 }
 
+/** The request header in force at a Session position: the route evidence a settlement cannot carry, because a model source never names the effort. */
+export function headerInForceAt(session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] }, seq: number): { readonly seq: number; readonly config: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string } } | undefined {
+  let found: { readonly seq: number; readonly config: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string } } | undefined
+  for (const event of session.ownEvents()) {
+    if (event.type !== 'request/header' || event.seq > seq) continue
+    const header = (event.data as { readonly header?: { readonly config?: { readonly provider?: unknown; readonly model?: unknown; readonly reasoningEffort?: unknown } } }).header
+    if (header?.config === undefined) continue
+    found = {
+      seq: event.seq,
+      config: {
+        provider: String(header.config.provider),
+        model: String(header.config.model),
+        ...(typeof header.config.reasoningEffort === 'string' ? { reasoningEffort: header.config.reasoningEffort } : {}),
+      },
+    }
+  }
+  return found
+}
+
+/** The newest version whose ordinary request this Session generation really ran. */
+export function lastProvenVersion(attempts: readonly MemberRouteAttemptView[], sessionId: SessionId): number | undefined {
+  let version: number | undefined
+  for (const view of attempts) {
+    if (view.attempt.sessionId !== sessionId) continue
+    if (view.status !== 'associated' || view.settlementType !== 'assistant/message') continue
+    if (version === undefined || view.attempt.targetVersion > version) version = view.attempt.targetVersion
+  }
+  return version
+}
+
+/** The route the newest proven request ran on, from that request's own attempt. */
+export function provenRouteOf(attempts: readonly MemberRouteAttemptView[], sessionId: SessionId, version: number | undefined): AgentTeamModelSelection | null {
+  if (version === undefined) return null
+  let route: AgentTeamModelSelection | null = null
+  for (const view of attempts) {
+    if (view.attempt.sessionId !== sessionId || view.attempt.targetVersion !== version) continue
+    if (view.status !== 'associated' || view.settlementType !== 'assistant/message') continue
+    route = view.attempt.route
+  }
+  return route
+}
+
+/** The committed migration this exact route change may reuse: the whole transaction — Member, generation, migration, exact from/to routes — never a bare version, which a moved inherited default does not bump. */
+export function deriveReusableMigration(
+  attempts: readonly MemberRouteAttemptView[],
+  sessionId: SessionId,
+  actual: AgentTeamModelSelection,
+  route: AgentTeamModelSelection,
+): MemberRouteAttemptView | undefined {
+  let found: MemberRouteAttemptView | undefined
+  for (const view of attempts) {
+    if (view.attempt.sessionId !== sessionId || view.status !== 'committed') continue
+    if (!sameSelection(view.attempt.route, route)) continue
+    if (view.attempt.fromRoute === undefined || !sameSelection(view.attempt.fromRoute, actual)) continue
+    found = view
+  }
+  return found
+}
+
+/** The settlement this attempt's own request really reached: an `assistant/message` for its turn and step, at or after its cut, on the route it froze. A failure is not one, and a summary never proves a normal. */
+export function exactSettlementFor(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+  view: MemberRouteAttemptView,
+): { readonly type: 'assistant/message'; readonly seq: number } | undefined {
+  if (view.phase === 'migration') return undefined
+  for (const event of session.ownEvents()) {
+    if (event.type !== 'assistant/message' || event.seq < view.sessionCutoffSeq) continue
+    const data = event.data as { readonly turn?: unknown; readonly step?: unknown; readonly message?: { readonly source?: { readonly kind?: unknown; readonly provider?: unknown; readonly model?: unknown } } }
+    if (data.turn !== view.turn || data.step !== view.step) continue
+    const source = data.message?.source
+    if (source?.kind !== 'model' || source.provider !== view.attempt.route.provider || source.model !== view.attempt.route.model) continue
+    const header = headerInForceAt(session, event.seq)
+    if (header === undefined) continue
+    if ((header.config.reasoningEffort ?? null) !== (view.attempt.route.reasoningEffort ?? null)) continue
+    return { type: 'assistant/message', seq: event.seq }
+  }
+  return undefined
+}
+
+/** How the turn this attempt belonged to durably ended, from the original Session. */
+export function durableTurnOutcome(session: { ownEvents(): readonly { readonly type: string; readonly data: unknown }[] }, turn: number): string | undefined {
+  for (const event of session.ownEvents()) {
+    if (event.type !== 'turn/end') continue
+    const data = event.data as { readonly turn?: unknown; readonly reason?: { readonly kind?: unknown } }
+    if (data.turn !== turn) continue
+    return typeof data.reason?.kind === 'string' ? data.reason.kind : undefined
+  }
+  return undefined
+}
+
+/** The diagnostic for an unprovable admission: the durable failure its turn ended with. */
+export function durableFailureDetail(
+  session: { ownEvents(): readonly { readonly type: string; readonly data: unknown }[] },
+  view: MemberRouteAttemptView,
+  fallback: string,
+): string {
+  for (const event of session.ownEvents()) {
+    if (event.type !== 'turn/end') continue
+    const data = event.data as { readonly turn?: unknown; readonly reason?: { readonly kind?: unknown; readonly error?: { readonly message?: unknown } } }
+    if (data.turn !== view.turn || data.reason?.kind !== 'error') continue
+    const message = data.reason.error?.message
+    return typeof message === 'string' && message !== ''
+      ? `${fallback}: the turn failed with '${message}', so the Session stays stopped for explicit recovery`
+      : `${fallback}; the Session stays stopped for explicit recovery`
+  }
+  return `${fallback}; the Session stays stopped for explicit recovery`
+}
+
+/** The newest attempt of this Session generation the fold holds prepared but never closed. */
+export function deriveUnresolvedAttempt(attempts: readonly MemberRouteAttemptView[], sessionId: SessionId): MemberRouteAttemptView | undefined {
+  let unresolved: MemberRouteAttemptView | undefined
+  for (const view of attempts) {
+    if (view.attempt.sessionId !== sessionId || view.status !== 'prepared') continue
+    unresolved = view
+  }
+  return unresolved
+}
+
 /** The observable state of one Member's admission gate; the projection consumes it read-only. */
 export interface MemberRouteAdmissionState {
   /** A route migration (or other safe preparation) is running for this Member. */
@@ -268,6 +398,8 @@ export interface MemberRouteAdmissionState {
   lastActual(): AgentTeamModelSelection | null
   /** The version the last proven request was prepared under; undefined when none is associated yet. */
   appliedVersion(): number | undefined
+  /** Complete the durable claims a dead process left open, or stop over them. */
+  reconcile(): Promise<void>
 }
 
 /**
@@ -286,12 +418,8 @@ export function installRouteAdmission(
 ): MemberRouteAdmissionState {
   let claimed: readonly UserMessage[] = []
   let preparingNow = false
-  let proven: { readonly version: number; readonly route: AgentTeamModelSelection } | undefined
-  /** Whether the durable header event confirmed `proven`'s real request. */
-  let provenConfirmed = false
   /** The step's assembled prompt, captured for the final normal's input re-verification. */
   let assembledPrompt: PromptAssembly | undefined
-  let committedMigrationVersion = deriveCommittedMigrationVersion(deps.attempts(), agent.session.id)
   /** The attempt the next admitted request associates with; one association each. */
   let associationTarget: RouteAttemptRef | undefined
   /** The session offset the associated attempt cut at: a settlement before it predates this admission. */
@@ -300,7 +428,11 @@ export function installRouteAdmission(
   let admissionTurn = 0
   let admissionStep = 0
   /** Live streams of this Agent, by runtime attempt id. */
-  const liveStreams = new Map<string, { readonly turn: number; readonly step: number; readonly attemptId?: string; readonly cutoff?: number }>()
+  const liveStreams = new Map<string, { readonly turn: number; readonly step: number; readonly attemptId?: string; readonly cutoff?: number; readonly failure?: string }>()
+  /** This gate's own association chains, so the next admission can wait for them (§17.3). */
+  const gateWriters = new Set<Promise<unknown>>()
+  /** Admissions whose final outcome was a recorded failure and never recovered. */
+  const unresolvedFailures = new Map<string, string>()
   /** Waterfalls this gate is inside: a nested auxiliary call is no admission. */
   let admissionDepth = 0
   const associatedAttempts = new Set<string>()
@@ -386,6 +518,23 @@ export function installRouteAdmission(
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail: pausedDetail ?? latchedDetail! })
     }
+    // §17.3: a new normal never walks past this gate's own unsettled writer. The
+    // wait is bounded by this admission's cancellation and spans only this gate.
+    while (gateWriters.size > 0 && !payload.signal.aborted && !deps.retired()) {
+      await Promise.allSettled([...gateWriters])
+    }
+    // §17.3: an unclosed admission is a durable guard, not a process-local flag:
+    // every writer that could have closed it has settled, so a prepared attempt
+    // is unresolved and the next normal must not walk past it — a cancelled turn
+    // excepted, whose canceller owns the outcome.
+    const unresolved = deriveUnresolvedAttempt(deps.attempts(), agent.session.id)
+    if (unresolved !== undefined && durableTurnOutcome(agent.session, unresolved.turn) !== 'aborted') {
+      restoreInput(claimed, payload.signal)
+      throw new MemberRouteAdmissionStop({
+        kind: 'migration-unsafe',
+        detail: durableFailureDetail(agent.session, unresolved, `the route admission '${unresolved.attempt.attemptId}' was prepared and never closed, so the Session stays stopped for explicit recovery`),
+      })
+    }
     if (deps.retired()) {
       // A retired Member (or a gate whose live binding moved to a successor)
       // stops here instead of preparing: continuing would send a request the
@@ -450,13 +599,12 @@ export function installRouteAdmission(
     admissionStep = payload.step
     const actual = durableActualRoute(agent)
     // Only a route change migrates, and its attempt opens before its effect. A
-    // route change whose migration ALREADY committed for this version is not a
-    // new one: the next normal runs on the committed route while the durable
-    // actual still names the pre-migration request (a compaction summary appends
-    // no `request/header`). A second migration-phase attempt there would stay
-    // prepared forever with an unprovable association, stopping the Session
-    // exactly where a migration succeeded.
-    const migrating = actual !== null && !sameRoute(actual, frozen.route) && committedMigrationVersion !== frozen.targetVersion
+    // route change whose migration ALREADY committed for this from/to pair is not
+    // a new one: the next normal runs on the committed route while the durable
+    // actual still names the pre-migration request (a summary appends no header),
+    // and a second attempt there would never close.
+    const reusable = actual === null ? undefined : deriveReusableMigration(deps.attempts(), agent.session.id, actual, frozen.route)
+    const migrating = actual !== null && !sameRoute(actual, frozen.route) && reusable === undefined
     let openedAttempt: RouteAttemptIdentity | undefined
     const attempt: RouteAttemptIdentity = {
       attemptId: attemptIdFor(agent.session.id, frozen.targetVersion, frozen.route, cutoffSeq),
@@ -517,7 +665,7 @@ export function installRouteAdmission(
         // commit reached durable storage. If the version changed (a new target
         // saved after the migration), the derived value no longer matches and
         // the migration re-runs for the new route change.
-        const alreadyCommitted = committedMigrationVersion === frozen.targetVersion
+        const alreadyCommitted = reusable !== undefined
         const measurement = meter.measure(agent.session, agent.session.requestHeader())
         const range = alreadyCommitted ? null : selectRouteMigrationRange(agent.session, measurement)
         if (!alreadyCommitted && (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range))) {
@@ -601,7 +749,6 @@ export function installRouteAdmission(
               restoreInput(claimed, payload.signal)
               throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
             }
-            committedMigrationVersion = frozen.targetVersion
             associationTarget = attempt
             // Assembly–admission consistency (S03): the prompt was built for the
             // pre-migration route, so this admission ends and the next turn
@@ -654,12 +801,12 @@ export function installRouteAdmission(
     // already opened its attempt above; a nested auxiliary call opens nothing.
     if (outermost && !migrating) {
       // The phase names the route this request carries: a frozen route whose
-      // migration already committed for this version is the committed route,
-      // even while the durable actual still reads the pre-migration request —
-      // calling it effort-only would claim a change that is already applied.
+      // migration already committed is that route, even while the durable actual
+      // still reads the pre-migration request — effort-only would claim an
+      // already-applied change.
       const phase: 'first' | 'same' | 'effort-only' = actual === null
         ? 'first'
-        : sameSelection(actual, frozen.route) || committedMigrationVersion === frozen.targetVersion
+        : sameSelection(actual, frozen.route) || reusable !== undefined
           ? 'same'
           : 'effort-only'
       try {
@@ -748,34 +895,24 @@ export function installRouteAdmission(
       restoreInput(claimed, payload.signal)
       throw post
     }
-    // The request is admitted under the frozen version — but the admission is
-    // not yet proof: the durable header this request appends when the loop
-    // builds it is the real-route proof, observed below. Until that header is
-    // seen, the previously applied version stays the old one and nothing
-    // reports this version as applied (S15/S16).
-    proven = { version: frozen.targetVersion, route: { ...frozen.route } }
-    provenConfirmed = false
+    // The admission is not proof: only the settlement this call really reaches
+    // durably proves it ran, so nothing reports this version applied until then.
     return resolved
   }, { prepend: true })
 
-  ctx.on('session/event', (session, event) => {
-    if (session !== agent.session || event.type !== 'request/header') return
-    if (proven === undefined) return
-    const { provider, model } = event.data.header.config
-    if (provider === proven.route.provider && model === proven.route.model) {
-      proven = { ...proven, route: durableActualRoute(agent) ?? proven.route }
-      provenConfirmed = true
-    } else {
-      proven = undefined
-      provenConfirmed = false
-    }
-  })
-
-  // §15: the stream end is the evidence, not the header: a committed end names
-  // the exact settlement, and the header in force may predate this cut.
+  // §15: the stream end is the evidence: a committed end names the exact
+  // settlement, and the header in force then carries the route evidence it
+  // cannot (a model source names provider and model, never the effort).
   ctx.on('agent/assistant-stream', payload => {
     if (payload.agent !== agent) return
     const frame = payload.frame
+    if (frame.type === 'chunk' && frame.chunk.type === 'finish' && frame.chunk.reason.kind === 'error') {
+      // The failure the loop reports before its settlement, so a latch can name
+      // the real cause rather than only the attempt.
+      const stream = liveStreams.get(frame.attemptId)
+      if (stream !== undefined) liveStreams.set(frame.attemptId, { ...stream, failure: frame.chunk.reason.failure.message })
+      return
+    }
     if (frame.type === 'start') {
       // The stream binds to the admission open for this turn/step and freezes its identity.
       const bound = associationTarget !== undefined && frame.turn === admissionTurn && frame.step === admissionStep
@@ -789,46 +926,51 @@ export function installRouteAdmission(
     const stream = liveStreams.get(frame.attemptId)
     liveStreams.delete(frame.attemptId)
     if (stream === undefined) return
+    // An unbound stream — a nested auxiliary call — proves nothing here.
+    if (stream.attemptId === undefined) return
     const target = associationTarget
-    if (target === undefined || associatedAttempts.has(target.attemptId)) return
-    // It must be this attempt's settlement: same turn/step, at or after the cut.
+    if (target === undefined || target.attemptId !== stream.attemptId) return
+    // It must be this attempt's own settlement: same turn/step, at or after the cut.
     const settlement = agent.session.eventAt(committed.seq)
     if (settlement === undefined || settlement.type !== committed.eventType) return
     const settlementTurn = (settlement.data as { readonly turn?: unknown }).turn
     const settlementStep = (settlement.data as { readonly step?: unknown }).step
     if (settlementTurn !== stream.turn || settlementStep !== stream.step) return
-    // The stream carries its own admission: an unbound one (a nested auxiliary
-    // call) proves nothing about the current admission.
-    if (stream.attemptId === undefined || stream.attemptId !== target.attemptId) return
     if (committed.seq < stream.cutoff!) return
     const eventType = committed.eventType
     if (eventType === 'assistant/attempt') {
-      // A failure settlement proves the recorded failure, never an application.
-      // Several runtime attempts belong to one frozen admission, so an
-      // intermediate failure neither closes the admission nor latches the
-      // Session: the attempt stays unresolved until its final outcome (§17.3).
+      // A failure settlement proves the recorded failure, never an application:
+    // several runtime attempts belong to one admission, so an intermediate one
+    // closes nothing and waits for the final outcome.
+      unresolvedFailures.set(target.attemptId, stream.failure ?? 'the request settled as a failed attempt')
       return
     }
-    const message = (settlement.data as { readonly message?: { readonly source?: { readonly kind?: string; readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string } } }).message
+    unresolvedFailures.delete(target.attemptId)
+    const message = (settlement.data as { readonly message?: { readonly source?: { readonly kind?: string; readonly provider?: string; readonly model?: string } } }).message
     const source = message?.source
     if (source?.kind !== 'model' || source.provider !== target.route.provider || source.model !== target.route.model) return
-    // The full route includes the effort: the same provider and model on another
-    // effort is not this admission's request.
-    if ((source.reasoningEffort ?? null) !== (target.route.reasoningEffort ?? null)) return
-    // §15.2 item 4: flush the real Session first, then record the association.
-    // The chain goes to the Host's writer lifecycle, which drains it; a
-    // listener's return value never stands in for that wait.
+    // The header in force then is the route evidence: the same provider and model
+    // under another effort is not this admission's request.
+    const header = headerInForceAt(agent.session, committed.seq)
+    if (header === undefined) return
+    if (header.config.provider !== target.route.provider || header.config.model !== target.route.model) return
+    if ((header.config.reasoningEffort ?? null) !== (target.route.reasoningEffort ?? null)) return
+    // §15.2 item 4: flush the real Session first, then record the association;
+    // the chain goes to the Host's writer lifecycle and this gate's own set.
+    if (associatedAttempts.has(target.attemptId)) return
     associatedAttempts.add(target.attemptId)
-    deps.trackWriter((async () => {
+    const chain = (async () => {
       try {
         const durable = await ctx.sessions.flush(agent.session)
         if (durable !== true) throw new Error('the session flush joined no persistence listener')
         await deps.records.associated(target, {
           settlementType: eventType,
           settlementSeq: committed.seq,
+          headerSeq: header.seq,
           turn: stream.turn,
           step: stream.step,
         })
+
       } catch (error) {
         associatedAttempts.delete(target.attemptId)
         const detail = error instanceof Error ? error.message : String(error)
@@ -837,37 +979,78 @@ export function installRouteAdmission(
         if (detail.includes('closed handle')) return
         await latchFromFailure(target, `the route association could not be recorded (${detail}); the Session stops admitting new normals`)
       }
-    })())
+    })()
+    gateWriters.add(chain)
+    void chain.then(
+      () => { gateWriters.delete(chain) },
+      () => { gateWriters.delete(chain) },
+    )
+    deps.trackWriter(chain)
   })
+
+  // §17.3: a turn's final outcome settles its admissions. A failed admission
+  // that never recovered has no trusted settlement, so the turn that ends over
+  // it stops the Session; an aborted one settles nothing.
+  ctx.on('session/event', (session, event) => {
+    if (session !== agent.session || event.type !== 'turn/end') return
+    if (unresolvedFailures.size === 0) return
+    const reason = (event.data as { readonly reason?: { readonly kind?: string } }).reason
+    if (reason?.kind === 'aborted') {
+      unresolvedFailures.clear()
+      return
+    }
+    const detail = `the route admission's final outcome failed (${[...unresolvedFailures.values()].join('; ')}); the Session stops admitting new normals`
+    unresolvedFailures.clear()
+    void latchFromFailure(undefined, detail)
+  })
+
+  /**
+   * Cold reconciliation (§13.4-3 / §15.2-5): a dead process may have left the
+   * durable Session events ahead of the ledger record that claims them. Every
+   * fact a claim needs is durable, so the claim is completed here — never by
+   * re-sending a model call — and an unprovable outcome pauses the Session, with
+   * the prepared record as the guard.
+   */
+  const reconcileColdClaims = async (): Promise<void> => {
+    for (const view of deps.attempts()) {
+      if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
+      // A cancelled admission's outcome belongs to its canceller: the durable log
+      // records its turn as aborted, so a cold reader must not stop over it.
+      if (durableTurnOutcome(agent.session, view.turn) === 'aborted') continue
+      const settlement = exactSettlementFor(agent.session, view)
+      if (settlement !== undefined) {
+        const header = headerInForceAt(agent.session, settlement.seq)
+        if (header === undefined) continue
+        try {
+          await deps.records.associated(view.attempt, {
+            settlementType: settlement.type,
+            settlementSeq: settlement.seq,
+            headerSeq: header.seq,
+            turn: view.turn,
+            step: view.step,
+          })
+        } catch {
+          // The prepared record is still the guard: the next activation runs
+          // this reconciliation again rather than resuming over it.
+        }
+        continue
+      }
+      await latchFromFailure(view.attempt, durableFailureDetail(agent.session, view, `the route admission '${view.attempt.attemptId}' was prepared and never closed, and this Session cannot prove its outcome`))
+    }
+  }
 
   return {
     preparing: () => preparingNow,
-    paused: () => pausedDetail,
-    lastActual: () => durableActualRoute(agent),
-    appliedVersion: () => {
-      // Only a header observed for this admission's request proves its version.
-      if (!provenConfirmed || proven === undefined) return undefined
-      const actual = durableActualRoute(agent)
-      if (actual === null) return undefined
-      return sameRoute(actual, proven.route) ? proven.version : undefined
-    },
+    // A latched Session is a stopped Session: the projection reads one
+    // diagnostic, whether it came from a durable pause record or from a failure
+    // this process observed after one.
+    paused: () => pausedDetail ?? latchedDetail,
+    reconcile: reconcileColdClaims,
+    // The route the last real request ran on, proven by its settlement: a header
+    // alone never rewrites it, and a cold boot re-derives it durably.
+    lastActual: () => provenRouteOf(deps.attempts(), agent.session.id, lastProvenVersion(deps.attempts(), agent.session.id)),
+    appliedVersion: () => lastProvenVersion(deps.attempts(), agent.session.id),
   }
-}
-
-/**
- * The newest target version whose migration the ledger fold holds as committed
- * for this exact Session generation, or undefined when this Session has
- * committed none: a restart re-derives it from the operations, and a newer
- * version makes an older commit inapplicable to the current route change.
- */
-export function deriveCommittedMigrationVersion(attempts: readonly MemberRouteAttemptView[], sessionId: SessionId): number | undefined {
-  let version: number | undefined
-  for (const view of attempts) {
-    if (view.attempt.sessionId !== sessionId) continue
-    if (view.status !== 'committed' && view.status !== 'associated') continue
-    if (version === undefined || view.attempt.targetVersion > version) version = view.attempt.targetVersion
-  }
-  return version
 }
 
 /**

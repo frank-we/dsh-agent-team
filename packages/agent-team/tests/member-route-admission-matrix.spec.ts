@@ -171,6 +171,9 @@ describe('M05 route admission matrix', () => {
     // The admitted normal went out on the frozen target's route.
     expect(adapter.requests).toHaveLength(1)
     expect(adapter.requests[0]).toMatchObject({ provider: 'mock', model: 'target-model' })
+    // The proof is the durable association that request left, so the test waits
+    // for the writer that records it rather than for a wall-clock guess.
+    await drainRouteWriters(team)
     // A real ordinary request under the accepted version proves applied; the
     // durable header carries the route.
     const projection = team.memberModelTarget({ memberId, workspaceId: harness.workspaceId })
@@ -203,6 +206,7 @@ describe('M05 route admission matrix', () => {
     const agent = liveAgent({ harness, adapter, team }, memberId)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
     await waitForIdle(harness.ctx, agent)
+    await drainRouteWriters(team)
     const applied = team.memberModelTarget({ memberId, workspaceId })
     expect(applied.application.kind).toBe('applied')
     expect(applied.lastActual).toEqual({ provider: 'mock', model: 'target-model' })

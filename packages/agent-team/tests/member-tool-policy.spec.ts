@@ -52,7 +52,13 @@ class ScriptedAdapter extends EmptyAdapter {
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(options)
     const response = this.responses.shift()
-    if (response === undefined) throw new Error('ScriptedAdapter response queue is empty')
+    // A turn this journey did not script — a delivered model-change notice, for
+    // instance — answers plainly instead of running the queue dry: a dry queue
+    // is a real provider failure, and §17.3 stops the Session over one.
+    if (response === undefined) {
+      yield* textResponse('Fed answer for a turn this journey did not script.')
+      return
+    }
     for (const chunk of response) yield chunk
   }
 }
@@ -735,9 +741,12 @@ describe('Agent Team member tool policy', () => {
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run again' }], source: { kind: 'user' } }))
     await reAdmitIdle
     const purposes = adapter.requests.map(request => `${request.purpose ?? 'normal'}:${request.model}`)
+    // The pin delivers its own model-change notice, which drives one more turn
+    // on the pinned route before the two scripted ones: three pinned normals in
+    // total, all on the route the migration committed.
     expect(purposes, purposes.join('|')).toEqual([
       'normal:mock', 'normal:mock', 'normal:mock', 'normal:mock',
-      'compaction:pinned', 'normal:pinned', 'normal:pinned',
+      'compaction:pinned', 'normal:pinned', 'normal:pinned', 'normal:pinned',
     ])
     const firstRequest = adapter.requests.filter(request => request.purpose !== 'compaction').at(-1)
     expect(firstRequest?.provider).toBe('mock')

@@ -101,8 +101,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // path is not optional, none of which the code can show; scripts 1960→1980
 // carries the assertions that make that seat an equation (panel and feed edges
 // equal at top and bottom, panel+feed width conserved across a drag).
+// 2026-11-08: agent-team 4150→4200 seats the M05 route-admission durable proof
+// identity and its cold reconciliation: which header a settlement cannot carry
+// (a model source never names the effort), why an unclosed admission is a guard
+// rather than a flag, and why a cold reader completes a claim instead of
+// re-sending a model call. Those are the §13–17 constraints a reader cannot
+// recover from the code, which is what this budget is for.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4150,
+  'packages/agent-team/src': 4200,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
