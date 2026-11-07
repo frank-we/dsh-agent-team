@@ -189,6 +189,8 @@ export interface MemberBootResult {
   readonly pressureState: { usageTokens: number; bySession: Map<string, number>; failFor: Set<string> }
   /** Writable fake owned-jobs list; tests drive the rollover guard through it. */
   readonly jobsState: { jobs: Array<{ id: string; label: string; status: string; reported: boolean }> }
+  /** Writable Host default route a `null` target inherits; tests move it mid-journey. */
+  readonly hostDefaultState: { current: { readonly provider: string; readonly model: string } }
   /** The Team storage domain the composition consumes; a durable SQLite one when `storageBackend === 'sqlite'`. */
   readonly storageDomain: DomainFacility
   /** Absolute path of the SQLite ledger artifact when `storageBackend === 'sqlite'`, else `undefined`. */
@@ -218,6 +220,8 @@ export async function bootMemberHarness(
     readonly seamPersistence?: boolean
     /** Ordinary-lane clock override: a spec that tests delivery mechanics, not the shipped 5s/60s windows, collapses both to zero. */
     readonly ordinaryDelivery?: { readonly windowMs: number; readonly cooldownMs: number }
+    /** Host default route a `null` target inherits; the harness default stays `mock/mock`. */
+    readonly hostDefaultSelection?: { readonly provider: string; readonly model: string }
   },
 ): Promise<MemberBootResult> {
   const root = reopen?.root ?? await mkdtemp(join(tmpdir(), 'dsh-agent-team-member-'))
@@ -264,7 +268,8 @@ export async function bootMemberHarness(
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
-  ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
+  const hostDefaultState = { current: options?.hostDefaultSelection ?? { provider: 'mock', model: 'mock' } }
+  ctx.provide('agentDefaultModel', { currentSelection: () => ({ ...hostDefaultState.current }) })
   const pressureState = { usageTokens: 0, bySession: new Map<string, number>(), failFor: new Set<string>() }
   if (realCompaction) {
     // The real compaction stack needs the real meter: `compactRegion`
@@ -357,7 +362,7 @@ export async function bootMemberHarness(
     await facility.closeAll()
     await rm(root, { recursive: true, force: true })
   }
-  return { ctx, workspaceId, root, checkout, workspaces, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, storageDomain: facility, ledgerSqlitePath, seam, seamBackend, dispose }
+  return { ctx, workspaceId, root, checkout, workspaces, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, hostDefaultState, storageDomain: facility, ledgerSqlitePath, seam, seamBackend, dispose }
 }
 
 export async function waitFor<T>(probe: () => T | undefined, timeoutMs = 60_000): Promise<T> {
