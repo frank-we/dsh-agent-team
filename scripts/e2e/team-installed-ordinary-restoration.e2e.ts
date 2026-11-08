@@ -9,10 +9,10 @@
  * point. A full unload is the real bundle toggle through the plugin manager,
  * and the installed plane answers that toggle in two measured forms on this
  * fixture — applied live, or saved with `restart-required` — so the lane
- * records the answer it gets and asserts only what holds either way: the
- * durable profile change, the empty Team rows the Host's own inventory then
- * reports, the same ordinary Session serving real requests afterwards, and
- * zero late writes once the toggle has settled.
+ * accepts the answer it gets instead of pinning one, and itemises what
+ * actually left either way: the profile manifest's selection list, the Host's
+ * own row, the loader entries the bundle owned, the Client injection, the
+ * Host's inventory, and then a new ordinary request on the same Session.
  */
 import { afterEach, it, expect } from 'vitest'
 import { readdir, readFile, stat } from 'node:fs/promises'
@@ -216,32 +216,40 @@ it('keeps the same ordinary Session serving across Team mode and a full unload',
   expect(toolNamesOf(switchedRequest).some(name => name.startsWith('team_'))).toBe(false)
   expect(JSON.stringify(switchedRequest)).not.toContain(BUNDLE)
 
-  // The full unload — the real bundle toggle through the plugin manager. Its
-  // application answer is recorded, not assumed: on this fixture the same
-  // toggle was measured both applying live and saved for the next start, so
-  // the lane asserts what holds either way — the durable profile change, and
-  // the empty Team rows the Host's own inventory then reports.
+  // The full unload — the real bundle toggle through the plugin manager.
+  // The application answer is accepted explicitly rather than pinned: on this
+  // fixture the same toggle was measured both applying live and saved for the
+  // next start, and the ruling is that the answer does not decide whether the
+  // Team actually left. So the lane itemises what actually left instead:
+  // the manifest's selection list, the Host's own row, the loader entries the
+  // bundle owned, the Client injection, the Host inventory, and then a new
+  // ordinary request on the same Session.
   const unload = await scaffold!.ctx.pluginManager.setBundleEnabled(BUNDLE, false)
   console.log('PROBE_UNLOAD', JSON.stringify(unload))
   expect(unload.changed, 'the bundle toggle did not change the profile').toBe(true)
-  const profileDocument = await readdir(join(HOME, 'profiles', 'scaffold'))
-  const namingBundle: string[] = []
-  for (const name of profileDocument.filter(name => name.endsWith('.yml') || name.endsWith('.yaml') || name.endsWith('.json'))) {
-    const text = await readFile(join(HOME, 'profiles', 'scaffold', name), 'utf8')
-    if (text.includes(BUNDLE)) namingBundle.push(name)
+  expect(['applied', 'restart-required'], `the unload answer: ${String(unload.application)}`)
+    .toContain(unload.application)
+  if (unload.application === 'restart-required') {
+    expect(typeof unload.restartReason, 'a saved unload names why it waits').toBe('string')
+    console.log('PROBE_UNLOAD_REASON', String(unload.restartReason))
   }
-  console.log('PROBE_SAVED_PROFILE', JSON.stringify(namingBundle))
-  expect(namingBundle.length, `the profile documents naming the bundle: ${namingBundle.join(', ')}`).toBeGreaterThan(0)
+  // The durable fact, read from the manifest's selection list itself: a
+  // document merely naming the package proves nothing (a dependency does too).
+  const manifest = JSON.parse(await readFile(join(HOME, 'profiles', 'scaffold', 'package.json'), 'utf8')) as {
+    dsh?: { profile?: { bundles?: readonly string[] } }
+  }
+  const selectedBundles = manifest.dsh?.profile?.bundles ?? []
+  console.log('PROBE_MANIFEST_BUNDLES', JSON.stringify(selectedBundles))
+  expect(selectedBundles, 'the profile manifest still selects the bundle').not.toContain(BUNDLE)
+
+  // What actually left, item by item, in either answer.
+  expect(scaffold!.ctx.get('agentTeam'), 'the Team Host row outlived the unload').toBeUndefined()
+  const teamEntries = ([...scaffold!.ctx.loader.entries()] as unknown as Array<{ id: string }>)
+    .filter(entry => entry.id.includes('contexera-agent-team'))
+  expect(teamEntries.map(entry => entry.id), 'loader entries the bundle owned outlived the unload').toEqual([])
+  expect(scaffold!.ctx.clientModules.graph().entries.some(entry => entry.id === BUNDLE),
+    'the Client injection outlived the unload').toBe(false)
   expect(await readBundleRows(), 'no team rows remain in the Host inventory').toEqual([])
-  if (unload.application === 'applied') {
-    expect(scaffold!.ctx.get('agentTeam'), 'the live Host row outlived the applied unload').toBeUndefined()
-  } else {
-    // A saved change waits for a restart, so the previous code keeps serving
-    // this process; recorded, not asserted — which fibres outlive the save is
-    // the Harness's own answer and the lane claims only the durable save.
-    console.log('PROBE_SAVED_UNLOAD_REASON', String(unload.restartReason))
-    console.log('PROBE_LIVE_HOST_ROW', String(scaffold!.ctx.get('agentTeam') !== undefined))
-  }
 
   // Turn 3 — the same ordinary Session still serves real requests afterwards.
   const afterThird = await driveOrdinaryTurn(page, agent!, adapter, 'after-unload', adapter.requests.length)
