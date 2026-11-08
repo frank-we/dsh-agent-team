@@ -45,6 +45,7 @@ import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from 
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
 import {
+  activationLeaseHeld,
   derivePausedDetail,
   deriveUnresolvedMigration,
   installRouteAdmission,
@@ -2897,15 +2898,41 @@ export default class AgentTeam extends TypertRemoteService {
       // A live handle is never substituted for them: before the first mount there
       // is no handle, and after a swap the handle belongs to a successor.
       const activationSessionId = member.sessionId
-      const activationHeld = (): boolean => {
-        if (!this.accepting) return false
-        const live = this.requireLedger().getMember(member.memberId)
-        if (live === undefined || live.state !== 'enabled') return false
-        return live.sessionId === activationSessionId
+      // The Agent this activation owns, once the lifecycle has created one; the
+      // lease reads its own scope's liveness, never the absence of a handle.
+      let activationAgent: Agent | undefined
+      const activationScopeAlive = (): boolean => {
+        if (activationAgent === undefined) return true
+        try {
+          activationAgent.ctx.fiber.assertActive()
+          return true
+        } catch {
+          return false
+        }
       }
+      // The one activation-lease predicate the gate's cold path runs too (§18.11):
+      // the Host still accepts, the durable Member is still enabled and still
+      // bound to exactly this Session, and the Agent this activation owns is
+      // still alive — with a mounted handle, when there is one, being that Agent.
+      const activationHeld = (): boolean => activationLeaseHeld({
+        accepting: this.accepting,
+        enabled: this.requireLedger().getMember(member.memberId)?.state === 'enabled',
+        sessionBinding: this.requireLedger().getMember(member.memberId)?.sessionId,
+        capturedSessionId: activationSessionId,
+        capturedAgent: activationAgent,
+        capturedScopeAlive: activationScopeAlive(),
+        liveAgent: this.handles.get(member.memberId)?.agent,
+      })
       const setup = async (agentCtx: Context, agent: Agent) => {
+        activationAgent = agent
+        // Entering setup is itself a successor: a Member suspended or re-bound
+        // before this point never mounts anything.
+        if (!activationHeld()) return
         try {
           await this.ctx.agentPresets.mount(agentCtx, member.presetId)
+          // The mount awaited: the lease is rechecked before anything is
+          // installed into this scope.
+          if (!activationHeld()) return
           this.memberRuntime.applyMemberToolPolicy(agentCtx, member)
           this.validateMemberPreset(agentCtx)
         } catch (error) {
@@ -2954,7 +2981,20 @@ export default class AgentTeam extends TypertRemoteService {
           // to a successor is a different binding, and before the first mount the
           // captured Agent is the one this activation owns — the lease reads the
           // ledger's own session binding beside it (§18.11).
-          liveAgent: () => this.handles.get(member.memberId)?.agent ?? agent,
+          // No captured-Agent fallback: a missing handle is not evidence that
+          // the Agent this gate was installed for still lives, so the lease
+          // reads the scope's own liveness beside it (§18.9/§18.11).
+          liveAgent: () => this.handles.get(member.memberId)?.agent as Agent | undefined,
+          scopeAlive: (agent: Agent) => {
+            try {
+              // A disposed fiber has its uid cleared and rejects every effect;
+              // reading it is the liveness question, so a throw means dead.
+              agent.ctx.fiber.assertActive()
+              return true
+            } catch {
+              return false
+            }
+          },
           memberState: () => this.requireLedger().getMember(member.memberId)?.state,
           sessionBinding: () => this.requireLedger().getMember(member.memberId)?.sessionId,
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
@@ -3033,6 +3073,9 @@ export default class AgentTeam extends TypertRemoteService {
         })
         return {
           commit: () => {
+            // The activation commit runs after every setup await settled: a
+            // Member whose lease was revoked in the meantime commits nothing.
+            if (!activationHeld()) return
             // The member scope composes no sandbox-policy service, so read the last logged mode from the session log (`sandbox/mode` is log-only).
             // Re-appending only when the effective mode differs keeps resumed members from growing redundant events.
             const logged = agent.session.ownEvents().toReversed().find(event => event.type === 'sandbox/mode')
@@ -3056,10 +3099,26 @@ export default class AgentTeam extends TypertRemoteService {
             agentOptions,
             setup,
           })
+      if (!activationHeld()) return
       this.memberRuntime.mountMemberSkillProvider(member, created.agent.ctx, member.capabilities?.skills?.allow)
       // Both capability effects are now live: record the intent the surface reflects so a later edit or retry compares against reality.
       this.memberRuntime.recordAppliedCapabilities(member.memberId, member.capabilities)
       await workspace.attachSession(member.sessionId)
+      // The attach awaited: the lease is rechecked before this handle is
+      // published and before anything is projected onto it, so a Member
+      // suspended, disabled or re-bound while the session attached never gets
+      // this generation's results (§18.11, S5).
+      if (!activationHeld()) {
+        // The lease withdrew after this activation had already created its
+        // Agent and attached its Session: cleanup disposes what this activation
+        // itself owns rather than leaving an unpublished handle in the registry
+        // for a successor to trip over (§18.11).
+        await this.disposeWithWakeGuard(created)
+        this.memberRuntime.forgetMember(member.memberId)
+        this.routeAdmissions.delete(member.memberId)
+        this.modelSelections.delete(member.memberId)
+        return
+      }
       this.handles.set(member.memberId, created)
       this.memberIdle.status(member.memberId, created.agent.status, Date.now())
       this.modelSelections.set(member.memberId, selected)
@@ -3085,6 +3144,9 @@ export default class AgentTeam extends TypertRemoteService {
       } else if (lineageParent !== undefined) {
         recoveryCarried = await this.replayCarriedInput(member, created.agent, generationStarted)
       }
+      // The replay awaited: carried input is a successor of this activation, so a
+      // revoked lease never delivers it.
+      if (!activationHeld()) return
       // Give carried input its own turn before the rederived Inbox notice;
       // steering the notice could otherwise overtake that input.
       if (options?.deferNotify !== true) {

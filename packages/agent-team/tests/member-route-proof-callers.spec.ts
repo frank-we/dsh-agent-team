@@ -20,7 +20,7 @@
  *       it never re-runs a migration to paper over the unknown.
  */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LlmAdapter, ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { Context } from '@deepseek-ai/cordis'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -178,6 +178,46 @@ const coldBoot = async (root: string, hostDefault?: { readonly provider: string;
   const agent = harness.ctx.agents.get(status.member.sessionId)!
   return { harness, adapter, team: harness.ctx.agentTeam, memberId: status.member.memberId, agent }
 }
+
+/**
+ * Hold one ledger method at the seam ar's probe names: the write itself lands,
+ * then the caller is told the result. Holding here never queues the ledger, so
+ * a public target submission made meanwhile still lands (§18.11).
+ */
+const holdLedgerMethod = (
+  journey: Journey,
+  method: 'recordRouteAdmissionPrepared' | 'recordRouteMigrationCommitted',
+  opts: { readonly rejectAfterHold?: boolean } = {},
+): { entered: Promise<void>; release: () => void; restore: () => void } => {
+  const ledger = (journey.harness.ctx.agentTeam as unknown as {
+    requireLedger: () => Record<string, (...args: unknown[]) => Promise<unknown>>
+  }).requireLedger()
+  const real = ledger[method]
+  if (real === undefined) throw new Error(`this ledger has no ${method}`)
+  const bound = real.bind(ledger)
+  const entered = Promise.withResolvers<void>()
+  const hold = Promise.withResolvers<void>()
+  let blocking = false
+  ledger[method] = async (...args: unknown[]) => {
+    const result = await bound(...args)
+    if (!blocking) {
+      blocking = true
+      entered.resolve()
+      await hold.promise
+      if (opts.rejectAfterHold === true) throw new Error('s injected writer completion rejection')
+    }
+    return result
+  }
+  return {
+    entered: entered.promise,
+    release: () => hold.resolve(),
+    restore: () => { ledger[method] = bound },
+  }
+}
+
+/** The route-pause diagnostic this Member currently projects, if any. */
+const diagnosticOf = (journey: Journey): string | undefined =>
+  journey.team.members().find(entry => entry.member.memberId === journey.memberId)?.diagnostic?.detail
 
 /** A copy of the seeded Session's surface positions, so a claimed range can be checked against them. */
 const surfaceOf = (journey: Journey): readonly number[] => [...journey.agent.session.surface.nodes]
@@ -1376,5 +1416,615 @@ describe('M05 rework: one guard for every asynchronous admission step (H1–H6)'
       gap.release()
       gap.restore()
     }
+  }, 60_000)
+})
+
+/**
+ * S1–S5 — §18.11's continuation-chain counter-examples as permanent
+ * regressions (ar 4556, mi 4583). Each one holds the real seam the ruling
+ * names — the point where a started writer has already landed its durable work
+ * and is about to hand the result back to the continuation that started it, or
+ * the activation attach a real Member runs — and acts inside the hold. What is
+ * asserted is what the release must NOT produce: no pause or latch written over
+ * a newer disposition, no committed claim from a destroyed scope, and no handle
+ * published for a Member suspended while it attached.
+ */
+describe('M05 rework: the continuation chain rechecks its owner after every started writer (S1–S5)', () => {
+  /** A journey ready for a migrating input whose `prepared` write is then held. */
+  const heldPreparedJourney = async (tag: string): Promise<{
+    journey: Journey
+    migrationViews: () => readonly RouteAttemptView[]
+  }> => {
+    const journey = await setup(tag)
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    return { journey, migrationViews: () => attemptsOf(journey).filter(view => view.phase === 'migration') }
+  }
+
+  it('S1: a rejected prepared write with a moved target writes no stale record-failure pause', async () => {
+    const held = await heldPreparedJourney('s1-prepared-reject-target')
+    const seam = holdLedgerMethod(held.journey, 'recordRouteAdmissionPrepared', { rejectAfterHold: true })
+    const running = run(held.journey, 'the migrating input whose prepared write rejects late')
+    await seam.entered
+    await save(held.journey, { provider: 'mock', model: 'other' }, 1)
+    seam.release()
+    await running
+    await drain(held.journey)
+    seam.restore()
+    expect(held.migrationViews().some(view => view.status === 'paused'
+      && (view.detail ?? '').includes('could not be recorded as prepared')),
+      'a moved target must be classified before an older completion rejection').toBe(false)
+    expect(diagnosticOf(held.journey),
+      'the projected pause must not accuse an older completion rejection under a moved target').toBe(undefined)
+    expect(projection(held.journey).targetVersion).toBe(2)
+  }, 60_000)
+
+  it('S2: a successful prepared write with a moved target arms no engine-missing pause', async () => {
+    const held = await heldPreparedJourney('s2-prepared-success-target')
+    const seam = holdLedgerMethod(held.journey, 'recordRouteAdmissionPrepared')
+    // The engine is gone while the prepared write is held: that failure is real,
+    // but it must not be written over a target that moved meanwhile.
+    const engineFor = (held.journey.harness.ctx.agentTeam as unknown as { compactionEngineFor: () => unknown }).compactionEngineFor
+    ;(held.journey.harness.ctx.agentTeam as unknown as { compactionEngineFor: () => unknown }).compactionEngineFor = () => undefined
+    const running = run(held.journey, 'the migrating input whose engine disappears')
+    await seam.entered
+    await save(held.journey, { provider: 'mock', model: 'other' }, 1)
+    seam.release()
+    await running
+    await drain(held.journey)
+    ;(held.journey.harness.ctx.agentTeam as unknown as { compactionEngineFor: () => unknown }).compactionEngineFor = engineFor
+    seam.restore()
+    expect(held.migrationViews().some(view => view.status === 'paused'
+      && (view.detail ?? '').includes('no compaction engine is mounted')),
+      'a real engine failure must not be written over a target that moved meanwhile').toBe(false)
+    expect(projection(held.journey).targetVersion).toBe(2)
+  }, 60_000)
+
+  it('S3: a rejected committed write with a moved target sets no commit-failure latch', async () => {
+    const held = await heldPreparedJourney('s3-committed-reject-target')
+    // The commit write itself landed; the caller is then told it failed, and the
+    // target moves behind it. The landed record is already the durable gap, so
+    // the classification is the only thing still owed.
+    const seam = holdLedgerMethod(held.journey, 'recordRouteMigrationCommitted', { rejectAfterHold: true })
+    const moving = run(held.journey, 'the migration whose target moves behind the commit')
+    await seam.entered
+    await save(held.journey, { provider: 'mock', model: 'other' }, 1)
+    seam.release()
+    await moving
+    await drain(held.journey)
+    seam.restore()
+    expect(held.migrationViews().some(view => view.status === 'paused'
+      && (view.detail ?? '').includes('the migration commit could not be recorded')),
+      'a moved target must outrank an older commit rejection').toBe(false)
+    expect(diagnosticOf(held.journey),
+      'the projected pause must not accuse an older commit rejection under a moved target').toBe(undefined)
+    expect(projection(held.journey).targetVersion).toBe(2)
+  }, 60_000)
+
+  it('S4: a cold reconciliation whose scope is gone claims nothing', async () => {
+    const journey = await setup('s4-scope-gone')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // A real unclosed admission: the completion record and the pause it would
+    // write are both refused, so the prepared attempt with its transaction on
+    // the medium is what a cold reconciliation is asked to claim.
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    ;(table as unknown as { put: typeof put }).put = async (key: string, value: unknown) => {
+      const kind = (value as { kind?: unknown }).kind
+      if (kind === 'team/route-migration-committed' || kind === 'team/route-admission-paused') {
+        throw new Error('s keep a real durable completion gap')
+      }
+      return put(key, value)
+    }
+    await run(journey, 'the migration whose completion the ledger refuses').catch(() => {})
+    ;(table as unknown as { put: typeof put }).put = put
+    await drain(journey)
+    expect(attemptsOf(journey).filter(view => view.phase === 'migration')[0]!.status,
+      'the gap a cold claim is asked about').toBe('prepared')
+    const admission = (journey.harness.ctx.agentTeam as unknown as {
+      routeAdmissions: Map<string, { reconcile: () => Promise<void> }>
+    }).routeAdmissions.get(journey.memberId)!
+    // The scope is gone while the ledger still says enabled on the same Session:
+    // a captured Agent is not a binding, however alive it looks.
+    await journey.agent.ctx.fiber.dispose().catch(() => {})
+    let rejected: unknown
+    await admission.reconcile().catch((error: unknown) => { rejected = error })
+    expect(rejected, 'a revoked cold claim exits silently, it never throws').toBeUndefined()
+    expect(attemptsOf(journey).filter(view => view.status === 'committed'),
+      'a destroyed scope must not claim a durable gap').toHaveLength(0)
+    expect(attemptsOf(journey).filter(view => view.status === 'paused'),
+      'a destroyed scope must not pause under its own dead binding').toHaveLength(0)
+    expect(attemptsOf(journey).filter(view => view.phase === 'migration')[0]!.status,
+      'the prepared record stays the guard a destroyed scope leaves behind').toBe('prepared')
+  }, 60_000)
+
+  it('S5: a Member suspended while its activation attached publishes no handle', async () => {
+    const adapter = new ProofAdapter()
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
+    harnesses.push(harness)
+    const registry = harness.ctx.workspaceRegistry as unknown as {
+      get: (id: never) => { attachSession: (id: never) => Promise<void> } | undefined
+    }
+    const workspace = registry.get(harness.workspaceId as never)!
+    const attach = workspace.attachSession.bind(workspace)
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let blocking = false
+    workspace.attachSession = (async (id: never) => {
+      const result = await attach(id)
+      if (!blocking) {
+        blocking = true
+        entered.resolve()
+        await hold.promise
+      }
+      return result
+    }) as typeof workspace.attachSession
+    const adding = harness.ctx.agentTeam.addMember({
+      requestId: requestId('s5-attach-suspend'), workspaceId: harness.workspaceId,
+      handle: 's5-attach-suspend', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    let suspended = false
+    try {
+      await entered.promise
+      // The Member the activation is attaching for is the newest one on the ledger.
+      const target = harness.ctx.agentTeam.members().at(-1)!.member
+      await harness.ctx.agentTeam.suspendMember({ requestId: requestId('s5-suspend'), memberId: target.memberId })
+      suspended = true
+      hold.resolve()
+      await adding
+      const handles = (harness.ctx.agentTeam as unknown as { handles: Map<string, unknown> }).handles
+      expect(handles.has(target.memberId as never),
+        'a Member suspended while its activation attached must not get a handle').toBe(false)
+      expect(suspended).toBe(true)
+    } finally {
+      workspace.attachSession = attach
+      hold.resolve()
+      await adding.catch(() => {})
+    }
+  }, 60_000)
+})
+
+/**
+ * R1–R5 — the four revocation axes §18.11 names (mi 4583 E 项), each on the
+ * same held `prepared` seam: a Member the Human suspends, a Host that stopped
+ * accepting, a real re-bind that moved this Member's durable Session binding,
+ * and a scope this activation's own fiber lost. R5 is the positive control: the
+ * same seam, nobody withdrawing, still closes normally — the four negatives are
+ * only meaningful beside it.
+ */
+describe('M05 rework: an owner that withdraws mid-continuation writes no successor record (four revocation axes)', () => {
+  /** Four seeded turns, a pinned target, and the prepared write held after it lands. */
+  const preparedHold = async (tag: string): Promise<{ journey: Journey; seam: { entered: Promise<void>; release: () => void; restore: () => void } }> => {
+    const journey = await setup(tag)
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    const seam = holdLedgerMethod(journey, 'recordRouteAdmissionPrepared')
+    return { journey, seam }
+  }
+  const migrationViews = (journey: Journey): readonly RouteAttemptView[] => attemptsOf(journey).filter(view => view.phase === 'migration')
+  const pausedViews = (journey: Journey): readonly RouteAttemptView[] => attemptsOf(journey).filter(view => view.status === 'paused')
+
+  it('R5: a held prepared write nobody withdraws still commits (positive control)', async () => {
+    const { journey, seam } = await preparedHold('r5-no-withdrawal')
+    const running = run(journey, 'the migrating input whose prepared write lands normally')
+    await seam.entered
+    seam.release()
+    await running
+    await drain(journey)
+    seam.restore()
+    expect(migrationViews(journey)[0]!.status, 'the same seam must still close for an owner that never withdrew').toBe('committed')
+    expect(pausedViews(journey), 'no pause belongs to an owner that never withdrew').toHaveLength(0)
+  }, 60_000)
+
+  it('R1: a Member suspended while its prepared write is held writes no record-failure pause', async () => {
+    const { journey, seam } = await preparedHold('r1-suspend-in-hold')
+    const running = run(journey, 'the migrating input whose Member is suspended mid-write')
+    await seam.entered
+    // The durable suspension is the fact the lease reads; the suspended
+    // Member's effects converge on the writers this hold keeps open, so the
+    // ledger state is what is waited for here, not that whole convergence.
+    const suspending = journey.team.suspendMember({ requestId: requestId('r1-suspend'), memberId: journey.memberId }).catch(() => {})
+    await vi.waitFor(() => {
+      if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.state !== 'suspended') {
+        throw new Error('the Member is not suspended yet')
+      }
+    }, { timeout: 20_000 })
+    seam.release()
+    await suspending
+    await running.catch(() => {})
+    await drain(journey)
+    seam.restore()
+    expect(pausedViews(journey),
+      'a suspended Member owns neither the record-failure pause nor any successor record').toHaveLength(0)
+    expect(migrationViews(journey)[0]!.status, 'the prepared record is the guard a suspended Member leaves behind').toBe('prepared')
+  }, 60_000)
+
+  it('R2: a Host that stopped accepting while its prepared write is held writes no pause', async () => {
+    const { journey, seam } = await preparedHold('r2-host-not-accepting')
+    const team = journey.team as unknown as { accepting: boolean }
+    const running = run(journey, 'the migrating input whose Host stops accepting mid-write')
+    await seam.entered
+    team.accepting = false
+    seam.release()
+    await running.catch(() => {})
+    await drain(journey)
+    seam.restore()
+    team.accepting = true
+    expect(pausedViews(journey), 'a Host that stopped accepting owns no diagnostic').toHaveLength(0)
+    expect(migrationViews(journey)[0]!.status).toBe('prepared')
+  }, 60_000)
+
+  it('R3: a real re-bind that moved the Session binding while a cold claim reads claims nothing', async () => {
+    const journey = await setup('r3-rebind-cold-claim')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // A real unclosed admission: the completion record and the pause it would
+    // write are both refused, so the prepared attempt with its transaction on
+    // the medium is what a cold reconciliation claims.
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    ;(table as unknown as { put: typeof put }).put = async (key: string, value: unknown) => {
+      const kind = (value as { kind?: unknown }).kind
+      if (kind === 'team/route-migration-committed' || kind === 'team/route-admission-paused') {
+        throw new Error('r keep a real durable completion gap')
+      }
+      return put(key, value)
+    }
+    await run(journey, 'the migration whose completion the ledger refuses').catch(() => {})
+    ;(table as unknown as { put: typeof put }).put = put
+    await drain(journey)
+    expect(attemptsOf(journey).filter(view => view.phase === 'migration')[0]!.status).toBe('prepared')
+    const committedBefore = attemptsOf(journey).filter(view => view.status === 'committed').length
+    const pausedBefore = attemptsOf(journey).filter(view => view.status === 'paused').length
+    // The parked input is what a legitimate wake decision waits for, and the
+    // axis under test is the binding: it is cleared so the swap below is a real
+    // one rather than a deferral. The generation that left this gap stays alive
+    // and idle, so the cold claim and the swap really do coexist.
+    journey.agent.inbox.splice('next-turn', 0, journey.agent.inbox.nextTurn.length, [])
+    const reader = (journey.harness.ctx.agentTeam as unknown as {
+      sessionReader: { read: (id: never) => Promise<unknown> }
+    }).sessionReader
+    const read = reader.read.bind(reader) as (id: never) => Promise<unknown>
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let held = false
+    reader.read = (async (id: never) => {
+      const result = await read(id)
+      if (id === (journey.agent.session.id as never) && !held) {
+        held = true
+        entered.resolve()
+        await hold.promise
+      }
+      return result
+    }) as typeof reader.read
+    const admission = (journey.harness.ctx.agentTeam as unknown as {
+      routeAdmissions: Map<string, { reconcile: () => Promise<void> }>
+    }).routeAdmissions.get(journey.memberId)!
+    const reconciling = admission.reconcile().catch(() => {})
+    await entered.promise
+    const before = journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.sessionId
+    // A real generation swap: the successor Session is committed, so this
+    // Member's durable binding is no longer the one the cold claim captured.
+    const management = (journey.harness.ctx.agentTeam as unknown as {
+      contextManagement: { requestRecycle: (memberId: never, member: never) => Promise<void> }
+    }).contextManagement
+    const current = journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member
+    await management.requestRecycle(journey.memberId as never, current as never).catch(() => {})
+    await vi.waitFor(() => {
+      if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.sessionId === before) {
+        throw new Error('the binding has not moved yet')
+      }
+    }, { timeout: 20_000 })
+    hold.resolve()
+    await reconciling
+    await drain(journey)
+    reader.read = read
+    expect(attemptsOf(journey).filter(view => view.status === 'committed').length,
+      'a cold claim whose binding moved while it read must not claim the gap').toBe(committedBefore)
+    expect(attemptsOf(journey).filter(view => view.status === 'paused').length,
+      'a cold claim whose binding moved while it read must write no pause of its own').toBe(pausedBefore)
+  }, 60_000)
+
+  it('R4: a scope this activation lost while its prepared write is held claims nothing', async () => {
+    const { journey, seam } = await preparedHold('r4-scope-lost-in-hold')
+    const running = run(journey, 'the migrating input whose scope dies mid-write')
+    await seam.entered
+    await journey.agent.ctx.fiber.dispose().catch(() => {})
+    seam.release()
+    await running.catch(() => {})
+    await drain(journey)
+    seam.restore()
+    expect(pausedViews(journey), 'a destroyed scope owns no diagnostic').toHaveLength(0)
+    expect(migrationViews(journey).filter(view => view.status === 'committed'),
+      'a destroyed scope must not claim the gap its own prepared record describes').toHaveLength(0)
+  }, 60_000)
+})
+
+/**
+ * V1–V5 — §18.11's other new guard sites as permanent hold-negatives (mi 4583
+ * E 项): each holds the seam one continuation crosses after its owner can have
+ * withdrawn, and asserts the release writes no record of its own. The four
+ * revocation axes in the block above cover who withdraws; here it is a Member
+ * suspended under the hold.
+ */
+describe('M05 rework: every new guard site rechecks its owner before it writes (V1–V5)', () => {
+  const pausedText = (journey: Journey, needle: string): boolean =>
+    attemptsOf(journey).some(view => view.status === 'paused' && (view.detail ?? '').includes(needle))
+
+  it('V0: the final capacity lookup nobody withdraws still lets the request go out (positive control)', async () => {
+    const journey = await setup('v0-final-capacity-positive')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    // The final capacity check guards every request, not only a migration, so
+    // this journey needs no target change of its own.
+    const llm = journey.harness.ctx.get('llm') as unknown as { resolveModelInfo: (provider: string, model: string, signal?: AbortSignal) => Promise<unknown> } | undefined
+    if (llm === undefined) throw new Error('this harness has no llm runtime to hold')
+    const real = llm.resolveModelInfo.bind(llm)
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let lookups = 0
+    llm.resolveModelInfo = (async (provider: string, model: string, signal?: AbortSignal) => {
+      const result = await real(provider, model, signal)
+      lookups += 1
+      if (lookups === 2) {
+        entered.resolve()
+        await hold.promise
+      }
+      return result
+    }) as typeof llm.resolveModelInfo
+    const before = normals(journey).length
+    const running = run(journey, 'the normal whose final capacity lookup is held and then released')
+    await entered.promise
+    // Nobody withdraws: the same hold must not turn a guard into a stop.
+    hold.resolve()
+    await running
+    await drain(journey)
+    llm.resolveModelInfo = real
+    expect(normals(journey).length, 'a held capacity lookup must not stop an owner that never withdrew').toBeGreaterThan(before)
+    expect(attemptsOf(journey).filter(view => view.status === 'paused'), 'no pause belongs to an owner that never withdrew').toHaveLength(0)
+  }, 60_000)
+
+  it('V1: a Member suspended while its reuse proof settles writes no reuse pause', async () => {
+    const journey = await setup('v1-reuse-proof-settle')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // One migration really commits, and the turn that would associate its
+    // request is cancelled while its completion record lands, so the durable
+    // actual still names the pre-migration route: the next normal is the same
+    // route change again and waits on the reuse proof (H6's setup, held on the
+    // reader seam the reuse read crosses).
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    ;(table as unknown as { put: typeof put }).put = async (key: string, value: unknown) => {
+      const result = await put(key, value)
+      if ((value as { kind?: unknown }).kind === 'team/route-migration-committed') journey.agent.cancel({ kind: 'user' })
+      return result
+    }
+    const reader = (journey.harness.ctx.agentTeam as unknown as {
+      sessionReader: { read: (id: never) => Promise<unknown> }
+    }).sessionReader
+    const read = reader.read.bind(reader) as (id: never) => Promise<unknown>
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let held = false
+    reader.read = (async (id: never) => {
+      const result = await read(id)
+      if (id === (journey.agent.session.id as never) && !held) {
+        held = true
+        entered.resolve()
+        await hold.promise
+      }
+      return result
+    }) as typeof reader.read
+    const committing = run(journey, 'the migration that commits')
+    await entered.promise
+    hold.resolve()
+    await committing
+    await drain(journey)
+    ;(table as unknown as { put: typeof put }).put = put
+    expect(attemptsOf(journey).filter(view => view.phase === 'migration')[0]!.status).toBe('committed')
+    const attemptsBefore = attemptsOf(journey).length
+    held = false
+    const running = run(journey, 'new normal waiting on the reuse proof')
+    await entered.promise
+    // The Member is suspended while the reuse read has already landed: the
+    // continuation must observe that before it writes anything for it.
+    const suspending = journey.team.suspendMember({ requestId: requestId('v1-suspend'), memberId: journey.memberId }).catch(() => {})
+    await vi.waitFor(() => {
+      if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.state !== 'suspended') {
+        throw new Error('the Member is not suspended yet')
+      }
+    }, { timeout: 20_000 })
+    hold.resolve()
+    await running.catch(() => {})
+    await drain(journey)
+    await suspending
+    reader.read = read
+    expect(pausedText(journey, 'cannot be read from this Session\'s durable log'),
+      'a Member suspended while its reuse proof settles must not write the reuse pause').toBe(false)
+    expect(attemptsOf(journey).length, 'no successor attempt may be armed for the suspended Member').toBe(attemptsBefore)
+  }, 60_000)
+
+  it('V2: a Member suspended while a cold proof settles claims no gap', async () => {
+    const journey = await setup('v2-cold-proof-settle')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // A real durable completion gap: the committed record and the pause it
+    // would write are both refused, so the prepared attempt with its
+    // transaction on the medium is what a cold reconciliation is asked to claim.
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    ;(table as unknown as { put: typeof put }).put = async (key: string, value: unknown) => {
+      const kind = (value as { kind?: unknown }).kind
+      if (kind === 'team/route-migration-committed' || kind === 'team/route-admission-paused') {
+        throw new Error('v keep a real durable completion gap')
+      }
+      return put(key, value)
+    }
+    await run(journey, 'the migration whose completion the ledger refuses').catch(() => {})
+    ;(table as unknown as { put: typeof put }).put = put
+    await drain(journey)
+    expect(attemptsOf(journey).filter(view => view.phase === 'migration')[0]!.status,
+      'the gap a cold claim is asked about').toBe('prepared')
+    const committedBefore = attemptsOf(journey).filter(view => view.status === 'committed').length
+    const pausedBefore = attemptsOf(journey).filter(view => view.status === 'paused').length
+
+    const reader = (journey.harness.ctx.agentTeam as unknown as {
+      sessionReader: { read: (id: never) => Promise<unknown> }
+    }).sessionReader
+    const read = reader.read.bind(reader) as (id: never) => Promise<unknown>
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let held = false
+    reader.read = (async (id: never) => {
+      const result = await read(id)
+      if (id === (journey.agent.session.id as never) && !held) {
+        held = true
+        entered.resolve()
+        await hold.promise
+      }
+      return result
+    }) as typeof reader.read
+    // The ledger still says enabled on the same Session while the proof read is
+    // held: the withdrawal is the Human suspending the Member, and the cold
+    // claim has to observe it before it records anything.
+    const admission = (journey.harness.ctx.agentTeam as unknown as {
+      routeAdmissions: Map<string, { reconcile: () => Promise<void> }>
+    }).routeAdmissions.get(journey.memberId)!
+    const reconciling = admission.reconcile().catch(() => {})
+    await entered.promise
+    const suspending = journey.team.suspendMember({ requestId: requestId('v2-suspend'), memberId: journey.memberId }).catch(() => {})
+    await vi.waitFor(() => {
+      if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.state !== 'suspended') {
+        throw new Error('the Member is not suspended yet')
+      }
+    }, { timeout: 20_000 })
+    hold.resolve()
+    await suspending
+    await reconciling
+    await drain(journey)
+    reader.read = read
+    expect(attemptsOf(journey).filter(view => view.status === 'committed').length,
+      'a Member suspended while its cold proof settles must not claim the gap').toBe(committedBefore)
+    expect(attemptsOf(journey).filter(view => view.status === 'paused').length,
+      'no cold latch or pause may be written for a suspended Member').toBe(pausedBefore)
+  }, 60_000)
+
+  it('V3: a Member suspended while the final capacity lookup settles writes no capacity pause', async () => {
+    const journey = await setup('v3-final-capacity-settle')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    // The final capacity check guards every request, not only a migration, so
+    // this journey needs no target change of its own.
+    const llm = journey.harness.ctx.get('llm') as unknown as { resolveModelInfo: (provider: string, model: string, signal?: AbortSignal) => Promise<unknown> } | undefined
+    if (llm === undefined) throw new Error('this harness has no llm runtime to hold')
+    const real = llm.resolveModelInfo.bind(llm)
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let lookups = 0
+    llm.resolveModelInfo = (async (provider: string, model: string, signal?: AbortSignal) => {
+      const result = await real(provider, model, signal)
+      lookups += 1
+      // The first lookup is the proactive capacity probe; the final check runs
+      // on the request that actually goes out, and it is the site under test.
+      if (lookups === 2) {
+        entered.resolve()
+        await hold.promise
+      }
+      return result
+    }) as typeof llm.resolveModelInfo
+    const running = run(journey, 'the normal whose final capacity lookup is held')
+    await entered.promise
+    // The durable suspension is the fact the lease reads; the suspended Member's
+    // effects converge on the request this hold keeps open, so the ledger state
+    // is what is waited for here, not that whole convergence.
+    const suspending = journey.team.suspendMember({ requestId: requestId('v3-suspend'), memberId: journey.memberId }).catch(() => {})
+    await vi.waitFor(() => {
+      if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.state !== 'suspended') {
+        throw new Error('the Member is not suspended yet')
+      }
+    }, { timeout: 20_000 })
+    hold.resolve()
+    await running.catch(() => {})
+    await drain(journey)
+    await suspending
+    llm.resolveModelInfo = real
+    expect(pausedText(journey, 'capacity'),
+      'a Member suspended while the final capacity lookup settles must not write a capacity pause').toBe(false)
+  }, 60_000)
+
+  it('V4: a normal cancelled while its predecessor\'s writer is racing writes nothing of its own', async () => {
+    const journey = await setup('v4-gate-writers-race')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // The first migration's prepared write is held, so its writer chain stays
+    // open: the next normal enters the gate-writer race behind it.
+    const seam = holdLedgerMethod(journey, 'recordRouteAdmissionPrepared')
+    const first = run(journey, 'the migrating input whose writer stays open')
+    await seam.entered
+    const attemptsBefore = attemptsOf(journey).length
+    const second = run(journey, 'the normal cancelled while its predecessor writer is racing')
+    // The second normal waits at the race; its own cancellation is the
+    // disposition it must observe when the race settles.
+    await vi.waitFor(() => {
+      if (attemptsOf(journey).length !== attemptsBefore) return undefined
+      throw new Error('the second admission has not reached the race yet')
+    }, { timeout: 20_000, interval: 10 }).catch(() => {})
+    journey.agent.cancel({ kind: 'user' })
+    seam.release()
+    await first.catch(() => {})
+    await second.catch(() => {})
+    await drain(journey)
+    seam.restore()
+    expect(attemptsOf(journey).filter(view => view.status === 'paused'),
+      'a normal cancelled at the gate-writer race must write no pause of its own').toHaveLength(0)
+  }, 60_000)
+
+  it('V5: a Member suspended while the flush barrier is held writes no barrier pause', async () => {
+    const journey = await setup('v5-flush-barrier-held')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let blocking = false
+    const off = journey.harness.ctx.on('session/flush', async (session: never) => {
+      const log = (session as unknown as { id: string; ownEvents: () => readonly { type: string; data: unknown }[] })
+      if (log.id !== journey.agent.session.id || blocking) return undefined
+      if (!log.ownEvents().some(event => event.type === 'compaction/end'
+        && (event.data as { readonly error?: unknown }).error === undefined)) return undefined
+      blocking = true
+      entered.resolve()
+      await release.promise
+      return undefined
+    })
+    // eslint-disable-next-line no-console
+    console.log('v5 views before', attemptsOf(journey).map(view => [view.phase, view.status]))
+    const running = run(journey, 'the migrating input whose flush barrier is held')
+    const raced = await Promise.race([entered.promise, new Promise(resolve => setTimeout(() => resolve('idle-timeout'), 15_000))])
+    // eslint-disable-next-line no-console
+    console.log('v5 race outcome', raced)
+    if (raced !== undefined) throw new Error('v the flush barrier was never held')
+    const suspending = journey.team.suspendMember({ requestId: requestId('v5-suspend'), memberId: journey.memberId }).catch(() => {})
+    await vi.waitFor(() => {
+      if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.state !== 'suspended') {
+        throw new Error('the Member is not suspended yet')
+      }
+    }, { timeout: 20_000 })
+    release.resolve()
+    await running.catch(() => {})
+    await suspending
+    await drain(journey)
+    off()
+    expect(pausedText(journey, 'durability barrier failed'),
+      'a Member suspended while the flush barrier is held must not write a barrier-failure pause').toBe(false)
   }, 60_000)
 })

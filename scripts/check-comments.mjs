@@ -161,6 +161,16 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // whole promise, so the comments state where each inner boundary rechecks, why
 // the two exits (a refused read and a withdrawn owner) are told apart, and why
 // a parent catch classifies the current disposition before an older exception.
+// 2026-11-08 (round 9): agent-team 4590→4680, audited increment +90 lines against
+// `6ff2a8b` (4590). The review axis returned five more real counter-examples in
+// the continuation chain: a started writer's rejection reclassified as a record
+// failure, a success followed by a moved target still arming a new pause, a
+// committed write whose rejection latched locally, a disposed scope still
+// committing cold, and a real activation publishing its handle after a public
+// suspension. One activation lease now runs in both the gate and the Host (no
+// captured-Agent fallback), every parent catch classifies the current
+// disposition before an older exception, and a revoked activation cleans up the
+// handle it created instead of returning over it.
 // appended event is never a durability proof.
 // 2026-11-08 (§18.10 rework): agent-team 4403→4483, audited increment +80 lines
 // against `f1aabc0` (4403). Every asynchronous step an admission runs now passes
@@ -174,7 +184,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4590,
+  'packages/agent-team/src': 4680,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
