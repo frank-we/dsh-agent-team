@@ -133,8 +133,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // Session cannot prove stops the Session instead of being skipped over; and the
 // zero-effect close of a cancelled admission is a writer in the gate's owner set,
 // so a drain waits for the stop it is about to trust.
+// 2026-11-08 (unit D): agent-team 4340→4370, audited increment +27 lines against
+// `5bd8232` (4337). The complete-transaction proof the review axes asked for
+// states three things the code alone cannot: the surface before the cut is
+// rebuilt from the log's own surface operations (a log-only event is never a
+// node, because no model saw it as input), the span's two cuts must be
+// tool-pairing balanced over that rebuilt history, and the replacement is the
+// event immediately after the summary rather than the first one found.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4340,
+  'packages/agent-team/src': 4370,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
