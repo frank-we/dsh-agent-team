@@ -77,7 +77,11 @@ One class comes from route admission instead: `route-admission-paused` states th
 
 Its source is durable (the ledger holds the prepared attempt and, where it could be written, the pause), so a restart re-derives the same stop rather than resuming over it.
 
-A cancelled turn resumes only where the Session proves it sent nothing. The canceller owns the input and the intent, never an effect that already ran or whose outcome nobody can prove: a cancelled ordinary request left no durable fact — its answer was discarded and the next request re-sends the whole history — so that turn resumes. A cancelled migration is the opposite, because the compaction marker is already on the log, so the transaction's outcome is unprovable and the next normal stays stopped.
+A cancelled turn is classified by what its own request really did, never by the turn's ending label and never by the phase it ran in. Where the Session proves nothing was sent — the request ended before the adapter took it, and the admission closed with a durable stopped record — the canceller owns the input and the intent, and the next independent input re-freezes.
+
+Where the request reached the adapter, the outcome is nobody's to give back: an empty or failed assistant attempt leaves the admission unresolved, so this Session's new normals stop with the input kept and the diagnostic named. The provider text such a cancel had already received is a real execution: it is kept durably as an interrupted assistant message and associated by its own facts, so a cancelled turn is not a permanently stopped one.
+
+A migration follows the same rule at its own granularity: the compaction's markers, its summary and its replacement are the transaction, and one that failed or was cut short stays unknown rather than being re-run.
 
 ## Projections and the change stream
 - The `contextContinuity` unit folds live Session events through the Harness projection registry. It retains only the legacy intent, checkpoint, continuation and unanswered-input facts needed for recovery; activation and retired-Session recovery can also fold an inspected log in full.

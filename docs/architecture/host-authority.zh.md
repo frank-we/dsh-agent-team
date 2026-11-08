@@ -72,7 +72,11 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 
 它的来源是持久的（ledger 持有那条 prepared attempt，能写时也持有 pause），因此重启后重新导出同一个停机，而不是从它上面恢复。
 
-被取消的回合只有在 Session 证明它什么都没发时才继续。取消者拥有输入与意图，绝不拥有已经发生、或结局无人能证明的效果：被取消的普通请求没有留下任何持久事实——它的回答已被丢弃，下一个请求会把整段历史重发一遍——因此该回合继续。被取消的迁移正好相反：压缩 marker 已经落在日志上，这笔交易的结局无法证明，下一个 normal 保持停机。
+被取消的回合按它自己那次请求真实做了什么分类，既不按回合的结束标签，也不按它所处的相位。Session 能证明什么都没发时——请求在 adapter 接手之前就结束，且该准入以一条 durable stopped 记录闭合——取消者拥有输入与意图，下一个独立输入重新冻结。
+
+请求已经到达 adapter 时，结局不属于任何人可以收回的范围：空的或失败的 assistant attempt 让该准入保持未闭合，于是该 Session 的新 normal 带着保留的输入与具名 diagnostic 停机。这类取消已经收到的 provider 文本是一次真实执行：它作为 interrupted assistant message 持久保留，并按它自身的事实关联——所以被取消的回合不等于被永久停掉的回合。
+
+迁移按同样的规则、以自己的粒度判决：压缩的 marker、它的 summary 与替换共同构成那笔交易，失败或被砍短的那一笔保持未知，而不是重跑一次。
 
 ## 变更流与 Projection
 - `changes()` 是流式 Remote，可声明一个 scope（workspace/project/thread/presence）。省略 scope 时观察共享 Team 投影变化，不包含 presence。Host 先注册监听，再发送当前基线，之后只发送匹配的变更通知。消费者暂停期间，只保留最新待发送版本。取消或 Host 释放时关闭订阅。
