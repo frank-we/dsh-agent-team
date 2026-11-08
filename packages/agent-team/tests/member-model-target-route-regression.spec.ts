@@ -301,6 +301,11 @@ describe('S17 — the M04 rows R1–R4 hold with the route admission live', () =
     boot0.adapter.enqueue(textResponse('migration summary for legacy-b'))
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'switch to legacy-b' }], source: { kind: 'user' } }))
     await waitForIdle(boot0.harness.ctx, agent)
+    console.log('PROBE-R3', JSON.stringify({
+      requests: boot0.adapter.requests.map(r => ({ m: r.model, p: r.purpose })),
+      app: projection(boot0, memberId).application,
+      attempts: [...(boot0.team as unknown as { requireLedger(): { routeAttemptStates(): Map<string, { status: string; phase: string; stage?: string; detail?: string; range?: unknown; attempt: { route: { model: string } } }> } }).requireLedger().routeAttemptStates().values()].map(v => ({ s: v.status, p: v.phase, st: v.stage, d: (v.detail ?? '').slice(0, 120), r: v.range, m: v.attempt.route.model })),
+    }))
     expect(boot0.adapter.requests.filter(request => request.purpose === 'compaction').at(-1)).toMatchObject({ model: 'legacy-b' })
     boot0.adapter.enqueue(textResponse('legacy-b answer'))
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'resume on b' }], source: { kind: 'user' } }))

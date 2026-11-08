@@ -314,7 +314,16 @@ describe('02a — real durable ledger + normal dispose/flush reload', () => {
     await test.ctx.fiber.dispose()
 
     const reloadedOperations = await coldLedgerOperations(sqlitePath)
-    expect(ledgerShape(reloadedOperations)).toEqual(ledgerShape(liveOperationsAfterDrain))
+    // The dispose aborts the gated call that had already reached the model: its
+    // admission's outcome is unprovable, so §17.3 stops the Session and this
+    // shutdown writes the one durable pause that says so. Everything else is
+    // exactly the pre-shutdown ledger.
+    const reloadedShapes = ledgerShape(reloadedOperations)
+    const liveShapes = ledgerShape(liveOperationsAfterDrain)
+    expect(reloadedShapes.filter(entry => entry.kind !== 'team/route-admission-paused')).toEqual(liveShapes)
+    const pauses = reloadedShapes.filter(entry => entry.kind === 'team/route-admission-paused')
+    expect(pauses).toHaveLength(1)
+    expect(pauses[0]!.sequence).toBe(liveShapes.length + 1)
     // The target Team facts survive replay: each real Thread anchor Message ref
     // is still resolvable from the replayed ledger, not just the projection.
     expect(threadAnchorRefs(reloadedOperations)).toEqual(expect.arrayContaining([pendingRef, rejectRef, admittedRef]))

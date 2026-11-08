@@ -7,6 +7,8 @@
  * real site — never a synthetic stand-in for one.
  *
  * What each journey pins down:
+ *   (B6's re-migration oracle is void under §18.3 — an unprovable committed label
+ *   pauses with zero sends; the journey lives in member-route-proof-callers.spec.ts.)
  *   A1  a request header whose call never reached the adapter proves nothing:
  *       no applied, and lastActual keeps whatever a real request proved.
  *   A2  a second real successful normal that reuses its series' header (zero
@@ -534,100 +536,6 @@ describe('M05 adversarial journeys', () => {
     expect(committed[0]).toMatchObject({
       attempt: { targetVersion: 0, route: { provider: 'mock', model: 'pinned' }, fromRoute: { provider: 'mock', model: 'mock' } },
     })
-  })
-
-  it('B6: a committed label this Session cannot prove re-migrates instead of resuming over it', async () => {
-    const journey = await setup('b6-unproven-label')
-    await seedTurns(journey, 4)
-    // The durable actual is proven by a real settled request on the old route,
-    // so the route change below really migrates rather than opening a first.
-    expect(projection(journey).lastActual).toEqual({ provider: 'mock', model: 'mock' })
-    await save(journey, { provider: 'mock', model: 'pinned' })
-    await run(journey, 'migrate')
-    await drain(journey)
-    // The real transaction: one marker pair on the Session, one label naming it.
-    const markers = journey.agent.session.ownEvents().filter(event => event.type === 'compaction/start' || event.type === 'compaction/end')
-    expect(markers).toHaveLength(2)
-    const committed = attemptsOf(journey).filter(view => view.status === 'committed')
-    expect(committed).toHaveLength(1)
-    const proven = { compactionId: committed[0]!.compactionId!, startSeq: committed[0]!.startSeq!, endSeq: committed[0]!.endSeq! }
-    expect(markers.map(marker => marker.seq)).toEqual([proven.startSeq, proven.endSeq])
-    // A label whose transaction this Session does not hold — the state a ledger
-    // replayed over a medium that lost its compaction, or a hand-written record,
-    // produces. Both records land at the ledger's own storage table, the same
-    // site B3 refuses at, and replay through the ledger's own validators.
-    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
-    const envelope = [...table.entries()].map(([, value]) => value as unknown as {
-      readonly sequence: number; readonly operationId: string; readonly requestId: string
-      readonly previousOperationId: string | null; readonly occurredAt: string; readonly actor: unknown
-    }).sort((left, right) => right.sequence - left.sequence)[0]!
-    const forgedId = 'attempt:b6-forged'
-    // The forged attempt opens before the real transaction and claims a range of
-    // its own, so both records replay through the ledger's own validators.
-    const cutoff = 0
-    const write = async (index: number, kind: string, data: unknown): Promise<void> => {
-      await table.put(`operation:b6-forged-${index}`, {
-        ...envelope,
-        sequence: envelope.sequence + index,
-        operationId: `operation:b6-forged-${index}`,
-        previousOperationId: index === 1 ? envelope.operationId : 'operation:b6-forged-1',
-        requestId: `agent-team:b6-forged-${index}`,
-        kind,
-        data,
-      })
-    }
-    const forgedAttempt = {
-      attemptId: forgedId, memberId: committed[0]!.attempt.memberId, sessionId: journey.agent.session.id,
-      targetVersion: committed[0]!.attempt.targetVersion, receiptRef: committed[0]!.attempt.receiptRef,
-      intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
-      fromRoute: { provider: 'mock', model: 'mock' },
-    }
-    await write(1, 'team/route-admission-prepared', {
-      attempt: forgedAttempt,
-      workspaceId: journey.harness.workspaceId,
-      phase: 'migration', sessionCutoffSeq: cutoff, turn: 0, step: 0,
-      range: { startSeq: 1, endSeq: 2 },
-      pendingMessageIds: [],
-    })
-    await write(2, 'team/route-migration-committed', {
-      attempt: forgedAttempt,
-      compactionId: 'b6-forged-transaction',
-      startSeq: proven.startSeq + 1,
-      endSeq: proven.endSeq + 1,
-      flushParticipated: true,
-    })
-    const root = await tearDown(journey)
-
-    const cold = await coldBoot(root)
-    // The newest label for this exact from/to pair names a transaction this
-    // Session does not hold, so it is not a claim: the next real normal migrates
-    // again, on the real medium, rather than resuming over it.
-    const labels = attemptsOf(cold).filter(view => view.status === 'committed')
-    expect(labels).toHaveLength(2)
-    expect(labels.at(-1)!.compactionId).toBe('b6-forged-transaction')
-    expect(cold.agent.session.ownEvents().some(event => event.type === 'compaction/start'
-      && (event.data as { readonly compactionId?: unknown }).compactionId === 'b6-forged-transaction')).toBe(false)
-    const normalsBefore = normals(cold).length
-    await run(cold, 'the normal after the unproven label')
-    await drain(cold)
-    // A real second migration ran: this Host's own one summary, one more marker
-    // pair, and no normal went out on the unproven claim.
-    expect(compactions(cold)).toHaveLength(1)
-    expect(normals(cold)).toHaveLength(normalsBefore)
-    const claimed = attemptsOf(cold).filter(view => view.status === 'committed')
-    expect(claimed).toHaveLength(3)
-    const transaction = { compactionId: claimed.at(-1)!.compactionId! }
-    expect(cold.agent.session.ownEvents().some(event => event.type === 'compaction/start'
-      && (event.data as { readonly compactionId?: unknown }).compactionId === transaction.compactionId)).toBe(true)
-    // The migration it re-ran closes this route change for good: the next normal
-    // really runs on the frozen route and applies the accepted target.
-    // The first settled normal on the migrated route closes the whole route
-    // change, and the turns it wakes (the model-change notice, the time context)
-    // each need their own answer: a dry queue is a real provider failure.
-    await run(cold, 'run on the migrated route', 8)
-    await drain(cold)
-    expect(normals(cold).at(-1)).toMatchObject({ model: 'pinned' })
-    expect(projection(cold).application.kind).toBe('applied')
   })
 
   it('A8: a real durable-write refusal inside the association chain stops the Session', async () => {
