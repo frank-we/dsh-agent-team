@@ -196,6 +196,7 @@ async function observe(): Promise<Record<string, unknown>> {
     ok: true, role, sqliteRead,
     ledger: { path: ledger, ...ledgerIdentity, wal: walIdentity ?? null, tables },
     sessionStore: { root: world.sessions, files: records },
+    durableEventTypes: [...new Set(records.flatMap(record => record.eventTypes))],
   }
 }
 
@@ -371,6 +372,35 @@ async function main(): Promise<void> {
     report.noticeAdmissions = noticeAdmissions()
     report.phase = 'claimed-before-admission'
     // The gate is never released: the fault boundary is a real held step.
+  } else if (mode === 'append-cold') {
+    // "the original store holds the input but the adapter has not started" —
+    // the SECOND persistent-outcome contrast of §6 line 186, separate from the
+    // held-request window. The gate is the shipped request-preparation seam:
+    // hold `agent/request` before the loop prepares any call, so the durable
+    // store carries the appended input while NO request exists. The gate is
+    // armed before the mention so the hold is real, not a lucky race.
+    let claimedCold = 0
+    scope.on('agent/inbox/claimed', ({ agent: subject }: { agent: unknown }) => {
+      if (subject === agent) claimedCold += 1
+    })
+    scope.on('agent/pre-step', async ({ agent: subject }: { agent: unknown }, next: () => unknown) => {
+      if (subject !== agent) return next()
+      // Stop before request preparation: the claim happened, the input is
+      // durable, and the adapter stays cold until the kill.
+      return { kind: 'reject' as const }
+    })
+    await scope.agentTeam.startThread({
+      requestId: 'b35-append-cold-thread' as never, workspaceId: workspaceId as never,
+      projectRef, kind: 'discussion', body: '@b35-worker the append-cold window body',
+    })
+    // The pre-step reject means the notice never reaches request input, so
+    // wait for the durable claim state instead of an admission that never
+    // comes: the claimed event plus the adapter still cold is the barrier.
+    await waitFor('the claimed notice with no request prepared', () => claimedCold > 0 && adapter.requests === 0)
+    report.adapterRequests = adapter.requests
+    report.claimed = claimedCold
+    report.noticeAdmissions = noticeAdmissions()
+    report.phase = 'append-no-adapter-start'
   } else if (mode === 'append') {
     // user append with no request / not persisted: the notice is appended as a
     // user message, the adapter's stream is held in flight, so no completed
@@ -407,6 +437,13 @@ async function main(): Promise<void> {
 
   report.ledgerSizeAfter = await size(world.ledger)
   report.sessionStoreFiles = (await walk(world.sessions)).length
+  // The live suffix the process still holds, itemised for the parent's
+  // durable-subset comparison: the recovery must learn what the kill kept
+  // out of the original medium, read from both sides first-hand.
+  const liveCounts: Record<string, number> = {}
+  for (const event of events()) liveCounts[event.type] = (liveCounts[event.type] ?? 0) + 1
+  report.liveEventTypes = [...new Set(events().map(event => event.type))]
+  report.liveEventCounts = liveCounts
   process.stdout.write(`${JSON.stringify(report)}\n`)
   // The barrier is printed: nothing below may write, flush, or dispose.
   await new Promise<void>(() => {})

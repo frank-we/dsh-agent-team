@@ -83,6 +83,10 @@ interface WindowCase {
   readonly oracle: string
   /** The durable Session log the observer must find in the ORIGINAL store. */
   readonly durable: { readonly present: readonly string[]; readonly absent: readonly string[] }
+  /** Overrides the generic producer-admissions failure text when the window's honest count reads differently. */
+  readonly expectProducerAdmissionsNote?: string
+  /** Live event kinds this window must keep out of the original durable store. */
+  readonly liveBeyondDurable?: readonly string[]
 }
 
 const WINDOWS: readonly WindowCase[] = [
@@ -95,7 +99,7 @@ const WINDOWS: readonly WindowCase[] = [
     durable: { present: ['user/message', 'request/header', 'assistant/message', 'turn/end'], absent: [] },
   },
   {
-    mode: 'claimed', label: 'claimed-before-admission (F13)',
+    mode: 'claimed', label: 'claimed-before-admission (F13)', liveBeyondDurable: [],
     producerScript: text('never reached'), expectProducerAdmissions: 0,
     expectProducerPhase: 'claimed-before-admission',
     expectRecoveryBefore: 0, expectFreshBatches: 2,
@@ -111,12 +115,25 @@ const WINDOWS: readonly WindowCase[] = [
     durable: { present: [], absent: ['agent/inbox/spliced', 'user/message', 'turn/start'] },
   },
   {
-    mode: 'append', label: 'user append with no completed request (F14/F16)',
+    mode: 'append', label: 'user append with a request started but unsettled (§6 contrast A: entered request, no settled outcome)', liveBeyondDurable: [],
     producerScript: [{ hold: true }, ...text('never completed')], expectProducerAdmissions: 1,
     expectProducerPhase: 'user-append-no-request',
     expectRecoveryBefore: 1, expectFreshBatches: 2,
-    oracle: 'the persisted append with no completed request is re-presented once, plus the new fact once',
+    oracle: 'the persisted append whose request never settled is re-presented once, plus the new fact once',
     durable: { present: ['user/message', 'request/header'], absent: ['assistant/message', 'turn/end'] },
+  },
+  {
+    mode: 'append-cold', label: 'claimed input the adapter never started (§6 contrast B)',
+    producerScript: text('never sent'), expectProducerAdmissions: 0,
+    expectProducerAdmissionsNote: 'the pre-step reject holds the claimed input out of request input: claimed=1, admissions=0',
+    expectProducerPhase: 'append-no-adapter-start',
+    expectRecoveryBefore: 0, expectFreshBatches: 2,
+    oracle: 'the claimed input the adapter never started is re-presented once, plus the new fact once',
+    // At this boundary the stable durable fact is: no request-side event ever
+    // reached the original log. Whether the splice itself persisted before the
+    // claim is a timing-dependent write (measured both ways), so the kinds are
+    // not asserted here; the ledger carries the claim's own trace.
+    durable: { present: [], absent: ['request/header', 'assistant/message', 'turn/end'] },
   },
 ]
 
@@ -152,8 +169,21 @@ for (const window of WINDOWS) {
     expect(barrier.agentTeamMounted, 'the Team Host did not mount on the producer').toBe(true)
     expect(barrier.memberSessionLive, 'the Member Session did not boot').toBe(true)
     expect(barrier.phase, 'the producer reached the wrong barrier').toBe(window.expectProducerPhase)
-    expect(barrier.noticeAdmissions, 'the producer admitted an unexpected number of notices')
+    expect(barrier.noticeAdmissions,
+      window.expectProducerAdmissionsNote ?? 'the producer admitted an unexpected number of notices')
       .toBe(window.expectProducerAdmissions)
+    if (window.mode === 'append-cold') {
+      expect(barrier.claimed, 'the cold-window input was never claimed').toBe(1)
+      expect(barrier.adapterRequests, 'the cold-window adapter started a request').toBe(0)
+    }
+    if (window.mode === 'append') {
+      // The in-flight request the kill interrupts: the adapter has started
+      // (its stream is held) and the durable store must not carry the tail a
+      // completed turn would have written.
+      expect(barrier.adapterRequests, 'the held-window adapter never started the request').toBeGreaterThan(0)
+      expect(barrier.liveEventCounts as Record<string, number>,
+        'the held window reported no live event counts').toBeDefined()
+    }
 
     // 2. OS-confirmed SIGKILL, with no dispose/flush between barrier and kill.
     const killed = await killWithSigkill(producer.child)
@@ -172,6 +202,12 @@ for (const window of WINDOWS) {
     expect(ledger.path, 'the observer read a different ledger').toBe(world.ledger)
     expect(ledger.size, 'the original ledger carried no bytes').toBeGreaterThan(0)
     expect(ledger.sha256, 'the original ledger identity was not recorded').toMatch(/^[0-9a-f]{64}$/)
+    if (window.mode === 'append-cold') {
+      // The claimed input's durable trace: the ledger carries the operations
+      // (thread start + claim), while the Session log carries no splice.
+      expect(ledger.tables['u_agent_team_operations'] ?? 0,
+        'the original ledger carries no operations for the claimed input').toBeGreaterThan(0)
+    }
     const sessionStore = observed.sessionStore as {
       root: string
       files: ReadonlyArray<{ file: string; size: number; sha256: string; eventTypes: readonly string[] }>
@@ -189,6 +225,24 @@ for (const window of WINDOWS) {
     }
     for (const type of window.durable.absent) {
       expect(durableTypes, `the original durable log unexpectedly carried ${type}`).not.toContain(type)
+    }
+    // The live suffix versus the original medium, both first-hand: everything
+    // durable must have been live, and this window's live suffix must carry
+    // at least one event type the kill kept out of the original store.
+    const liveTypes = barrier.liveEventTypes as readonly string[]
+    expect(liveTypes, 'the producer reported no live event types').toBeDefined()
+    for (const type of durableTypes) {
+      expect(liveTypes, `the original medium carries ${type} that was never live`).toContain(type)
+    }
+    // The live suffix may equal the durable set by kinds alone (a kill loses
+    // counts and unsettled tails, not necessarily kinds); the honest check is
+    // per-window and per-kind: a window whose live side must strictly exceed
+    // the durable side names the kinds it expects there.
+    const liveCounts = barrier.liveEventCounts as Record<string, number> | undefined
+    for (const kind of window.liveBeyondDurable ?? []) {
+      expect(durableTypes, `the original medium unexpectedly carried ${kind} (the kill must keep it out)`).not.toContain(kind)
+      expect(liveCounts?.[kind] ?? 0,
+        `the live suffix does not carry ${kind} (live=${JSON.stringify(liveCounts)})`).toBeGreaterThan(0)
     }
 
     // 4. Only now: a fresh installed Host on the SAME home/cwd/profile/paths.
