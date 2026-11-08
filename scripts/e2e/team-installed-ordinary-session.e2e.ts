@@ -14,10 +14,9 @@ import { afterEach, it, expect } from 'vitest'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import type { Browser, Page } from 'playwright'
-import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
+import type { Browser } from 'playwright'
+import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { SessionId } from '@deepseek-ai/dsh-session'
 import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
 import {
   CHROME, HOME, STAGED_BUNDLE, TEAM_ROOT,
@@ -120,13 +119,20 @@ it('carries a real ordinary request and tool execution on the installed profile 
   })
   const adapter = new DeterministicAdapter()
 
-  // The fixture changes only the routing landing point: the composition the
-  // Host reports is identical before and after the adapter registration.
+  // The fixture lands on a free route: the deterministic provider is not
+  // routable before this registration, and the composition the Host reports is
+  // identical before and after it — only the routing landing point changes.
+  expect(scaffold.ctx.llm.listProviders().map(provider => provider.id),
+    'the deterministic provider route is already taken').not.toContain(PROVIDER)
   const before = await readPluginInventory(scaffold.ctx)
   scaffold.ctx.llm.registerAdapter([PROVIDER], adapter)
+  expect(scaffold.ctx.llm.listProviders().map(provider => provider.id),
+    'the deterministic provider route was not registered').toContain(PROVIDER)
   const after = await readPluginInventory(scaffold.ctx)
-  const shape = (snapshot: Awaited<ReturnType<typeof readPluginInventory>>): string => JSON.stringify(
-    snapshot.entries.map(entry => [entry.entryId, entry.enabled, entry.fiberPhase]))
+  const shape = (snapshot: Awaited<ReturnType<typeof readPluginInventory>>): string => JSON.stringify([
+    ...snapshot.entries.map(entry => [entry.entryId, entry.enabled, entry.fiberPhase]),
+    ...(snapshot.agentPresets ?? []).map(group => [group.id, group.isDefault, group.rows.map(row => row.moduleName)]),
+  ])
   expect(shape(after)).toBe(shape(before))
 
   // One explicit ordinary Session on this installed profile: the workspace's
@@ -142,10 +148,13 @@ it('carries a real ordinary request and tool execution on the installed profile 
   const agent = scaffold.ctx.agents.list()[0]
   expect(agent, 'the ordinary Session has a live Agent').toBeDefined()
   const sessionId = agent!.session.id
-  const effectiveSelection = scaffold.ctx.sessionProjections.snapshot(agent!.session).values.modelSelection?.next
-    ?? scaffold.ctx.agentDefaultModel.currentSelection()
-  console.log('PROBE_ORDINARY_SELECTION', JSON.stringify(effectiveSelection), 'session=', String(sessionId))
-  expect(effectiveSelection.provider).toBe(PROVIDER)
+  // The selection this installed composition declares on its own: the overlay
+  // points the scaffold's default model row at the deterministic route. Read
+  // from the composition, never set by a selection call from the test (the
+  // session's own seam refuses unidentifiable callers by design).
+  const compositionSelection = scaffold.ctx.agentDefaultModel.currentSelection()
+  console.log('PROBE_ORDINARY_SELECTION', JSON.stringify(compositionSelection), 'session=', String(sessionId))
+  expect(compositionSelection).toMatchObject({ provider: PROVIDER, model: MODEL })
 
   // The turn is a real user request through the shipped composer — the same
   // submission path a person uses, not a raw event append.
@@ -172,6 +181,17 @@ it('carries a real ordinary request and tool execution on the installed profile 
   const serialized = JSON.stringify(request)
   expect(serialized).not.toContain('You are an Agent Team Member')
   expect(serialized).not.toContain('Team Inbox has unread work')
+  // Structural, not two known phrases: no Team package token and no Team tool
+  // prefix may ride along anywhere in the final request — a generic persona
+  // module carrying Team text would fail here too.
+  expect(serialized).not.toContain('@contexera/dsh-agent-team')
+  expect(tools.some(name => name.includes('team_')), `a Team tool token in the ordinary tools: ${tools.join(', ')}`).toBe(false)
+
+  // The turn ran on the composition's own route, recorded durably in the
+  // Session's model-selection projection — provider and model id both pinned.
+  const sessionSelection = scaffold.ctx.sessionProjections.snapshot(agent!.session).values.modelSelection?.lastUsed
+  console.log('PROBE_ORDINARY_SELECTION_USED', JSON.stringify(sessionSelection))
+  expect(sessionSelection).toMatchObject({ provider: PROVIDER, model: MODEL })
 
   // The ordinary tool really executed, and the Session's own live records
   // carry it — with no Team notice ever spliced into this Session.
@@ -198,7 +218,7 @@ it('carries a real ordinary request and tool execution on the installed profile 
   // The durable log is the session's compressed JSONL — not its lock file.
   const ordinaryLog = files.find(file => file.includes(String(sessionId)) && file.endsWith('.zstd'))
   expect(ordinaryLog, `the ordinary Session persisted durably: ${JSON.stringify(files)}`).toBeDefined()
-  const { readFile, stat } = await import('node:fs/promises')
+  const { stat } = await import('node:fs/promises')
   const durableSize = (await stat(ordinaryLog!)).size
   expect(durableSize, 'the durable Session file carries bytes').toBeGreaterThan(0)
   console.log('PROBE_ORDINARY_DURABLE', ordinaryLog, durableSize, 'participants=', String(flushParticipants))
@@ -256,15 +276,14 @@ it('carries the Team Member identity and tools on the same installed profile', a
   await waitFor('the Member request to reach the deterministic adapter', () => adapter.requests.length >= 1)
   await agent!.whenIdle()
   await scaffold.ctx.sessions.flush(agent!.session)
-  const memberSelection = scaffold.ctx.sessionProjections.snapshot(agent!.session).values.modelSelection?.next
-    ?? scaffold.ctx.agentDefaultModel.currentSelection()
+  const memberSelection = scaffold.ctx.sessionProjections.snapshot(agent!.session).values.modelSelection?.lastUsed
   console.log('PROBE_MEMBER_SELECTION', JSON.stringify(memberSelection), 'memberSession=', String(agent!.session.id))
-  expect(memberSelection.provider).toBe(PROVIDER)
+  expect(memberSelection).toMatchObject({ provider: PROVIDER, model: MODEL })
 
-  // The positive control: the Member's real requests carry Team tools.
+  // The positive control: at least one Member request carried the Team tools.
   const teamRequests = adapter.requests.filter(request => toolNamesOf(request).some(name => name.startsWith('team_')))
   console.log('PROBE_MEMBER_TOOLS', JSON.stringify(adapter.requests.map(request => toolNamesOf(request))))
-  expect(teamRequests.length, 'no Member request carried Team tools').toBeGreaterThanOrEqual(1)
+  expect(teamRequests.length, 'no Member request carried the Team tools — the positive control failed').toBeGreaterThanOrEqual(1)
 
   // The isolated preset rows are active now that a real Member mounts them —
   // the rows the ordinary lane never composes.

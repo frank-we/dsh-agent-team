@@ -15,8 +15,8 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 import type { Browser, Page } from 'playwright'
 import {
-  CHROME, HOME, STAGED_BUNDLE, UI11_SHOTS,
-  closeScenario, connectFreshWorkspaceZh, installLocalBundle, launchWebScaffold, watchConsole,
+  CHROME, HOME, STAGED_BUNDLE,
+  closeScenario, connectFreshWorkspaceZh, installLocalBundle, launchWebScaffold,
 } from './__external-agent-team-support.ts'
 import type { WebScaffold } from './__external-agent-team-support.ts'
 import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'

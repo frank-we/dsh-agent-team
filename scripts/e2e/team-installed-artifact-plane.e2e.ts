@@ -317,7 +317,7 @@ it('names the failing satellite row at boot and leaves it without an active fibe
   }
   expect(boot.diagnostic, 'the boot diagnostic must name the failing row').toMatch(/contexera-agent-team-invariant/)
   expect(boot.diagnostic).toMatch(/Cannot find module/)
-  expect(boot.diagnostic).toMatch(/invariant\.js/)
+  expect(boot.diagnostic).toMatch(/agent-team\/lib\/invariant\.js/)
   await expectRowWithoutActiveFiber('contexera-agent-team-invariant', '@contexera/dsh-agent-team/invariant')
   await expectRowActive('contexera-agent-team-host')
   const page = (await bootInstalledPage()).page
