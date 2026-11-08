@@ -62,7 +62,7 @@ async function bootInstalledPage(): Promise<{ page: Page; consoleWatch: { warnin
  */
 async function inventory(): Promise<{
   rows: Array<{ id: string; module: string; enabled: boolean; phase: string | null }>
-  presetGroups: number
+  presets: Array<{ id: string; isDefault: boolean; modules: string[] }>
 }> {
   const snapshot = await readPluginInventory(scaffold!.ctx)
   return {
@@ -72,7 +72,11 @@ async function inventory(): Promise<{
       enabled: entry.enabled,
       phase: entry.fiberPhase,
     })),
-    presetGroups: snapshot.agentPresets?.length ?? 0,
+    presets: (snapshot.agentPresets ?? []).map(group => ({
+      id: group.id,
+      isDefault: group.isDefault,
+      modules: group.rows.map(row => row.moduleName),
+    })),
   }
 }
 
@@ -204,7 +208,7 @@ it('loads the staged bundle as the actual installed artifact plane', async () =>
     expect(row!.enabled, `row ${id} enabled`).toBe(true)
     expect(row!.phase, `row ${id} fiberPhase`).toBe('active')
   }
-  expect(inv.presetGroups, 'the isolated team-member preset group composes').toBeGreaterThan(0)
+  expect(inv.presets.length, 'the installed bundle composes its preset groups').toBeGreaterThan(0)
 
   // The management page still renders for the human operator — captured as
   // user-visible evidence, with no state asserted from its attributes.
@@ -223,16 +227,24 @@ it('mounts no Team surface in the same installed-profile ordinary session', asyn
   scaffold = await launchWebScaffold({ harnessHome: HOME, profile: { packages: [{ dir: STAGED_BUNDLE, enabled: true }] } })
   const { page, consoleWatch } = await bootInstalledPage()
 
-  // The bundle is a package of this very temporary profile, and the isolated
-  // team-member preset group really composes inside it …
+  // The bundle is a package of this very temporary profile, and the ordinary
+  // plane's own preset compositions are readable from the Host inventory …
   expect(existsSync(join(STAGED_BUNDLE, 'package.json'))).toBe(true)
-  const inv = await inventory()
-  expect(inv.presetGroups, 'the installed bundle composes its preset group').toBeGreaterThan(0)
   // … yet the ordinary session carries no Team panel content until the user
   // enters Team mode; the shell's Team entry is a Client row of the installed
   // bundle and is present by design (the isolation is on the session surface).
   expect(await page.locator('[data-team-action]').count()).toBe(0)
   expect(await page.locator('[data-team-count-badge]').count()).toBe(0)
+  // The model side: the presets the ordinary plane composes name no Team
+  // module — no Team tool row, no Team context, no Team persona — read from the
+  // Host's own composition inventory, not inferred from the page.
+  const inv = await inventory()
+  console.log('PROBE_PRESETS', JSON.stringify(inv.presets))
+  expect(inv.presets.length, 'the ordinary plane composes its presets').toBeGreaterThan(0)
+  for (const preset of inv.presets) {
+    const teamRows = preset.modules.filter(module => module.startsWith('@contexera/dsh-agent-team'))
+    expect(teamRows, `ordinary preset ${preset.id} composes Team modules: ${teamRows.join(', ')}`).toEqual([])
+  }
   await page.screenshot({ path: join(UI11_SHOTS, 'ordinary-session-no-team.png'), fullPage: true })
   expect(consoleWatch).toEqual({ warnings: [], pageErrors: [] })
 }, 240_000)
