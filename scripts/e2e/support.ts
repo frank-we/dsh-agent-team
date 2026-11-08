@@ -89,6 +89,8 @@ export const UI07_SHOTS = join(BROWSER_ARTIFACTS, 'ui-07')
 export const UI08_SHOTS = join(BROWSER_ARTIFACTS, 'ui-08')
 export const UI09_SHOTS = join(BROWSER_ARTIFACTS, 'ui-09')
 export const UI10_SHOTS = join(BROWSER_ARTIFACTS, 'ui-10')
+/** N10 I01/I02: the staged artifact plane and the ordinary-session isolation. */
+export const UI11_SHOTS = join(BROWSER_ARTIFACTS, 'ui-11')
 export const SETTINGS_SHOTS = join(BROWSER_ARTIFACTS, 'settings-nav')
 export const MAIN_STREAM_SHOTS = join(BROWSER_ARTIFACTS, 'main-stream')
 /**
