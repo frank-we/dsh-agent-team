@@ -1,8 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createSystemMessage, LlmError, type LlmCallConfig, type LlmResolvedModelInfo, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
+import type { TokenMeter } from '@deepseek-ai/dsh-token-meter'
+import { createSystemMessage, contentHasFile, LlmError, projectFilesToText, type ImageBlock, type LlmCallConfig, type LlmResolvedModelInfo, type LlmRuntime, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
 import type ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
+import { estimateContent, estimateStructuralBlock } from '@deepseek-ai/dsh-token-meter/estimate'
 import { renderPrompt, type PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 
 export interface MemberCompactionConfig {
@@ -36,6 +38,42 @@ export function memberOutputTokens(inputTokens: number, contextWindow: number, r
   return Math.min(requestedTokens ?? available, available)
 }
 
+/**
+ * Price one offered input message under the route it would actually be sent on.
+ *
+ * The token meter prices durable surface nodes through the route's own request
+ * projection, but offered input is not a node yet: a plain heuristic prices an
+ * image reference as its JSON structure, so a route that charges visual tokens
+ * would be metered far below what it sends — and a final normal metered that
+ * way would let an overflowing image request through. This substitutes what the
+ * route declares for every occurrence: the exact file handle text the runtime
+ * projects, and each image's declared request price, exactly as the meter's
+ * own surface algebra does. A route that declares no image price keeps the
+ * heuristic, which is the meter's own answer for such a route too.
+ */
+function pricePendingInput(meter: TokenMeter, llm: LlmRuntime | undefined, config: LlmCallConfig, message: Message): number {
+  const projected = llm !== undefined && contentHasFile(message.content)
+    ? projectFilesToText([message], ref => llm.fileRequestText(ref))[0] ?? message
+    : message
+  const pricing = llm?.imageRequestPricing(config.provider, config.model)
+  if (pricing === undefined) return meter.estimateMessage(projected)
+  const occurrences = projected.content.filter((block): block is ImageBlock => block.type === 'image')
+  if (occurrences.length === 0) return meter.estimateMessage(projected)
+  const prices = pricing.priceImages(occurrences)
+  if (prices.length !== occurrences.length) {
+    throw new Error(`agent-team: the route's image pricing answered ${prices.length} prices for ${occurrences.length} image occurrences; the final request cannot be metered`)
+  }
+  let cursor = 0
+  let tokens = meter.estimateMessage(projected)
+  for (const block of projected.content) {
+    if (block.type !== 'image') continue
+    const price = prices[cursor]!
+    cursor += 1
+    tokens += price.visualTokens + estimateContent([{ type: 'text', text: price.text }]) - estimateStructuralBlock(block)
+  }
+  return tokens
+}
+
 export function measureMemberInput(ctx: Context, agent: Agent, config: LlmCallConfig, pending: readonly Message[], assembly?: PromptAssembly): number {
   const meter = ctx.get('tokenMeter')
   if (meter === undefined) throw new Error('agent-team: token meter unavailable')
@@ -45,7 +83,8 @@ export function measureMemberInput(ctx: Context, agent: Agent, config: LlmCallCo
     config,
     ...assembly === undefined ? {} : { tools: [...assembly.tools] },
   })
-  let inputTokens = measurement.totalTokens + pending.reduce((sum, message) => sum + meter.estimateMessage(message), 0)
+  const llm = ctx.get('llm')
+  let inputTokens = measurement.totalTokens + pending.reduce((sum, message) => sum + pricePendingInput(meter, llm, config, message), 0)
   if (assembly !== undefined) {
     const head = agent.session.surface.nodes[0]
     const event = head === undefined ? undefined : agent.session.eventAt(head)

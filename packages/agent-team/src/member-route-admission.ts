@@ -162,6 +162,8 @@ export interface MemberRouteAttemptView {
   readonly step: number
   /** The safe range this attempt selected before its effect ran. */
   readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
+  /** The compaction transaction this attempt committed, once it did. */
+  readonly migration?: { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined
   /** The settlement that proves this call, once it associated, and its header. */
   readonly settlementType?: 'assistant/message' | 'assistant/attempt' | undefined
   readonly settlementSeq?: number | undefined
@@ -262,12 +264,15 @@ export function routeMigrationRangeSafe(
   return toolPairingBalancedBefore(session, range.start) && toolPairingBalancedAfter(session, range.end)
 }
 
-/** The durable route of the last real ordinary request, read from the Session's persisted request header. */
-export function durableActualRoute(agent: Agent): AgentTeamModelSelection | null {
-  const header = agent.session.requestHeader()
-  if (header === undefined) return null
-  const { provider, model, reasoningEffort } = header.config
-  return reasoningEffort === undefined ? { provider, model } : { provider, model, reasoningEffort }
+/**
+ * The durable route of the last real ordinary request: the route a request that
+ * actually ran proved, read from the ledger's own associations. A header this
+ * Session logged is not one — a request cancelled after its header was appended
+ * never reached the adapter, and reading it as the actual route would fake a
+ * route change the next admission then cannot migrate.
+ */
+export function durableActualRoute(agent: Agent, attempts: readonly MemberRouteAttemptView[]): AgentTeamModelSelection | null {
+  return provenRouteOf(attempts, agent.session.id, lastProvenVersion(attempts, agent.session.id))
 }
 
 /** The request header in force at a Session position: the route evidence a settlement cannot carry, because a model source never names the effort. */
@@ -347,6 +352,73 @@ export function exactSettlementFor(
     return { type: 'assistant/message', seq: event.seq }
   }
   return undefined
+}
+
+/**
+ * Whether this attempt's irreversible effect already started, read from the
+ * original Session. A migration's compaction is such an effect: the engine marks
+ * it on the log when it begins, and a cancelled summary leaves the transaction's
+ * outcome unprovable — so the next normal must not re-run it. An ordinary
+ * request is not one: a cancelled turn's call is a provider round trip whose
+ * answer was discarded, and the canceller owns it, so a cancelled ordinary turn
+ * resumes.
+ */
+export function irreversibleEffectStarted(session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] }, view: MemberRouteAttemptView): boolean {
+  if (view.phase !== 'migration') return false
+  return session.ownEvents().some(event => event.type === 'compaction/start' && event.seq >= view.sessionCutoffSeq)
+}
+
+/**
+ * The unique migration transaction this Session holds for one migration attempt,
+ * whether the fold still reads it prepared or already committed: the marker pair
+ * the real compaction appended after the attempt's cut and after the safe range
+ * it claimed, with matching compaction ids on both ends. A second pair, a half
+ * pair, or none is not a claim — it leaves the attempt unresolved, and it bars a
+ * committed label from standing in for the transaction it names.
+ */
+export function uniqueMigrationTransaction(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+  view: MemberRouteAttemptView,
+): { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined {
+  if (view.phase !== 'migration' || (view.status !== 'prepared' && view.status !== 'committed')) return undefined
+  const events = session.ownEvents()
+  let claimed: { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined
+  for (const start of events) {
+    if (start.type !== 'compaction/start' || start.seq < view.sessionCutoffSeq) continue
+    const startData = start.data as { readonly compactionId?: unknown }
+    if (typeof startData.compactionId !== 'string' || startData.compactionId === '') continue
+    const end = events.find(event => event.type === 'compaction/end' && event.seq > start.seq
+      && (event.data as { readonly compactionId?: unknown }).compactionId === startData.compactionId)
+    if (end === undefined) continue
+    // The pair summarizes the range the attempt claimed, so it follows that range.
+    if (view.range !== undefined && start.seq < view.range.endSeq) continue
+    const candidate = { compactionId: startData.compactionId, startSeq: start.seq, endSeq: end.seq }
+    if (claimed !== undefined) return undefined
+    claimed = candidate
+  }
+  return claimed
+}
+
+/**
+ * Whether this Session really holds the transaction a committed migration label
+ * names: the marker pair at the offsets the label records, under the compaction
+ * id it carries, after the attempt's cut. A label whose transaction is not on
+ * the log is a word without a fact — the ledger outlived the Session it
+ * described, or a fold was replayed over a different medium — and it may never
+ * stand in for the migration it names.
+ */
+export function committedMigrationProven(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+  view: MemberRouteAttemptView,
+): boolean {
+  if (view.phase !== 'migration' || view.status !== 'committed' || view.migration === undefined) return false
+  const start = session.ownEvents().find(event => event.type === 'compaction/start' && event.seq === view.migration!.startSeq && event.seq >= view.sessionCutoffSeq)
+  if (start === undefined) return false
+  const end = session.ownEvents().find(event => event.type === 'compaction/end' && event.seq === view.migration!.endSeq)
+  if (end === undefined) return false
+  const startData = start.data as { readonly compactionId?: unknown }
+  const endData = end.data as { readonly compactionId?: unknown }
+  return startData.compactionId === view.migration.compactionId && endData.compactionId === view.migration.compactionId
 }
 
 /** How the turn this attempt belonged to durably ended, from the original Session. */
@@ -521,14 +593,22 @@ export function installRouteAdmission(
     // §17.3: a new normal never walks past this gate's own unsettled writer. The
     // wait is bounded by this admission's cancellation and spans only this gate.
     while (gateWriters.size > 0 && !payload.signal.aborted && !deps.retired()) {
-      await Promise.allSettled([...gateWriters])
+      // The wait is interruptible: a cancelled admission must reach idle even
+      // while a predecessor's writer is still holding a real flush.
+      const settled = Promise.allSettled([...gateWriters])
+      const cancelled = new Promise<'cancelled'>(resolve => {
+        if (payload.signal.aborted) { resolve('cancelled'); return }
+        payload.signal.addEventListener('abort', () => { resolve('cancelled') }, { once: true })
+      })
+      await Promise.race([settled, cancelled])
     }
     // §17.3: an unclosed admission is a durable guard, not a process-local flag:
     // every writer that could have closed it has settled, so a prepared attempt
     // is unresolved and the next normal must not walk past it — a cancelled turn
     // excepted, whose canceller owns the outcome.
     const unresolved = deriveUnresolvedAttempt(deps.attempts(), agent.session.id)
-    if (unresolved !== undefined && durableTurnOutcome(agent.session, unresolved.turn) !== 'aborted') {
+    if (unresolved !== undefined
+      && (durableTurnOutcome(agent.session, unresolved.turn) !== 'aborted' || irreversibleEffectStarted(agent.session, unresolved))) {
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({
         kind: 'migration-unsafe',
@@ -597,14 +677,21 @@ export function installRouteAdmission(
     const cutoffSeq = agent.session.seq
     admissionTurn = payload.turn
     admissionStep = payload.step
-    const actual = durableActualRoute(agent)
+    const actual = durableActualRoute(agent, deps.attempts())
     // Only a route change migrates, and its attempt opens before its effect. A
     // route change whose migration ALREADY committed for this from/to pair is not
     // a new one: the next normal runs on the committed route while the durable
     // actual still names the pre-migration request (a summary appends no header),
     // and a second attempt there would never close.
     const reusable = actual === null ? undefined : deriveReusableMigration(deps.attempts(), agent.session.id, actual, frozen.route)
-    const migrating = actual !== null && !sameRoute(actual, frozen.route) && reusable === undefined
+    // A committed label alone is not a claim: the transaction it names must be
+    // provable on this Session — the same marker pair, at the same offsets, with
+    // the same compaction id, exactly as the write that recorded the label had to
+    // verify. A label this Session cannot prove leaves the route change
+    // unmigrated, so this normal migrates itself rather than resuming over a
+    // summary nobody can find.
+    const reusableMigration = reusable !== undefined && committedMigrationProven(agent.session, reusable) ? reusable : undefined
+    const migrating = actual !== null && !sameRoute(actual, frozen.route) && reusableMigration === undefined
     let openedAttempt: RouteAttemptIdentity | undefined
     const attempt: RouteAttemptIdentity = {
       attemptId: attemptIdFor(agent.session.id, frozen.targetVersion, frozen.route, cutoffSeq),
@@ -614,6 +701,20 @@ export function installRouteAdmission(
       intent,
       route: frozen.route,
       ...(actual === null ? {} : { fromRoute: actual }),
+    }
+    // The safe range is selected before anything is written or run: neither the
+    // measurement nor the range choice is an external effect, and a cold reader
+    // of this attempt needs the range it claimed to find the exact transaction.
+    const alreadyCommitted = reusableMigration !== undefined
+    const engineForMigration = deps.engineFor()
+    const engineCtx = engineForMigration === undefined ? undefined : (engineForMigration as { ctx?: Context }).ctx
+    const meter = engineCtx !== undefined && engineCtx.get('tokenMeter') !== undefined
+      ? engineCtx.get('tokenMeter')!
+      : ctx.get('tokenMeter')
+    let selectedRange: { readonly start: SessionSeq; readonly end: SessionSeq } | null | undefined
+    if (migrating && meter !== undefined) {
+      const measurement = meter.measure(agent.session, agent.session.requestHeader())
+      selectedRange = selectRouteMigrationRange(agent.session, measurement)
     }
     if (migrating) {
       openedAttempt = attempt
@@ -625,6 +726,7 @@ export function installRouteAdmission(
           sessionCutoffSeq: cutoffSeq,
           turn: admissionTurn,
           step: admissionStep,
+          ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
           pendingMessageIds: claimed.map(message => message.id),
         })
       } catch (error) {
@@ -643,31 +745,17 @@ export function installRouteAdmission(
         throw Object.assign(new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail }), { attempt })
       }
       try {
-        const engine = deps.engineFor()
-        // Read the meter through the engine's own scope when one is mounted:
-        // the preset group isolates its `compaction` service, so this scoped
-        // context's property read may not resolve the meter the engine's
-        // `compactRegion` will re-measure with. One meter, one measurement.
-        const engineCtx = engine === undefined ? undefined : (engine as { ctx?: Context }).ctx
-        const meter = engineCtx !== undefined && engineCtx.get('tokenMeter') !== undefined
-          ? engineCtx.get('tokenMeter')!
-          : ctx.get('tokenMeter')
+        const engine = engineForMigration
         if (meter === undefined) {
           const detail = 'the token meter is unavailable; the migration capacity cannot be metered'
           await pauseAdmission(attempt, 'capacity-unknown', detail, payload.signal)
           restoreInput(claimed, payload.signal)
           throw stopBeforeEffect('capacity-unknown', detail)
         }
-        // S15/18-C3: the durable session log decides which target version's
-        // migration already committed a compaction. If the derived version
-        // matches the frozen version, the migration is already done for this
-        // route change — the summary checkpoint is on the surface and the
-        // commit reached durable storage. If the version changed (a new target
-        // saved after the migration), the derived value no longer matches and
-        // the migration re-runs for the new route change.
-        const alreadyCommitted = reusable !== undefined
-        const measurement = meter.measure(agent.session, agent.session.requestHeader())
-        const range = alreadyCommitted ? null : selectRouteMigrationRange(agent.session, measurement)
+        // The range was selected before this attempt was written; a migration
+        // that found none pauses with a durable identity of its own, because the
+        // prepared record already exists.
+        const range = alreadyCommitted ? null : (selectedRange ?? null)
         if (!alreadyCommitted && (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range))) {
           const detail = engine === undefined
             ? 'no compaction engine is mounted for the route migration'
@@ -806,7 +894,7 @@ export function installRouteAdmission(
       // already-applied change.
       const phase: 'first' | 'same' | 'effort-only' = actual === null
         ? 'first'
-        : sameSelection(actual, frozen.route) || reusable !== undefined
+        : sameSelection(actual, frozen.route) || reusableMigration !== undefined
           ? 'same'
           : 'effort-only'
       try {
@@ -863,8 +951,8 @@ export function installRouteAdmission(
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
-    const meter = ctx.get('tokenMeter')
-    if (meter === undefined) {
+    const finalMeter = ctx.get('tokenMeter')
+    if (finalMeter === undefined) {
       const detail = 'the token meter is unavailable; the final request cannot be metered'
       pausedDetail = detail
       deps.onPause(detail)
@@ -872,8 +960,13 @@ export function installRouteAdmission(
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
     const inputTokens = measureMemberInput(ctx, agent, resolved, claimed, assembledPrompt)
-    if (inputTokens + MEMBER_OUTPUT_RESERVE > capacity.contextWindow) {
-      const detail = `the final request's metered input (${inputTokens} tokens) plus the output reserve exceeds the frozen route's context window (${capacity.contextWindow}); the Session pauses for explicit recovery`
+    // The allowance is the one this request actually carries: the resolved
+    // `maxTokens` when the call declared one, and the fixed reserve otherwise.
+    // A reserve standing in for a declared cap would let a normal through whose
+    // own output allowance cannot fit the window.
+    const outputAllowance = resolved.maxTokens ?? MEMBER_OUTPUT_RESERVE
+    if (inputTokens + outputAllowance > capacity.contextWindow) {
+      const detail = `the final request's metered input (${inputTokens} tokens) plus its output allowance (${outputAllowance}) exceeds the frozen route's context window (${capacity.contextWindow}); the Session pauses for explicit recovery`
       pausedDetail = detail
       deps.onPause(detail)
       restoreInput(claimed, payload.signal)
@@ -996,8 +1089,13 @@ export function installRouteAdmission(
     if (unresolvedFailures.size === 0) return
     const reason = (event.data as { readonly reason?: { readonly kind?: string } }).reason
     if (reason?.kind === 'aborted') {
-      unresolvedFailures.clear()
-      return
+      // A cancelled turn that never sent is the canceller's; one whose request
+      // already reached the adapter keeps its unresolved evidence.
+      for (const attemptId of [...unresolvedFailures.keys()]) {
+        const view = deps.attempts().find(candidate => candidate.attempt.attemptId === attemptId)
+        if (view !== undefined && !irreversibleEffectStarted(agent.session, view)) unresolvedFailures.delete(attemptId)
+      }
+      if (unresolvedFailures.size === 0) return
     }
     const detail = `the route admission's final outcome failed (${[...unresolvedFailures.values()].join('; ')}); the Session stops admitting new normals`
     unresolvedFailures.clear()
@@ -1014,9 +1112,23 @@ export function installRouteAdmission(
   const reconcileColdClaims = async (): Promise<void> => {
     for (const view of deps.attempts()) {
       if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
-      // A cancelled admission's outcome belongs to its canceller: the durable log
-      // records its turn as aborted, so a cold reader must not stop over it.
-      if (durableTurnOutcome(agent.session, view.turn) === 'aborted') continue
+      // A cancelled turn is resumable only when nothing was ever sent: the
+      // canceller owns the input and the intent, never an effect that already
+      // reached the adapter.
+      if (durableTurnOutcome(agent.session, view.turn) === 'aborted' && !irreversibleEffectStarted(agent.session, view)) continue
+      // A migration whose Session transaction is durable is claimed here: the
+      // compaction and its flush are facts on the original medium, so the
+      // missing completion record is written instead of pausing over it.
+      const transaction = uniqueMigrationTransaction(agent.session, view)
+      if (transaction !== undefined) {
+        try {
+          await deps.records.committed(view.attempt, { ...transaction, flushParticipated: true })
+        } catch {
+          // The prepared record is still the guard: the next activation runs
+          // this reconciliation again rather than resuming over it.
+        }
+        continue
+      }
       const settlement = exactSettlementFor(agent.session, view)
       if (settlement !== undefined) {
         const header = headerInForceAt(agent.session, settlement.seq)

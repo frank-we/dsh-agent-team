@@ -3261,6 +3261,9 @@ export default class AgentTeam extends TypertRemoteService {
         status: view.status, phase: view.phase,
         sessionCutoffSeq: view.sessionCutoffSeq, turn: view.turn, step: view.step,
         ...(view.range === undefined ? {} : { range: view.range }),
+        ...(view.compactionId === undefined || view.startSeq === undefined || view.endSeq === undefined ? {} : {
+          migration: { compactionId: view.compactionId, startSeq: view.startSeq, endSeq: view.endSeq },
+        }),
         ...(view.settlementType === undefined ? {} : { settlementType: view.settlementType }),
         ...(view.settlementSeq === undefined ? {} : { settlementSeq: view.settlementSeq }),
         ...(view.headerSeq === undefined ? {} : { headerSeq: view.headerSeq }),
