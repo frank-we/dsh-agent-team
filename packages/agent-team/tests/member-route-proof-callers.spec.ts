@@ -1125,6 +1125,110 @@ describe('M05 rework: one guard for every asynchronous admission step (H1–H6)'
     }
   }, 60_000)
 
+  it('U1: a cancelled live read stops before the projection service is touched', async () => {
+    const held = await migratingJourney('u1-cancel-projection')
+    const sessions = held.journey.harness.ctx.sessions as unknown as {
+      messageProjections: readonly unknown[]
+    }
+    const real = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(sessions), 'messageProjections')
+    let reads = 0
+    Object.defineProperty(sessions, 'messageProjections', {
+      configurable: true,
+      get: () => { reads += 1; return real?.get?.call(sessions) ?? [] },
+    })
+    try {
+      const running = run(held.journey, 'the migrating input cancelled before its projection read')
+      await held.entered
+      held.journey.agent.cancel({ kind: 'user' })
+      held.release()
+      await running
+      await drain(held.journey)
+      const during = reads
+      expect(during, 'the inner read settles under a cancelled owner, so no projection is read for it').toBe(0)
+    } finally {
+      Object.defineProperty(sessions, 'messageProjections', real ?? { configurable: true, value: [] })
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+
+  it('U5: a target change held behind the flush barrier is not relabelled a barrier failure', async () => {
+    const held = await migratingJourney('u5-target-behind-flush')
+    const sessions = held.journey.harness.ctx.sessions as unknown as { flush: (session: unknown) => Promise<boolean> }
+    const flush = sessions.flush.bind(sessions)
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let blocking = false
+    sessions.flush = (async (session: unknown) => {
+      const result = await flush(session)
+      if (session === (held.journey.agent.session as unknown) && !blocking) {
+        blocking = true
+        entered.resolve()
+        await hold.promise
+      }
+      return result
+    }) as typeof sessions.flush
+    try {
+      const running = run(held.journey, 'the target moved while the barrier was held')
+      await entered
+      await save(held.journey, { provider: 'mock', model: 'other' }, 1)
+      hold.resolve()
+      await running
+      await drain(held.journey)
+      expect(held.migrationViews().some(view => view.status === 'paused' && (view.detail ?? '').includes('barrier')),
+        'a legitimate version stop must never be relabelled as a durability barrier failure').toBe(false)
+      expect(projection(held.journey).targetVersion).toBe(2)
+    } finally {
+      sessions.flush = flush
+      hold.resolve()
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+
+  it('U6: a target change held behind the final capacity lookup is not buried under a capacity pause', async () => {
+    const held = await migratingJourney('u6-target-behind-capacity')
+    const adapter = held.journey.adapter
+    const resolve = adapter.resolveModel.bind(adapter)
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let armed = false
+    adapter.resolveModel = (async (provider: string, model: string) => {
+      if (armed) {
+        armed = false
+        entered.resolve()
+        await hold.promise
+      }
+      return resolve(provider, model)
+    }) as typeof adapter.resolveModel
+    try {
+      // The migration's own proof read is held first: release it so the commit
+      // lands, then arm the boundary the second normal moves the target behind.
+      const committing = run(held.journey, 'the migration that commits')
+      await held.entered
+      held.release()
+      await committing
+      await drain(held.journey)
+      expect(held.migrationViews()[0]!.status).toBe('committed')
+      armed = true
+      const running = run(held.journey, 'the normal whose target moves behind the capacity lookup')
+      await entered
+      await save(held.journey, { provider: 'mock', model: 'other' }, 1)
+      hold.resolve()
+      await running
+      await drain(held.journey)
+      expect(projection(held.journey).targetVersion).toBe(2)
+      expect(projection(held.journey).application.kind).not.toBe('paused')
+      expect(held.migrationViews().every(view => !(view.detail ?? '').includes('capacity')),
+        'a moved target outranks a late capacity failure, so no capacity pause buries it').toBe(true)
+    } finally {
+      adapter.resolveModel = resolve
+      hold.resolve()
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+
   it('H6: cancelling the reuse read arms no successor attempt', async () => {
     const held = await migratingJourney('h6-reuse-cancel')
     // One migration really commits, and the turn that would associate its
@@ -1158,6 +1262,128 @@ describe('M05 rework: one guard for every asynchronous admission step (H1–H6)'
     } finally {
       held.release()
       held.restore()
+    }
+  }, 60_000)
+
+  /**
+   * One durable completion gap: a real migration whose completion records the
+   * ledger refuses, so the attempt stays prepared with its complete transaction
+   * on the medium — the shape a cold reconciliation is asked to claim.
+   */
+  const coldGapJourney = async (tag: string, options: { readonly readFailure?: string; readonly readThrows?: boolean } = {}): Promise<{
+    journey: Journey
+    reconcile: () => Promise<void>
+    release: () => void
+    entered: Promise<void>
+    restore: () => void
+    migrationViews: () => readonly RouteAttemptView[]
+  }> => {
+    const journey = await setup(tag)
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    ;(table as unknown as { put: typeof put }).put = async (key: string, value: unknown) => {
+      const kind = (value as { kind?: unknown }).kind
+      if (kind === 'team/route-migration-committed' || kind === 'team/route-admission-paused') {
+        throw new Error('u keep a real durable completion gap')
+      }
+      return put(key, value)
+    }
+    await run(journey, 'the migration whose completion the ledger refuses')
+    ;(table as unknown as { put: typeof put }).put = put
+    await drain(journey)
+    const migrationViews = (): readonly RouteAttemptView[] => attemptsOf(journey).filter(view => view.phase === 'migration')
+    expect(migrationViews()[0]!.status).toBe('prepared')
+    const reader = (journey.harness.ctx.agentTeam as unknown as {
+      sessionReader: { read: (id: never) => Promise<unknown> }
+    }).sessionReader
+    const read = reader.read.bind(reader) as (id: never) => Promise<unknown>
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let held = false
+    reader.read = (async (id: never) => {
+      if (id === (journey.agent.session.id as never) && !held) {
+        held = true
+        entered.resolve()
+        await hold.promise
+        // The release is where the seam answers: a reported failure, a thrown
+        // rejection, or the real read.
+        if (options.readThrows === true) throw new Error('u injected original-medium read rejection')
+        if (options.readFailure !== undefined) {
+          return { ok: false, failure: { kind: 'io', sessionId: id as never, detail: options.readFailure } }
+        }
+      }
+      return read(id)
+    }) as typeof reader.read
+    const admission = (journey.harness.ctx.agentTeam as unknown as {
+      routeAdmissions: Map<string, { reconcile: () => Promise<void> }>
+    }).routeAdmissions.get(journey.memberId)!
+    return {
+      journey,
+      reconcile: () => admission.reconcile(),
+      entered: entered.promise,
+      release: () => hold.resolve(),
+      restore: () => { reader.read = read },
+      migrationViews,
+    }
+  }
+
+  it('U2: a suspended Member writes no pause after its reconciliation read settles', async () => {
+    const gap = await coldGapJourney('u2-cold-suspend-pause')
+    let rejected: unknown
+    const reconciling = gap.reconcile().catch((error: unknown) => { rejected = error })
+    try {
+      await gap.entered
+      await gap.journey.harness.ctx.agentTeam.suspendMember({
+        requestId: requestId('u2-suspend'), memberId: gap.journey.memberId,
+      })
+      gap.release()
+      await reconciling
+      expect(rejected, 'a revoked lease consumes the read, it does not reject the caller').toBeUndefined()
+      expect(gap.migrationViews().every(view => view.status !== 'paused'),
+        'a suspended Member arms no pause after the read its lease no longer owns').toBe(true)
+    } finally {
+      gap.release()
+      gap.restore()
+    }
+  }, 60_000)
+
+  it('U3: a revoked lease consumes a reader rejection without a raw throw', async () => {
+    const gap = await coldGapJourney('u3-cold-reject', { readThrows: true })
+    let rejected: unknown
+    const reconciling = gap.reconcile().catch((error: unknown) => { rejected = error })
+    try {
+      await gap.entered
+      await gap.journey.harness.ctx.agentTeam.suspendMember({
+        requestId: requestId('u3-suspend'), memberId: gap.journey.memberId,
+      })
+      gap.release()
+      await reconciling
+      expect(rejected, 'a reader rejection under a revoked lease is consumed, not rethrown').toBeUndefined()
+      expect(gap.migrationViews().every(view => view.status !== 'paused')).toBe(true)
+    } finally {
+      gap.release()
+      gap.restore()
+    }
+  }, 60_000)
+
+  it('U4: a genuine cold read failure keeps the reader cause in its diagnostic', async () => {
+    const gap = await coldGapJourney('u4-cold-read-failure', { readFailure: 'u injected original-medium read failure' })
+    let rejected: unknown
+    const reconciling = gap.reconcile().catch((error: unknown) => { rejected = error })
+    try {
+      await gap.entered
+      gap.release()
+      await reconciling
+      expect(rejected).toBeUndefined()
+      expect(gap.migrationViews()[0]!.status).toBe('paused')
+      expect(gap.migrationViews()[0]!.detail, 'the real reader cause must survive the cold diagnostic')
+        .toContain('u injected original-medium read failure')
+    } finally {
+      gap.release()
+      gap.restore()
     }
   }, 60_000)
 })

@@ -151,6 +151,16 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // proves both cuts with the engine's own `toolPairingBalancedBefore/After` over
 // that complete surface. The comments state where the parallelism stopped being
 // acceptable — one seam, one predicate, three completion points — and why an
+// 2026-11-08 (§18.11 rework): agent-team 4483→4590, audited increment +107 lines
+// against `07f498d` (4483). The review axis returned six real counter-examples
+// in the async chain — an inner read still touching a projection after a cancel,
+// a cold reconciliation writing a pause after its lease was revoked, a reader
+// rejection escaping unwrapped, a lost reader cause, a legitimate stop
+// relabelled as a barrier failure, and a downstream rejection buried under a
+// capacity pause. The scope is now passed down instead of wrapped around the
+// whole promise, so the comments state where each inner boundary rechecks, why
+// the two exits (a refused read and a withdrawn owner) are told apart, and why
+// a parent catch classifies the current disposition before an older exception.
 // appended event is never a durability proof.
 // 2026-11-08 (§18.10 rework): agent-team 4403→4483, audited increment +80 lines
 // against `f1aabc0` (4403). Every asynchronous step an admission runs now passes
@@ -164,7 +174,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4483,
+  'packages/agent-team/src': 4590,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

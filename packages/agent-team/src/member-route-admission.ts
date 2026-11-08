@@ -221,6 +221,8 @@ export interface MemberRouteAdmissionDeps {
   readonly liveAgent: () => Agent
   /** The durable Member state as the ledger currently holds it; anything but `enabled` invalidates this admission. */
   readonly memberState: () => string | undefined
+  /** The Session the ledger binds this Member to right now; a moved binding invalidates this admission. */
+  readonly sessionBinding: () => SessionId | undefined
   /** Hand one route-writer chain to the Host's writer lifecycle, which drains it. */
   readonly trackWriter: (chain: Promise<unknown>) => void
 }
@@ -261,6 +263,70 @@ export interface RouteAdmissionGuard {
    * classification owns the outcome.
    */
   effect<T>(work: () => Promise<T>): Promise<T>
+}
+
+/**
+ * The scope one guarded step runs under: an admission's payload guard, or the
+ * activation lease a cold reconciliation holds. Both answer the same question —
+ * may this step still consume what it asked for — but they exit differently, so
+ * the step's result says which one it was rather than collapsing both into a
+ * missing value (§18.11).
+ */
+export type RouteAdmissionScope =
+  | { readonly kind: 'admission'; readonly check: RouteAdmissionGuard['check'] }
+  | { readonly kind: 'activation'; readonly held: () => boolean }
+
+/** One guarded step's outcome under a scope: a value, or an owner that withdrew. */
+export type RouteGuarded<T> =
+  | { readonly revoked: false; readonly value: T }
+  | { readonly revoked: true }
+
+/**
+ * One stored read as the proof's source, told apart from a read that failed: a
+ * read the seam refused carries the reader's own failure kind and detail, and a
+ * read an owner withdrew carries no reason at all (§18.11).
+ */
+export type RouteTransactionSourceResult =
+  | { readonly ok: true; readonly source: RouteTransactionSource }
+  | { readonly ok: false; readonly reason?: string }
+
+/** Whether the migration transaction this attempt names is provable, and why not when it is not. */
+export type RouteMigrationProof =
+  | { readonly proven: true }
+  | { readonly proven: false; readonly reason?: string }
+
+/** Run one effect under one scope, rechecked before it starts and after either settle branch. */
+async function guarded<T>(scope: RouteAdmissionScope, work: () => Promise<T>): Promise<RouteGuarded<T>> {
+  if (scope.kind === 'activation' && !scope.held()) return { revoked: true }
+  const before = scope.kind === 'admission' ? scope.check() : undefined
+  if (before !== undefined) throw before
+  // Either settle branch is observed before the value is consumed, so a
+  // cancellation, a lost lifecycle owner or a moved frozen fact stops this
+  // admission and nothing downstream writes on its behalf. The ruling's order is
+  // kept: the current disposition outranks an older exception.
+  const settled = await work().then(
+    value => ({ settled: true as const, value }),
+    error => ({ settled: false as const, error }),
+  )
+  if (scope.kind === 'activation' && !scope.held()) return { revoked: true }
+  const after = scope.kind === 'admission' ? scope.check() : undefined
+  if (after !== undefined) throw after
+  if (!settled.settled) throw settled.error
+  return { revoked: false, value: settled.value }
+}
+
+/**
+ * The activation lease a cold reconciliation (and a Host setup) runs under:
+ * revocable, and revoked by durable facts — the Member no longer enabled, its
+ * ledger binding no longer this Session, or the Host no longer accepting — never
+ * by a live gate's `retired()` judgment, which during setup has no handle to
+ * read yet and would mistake a fresh boot for a retirement (§18.10/§18.11).
+ */
+export interface RouteActivationLease {
+  /** Whether this activation still owns the work it started. */
+  held(): boolean
+  /** The scope this lease hands to one guarded step. */
+  scope(): RouteAdmissionScope
 }
 
 /** The public compaction surface a route migration may use inside an open turn. */
@@ -761,6 +827,7 @@ export function installRouteAdmission(
       if (!deps.accepting()) return new MemberRouteAdmissionStop({ kind: 'member-retired' })
       if (deps.retired()) return new MemberRouteAdmissionStop({ kind: 'member-retired' })
       if (deps.memberState() !== 'enabled') return new MemberRouteAdmissionStop({ kind: 'member-retired' })
+      if (deps.sessionBinding() !== freeze.sessionId) return new MemberRouteAdmissionStop({ kind: 'member-retired' })
       if (deps.liveAgent() !== freeze.agent) return new MemberRouteAdmissionStop({ kind: 'member-retired' })
       return undefined
     }
@@ -785,22 +852,11 @@ export function installRouteAdmission(
     return {
       check,
       effect: async work => {
-        // The effect is lazy: an admission whose guard already rejects never
-        // starts the work it was going to guard.
-        const before = check()
-        if (before !== undefined) throw before
-        // Either settle branch is observed before the value is consumed, so a
-        // cancellation, a lost lifecycle owner or a moved frozen fact stops this
-        // admission and nothing downstream writes on its behalf. The ruling's
-        // order is kept: the current disposition outranks an older exception.
-        const settled = await work().then(
-          value => ({ settled: true as const, value }),
-          error => ({ settled: false as const, error }),
-        )
-        const after = check()
-        if (after !== undefined) throw after
-        if (!settled.settled) throw settled.error
-        return settled.value
+        // One shape for every scope: the same lazy start, the same recheck after
+        // either settle branch, the same current-disposition-first order.
+        const step = await guarded({ kind: 'admission', check }, work)
+        if (step.revoked) throw new Error('unreachable: an admission scope never revokes silently')
+        return step.value
       },
     }
   }
@@ -813,11 +869,31 @@ export function installRouteAdmission(
    * The original medium of one Member Session as the proof's source, read
    * through the Team's single stored-Session seam (§18.9). Every proof the gate
    * runs — the live commit, the cold claim, the reused label — starts here, so
-   * all three read the same bytes through the same seam: a read that fails
-   * yields no source, and no source proves nothing.
+   * all three read the same bytes through the same seam.
+   *
+   * The scope is passed down, not wrapped around the whole call (§18.11): the
+   * read is rechecked the moment it settles, and the message interpreters are
+   * read only after that check, so a cancelled or revoked caller never touches
+   * a projection service its owner may already have unloaded.
+   *
+   * The result tells the two exits apart: a read the seam refused carries the
+   * reader's own failure kind and detail, while a revoked owner carries none at
+   * all — no caller may write a pause off a boolean.
    */
-  const routeTransactionSource = async (sessionId: SessionId): Promise<RouteTransactionSource | undefined> =>
-    transactionSourceOf(sessionId, await deps.readStoredSession(sessionId), deps.messageProjections())
+  const routeTransactionSource = async (
+    scope: RouteAdmissionScope,
+    sessionId: SessionId,
+  ): Promise<RouteTransactionSourceResult> => {
+    const read = await guarded(scope, () => deps.readStoredSession(sessionId))
+    if (read.revoked) return { ok: false }
+    if (!read.value.ok) {
+      return { ok: false, reason: `the original medium read failed (${read.value.failure.kind}: ${read.value.failure.detail})` }
+    }
+    const source = transactionSourceOf(sessionId, read.value, deps.messageProjections())
+    return source === undefined
+      ? { ok: false, reason: 'the original medium read carried no session to rebuild' }
+      : { ok: true, source }
+  }
 
   /**
    * Prove the compaction this call really committed, by the same canonical
@@ -827,30 +903,30 @@ export function installRouteAdmission(
    * the complete surface. A marker pair alone, or an append that never reached
    * the medium, never closes a migration.
    *
-   * The result carries the reason an unproven answer deserves: a read the seam
-   * refused reports its own failure kind and detail, so the diagnostic a pause
-   * records is the reader's, never a boolean standing in for it (§18.10, H5).
+   * Each asynchronous step runs under the same scope — the read, and the proof
+   * behind it (§18.11) — so the caller never consumes a value its owner has
+   * withdrawn. A refused read reports the reader's own kind and detail, so the
+   * diagnostic a pause records is the reader's, never a boolean standing in for
+   * it (H5).
    */
   const proveMigrationTransaction = async (
+    scope: RouteAdmissionScope,
     record: MemberRouteCommitRecord,
     sessionId: SessionId,
     view: { readonly attempt: RouteAttemptIdentity; readonly sessionCutoffSeq: number; readonly turn: number; readonly step: number; readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined },
-  ): Promise<{ readonly proven: true } | { readonly proven: false; readonly reason?: string }> => {
-    const read = await deps.readStoredSession(sessionId)
-    if (!read.ok) {
-      return { proven: false, reason: `the original medium read failed (${read.failure.kind}: ${read.failure.detail})` }
-    }
-    const source = transactionSourceOf(sessionId, read, deps.messageProjections())
-    if (source === undefined) return { proven: false, reason: 'the original medium read carried no session' }
-    const transaction = await migrationTransactionOf(source, {
+  ): Promise<RouteMigrationProof> => {
+    const loaded = await routeTransactionSource(scope, sessionId)
+    if (!loaded.ok) return loaded.reason === undefined ? { proven: false } : { proven: false, reason: loaded.reason }
+    const proved = await guarded(scope, () => migrationTransactionOf(loaded.source, {
       ...view,
       status: 'prepared',
       phase: 'migration',
-    })
-    if (transaction === undefined) return { proven: false }
-    return transaction.compactionId === record.compactionId
-      && transaction.startSeq === record.startSeq
-      && transaction.endSeq === record.endSeq
+    }))
+    if (proved.revoked) return { proven: false }
+    if (proved.value === undefined) return { proven: false, reason: 'the durable log holds no complete compaction transaction for this attempt' }
+    return proved.value.compactionId === record.compactionId
+      && proved.value.startSeq === record.startSeq
+      && proved.value.endSeq === record.endSeq
       ? { proven: true }
       : { proven: false }
   }
@@ -1005,6 +1081,21 @@ export function installRouteAdmission(
       memberId: deps.memberId, agent, sessionId: agent.session.id, targetVersion: version, route: frozen.route,
     }, payload.signal)
     const stopOnFrozenChange = (): MemberRouteAdmissionStop | undefined => guard.check()
+
+    /**
+     * Classify one caught failure for a caller that was about to write a record
+     * (§18.11): the current disposition outranks an older exception, so a stop
+     * this gate (or the payload's own cancellation) already produced propagates
+     * unchanged, and only a failure whose owner still holds is classified by its
+     * real stage. A `MemberRouteAdmissionStop` must never be relabelled as a
+     * barrier, summary or capacity failure (U5/U6).
+     */
+    const classifyCaught = (error: unknown): MemberRouteAdmissionStop | Error => {
+      if (error instanceof MemberRouteAdmissionStop) return error
+      if (payload.signal.aborted) payload.signal.throwIfAborted()
+      if (deps.retired()) return new MemberRouteAdmissionStop({ kind: 'member-retired' })
+      return error instanceof Error ? error : new Error(String(error))
+    }
     if (assembled !== undefined && !sameSelection(assembled, frozen.route)) {
       // The prompt above this request was assembled under another selection:
       // sending would pair the frozen route with a stale assembly. The input
@@ -1044,20 +1135,27 @@ export function installRouteAdmission(
     // with the label named, its input kept, and zero sends. The same predicate
     // the live commit and the cold claim consume proves the label it reuses.
     if (reusable !== undefined) {
-      // The reuse read and its proof are one guarded effect: a cancellation that
-      // lands while the original medium is being read stops this admission
-      // before it can write anything — no successor prepared record, no
-      // re-migrated summary (§18.10, H6).
-      const reuse = await guard.effect(async () => {
-        const source = await routeTransactionSource(agent.session.id)
-        return source === undefined ? { proven: false as const } : { proven: await committedMigrationProven(source, reusable) }
-      })
+      // The reuse read and the proof behind it are guarded steps, not one wrapped
+      // promise: each await is rechecked when it settles and before a projection
+      // is touched, so a cancellation that lands while the original medium is
+      // being read stops this admission before it can write anything — no
+      // successor prepared record, no re-migrated summary (§18.10/§18.11, H6/U1).
+      const loaded = await routeTransactionSource({ kind: 'admission', check: guard.check }, agent.session.id)
+      if (!loaded.ok && loaded.reason !== undefined) {
+        const detail = `the committed migration this route change reuses cannot be read from this Session's durable log (${loaded.reason}); the Session pauses for explicit recovery instead of re-running a summary`
+        await pauseAdmission(reusable.attempt, 'commit-unknown', detail, payload.signal)
+        restoreInput(claimed, payload.signal)
+        throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+      }
+      // The read settled under a valid owner: the failure it reports is a real
+      // one, classified before anything is written for it.
       const stop = guard.check()
       if (stop !== undefined) {
         restoreInput(claimed, payload.signal)
         throw stop
       }
-      if (!reuse.proven) {
+      const proven = loaded.ok && await committedMigrationProven(loaded.source, reusable)
+      if (!proven) {
         const detail = `the committed migration this route change reuses cannot be proven on this Session (transaction '${reusable.migration?.compactionId ?? 'unnamed'}' is not on its durable log); the Session pauses for explicit recovery instead of re-running a summary`
         await pauseAdmission(reusable.attempt, 'commit-unknown', detail, payload.signal)
         restoreInput(claimed, payload.signal)
@@ -1104,8 +1202,9 @@ export function installRouteAdmission(
           pendingMessageIds: claimed.map(message => message.id),
         })
       } catch (error) {
-        if (payload.signal.aborted || deps.retired()) throw error
-        const detail = `the route attempt could not be recorded as prepared (${error instanceof Error ? error.message : String(error)}); the Session pauses`
+        const failure = classifyCaught(error)
+        if (failure instanceof MemberRouteAdmissionStop) throw failure
+        const detail = `the route attempt could not be recorded as prepared (${failure.message}); the Session pauses`
         await pauseAdmission(undefined, 'commit-unknown', detail, payload.signal)
         restoreInput(claimed, payload.signal)
         throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
@@ -1174,7 +1273,8 @@ export function installRouteAdmission(
             try {
               barrier = await guard.effect(() => ctx.sessions.flush(agent.session))
             } catch (error) {
-              if (payload.signal.aborted || deps.retired()) throw error
+              const failure = classifyCaught(error)
+        if (failure instanceof MemberRouteAdmissionStop) throw failure
               const detail = `the migration commit's durability barrier failed (${error instanceof Error ? error.message : String(error)}); the Session pauses instead of assuming the commit`
               await pauseAdmission(attempt, 'commit-unknown', detail, payload.signal)
               restoreInput(claimed, payload.signal)
@@ -1193,13 +1293,13 @@ export function installRouteAdmission(
             // guarded effect, so a cancellation that lands while the medium is
             // being read stops this admission before the ledger write instead
             // of committing under a stale wake (§18.10, H1).
-            const proof = await guard.effect(() => proveMigrationTransaction(commit, agent.session.id, {
+            const proof = await proveMigrationTransaction({ kind: 'admission', check: guard.check }, commit, agent.session.id, {
               attempt,
               sessionCutoffSeq: cutoffSeq,
               turn: admissionTurn,
               step: admissionStep,
               ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
-            }))
+            })
             // The failure is classified before anything is written for it: a
             // cancellation or a lost owner outranks a late proof failure, and a
             // frozen fact that moved outranks it too, so no stale
@@ -1221,7 +1321,8 @@ export function installRouteAdmission(
             try {
               await deps.records.committed(attempt, { ...commit, flushParticipated: true })
             } catch (error) {
-              if (payload.signal.aborted || deps.retired()) throw error
+              const failure = classifyCaught(error)
+        if (failure instanceof MemberRouteAdmissionStop) throw failure
               const detail = `the migration commit could not be recorded (${error instanceof Error ? error.message : String(error)}); the attempt stays unresolved and the Session pauses`
               await pauseAdmission(attempt, 'commit-unknown', detail, payload.signal)
               restoreInput(claimed, payload.signal)
@@ -1293,8 +1394,9 @@ export function installRouteAdmission(
           pendingMessageIds: claimed.map(message => message.id),
         })
       } catch (error) {
-        if (payload.signal.aborted || deps.retired()) throw error
-        const detail = `the route attempt could not be recorded as prepared (${error instanceof Error ? error.message : String(error)}); the Session pauses`
+        const failure = classifyCaught(error)
+        if (failure instanceof MemberRouteAdmissionStop) throw failure
+        const detail = `the route attempt could not be recorded as prepared (${failure.message}); the Session pauses`
         await pauseAdmission(undefined, 'commit-unknown', detail, payload.signal)
         restoreInput(claimed, payload.signal)
         throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
@@ -1308,17 +1410,22 @@ export function installRouteAdmission(
     // depth is held for the whole of it and released either way.
     admissionDepth += 1
     try {
-      resolved = await next()
+      // The waterfall is this admission's own continuation, not an already
+      // started writer, so it runs under the guard: a cancellation, a lost owner
+      // or a moved frozen fact outranks whatever it returns (§18.11).
+      resolved = await guard.effect(() => next())
     } catch (error) {
       // A budget-preparation failure is an admission-safety failure, not a
       // transient runtime error: the Session's new normal pauses with the
       // diagnostic and the input stays pending, exactly like a migration
-      // failure. A cancelled or retiring admission belongs to its canceller.
-      if (error instanceof MemberRouteAdmissionStop || payload.signal.aborted || deps.retired()) throw error
-      const detail = error instanceof Error ? error.message : String(error)
-      await pauseAdmission(openedAttempt, 'normal-capacity', detail, payload.signal)
+      // failure. This continuation's own disposition is classified first, so a
+      // stop or a cancellation is never relabelled as a capacity failure
+      // (§18.11, U6).
+      const failure = classifyCaught(error)
+      if (failure instanceof MemberRouteAdmissionStop) throw failure
+      await pauseAdmission(openedAttempt, 'normal-capacity', failure.message, payload.signal)
       restoreInput(claimed, payload.signal)
-      throw error
+      throw failure
     } finally {
       admissionDepth -= 1
     }
@@ -1564,60 +1671,127 @@ export function installRouteAdmission(
    * The live `retired()` judgment is deliberately not used here: during Host
    * setup the handle is not mounted yet, and a fresh boot is not a retirement.
    */
-  const reconcileColdClaims = async (): Promise<void> => {
-    const reconciliationOwnerHeld = (): boolean => {
+  /**
+   * The activation lease this gate's cold reconciliation (and the Host setup that
+   * calls it) runs under (§18.10/§18.11): revocable by durable facts — the Host
+   * stopped accepting, the Member is no longer enabled, or the ledger's binding
+   * for this Member is no longer this exact Session — and never by a live gate's
+   * `retired()` judgment, which during setup has no handle to read and would
+   * mistake a fresh boot for a retirement. The Host's own lease must name the
+   * ledger binding it captured; the fallback this replaces compared a live agent
+   * that may not be mounted yet.
+   */
+  const activationLease = (sessionId: SessionId): RouteActivationLease => {
+    const held = (): boolean => {
       if (!deps.accepting()) return false
       if (deps.memberState() !== 'enabled') return false
-      if (deps.liveAgent() !== agent) return false
-      return true
+      // The ledger's binding for this Member must still be this exact Session:
+      // a generation swap, a renewal or a re-binding revokes the lease, whichever
+      // Agent object happens to be live right now.
+      const binding = deps.sessionBinding()
+      if (binding !== sessionId) return false
+      // A live handle is the authoritative binding when one is mounted; before
+      // the first mount, the captured Agent is the only one this activation owns.
+      const live = deps.liveAgent()
+      return live === agent
     }
-    /** Read the original medium only while this reconciliation still owns one. */
-    const reconciliationSource = async (): Promise<RouteTransactionSource | undefined> => {
-      if (!reconciliationOwnerHeld()) return undefined
-      const source = await routeTransactionSource(agent.session.id)
-      // The read awaited: the owner is rechecked after it settles, before any
+    return { held, scope: () => ({ kind: 'activation', held }) }
+  }
+
+  /**
+   * Cold reconciliation (§13.4-3 / §15.2-5): a dead process may have left the
+   * durable Session events ahead of the ledger record that claims them. Every
+   * fact a claim needs is durable, so the claim is completed here — never by
+   * re-sending a model call — and an unprovable outcome pauses the Session, with
+   * the prepared record as the guard.
+   *
+   * This path has no request payload, so it runs under its own activation lease
+   * rather than a live one (§18.10/§18.11): every read, proof and write is
+   * rechecked against the lease when it settles, a lease the Member revoked
+   * makes the whole continuation exit silently — no new committed, associated or
+   * latch record, no projected diagnostic and no raw rejection — and a read the
+   * seam refused is distinguished from a lease that withdrew, so the diagnostic
+   * a valid owner writes still carries the reader's own failure cause.
+   */
+  const reconcileColdClaims = async (): Promise<void> => {
+    const lease = activationLease(agent.session.id)
+    const scope = lease.scope()
+    try {
+      await reconcileUnderLease(lease, scope)
+    } catch (error) {
+      // A read or a projection access that throws after this lease was revoked is
+      // consumed here: the activation no longer owns anything, so nothing is
+      // written and nothing is rethrown for a successor to classify (§18.11, U3).
+      if (!lease.held()) return
+      throw error
+    }
+  }
+
+  /** The reconciliation body, run under one lease from the entry scan to the last latch. */
+  const reconcileUnderLease = async (lease: RouteActivationLease, scope: RouteAdmissionScope): Promise<void> => {
+    /** Read the original medium under the lease; a revoked lease exits silently. */
+    const reconciliationSource = async (): Promise<RouteTransactionSourceResult | undefined> => {
+      if (!lease.held()) return undefined
+      const loaded = await routeTransactionSource(scope, agent.session.id)
+      if (loaded.ok === false && loaded.reason === undefined) return undefined
+      // The read awaited: the lease is rechecked after it settles, before any
       // claim is derived from it.
-      if (!reconciliationOwnerHeld()) return undefined
-      return source
+      if (!lease.held()) return undefined
+      return loaded
     }
     // An associated label the original Session cannot prove is unknown, and a cold
     // reader has no owner left to ask: it stops the Session here rather than
-    // skipping over the label to whatever it would have admitted next.
+    // skipping over the label to whatever it would have admitted next. The latch
+    // it writes is a new record, so the lease decides before it starts.
     for (const view of deps.attempts()) {
       if (view.attempt.sessionId !== agent.session.id || view.status !== 'associated') continue
       if (associatedProven(agent.session, view)) continue
+      if (!lease.held()) return
       const detail = `the route association '${view.attempt.attemptId}' cannot be proven on this Session; the Session stays stopped for explicit recovery`
       await latchFromFailure(view.attempt, detail)
       return
     }
     // This cold reader's own read of the original medium: one seam, one
     // predicate, the same proof the live commit and the reused label consume.
-    const source = await reconciliationSource()
+    const loaded = await reconciliationSource()
     for (const view of deps.attempts()) {
       if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
-      // A cold reader has no owner left to confirm a zero-effect cancel, so a
-      // prepared attempt that this Session cannot close with a durable fact stays
-      // unknown: it pauses rather than resuming over it.
-      // A migration whose complete transaction the medium really holds is
-      // claimed here: the compaction, its summary and its replacement are
-      // durable facts, so the missing completion record is written instead of
-      // pausing over it.
-      const transaction = source === undefined ? undefined : await migrationTransactionOf(source, view)
+      // A revoked lease ends this continuation here: no claim, no pause, no
+      // projection of a new diagnostic, and no rejection for the caller to
+      // classify (§18.11, U2/U3).
+      if (!lease.held()) return
+      const transaction = loaded === undefined || !loaded.ok
+        ? undefined
+        : await migrationTransactionOf(loaded.source, view)
       if (transaction !== undefined) {
         // The proof awaited: a suspended, disabled or re-bound Member writes no
         // completion record, and a revoked projection context is consumed here
         // rather than surfacing as a raw rejection (§18.10, H7).
-        if (!reconciliationOwnerHeld()) return
+        if (!lease.held()) return
         try {
           await deps.records.committed(view.attempt, { ...transaction, flushParticipated: true })
         } catch {
           // The prepared record is still the guard: the next activation runs
           // this reconciliation again rather than resuming over it.
         }
+        // The write awaited: the lease is rechecked before the next view is
+        // touched, so a revoked lease never arms a successor record.
+        if (!lease.held()) return
+        continue
+      }
+      // A read the seam refused is a real failure with its own cause: a valid
+      // owner classifies it by that cause, never by a bare unknown (§18.11, U4).
+      if (loaded !== undefined && !loaded.ok && loaded.reason !== undefined) {
+        if (!lease.held()) return
+        await latchFromFailure(view.attempt, `the route admission '${view.attempt.attemptId}' was prepared and never closed, and this Session cannot prove its outcome (${loaded.reason})`)
         continue
       }
       const settlement = exactSettlementFor(agent.session, view)
       if (settlement !== undefined) {
+        // The provider text the cancelled request had already received is a
+        // real execution of this admission: associate it by its own facts. The
+        // association is a new record, so the lease decides before it starts.
+        if (!lease.held()) return
         const header = headerInForceAt(agent.session, settlement.seq)
         if (header === undefined) continue
         try {
@@ -1632,8 +1806,14 @@ export function installRouteAdmission(
           // The prepared record is still the guard: the next activation runs
           // this reconciliation again rather than resuming over it.
         }
+        if (!lease.held()) return
         continue
       }
+      // Its request reached the adapter and this Session cannot prove what
+      // became of it, or the medium holds no complete transaction: the stop is
+      // durable now, under the attempt's own identity, so a cold reader
+      // re-derives the same stop. The lease still has to hold to start it.
+      if (!lease.held()) return
       await latchFromFailure(view.attempt, durableFailureDetail(agent.session, view, `the route admission '${view.attempt.attemptId}' was prepared and never closed, and this Session cannot prove its outcome`))
     }
   }

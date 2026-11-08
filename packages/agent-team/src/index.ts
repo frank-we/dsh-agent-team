@@ -2891,6 +2891,18 @@ export default class AgentTeam extends TypertRemoteService {
       const selection = member.model ?? this.ctx.agentDefaultModel.currentSelection()
       const agentOptions = { provider: selection.provider, model: selection.model }
       const selected: ModelSelectionRef = { current: selection, assembled: undefined }
+      // The activation lease this setup runs under (§18.11): revocable by the
+      // durable facts this activation captured — the Host still accepting, the
+      // Member still enabled, and the ledger binding still this exact Session.
+      // A live handle is never substituted for them: before the first mount there
+      // is no handle, and after a swap the handle belongs to a successor.
+      const activationSessionId = member.sessionId
+      const activationHeld = (): boolean => {
+        if (!this.accepting) return false
+        const live = this.requireLedger().getMember(member.memberId)
+        if (live === undefined || live.state !== 'enabled') return false
+        return live.sessionId === activationSessionId
+      }
       const setup = async (agentCtx: Context, agent: Agent) => {
         try {
           await this.ctx.agentPresets.mount(agentCtx, member.presetId)
@@ -2938,8 +2950,13 @@ export default class AgentTeam extends TypertRemoteService {
           // three instead of a live `retired()` judgment, so a fresh boot whose
           // handle is not mounted yet is never mistaken for a retirement.
           accepting: () => this.accepting,
+          // The exact Agent this gate was installed for. A live handle that moved
+          // to a successor is a different binding, and before the first mount the
+          // captured Agent is the one this activation owns — the lease reads the
+          // ledger's own session binding beside it (§18.11).
           liveAgent: () => this.handles.get(member.memberId)?.agent ?? agent,
           memberState: () => this.requireLedger().getMember(member.memberId)?.state,
+          sessionBinding: () => this.requireLedger().getMember(member.memberId)?.sessionId,
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
           attempts: () => this.routeAttemptViews(member.memberId),
           records: this.routeAttemptRecords(member.memberId, member.workspaceId),
@@ -2991,8 +3008,15 @@ export default class AgentTeam extends TypertRemoteService {
         // Every writer a live predecessor started has settled before the cold
         // reconciliation reads the fold: a still-prepared attempt is then a
         // crash window, never a writer that has not landed yet.
+        // Every step of this activation is rechecked against the lease when it
+        // settles: the drain, the reconciliation, the diagnostic projection and
+        // the handle that carries them all belong to a Member that may have been
+        // suspended, disabled or re-bound while they ran. A revoked lease stops
+        // here — nothing is published to a successor (§18.11).
         await this.drainRouteWriters()
+        if (!activationHeld()) return
         await admission.reconcile()
+        if (!activationHeld()) return
         const durablePause = derivePausedDetail(this.routeAttemptViews(member.memberId))
         if (durablePause !== undefined) {
           this.memberFailures.set(member.memberId, {
