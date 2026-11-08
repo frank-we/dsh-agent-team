@@ -107,8 +107,16 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // rather than a flag, and why a cold reader completes a claim instead of
 // re-sending a model call. Those are the §13–17 constraints a reader cannot
 // recover from the code, which is what this budget is for.
+// 2026-11-08 (later): agent-team 4200→4260, audited increment +61 lines against
+// `a41a10d` (4191). The three contract rules the review axes added this round each
+// need a reason the code cannot show: a cancelled turn resumes only where the
+// original Session proves nothing was sent (the compaction marker, not the turn
+// label, is that proof), a committed migration is reused only while this Session
+// still holds the exact transaction its label names, and offered input is priced
+// under the route's own request projection because a heuristic prices an image
+// reference as structure rather than as what the route sends.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4200,
+  'packages/agent-team/src': 4260,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
