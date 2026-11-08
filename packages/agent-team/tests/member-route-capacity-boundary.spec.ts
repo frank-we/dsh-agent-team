@@ -30,6 +30,9 @@ import { DEFAULT_MEMBER_COMPACTION, installMemberCompaction, MEMBER_OUTPUT_RESER
 /** One image occurrence's declared request price, in tokens. */
 const IMAGE_PRICE = 512
 
+/** A window too small to hold the Member's fixed context reserve plus its output reserve. */
+const SUB_RESERVE_WINDOW = 8_000
+
 /** The observable adapter: a controllable window, a declared image price, and the summary requests it received. */
 class BoundaryAdapter extends LlmAdapter {
   contextWindow = 2_000_000
@@ -258,7 +261,100 @@ describe('M05 T8: the final normal closes on its own output reserve', () => {
   it('refuses one token below it, with the reserve named and zero sends', async () => {
     const { sent, detail } = await bootBoundary(MEMBER_OUTPUT_RESERVE - 1)
     expect(sent).toHaveLength(0)
-    expect(detail).toContain('plus the output reserve exceeds the frozen route')
+    expect(detail).toContain('plus its output allowance')
     expect(detail).toContain(String(MEMBER_OUTPUT_RESERVE - 1))
+  })
+})
+
+/**
+ * The final normal's pending input is metered under the route it actually sends
+ * on. The meter prices durable nodes through the route's request projection,
+ * but offered input is not a node yet: priced at the fixed heuristic, an image
+ * the route charges for would look almost free, and a window the real request
+ * overflows would still accept it. These journeys pin the re-priced boundary.
+ */
+describe('M05 T8: the final normal prices its own pending image input', () => {
+  const bootImageBoundary = async (contextWindow: number, imagePrice: number | undefined): Promise<{
+    readonly sent: readonly GenerateOptions[]
+    readonly detail: string | undefined
+  }> => {
+    const { bootMemberHarness, textResponse, requestId, waitForIdle } = await import('./helpers/member-boot.ts')
+    const { LlmAdapter } = await import('@deepseek-ai/dsh-llm')
+    class PricedAdapter extends LlmAdapter {
+      readonly sent: GenerateOptions[] = []
+      private readonly responses: StreamChunk[][] = []
+      constructor(private readonly window: number) { super() }
+      override resolveModel(provider: string, model: string) {
+        return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: this.window } })
+      }
+      override imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined {
+        return imagePrice === undefined ? undefined : {
+          priceImages: (images: readonly ImageBlock[]) => images.map(() => ({ visualTokens: imagePrice, text: '' })),
+        }
+      }
+      enqueue(response: StreamChunk[]): void { this.responses.push(response) }
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        this.sent.push(options)
+        const response = this.responses.shift()
+        if (response === undefined) {
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        yield* response
+      }
+    }
+    const adapter = new PricedAdapter(contextWindow)
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    try {
+      const added = await harness.ctx.agentTeam.addMember({
+        requestId: requestId('t8-image'), workspaceId: harness.workspaceId,
+        handle: 'imaged', description: '', presetId: 'team-member', projectRefs: [],
+      })
+      const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+      // A same-route target: no migration, so the only capacity check on this
+      // normal is its own final re-verification.
+      await harness.ctx.agentTeam.submitMemberModelTarget({
+        requestId: requestId('t8-image-target'), memberId: added.status.member.memberId,
+        model: { provider: 'mock', model: 'mock' }, expectedTargetVersion: 0 as never,
+      })
+      adapter.enqueue(textResponse('answered'))
+      agent.followup(imageMessage('inspect this screenshot'))
+      await waitForIdle(harness.ctx, agent)
+      const projection = harness.ctx.agentTeam.memberModelTarget({ memberId: added.status.member.memberId, workspaceId: harness.workspaceId })
+      return { sent: adapter.sent, detail: projection.application.kind === 'paused' ? String(projection.application.detail) : undefined }
+    } finally {
+      await harness.ctx.fiber.dispose().catch(() => {})
+      await harness.dispose()
+    }
+  }
+
+  it('refuses a pending image the route prices above the window, with zero sends', async () => {
+    const { sent, detail } = await bootImageBoundary(320_000, 500_000)
+    // The image's own route price, not a heuristic, sets the boundary: a window
+    // far larger than the whole journey still refuses, and nothing is sent. The
+    // compaction budget catches it first — its measure is the same re-priced
+    // one — so the refusal names that budget rather than the final envelope.
+    expect(sent).toHaveLength(0)
+    expect(detail).toContain('context still exceeds the Member budget after compaction')
+    expect(detail).toContain('499969')
+  })
+
+  it('closes the final envelope on a window too small for the compaction budget to act', async () => {
+    const { sent, detail } = await bootImageBoundary(SUB_RESERVE_WINDOW, 500_000)
+    // A window that cannot hold the Member's fixed context reserve leaves the
+    // compaction policy no room to act, so the final normal's own envelope is
+    // the boundary: the same re-priced image pins it, and it names the window.
+    expect(sent).toHaveLength(0)
+    expect(detail).toContain('plus its output allowance')
+    expect(detail).toContain(String(SUB_RESERVE_WINDOW))
+  })
+
+  it('sends the same pending image when the route prices it inside the window', async () => {
+    const { sent, detail } = await bootImageBoundary(320_000, IMAGE_PRICE)
+    // The boundary is closed, not absent: the same journey with a price that
+    // fits still sends, so the refusal above is the price, not the image.
+    expect(detail).toBeUndefined()
+    expect(sent).toHaveLength(1)
+    expect(JSON.stringify(sent[0])).toContain('image')
   })
 })

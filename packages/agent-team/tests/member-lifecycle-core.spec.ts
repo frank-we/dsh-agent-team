@@ -617,8 +617,6 @@ describe('Agent Team Member lifecycle', () => {
     // No normal ran after the restart over the unresolved failure: the request
     // count is exactly what the pre-restart turn left.
     expect(adapter.requests.filter(request => request.purpose !== 'compaction')).toHaveLength(requestsBeforeRestart)
-    // The wake's durable facts are untouched: the notice is still there for the
-    // explicit recovery to deliver.
     // The wake's durable facts are untouched: the inbox still holds them for the
     // explicit recovery to deliver.
     const unread = ctx.agentTeam.inboxForAgent(agent, { workspaceId })

@@ -484,16 +484,30 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   expect(liveBuilder.member.sessionId).toBe(builderMember.member.sessionId)
   expect(scaffold.ctx.workspaceRegistry.archivedSessionIds).not.toContain(builderMember.member.sessionId)
 
-  // A plain prompt through the shipped composer lands on the Member's live
-  // Session.
+  // A plain prompt through the shipped composer reaches the Member's live
+  // Session. The durable fact is that Session's own inbox splice: the Member's
+  // lane admits the input there, and safe route admission then either sends it
+  // or stops over it — the input is kept either way, so the splice — not a
+  // `user/message` — is what proves the composer wrote to this Session.
   await memberInput.click()
   await page.keyboard.type('member session hello')
   await page.keyboard.press('Enter')
-  const isPlainMemberPrompt = (event: ReturnType<typeof builderAgent.session.snapshotEvents>[number]): boolean => event.type === 'user/message'
-    && event.data.source.kind === 'user'
-    && event.data.content.some(block => block.type === 'text' && block.text === 'member session hello')
-  await expect.poll(() => builderAgent.session.snapshotEvents().some(isPlainMemberPrompt)).toBe(true)
+  const reachedLiveSession = (event: ReturnType<typeof builderAgent.session.snapshotEvents>[number]): boolean => {
+    if (event.type !== 'agent/inbox/spliced') return false
+    const inserted = (event.data as { readonly inserted?: readonly { readonly source?: { readonly kind?: string }; readonly content?: readonly { readonly type?: string; readonly text?: string }[] }[] }).inserted ?? []
+    return inserted.some(message => message.source?.kind === 'user'
+      && (message.content ?? []).some(block => block.type === 'text' && block.text === 'member session hello'))
+  }
+  await expect.poll(() => builderAgent.session.snapshotEvents().some(reachedLiveSession)).toBe(true)
   await builderAgent.whenIdle()
+  // In this scaffold the frozen route declares no context capacity — no provider
+  // route in the test home resolves a window — so the admission fails closed
+  // instead of sending: the Member's new normal pauses with the reason, nothing
+  // went out, and the prompt stays pending for explicit recovery.
+  const builderApplication = scaffold.ctx.agentTeam.memberModelTarget({ memberId: builderMember.member.memberId, workspaceId: memberWorkspace.id }).application
+  expect(builderApplication).toMatchObject({ kind: 'paused', code: 'preparation-failed' })
+  expect(String((builderApplication as { detail?: unknown }).detail)).toContain('context capacity is unknown')
+  expect(builderAgent.session.snapshotEvents().some(event => event.type === 'request/header')).toBe(false)
   await expect.poll(() => page.locator('[class*="agentRow"]').count()).toBeGreaterThan(0)
   // The single highlight sits on the selected Agent card, not on the workspace
   // overview row.
