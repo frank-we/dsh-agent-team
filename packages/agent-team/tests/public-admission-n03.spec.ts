@@ -210,13 +210,26 @@ describe('N03 P03 — keepInbox cancel aborts active but preserves pending; noti
       expect(after.has(probe.id)).toBe(false)
       expect(after.has(carried.id)).toBe(true)
 
-      // Resume: the preserved carried user is admitted; the removed probe never is.
+      // §18: the cancelled in-flight request had already reached the adapter, so
+      // its outcome is unprovable and the Member's new normal stops rather than
+      // resuming over it. The preserved carried user keeps its identity in the
+      // pending set — nothing was dropped to make room — and the removed probe
+      // never returns. (The pre-M05 expectation here was "the preserved carried
+      // user is admitted on resume"; that resume-and-send layer is what §18.3
+      // voids, and the input, notification and identity assertions above are the
+      // layers that stand.)
+      const memberId = boot.ctx.agentTeam.members().find(status => status.member.sessionId === agent.session.id)!.member.memberId
       adapter.enqueue(textResponse('p03 resume done'))
       const wake = new CandidateController('P03 resume wake body', 'p03-wake')
       wake.deliverFollowup(agent)
       await agent.whenIdle()
-      expect(obs.reachedAdapter('P03 carried user body')).toBe(true)
+      expect(obs.reachedAdapter('P03 carried user body')).toBe(false)
       expect(obs.reachedAdapter('P03 own pending probe body')).toBe(false)
+      expect(obs.reachedAdapter('P03 resume wake body')).toBe(false)
+      expect(boot.ctx.agentTeam.memberModelTarget({ memberId, workspaceId: boot.workspaceId }).application.kind).toBe('paused')
+      const kept = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
+      expect(kept.has(carried.id)).toBe(true)
+      expect(kept.has(probe.id)).toBe(false)
     } finally {
       await boot.dispose()
     }
@@ -256,24 +269,25 @@ describe('N03 P04 — default cancel clears pending; admitted carried user survi
       expect(obs.adapterRequestCount('P04 own pending probe body')).toBe(0)
       expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 carried user body'))).toBe(true)
 
-      // Trusted continuation: a real new user turn resumes from the original
-      // Session (carried message still in history), and the cleared probe never
-      // returns or leapfrogs.
+      // §18: the cancelled in-flight request had already reached the adapter, so
+      // the Member's next normal stops instead of resuming from the original
+      // Session — the "trusted continuation resumes from the original Session"
+      // layer is what §18.3 voids. Everything it was built on still stands and is
+      // asserted above: the original Session basis (the carried user is a durable
+      // user/message), the default cancel clearing the pending probe, the probe
+      // never admitted and never reaching the adapter.
+      const memberId = boot.ctx.agentTeam.members().find(status => status.member.sessionId === agent.session.id)!.member.memberId
       adapter.enqueue(textResponse('p04 continuation done'))
       const continuation = new CandidateController('P04 continuation body', 'p04-cont')
       continuation.deliverFollowup(agent)
       await agent.whenIdle()
-      const last = adapter.requests.at(-1) ?? {}
-      const lastText = JSON.stringify(last)
-      expect(lastText).toContain('P04 carried user body')
-      expect(lastText).toContain('P04 continuation body')
-      expect(lastText).not.toContain('P04 own pending probe body')
-      // The carried user precedes the continuation (carried first, probe absent).
-      const carriedAt = lastText.indexOf('P04 carried user body')
-      const continuationAt = lastText.indexOf('P04 continuation body')
-      expect(carriedAt).toBeGreaterThanOrEqual(0)
-      expect(continuationAt).toBeGreaterThan(carriedAt)
+      // No new model call of any kind: neither the continuation nor the probe.
+      expect(obs.adapterRequestCount('P04 continuation body')).toBe(0)
       expect(obs.adapterRequestCount('P04 own pending probe body')).toBe(0)
+      expect(boot.ctx.agentTeam.memberModelTarget({ memberId, workspaceId: boot.workspaceId }).application.kind).toBe('paused')
+      // The original Session basis is untouched by the stop: the carried user is
+      // still the durable user/message it was at cancel time.
+      expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 carried user body'))).toBe(true)
     } finally {
       await boot.dispose()
     }

@@ -311,14 +311,21 @@ describe('M05 rework: an associated label the Session cannot prove proves nothin
     // Session: a label whose settlement is not on that Session proves nothing.
     const cold = await coldBoot(root)
     const applied = projection(cold).application
-    // The label proves no version: the accepted target-1 stays unapplied.
+    // The label proves no version, and an unprovable label is unknown rather than
+    // something to skip over: the Session stops instead of admitting the normal
+    // the label would have justified.
     expect(applied.kind).not.toBe('applied')
-    expect(applied).toMatchObject({ kind: 'pending' })
+    expect(applied.kind).toBe('paused')
+    expect(String((applied as { detail?: unknown }).detail)).toContain('cannot be proven on this Session')
     // What the Member's real requests proved is kept, and only that: the forged
     // label's route never becomes the durable actual.
     expect(projection(cold).lastActual).toEqual({ provider: 'mock', model: 'mock' })
-    // Nothing justifies itself with a model call.
+    // Nothing justifies itself with a model call — here, or on the next input.
     expect(cold.adapter.requests).toHaveLength(0)
+    await run(cold, 'the normal after the unproven label', 8)
+    await drain(cold)
+    expect(cold.adapter.requests).toHaveLength(0)
+    expect(projection(cold).application.kind).toBe('paused')
   })
 })
 
@@ -449,5 +456,97 @@ describe('M05 rework: an unprovable label pauses, it never re-migrates (B6 oracl
     const application = projection(cold).application
     expect(application.kind).toBe('paused')
     expect(String((application as { detail?: unknown }).detail)).toContain('b6-forged-transaction')
+  })
+})
+
+
+describe('M05 rework: the range invariant and the missing range (E1/E4)', () => {
+  it('E1: a range whose start is at or after the cut is refused by the ledger', async () => {
+    const journey = await setup('e1-range-after-cut')
+    await seedTurns(journey, 4)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // One real route change first, so an accepted version-1 receipt exists to
+    // carry: everything about the injected record below is valid except its range.
+    await run(journey, 'the real migration')
+    await drain(journey)
+    // A prepared migration record whose range starts after the cut it opened at:
+    // the start is the gap offset itself, not history. Injected at the ledger's
+    // own storage table, so the record replays through the ledger's validators.
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const envelope = [...table.entries()].map(([, value]) => value as unknown as {
+      readonly sequence: number; readonly operationId: string; readonly requestId: string
+      readonly previousOperationId: string | null; readonly occurredAt: string; readonly actor: unknown
+    }).sort((left, right) => right.sequence - left.sequence)[0]!
+    const attempt = {
+      attemptId: 'attempt:e1-range-after-cut', memberId: journey.memberId, sessionId: journey.agent.session.id,
+      targetVersion: 1, receiptRef: attemptsOf(journey).find(view => view.attempt.targetVersion === 1)?.attempt.receiptRef,
+      intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      fromRoute: { provider: 'mock', model: 'mock' },
+    }
+    await table.put('operation:e1-forged', {
+      ...envelope,
+      sequence: envelope.sequence + 1,
+      operationId: 'operation:e1-forged',
+      previousOperationId: envelope.operationId,
+      requestId: 'agent-team:e1-forged',
+      kind: 'team/route-admission-prepared',
+      data: {
+        attempt,
+        workspaceId: journey.harness.workspaceId,
+        phase: 'migration', sessionCutoffSeq: 10, turn: 0, step: 0,
+        // The start is a hundred past the cut, the end a real old event: the
+        // endpoint the old check missed is the start, not the end.
+        range: { startSeq: 110, endSeq: 9 },
+        pendingMessageIds: [],
+      },
+    })
+    const root = await tearDown(journey)
+
+    // A cold boot over the same bytes refuses the record: the range is not
+    // history before the attempt's cut, on either endpoint.
+    await expect(coldBoot(root)).rejects.toThrow(/invalid route admission prepared operation/)
+  })
+
+  it('E4: a successful transaction whose prepared range is missing proves nothing cold', async () => {
+    const journey = await setup('e4-missing-range')
+    await seedTurns(journey, 4)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    // Refuse only the ledger's completion write: the compaction and the Session
+    // flush are real, so the attempt stays prepared and the marker pair is on
+    // the medium.
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    ;(table as unknown as { put: (key: string, value: unknown) => Promise<void> }).put = async (key: string, value: unknown) => {
+      const kind = (value as { kind?: unknown }).kind
+      if (kind === 'team/route-migration-committed' || kind === 'team/route-admission-paused') {
+        throw new Error('e4 refused the migration completion records')
+      }
+      return put(key, value)
+    }
+    await run(journey, 'migrate')
+    await drain(journey)
+    ;(table as unknown as { put: typeof put }).put = put
+    const prepared = attemptsOf(journey).find(view => view.attempt.route.model === 'pinned')!
+    expect(prepared.status).toBe('prepared')
+    // The real transaction is complete on the medium — summary, replacement, clean
+    // close — but the prepared record no longer names the history it compacted.
+    const stored = [...table.entries()].find(([, value]) => {
+      const operation = value as { kind?: unknown; data?: { attempt?: { attemptId?: unknown } } }
+      return operation.kind === 'team/route-admission-prepared' && operation.data?.attempt?.attemptId === prepared.attempt.attemptId
+    })
+    expect(stored).toBeDefined()
+    const data = (stored![1] as { data: Record<string, unknown> }).data
+    await put(stored![0] as string, { ...(stored![1] as object), data: { ...data, range: undefined } })
+    const root = await tearDown(journey)
+
+    // A cold reader cannot identify which transaction this attempt ran, so it
+    // claims nothing and admits nothing: the Session stops with zero sends.
+    const cold = await coldBoot(root)
+    expect(attemptsOf(cold).filter(view => view.status === 'committed')).toHaveLength(0)
+    const before = cold.adapter.requests.length
+    await run(cold, 'the normal after the range-less record', 8)
+    await drain(cold)
+    expect(cold.adapter.requests).toHaveLength(before)
+    expect(projection(cold).application.kind).toBe('paused')
   })
 })

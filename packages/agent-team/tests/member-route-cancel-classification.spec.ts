@@ -52,6 +52,10 @@ class CancelAdapter extends LlmAdapter {
   onStreamStart: (() => void) | undefined = undefined
   /** Called once the next stream has sent its whole prefix, for a cancel issued after it. */
   onPrefixSent: (() => void) | undefined = undefined
+  /** When set, the next prepareCall holds until the abort ends it — the seam before any stream starts. */
+  holdPrepare: boolean = false
+  /** Called once the next prepareCall is held, for a cancel issued from inside it. */
+  onPrepareHeld: (() => void) | undefined = undefined
   /** When set, the next stream holds after its prefix until the abort ends it. */
   holdStream: boolean = false
   /** The chunks the held stream sends before it holds, whatever the queue holds. */
@@ -62,6 +66,26 @@ class CancelAdapter extends LlmAdapter {
   }
 
   enqueue(response: StreamChunk[]): void { this.responses.push(response) }
+
+  override async prepareCall(provider: string, model: string, signal?: AbortSignal) {
+    if (this.holdPrepare) {
+      this.holdPrepare = false
+      if (this.onPrepareHeld !== undefined) {
+        const held = this.onPrepareHeld
+        this.onPrepareHeld = undefined
+        held()
+      }
+      // The seam honors the abort contract every real adapter honors: a cancel
+      // ends the preparation instead of pinning it on a promise nobody resolves.
+      const aborted = new Promise<'aborted'>(resolve => {
+        if (signal === undefined) return
+        if (signal.aborted) { resolve('aborted'); return }
+        signal.addEventListener('abort', () => { resolve('aborted') }, { once: true })
+      })
+      if (await Promise.race([Promise.resolve('held' as const), aborted]) === 'aborted') throw new Error('prepareCall cancelled')
+    }
+    return super.prepareCall(provider, model, signal)
+  }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(options)
@@ -273,5 +297,49 @@ describe('M05 rework: a cancelled normal that kept its provider text is an execu
     expect(journey.adapter.requests.length).toBeGreaterThan(before)
     expect(normals(journey).at(-1)).toMatchObject({ model: 'mock' })
     expect(projection(journey).application.kind).not.toBe('paused')
+  })
+})
+
+
+describe('M05 rework: the zero-effect close is a writer the drain waits for (E2)', () => {
+  it('E2: a held stopped put keeps the drain open and the attempt unclosed', async () => {
+    const journey = await setup('e2-stopped-drain')
+    await settleOne(journey)
+    // Hold the real durable write of the zero-effect close at the storage table's
+    // own put, the site the ledger writer commits through.
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    const held = Promise.withResolvers<void>()
+    let holding = false
+    ;(table as unknown as { put: (key: string, value: unknown) => Promise<void> }).put = async (key: string, value: unknown) => {
+      if ((value as { kind?: unknown }).kind === 'team/route-admission-stopped') {
+        holding = true
+        await held.promise
+      }
+      return put(key, value)
+    }
+    // A cancel while the request is prepared: the adapter never opened a stream,
+    // so no settlement exists and nothing was sent. No drain here — the close it
+    // starts is the writer this journey holds.
+    journey.adapter.holdPrepare = true
+    journey.adapter.onPrepareHeld = () => { journey.agent.cancel({ kind: 'user' }) }
+    journey.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'the cancelled normal' }], source: { kind: 'user' } }))
+    await journey.agent.whenIdle()
+    const before = journey.adapter.requests.length
+    // The close is in flight, so the drain is still owed work — and the attempt it
+    // would close is still the guard: no normal walks past it meanwhile.
+    expect(holding).toBe(true)
+    let drained = false
+    const draining = (async () => { await drain(journey); drained = true })()
+    await new Promise(resolve => { setTimeout(resolve, 200) })
+    expect(drained).toBe(false)
+    expect(attemptsOf(journey).filter(view => view.status === 'prepared')).toHaveLength(1)
+    expect(journey.adapter.requests).toHaveLength(before)
+    // Released, the close lands and the drain completes.
+    held.resolve()
+    await draining
+    expect(attemptsOf(journey).filter(view => view.status === 'stopped')).toHaveLength(1)
+    expect(attemptsOf(journey).filter(view => view.status === 'prepared')).toHaveLength(0)
+    ;(table as unknown as { put: typeof put }).put = put
   })
 })
