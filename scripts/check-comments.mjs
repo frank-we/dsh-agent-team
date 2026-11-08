@@ -115,8 +115,19 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // still holds the exact transaction its label names, and offered input is priced
 // under the route's own request projection because a heuristic prices an image
 // reference as structure rather than as what the route sends.
+// 2026-11-08 (third pass): agent-team 4260→4320, audited increment +59 lines
+// against `dd0cf31` (4252). The §18 rework ruling added five rules a reader
+// cannot recover from the code: a cancelled turn is classified by what its own
+// request really did (the stream the loop opened, or the compaction markers, are
+// that fact — never the turn's ending label), an associated label proves a
+// version only while the original Session holds the exact settlement and header
+// it names, a successful migration is the whole transaction (owner turn, summary,
+// checkpoint replacement, clean close) rather than a marker id pair, a migration
+// range is a positional span of the pre-cut surface rather than a sequence pair,
+// and an unknown outcome never re-sends anything. Each is stated once, at the
+// place that reads it.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4260,
+  'packages/agent-team/src': 4320,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
