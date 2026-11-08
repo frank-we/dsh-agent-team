@@ -70,7 +70,9 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 
 有一个类别来自 route 准入而不是活动 surface：`route-admission-paused` 表示一次准入的结果无法证明——普通请求最终失败、流被弃、持久写入被拒，或旧进程死在 Session 事件与 ledger 记录之间——于是该 Session 在显式恢复前不再接纳新 normal，输入照旧保留。
 
-它的来源是持久的（ledger 持有那条 prepared attempt，能写时也持有 pause），因此重启后重新导出同一个停机，而不是从它上面恢复。被取消的回合是例外，因为取消者拥有结局与输入。
+它的来源是持久的（ledger 持有那条 prepared attempt，能写时也持有 pause），因此重启后重新导出同一个停机，而不是从它上面恢复。
+
+被取消的回合只有在 Session 证明它什么都没发时才继续。取消者拥有输入与意图，绝不拥有已经发生、或结局无人能证明的效果：被取消的普通请求没有留下任何持久事实——它的回答已被丢弃，下一个请求会把整段历史重发一遍——因此该回合继续。被取消的迁移正好相反：压缩 marker 已经落在日志上，这笔交易的结局无法证明，下一个 normal 保持停机。
 
 ## 变更流与 Projection
 - `changes()` 是流式 Remote，可声明一个 scope（workspace/project/thread/presence）。省略 scope 时观察共享 Team 投影变化，不包含 presence。Host 先注册监听，再发送当前基线，之后只发送匹配的变更通知。消费者暂停期间，只保留最新待发送版本。取消或 Host 释放时关闭订阅。
@@ -121,7 +123,7 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 判定顺序是固定的：先看 requestId 的持久身份——同一请求重放其原接受结果，被复用的 requestId 携带不同意图时按 `conflict` 回应当前目标，不进入版本栅栏——然后是版本栅栏，再是同值抑制（`unchanged`，版本不动）。旧入口两者都没有，Host 为记录铸造自己的身份、不带栅栏提交；同一路线的重复提交被抑制，不伪造迁移。
 - 业务拒绝走 `rejected` 结果变体，词汇封闭（`unauthorized`／`binding-unresolved`／`host-not-ready`／`member-not-enabled`／`invalid-request`）；抛出的 branded error 只承载传输级失败。两者绝不混用。
 - 回显是派生的，不落存储：读取时拿 Member 的活 Session 绑定与最新已接受目标对照。无活绑定即 `pending`（下次 activation 从持久事实重建），回显未到达的选择即 `failed`、code 为封闭的 `selection-echo-refused`；两种情况下目标都保持已保存。后到的接受使先前一切回显状态即刻失效，同值的显式重提交能在不动版本的情况下修复一次丢失的回显。
-- 应用状态只陈述、不冒认：`applied` 必须由真实普通请求实际装配的 route 证明，回显或读取 selection 都不算。`preparing` 与 `paused` 词汇自始存在，但在安全准入落地前恒不可达——出现即缺陷。保存不唤醒 Member，也不产生模型调用。
+- 应用状态只陈述、不冒认：`applied` 必须由真实普通请求实际装配的 route 证明，回显或读取 selection 都不算。真正会到达另外两个状态的是安全 route 准入：迁移进行中为 `preparing`，准入结果无法证明则为 `paused`。保存不唤醒 Member，也不产生模型调用。
 - 走 config 路径（`updateMember`）的模型变更推进同一个 per-Member 版本，因此过期栅栏会 conflict 而不是覆盖后来的编辑；保持模型不变的 config 编辑不推版本。
 
 ## 私有记忆、归档与身份效应
