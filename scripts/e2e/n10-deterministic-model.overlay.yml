@@ -1,0 +1,9 @@
+# N10 B1 delta: point the composition's default model selection at the
+# deterministic lane provider, so an ordinary Session (and the Member session)
+# on the installed profile routes to the deterministic adapter without any
+# model-selection call — the route-only adapter's refusal path is never
+# involved. Mirrors the scaffold's own agent-default-model override form.
+- id: agent-default-model
+  config:
+    provider: n10-deterministic
+    model: n10-deterministic-model
