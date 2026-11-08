@@ -85,8 +85,6 @@ interface WindowCase {
   readonly durable: { readonly present: readonly string[]; readonly absent: readonly string[] }
   /** Overrides the generic producer-admissions failure text when the window's honest count reads differently. */
   readonly expectProducerAdmissionsNote?: string
-  /** Live event kinds this window must keep out of the original durable store. */
-  readonly liveBeyondDurable?: readonly string[]
 }
 
 const WINDOWS: readonly WindowCase[] = [
@@ -99,7 +97,7 @@ const WINDOWS: readonly WindowCase[] = [
     durable: { present: ['user/message', 'request/header', 'assistant/message', 'turn/end'], absent: [] },
   },
   {
-    mode: 'claimed', label: 'claimed-before-admission (F13)', liveBeyondDurable: [],
+    mode: 'claimed', label: 'claimed-before-admission (F13)',
     producerScript: text('never reached'), expectProducerAdmissions: 0,
     expectProducerPhase: 'claimed-before-admission',
     expectRecoveryBefore: 0, expectFreshBatches: 2,
@@ -115,7 +113,7 @@ const WINDOWS: readonly WindowCase[] = [
     durable: { present: [], absent: ['agent/inbox/spliced', 'user/message', 'turn/start'] },
   },
   {
-    mode: 'append', label: 'user append with a request started but unsettled (§6 contrast A: entered request, no settled outcome)', liveBeyondDurable: [],
+    mode: 'append', label: 'user append with a request started but unsettled (§6 contrast A: entered request, no settled outcome)',
     producerScript: [{ hold: true }, ...text('never completed')], expectProducerAdmissions: 1,
     expectProducerPhase: 'user-append-no-request',
     expectRecoveryBefore: 1, expectFreshBatches: 2,
@@ -181,8 +179,6 @@ for (const window of WINDOWS) {
       // (its stream is held) and the durable store must not carry the tail a
       // completed turn would have written.
       expect(barrier.adapterRequests, 'the held-window adapter never started the request').toBeGreaterThan(0)
-      expect(barrier.liveEventCounts as Record<string, number>,
-        'the held window reported no live event counts').toBeDefined()
     }
 
     // 2. OS-confirmed SIGKILL, with no dispose/flush between barrier and kill.
@@ -226,24 +222,19 @@ for (const window of WINDOWS) {
     for (const type of window.durable.absent) {
       expect(durableTypes, `the original durable log unexpectedly carried ${type}`).not.toContain(type)
     }
-    // The live suffix versus the original medium, both first-hand: everything
-    // durable must have been live, and this window's live suffix must carry
-    // at least one event type the kill kept out of the original store.
-    const liveTypes = barrier.liveEventTypes as readonly string[]
-    expect(liveTypes, 'the producer reported no live event types').toBeDefined()
-    for (const type of durableTypes) {
-      expect(liveTypes, `the original medium carries ${type} that was never live`).toContain(type)
+    // The exact prefix reconciliation (ar 4620): the producer froze the LIVE
+    // event list of the SAME session at its barrier; the observer decoded the
+    // ORIGINAL durable log's prefix. Every durable event must match the live
+    // prefix one-for-one in order — the original medium is a strict prefix of
+    // what was live when at least one live event exists beyond it.
+    const live = barrier.liveEvents as ReadonlyArray<{ type: string }>
+    expect(live.length, 'the producer froze no live events').toBeGreaterThan(0)
+    const orderedFiles = [...sessionStore.files].sort((a, b) => a.file.localeCompare(b.file))
+    const durableCount = orderedFiles.map(file => file.eventTypes.length).reduce((sum, n) => sum + n, 0)
+    for (let index = 0; index < Math.min(durableCount, live.length); index += 1) {
+      expect(durableTypes[index], `the original durable prefix diverges from the live prefix at ${index}`).toBe(live[index]?.type)
     }
-    // The live suffix may equal the durable set by kinds alone (a kill loses
-    // counts and unsettled tails, not necessarily kinds); the honest check is
-    // per-window and per-kind: a window whose live side must strictly exceed
-    // the durable side names the kinds it expects there.
-    const liveCounts = barrier.liveEventCounts as Record<string, number> | undefined
-    for (const kind of window.liveBeyondDurable ?? []) {
-      expect(durableTypes, `the original medium unexpectedly carried ${kind} (the kill must keep it out)`).not.toContain(kind)
-      expect(liveCounts?.[kind] ?? 0,
-        `the live suffix does not carry ${kind} (live=${JSON.stringify(liveCounts)})`).toBeGreaterThan(0)
-    }
+    expect(durableCount, 'the original medium persisted more events than were live').toBeLessThanOrEqual(live.length)
 
     // 4. Only now: a fresh installed Host on the SAME home/cwd/profile/paths.
     //    A NEW external fact must produce exactly one fresh batch — no

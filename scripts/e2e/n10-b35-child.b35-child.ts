@@ -438,12 +438,9 @@ async function main(): Promise<void> {
   report.ledgerSizeAfter = await size(world.ledger)
   report.sessionStoreFiles = (await walk(world.sessions)).length
   // The live suffix the process still holds, itemised for the parent's
-  // durable-subset comparison: the recovery must learn what the kill kept
-  // out of the original medium, read from both sides first-hand.
-  const liveCounts: Record<string, number> = {}
-  for (const event of events()) liveCounts[event.type] = (liveCounts[event.type] ?? 0) + 1
-  report.liveEventTypes = [...new Set(events().map(event => event.type))]
-  report.liveEventCounts = liveCounts
+  // exact prefix comparison: the parent checks the original durable log
+  // against the SAME session's live prefix, event by event.
+  report.liveEvents = events().map(event => ({ type: event.type, seq: (event as { seq?: number }).seq }))
   process.stdout.write(`${JSON.stringify(report)}\n`)
   // The barrier is printed: nothing below may write, flush, or dispose.
   await new Promise<void>(() => {})
