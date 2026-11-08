@@ -255,6 +255,11 @@ it('carries the Team Member identity and tools on the same installed profile', a
   const statuses = scaffold.ctx.agentTeam.members({ workspaceId: workspace.id })
   const member = statuses.find((status: { member: { handle: string } }) => status.member.handle === 'n10-worker')
   expect(member, 'the Members roster carries the created Member').toBeDefined()
+  // The Member's Session boots a beat after its row renders: wait for the live
+  // Agent instead of assuming the row implies the boot (the lifecycle lane hit
+  // this same race first).
+  await waitFor('the Member Session to go live', () => scaffold.ctx.agents.get(member!.member.sessionId) !== undefined)
+  expect(scaffold.ctx.agents.get(member!.member.sessionId), 'the Member has a live Agent').toBeDefined()
   for (let index = 0; index < 4; index += 1) adapter.enqueue(text(`acknowledged ${index}`))
 
   // The mention arms the notice; the Member's Session is live, so the real

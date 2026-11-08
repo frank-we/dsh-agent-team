@@ -22,9 +22,15 @@ const narrowed = process.argv.slice(2).some(argument => !argument.startsWith('-'
 // runs each one inside the harness checkout. Keeping them separate means one
 // slow journey cannot widen another's budget, and a failure names its file.
 // `support.ts` rides along as a sibling, because the rendered files import it
-// relatively — exactly where the one monolithic script used to sit.
+// relatively — exactly where the one monolithic script used to sit. The B3.5
+// installed artifact-process lanes add two more siblings: their shared support
+// module and the child scripts the parent scenario spawns, which must exist in
+// the same checkout for their relative imports to resolve.
 const sourceDir = join(root, 'scripts', 'e2e')
-const scenarios = (await readdir(sourceDir)).filter(name => name.endsWith('.e2e.ts') || name === 'support.ts').sort()
+const scenarios = (await readdir(sourceDir))
+  .filter(name => name.endsWith('.e2e.ts') || name === 'support.ts'
+    || name.includes('-b35'))
+  .sort()
 
 const quote = value => value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")
 
@@ -45,8 +51,10 @@ try {
   // first scenario writes one. A scenario that cleared them would delete
   // evidence another scenario already produced, and vitest decides that order.
   await rm(artifacts, { recursive: true, force: true })
+  const vitestFiles = []
   for (const scenario of scenarios) {
     const template = await readFile(join(sourceDir, scenario), 'utf8')
+    const isChild = scenario.includes('-b35-child')
     const target = join(harness, 'apps/web', 'tests', scenario === 'support.ts' ? '__external-agent-team-support.ts' : `__external-agent-team-${scenario}`)
     await writeFile(target, template
       .replaceAll('__TEAM_ROOT__', quote(root))
@@ -56,9 +64,10 @@ try {
     // Harness checkout is a stray untracked file in a repository this bundle
     // must not modify.
     rendered.push(target)
+    if (!isChild) vitestFiles.push(target)
   }
   await run('corepack', ['pnpm', 'exec', 'vitest', 'run', '--config', 'vitest.web.config.ts',
-    ...rendered.filter(path => path.endsWith('.e2e.ts')).map(path => path.slice(harness.length + 1).replaceAll('\\', '/')),
+    ...vitestFiles.map(path => path.slice(harness.length + 1).replaceAll('\\', '/')),
     '--reporter=verbose', ...process.argv.slice(2)], harness)
   // A green suite whose directory is empty or unreadable is the failure this
   // gate exists for: the screenshots are the acceptance evidence.
