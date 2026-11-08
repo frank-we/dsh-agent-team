@@ -152,8 +152,19 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // that complete surface. The comments state where the parallelism stopped being
 // acceptable — one seam, one predicate, three completion points — and why an
 // appended event is never a durability proof.
+// 2026-11-08 (§18.10 rework): agent-team 4403→4483, audited increment +80 lines
+// against `f1aabc0` (4403). Every asynchronous step an admission runs now passes
+// through one admission-scoped guard, and the ruling forbids the shape four
+// rounds kept rediscovering the hard way: checking the frozen target after an
+// await and calling that the whole check. The comments therefore state the
+// guard's order (this payload's cancellation first, then the lifecycle owner,
+// then the frozen target and route), why a cancellation rethrows the payload's
+// own reason instead of borrowing a lifecycle stop kind, why the cold
+// reconciliation owns its checks rather than a live `retired()` judgment, and
+// why an already-started writer is a different owner category that a waiting
+// payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4403,
+  'packages/agent-team/src': 4483,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

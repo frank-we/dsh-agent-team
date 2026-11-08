@@ -2931,6 +2931,15 @@ export default class AgentTeam extends TypertRemoteService {
           },
           engineFor: () => this.compactionEngineFor(agent) as RouteMigrationEngine | undefined,
           memberId: member.memberId,
+          // The lifecycle facts one admission-scoped guard checks in order
+          // (§18.10): this Host still accepts admissions, the exact Agent this
+          // gate was installed for is still the live binding, and the durable
+          // Member is still enabled. The cold reconciliation reads the same
+          // three instead of a live `retired()` judgment, so a fresh boot whose
+          // handle is not mounted yet is never mistaken for a retirement.
+          accepting: () => this.accepting,
+          liveAgent: () => this.handles.get(member.memberId)?.agent ?? agent,
+          memberState: () => this.requireLedger().getMember(member.memberId)?.state,
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
           attempts: () => this.routeAttemptViews(member.memberId),
           records: this.routeAttemptRecords(member.memberId, member.workspaceId),

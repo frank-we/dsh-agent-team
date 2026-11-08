@@ -982,3 +982,182 @@ describe('M05 rework: the cutoff is rebuilt as a complete public Session (G1/G2)
     expect(await committedMigrationProven(sourceOf(journey), view as never), 'a zero-net local span does not prove that its leading and trailing cuts are balanced on the full original surface').toBe(false)
   })
 })
+
+/**
+ * H1/H3/H4/H5/H6 — §18.10's real-caller lifecycle negatives, as permanent
+ * regressions. Each one drives a real Member journey (real engine, real JSONL
+ * medium, real ledger) and holds the one asynchronous boundary the ruling
+ * names: the original-medium read the proof runs behind. The read completes,
+ * its result is held until the test releases it, and the test acts inside the
+ * hold — a user cancellation, a target submission, or an injected read failure.
+ * What is asserted is what the release must NOT produce: a cancelled admission
+ * opens no commit, writes no stale proof-failure pause, and arms no successor
+ * attempt; a frozen target change outranks a late proof failure; and a genuine
+ * read failure still reaches the diagnostic with the reader's own cause.
+ */
+describe('M05 rework: one guard for every asynchronous admission step (H1–H6)', () => {
+  /**
+   * Four seeded turns, a saved target, and the one stored-Session read this
+   * gate performs taken over: the read completes, and its result waits until
+   * `release` is called. `readFailure` asks the seam to answer with a real read
+   * failure instead — the failure the reader itself would report.
+   */
+  const migratingJourney = async (tag: string, options: { readonly readFailure?: string } = {}): Promise<{
+    journey: Journey
+    entered: Promise<void>
+    release: () => void
+    /** Arm the hold again for the next read, after an earlier one was released. */
+    rearm: () => void
+    restore: () => void
+    migrationViews: () => readonly RouteAttemptView[]
+    attemptCount: () => number
+  }> => {
+    const journey = await setup(tag)
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    journey.adapter.failCompactionWith = undefined
+    const reader = (journey.harness.ctx.agentTeam as unknown as {
+      sessionReader: { read: (id: never) => Promise<unknown> }
+    }).sessionReader
+    const read = reader.read.bind(reader) as (id: never) => Promise<unknown>
+    const entered = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    let held = false
+    reader.read = (async (id: never) => {
+      const result = await read(id)
+      if (id === (journey.agent.session.id as never) && !held) {
+        held = true
+        entered.resolve()
+        await hold.promise
+        if (options.readFailure !== undefined) {
+          return { ok: false, failure: { kind: 'io', sessionId: id as never, detail: options.readFailure } }
+        }
+      }
+      return result
+    }) as typeof reader.read
+    return {
+      journey,
+      entered: entered.promise,
+      release: () => hold.resolve(),
+      rearm: () => { held = false },
+      restore: () => { reader.read = read },
+      migrationViews: () => attemptsOf(journey).filter(view => view.phase === 'migration'),
+      attemptCount: () => attemptsOf(journey).length,
+    }
+  }
+
+  it('H1: cancelling during the original-medium read opens no commit', async () => {
+    const held = await migratingJourney('h1-cancel-read')
+    try {
+      const running = run(held.journey, 'the migrating input cancelled during proof')
+      await held.entered
+      // The migration really ran: its transaction is on the medium and the
+      // attempt is still prepared, so the only thing the release could do is
+      // write the completion this cancellation forbids.
+      expect(held.migrationViews()).toHaveLength(1)
+      expect(held.migrationViews()[0]!.status).toBe('prepared')
+      expect(held.journey.agent.session.ownEvents().some(event => event.type === 'compaction/end'
+        && (event.data as { readonly error?: unknown }).error === undefined)).toBe(true)
+      held.journey.agent.cancel({ kind: 'user' })
+      held.release()
+      await running
+      await drain(held.journey)
+      expect(held.migrationViews().some(view => view.status === 'committed'),
+        'a cancelled admission must recheck its signal after the read and before the ledger commit').toBe(false)
+    } finally {
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+
+  it('H3: a cancelled admission whose read fails writes no stale proof-failure pause', async () => {
+    const held = await migratingJourney('h3-cancel-failed-read', { readFailure: 'h injected original-medium read failure' })
+    try {
+      const running = run(held.journey, 'cancelled while the failed proof read was pending')
+      await held.entered
+      held.journey.agent.cancel({ kind: 'user' })
+      held.release()
+      await running
+      await drain(held.journey)
+      expect(held.migrationViews().some(view => view.status === 'paused' && view.stage === 'commit-unknown'
+        && (view.detail ?? '').includes('transaction')),
+        'the failed proof read must observe the cancellation first, not write a stale proof-failure pause').toBe(false)
+    } finally {
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+
+  it('H4: a target change during a failed read stops this admission without a stale pause', async () => {
+    const held = await migratingJourney('h4-target-failed-read', { readFailure: 'h injected original-medium read failure' })
+    try {
+      const running = run(held.journey, 'target changed while failed proof read pending')
+      await held.entered
+      await save(held.journey, { provider: 'mock', model: 'other' }, 1)
+      held.release()
+      await running
+      await drain(held.journey)
+      expect(held.migrationViews().some(view => view.status === 'paused' && (view.detail ?? '').includes('transaction')),
+        'the frozen target change must be classified before a stale proof-failure pause').toBe(false)
+      expect(projection(held.journey).targetVersion).toBe(2)
+    } finally {
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+
+  it('H5: a genuine read failure keeps its own cause in the diagnostic and pauses', async () => {
+    const held = await migratingJourney('h5-live-read-failure', { readFailure: 'h injected original-medium read failure' })
+    try {
+      const running = run(held.journey, 'read failure must keep input')
+      await held.entered
+      held.release()
+      await running
+      await drain(held.journey)
+      expect(held.migrationViews()[0]!.status).toBe('paused')
+      expect(held.migrationViews()[0]!.stage).toBe('commit-unknown')
+      expect(held.migrationViews()[0]!.detail, 'the real reader cause must survive the diagnostic')
+        .toContain('h injected original-medium read failure')
+    } finally {
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+
+  it('H6: cancelling the reuse read arms no successor attempt', async () => {
+    const held = await migratingJourney('h6-reuse-cancel')
+    // One migration really commits, and the turn that would associate its
+    // request is cancelled while its completion record lands: the durable actual
+    // therefore still names the pre-migration route, so the next normal is the
+    // same route change again and waits on the reuse proof.
+    const table = held.journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    ;(table as unknown as { put: typeof put }).put = async (key: string, value: unknown) => {
+      const result = await put(key, value)
+      if ((value as { kind?: unknown }).kind === 'team/route-migration-committed') held.journey.agent.cancel({ kind: 'user' })
+      return result
+    }
+    const committing = run(held.journey, 'the migration that commits')
+    await held.entered
+    held.release()
+    await committing
+    await drain(held.journey)
+    ;(table as unknown as { put: typeof put }).put = put
+    expect(held.migrationViews()[0]!.status).toBe('committed')
+    const before = held.attemptCount()
+    held.rearm()
+    try {
+      const running = run(held.journey, 'new normal waiting on committed reuse proof')
+      await held.entered
+      held.journey.agent.cancel({ kind: 'user' })
+      held.release()
+      await running
+      await drain(held.journey)
+      expect(held.attemptCount(), 'a cancelled reuse read must arm no successor attempt').toBe(before)
+    } finally {
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+})
