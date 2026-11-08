@@ -434,12 +434,73 @@ export function retainedPrefixFor(
 }
 
 /**
+ * The surface this Session held before the cut, rebuilt from its own log (§18.2-3).
+ * Only surface events are nodes, placed in the order the log placed them: a
+ * `replace` swaps the positional span it names for its own event, and a log-only
+ * event — a boundary marker, an attempt, an error — contributes nothing, because
+ * no model ever saw it as input. A log that cannot be replayed this way is not a
+ * basis for any claim.
+ */
+export function surfaceBeforeCutOf(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly surfaceOp?: unknown }[] },
+  cutoffSeq: number,
+): readonly number[] | undefined {
+  const nodes: number[] = []
+  for (const event of session.ownEvents()) {
+    if (event.seq >= cutoffSeq) break
+    const op = event.surfaceOp
+    if (op === 'append') {
+      nodes.push(event.seq)
+      continue
+    }
+    if (typeof op === 'object' && op !== null && (op as { readonly op?: unknown }).op === 'replace') {
+      const span = op as { readonly startSeq?: unknown; readonly endSeq?: unknown }
+      const from = nodes.indexOf(Number(span.startSeq))
+      const to = nodes.indexOf(Number(span.endSeq))
+      if (from === -1 || to === -1 || from > to) return undefined
+      nodes.splice(from, to - from + 1, event.seq)
+    }
+  }
+  return nodes
+}
+
+/**
+ * Whether the cuts around a rebuilt span are tool-pairing balanced: no unanswered
+ * tool call crosses either edge. The same rule the compaction engine applies to
+ * its own live surface, recomputed over the rebuilt history, so a cold reader
+ * proves the span is a legal replacement target rather than trusting the write.
+ */
+export function rebuiltSpanPairingBalanced(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+  span: readonly number[],
+): boolean {
+  const events = new Map(session.ownEvents().map(event => [event.seq, event]))
+  let open = 0
+  for (const seq of span) {
+    const event = events.get(seq)
+    if (event === undefined) return false
+    if (event.type === 'assistant/message') {
+      const content = (event.data as { readonly message?: { readonly content?: readonly { readonly type?: string }[] } }).message?.content ?? []
+      open += content.filter(block => block.type === 'tool-call').length
+    } else if (event.type === 'tool/result') {
+      open -= 1
+    }
+    if (open < 0) return false
+  }
+  return open === 0
+}
+
+/**
  * The one complete successful compaction transaction this Session holds for one
  * migration attempt (§18.2-3): a numbered owner turn opening after the cut, the
- * summary it produced, the checkpoint replacement that summary drove, and a clean
- * close — never a marker pair alone. A failed or partial transaction, a second
- * candidate, or a label the medium does not hold is unknown, and unknown never
- * re-sends anything.
+ * one summary it produced, the checkpoint replacement that immediately follows
+ * it, and a clean close — never a marker pair alone, and never two derived lists
+ * agreeing with each other. The history the transaction compacted is proved
+ * against the surface the Session really held before the cut — the span, its
+ * tool pairing, and the summary's own list must all be that history — so a span
+ * the log never placed there proves nothing. A failed or partial transaction, a
+ * second candidate, or a label the medium does not hold is unknown, and unknown
+ * never re-sends anything.
  */
 export function migrationTransactionOf(
   session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown; readonly surfaceOp?: unknown; readonly sourceEventSeqs?: readonly number[] }[] },
@@ -452,6 +513,18 @@ export function migrationTransactionOf(
   if (view.range === undefined) return undefined
   const events = session.ownEvents()
   const approved = [view.attempt.route, view.attempt.fromRoute].filter((route): route is AgentTeamModelSelection => route !== undefined)
+  // The history the Session really held before the cut, and the span this
+  // attempt's range names inside it: both endpoints must be surface nodes of that
+  // history, in the order the surface placed them.
+  const beforeCut = surfaceBeforeCutOf(session, view.sessionCutoffSeq)
+  if (beforeCut === undefined) return undefined
+  const from = beforeCut.indexOf(view.range.startSeq)
+  const to = beforeCut.indexOf(view.range.endSeq)
+  if (from === -1 || to === -1 || from > to) return undefined
+  const span = beforeCut.slice(from, to + 1)
+  // The span is a legal replacement target: both of its cuts are tool-pairing
+  // balanced, recomputed over the rebuilt history rather than trusted.
+  if (!rebuiltSpanPairingBalanced(session, span)) return undefined
   let claimed: { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined
   for (const start of events) {
     if (start.type !== 'compaction/start' || start.seq < view.sessionCutoffSeq) continue
@@ -463,9 +536,12 @@ export function migrationTransactionOf(
       && (event.data as { readonly compactionId?: unknown }).compactionId === startData.compactionId)
     // A failed close is a failed transaction, written once per failed attempt.
     if (end === undefined || (end.data as { readonly error?: unknown }).error !== undefined) continue
-    const summary = events.find(event => event.type === 'compaction/summary' && event.seq > start.seq && event.seq < end.seq
+    // Exactly one summary belongs to this transaction: a second one is a second
+    // summarization nobody proved, not an extra copy of the same fact.
+    const summaries = events.filter(event => event.type === 'compaction/summary' && event.seq > start.seq && event.seq < end.seq
       && (event.data as { readonly compactionId?: unknown }).compactionId === startData.compactionId)
-    if (summary === undefined) continue
+    if (summaries.length !== 1) continue
+    const summary = summaries[0]!
     const summaryData = summary.data as {
       readonly summary?: readonly unknown[]; readonly provider?: unknown; readonly model?: unknown
       readonly shadowedRange?: { readonly start?: unknown; readonly end?: unknown }
@@ -474,26 +550,28 @@ export function migrationTransactionOf(
     if (!Array.isArray(summaryData.summary) || summaryData.summary.length === 0) continue
     const shadowed = summaryData.shadowedRange
     if (shadowed === undefined || typeof shadowed.start !== 'number' || typeof shadowed.end !== 'number') continue
-    // The summary replaced exactly the history this attempt claimed: the named
-    // span's endpoints, and the whole span it lists, are the attempt's own.
     if (shadowed.start !== view.range.startSeq || shadowed.end !== view.range.endSeq) continue
+    // The span it lists is the span the surface held: a log-only event added to
+    // the list, or a node dropped from it, makes the two disagree.
     const shadowedSeqs = summaryData.shadowedSeqs
-    if (!Array.isArray(shadowedSeqs) || shadowedSeqs.length === 0) continue
-    if (shadowedSeqs[0] !== view.range.startSeq || shadowedSeqs[shadowedSeqs.length - 1] !== view.range.endSeq) continue
+    if (!Array.isArray(shadowedSeqs) || shadowedSeqs.length !== span.length) continue
+    if (shadowedSeqs.some((seq, index) => seq !== span[index])) continue
     // One of the approved candidate routes wrote it, never a third model.
     if (typeof summaryData.provider !== 'string' || typeof summaryData.model !== 'string') continue
     if (!approved.some(route => route.provider === summaryData.provider && route.model === summaryData.model)) continue
-    // The replacement this summary drove, immediately after it: a replace over
-    // the named span whose sources are the opening marker, the summary and
-    // exactly that span — the surface facts ride on the event, not its message.
-    const replacement = events.find(event => event.type === 'user/message' && event.seq > summary.seq && event.seq < end.seq
-      && (event.sourceEventSeqs ?? []).includes(summary.seq)
-      && (event.sourceEventSeqs ?? []).includes(start.seq))
-    if (replacement === undefined) continue
-    const sourced = (replacement.sourceEventSeqs ?? []).slice(2)
-    if (sourced.length !== shadowedSeqs.length || sourced.some((seq, index) => seq !== shadowedSeqs[index])) continue
+    // The replacement this summary drove is the event immediately after it: the
+    // adjacency is contractual, so anything between them means the summary was
+    // never committed as the engine commits one.
+    const replacement = events[events.indexOf(summary) + 1]
+    if (replacement === undefined || replacement.type !== 'user/message' || replacement.seq !== summary.seq + 1) continue
+    // Its sources are the opening marker, the summary and exactly that span, in
+    // that order — the surface facts ride on the event, not its message.
+    const sourced = replacement.sourceEventSeqs ?? []
+    if (sourced.length !== span.length + 2) continue
+    if (sourced[0] !== start.seq || sourced[1] !== summary.seq) continue
+    if (sourced.slice(2).some((seq, index) => seq !== span[index])) continue
     const surfaceOp = replacement.surfaceOp as { readonly op?: unknown; readonly startSeq?: unknown; readonly endSeq?: unknown } | undefined
-    if (surfaceOp?.op !== 'replace' || surfaceOp.startSeq !== shadowed.start || surfaceOp.endSeq !== shadowed.end) continue
+    if (surfaceOp?.op !== 'replace' || surfaceOp.startSeq !== view.range.startSeq || surfaceOp.endSeq !== view.range.endSeq) continue
     const candidate = { compactionId: startData.compactionId, startSeq: start.seq, endSeq: end.seq }
     if (claimed !== undefined) return undefined
     claimed = candidate
