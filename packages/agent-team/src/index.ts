@@ -67,6 +67,7 @@ import {
 } from './session-model-submission.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { planInboxDelivery, type InboxDeliveryPlan } from './inbox-delivery.ts'
+import { foldNotificationRecovery } from './notification-recovery.ts'
 import { MemberIdleTracker } from './member-idle.ts'
 import type {
   AgentTeamAddMemberRequest,
@@ -292,17 +293,29 @@ interface InboxNoticeDelivery {
 }
 
 /**
- * Why a Member's automatic notification retry is stopped: a failed flush or
- * delivery. The ledger debt and the precise diagnostic stand; only an explicit
- * recovery — activation, a session transition's rederivation, or a new
- * generation — re-arms the notice path. Commits, deadlines and status edges do
- * not spin on a Member whose Session could not take the last notice.
+ * Why a Member's automatic notification retry is stopped. Each failed stage
+ * keeps its own reason: stages never wash one another out — a durability
+ * confirmation failing after an evidence read does not overwrite the read's
+ * reason, and one stage succeeding clears only its own entry. The ledger
+ * debt and the precise diagnostics stand; only a re-verification that
+ * actually proves the failed path works again re-arms it. Commits, deadlines
+ * and status edges do not spin on a Member whose Session could not take the
+ * last notice.
  */
-interface NotificationStop {
+type NotificationStopStage = 'delivery' | 'flush' | 'recovery-read'
+
+interface NotificationStopStageDetail {
   readonly detail: string
-  readonly lane: NotificationLane
+  /** The lane whose delivery attempt failed; absent when no lane attempted. */
+  readonly lane?: NotificationLane
   readonly occurredAt: string
 }
+
+interface NotificationStop {
+  readonly stages: Readonly<Record<NotificationStopStage, NotificationStopStageDetail | undefined>>
+}
+
+/** One stage's unresolved reason, preserving every other stage's entry. */
 
 function sameChangeScope(left: AgentTeamChangeScope, right: AgentTeamChangeScope): boolean {
   if (left.kind === 'workspace' && right.kind === 'workspace') return left.workspaceId === right.workspaceId
@@ -447,6 +460,55 @@ export default class AgentTeam extends TypertRemoteService {
    * A retry after a failed wake spends the next attempt over the same durable facts, never a second operation.
    */
   private readonly inboxNoticeDeliveries = new Map<AgentTeamMemberId, InboxNoticeDelivery>()
+  /**
+   * Trusted batch digests a restarted process recovered from the Member's
+   * Session prefix (N09), consumed once by the first post-activation
+   * rederivation: each lane stands down only when its own fresh
+   * `planInboxDelivery` record hashes to the trusted batch.
+   */
+  private readonly recoveredNotificationBatches = new Map<AgentTeamMemberId, { timely?: string; ordinary?: string }>()
+  /**
+   * The immutable delivery contracts the trusted prefix attested per lane
+   * (N09): the successor constrains a recovered lane's answered range to the
+   * rendered refs and cutoff, so omission debt is never fake-covered.
+   */
+  private readonly recoveredNotificationSources = new Map<AgentTeamMemberId, { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding }>()
+  /**
+   * Team notices claimed from the durable queue per live Session, not yet
+   * admitted by a `user/message`. Cleared at every turn end; a turn that ends
+   * without completing reports the claimed-never-admitted window once.
+   */
+  private readonly claimedTeamNotices = new Map<SessionId, string[]>()
+  /**
+   * Every recovery verification the Host has started, until it settles. The
+   * set is the ownership registry the shutdown drain awaits: a newer
+   * verification supersedes an older one through the per-Member token, but
+   * the older effect stays owned here until it settles, so unload never
+   * strands an in-flight confirmation. Entries remove themselves on settle.
+   */
+  private readonly recoveryEffects = new Set<Promise<unknown>>()
+  private readonly recoveryVerificationTokens = new Map<string, number>()
+  /** Read epochs per Member: each stored-prefix re-verification a later call supersedes. */
+  private readonly recoveryReadEpochs = new Map<AgentTeamMemberId, number>()
+
+  /** One verification attempt on one lane of one Member: a later attempt supersedes an earlier one only within the same lane — a different lane's pending attempt can never retire a failure it did not verify. */
+  private beginRecoveryVerification(memberId: AgentTeamMemberId, lane: 'timely' | 'ordinary' | 'recovery'): number {
+    const key = `${memberId}:${lane}`
+    const token = (this.recoveryVerificationTokens.get(key) ?? 0) + 1
+    this.recoveryVerificationTokens.set(key, token)
+    return token
+  }
+
+  private currentRecoveryVerificationToken(memberId: AgentTeamMemberId, lane: 'timely' | 'ordinary' | 'recovery'): number {
+    return this.recoveryVerificationTokens.get(`${memberId}:${lane}`) ?? 0
+  }
+
+  /** Start one tracked verification: the Host owns the promise until it settles, whatever supersedes it. */
+  private trackRecoveryEffect(memberId: AgentTeamMemberId, effect: Promise<'applied' | 'superseded'>): void {
+    const tracked = effect.finally(() => { this.recoveryEffects.delete(tracked) })
+    this.recoveryEffects.add(tracked)
+    void tracked.catch(() => {}) // the effect handles its own outcome; the tracked copy must never reject unhandled
+  }
   /**
    * Members whose automatic notification retry is stopped by a failed flush or delivery. The debt stands and the
    * diagnostic is kept; explicit recovery (activation, session transition, new generation) is the way back in.
@@ -900,8 +962,17 @@ export default class AgentTeam extends TypertRemoteService {
     // `agent/inbox/spliced` deliberately carries no cancellation owner, so a
     // claimed notice is a normal consumed wake, while a discarded one the Host
     // did not itself retire is the narrowest Team-owned signal of a drop.
-    this.ctx.on('agent/inbox/claimed', ({ message }) => {
+    this.ctx.on('agent/inbox/claimed', ({ agent, message }) => {
       this.pendingTeamWakes.delete(message.id)
+      // A claim is the middle of the three-stage journey: the notice left the
+      // durable queue but no `user/message` proves request input yet. Track it
+      // so the turn's outcome names the exact stage — a completed turn
+      // settles it, a blocked turn reports the claimed-never-admitted window.
+      if (this.isTeamWake(message)) {
+        const claimed = this.claimedTeamNotices.get(agent.id) ?? []
+        claimed.push(message.id)
+        this.claimedTeamNotices.set(agent.id, claimed)
+      }
     })
     this.ctx.on('agent/inbox/discarded', ({ agent, message }) => {
       // A discard this Host itself initiated is expected whatever tracked it: the
@@ -921,10 +992,31 @@ export default class AgentTeam extends TypertRemoteService {
     // aborted, max-tokens — neither releases nor arms. The attempt runs from a
     // fresh stack so the observer never blocks or awaits the Agent loop.
     this.ctx.on('session/event', (session, event) => {
-      if (event.type !== 'turn/end' || event.data.reason.kind !== 'completed') return
+      // A real admission — the claimed notice's `user/message` reaching the
+      // log — closes the claim stage: only turns that end without one report
+      // claimed-never-admitted.
+      if (event.type === 'user/message') {
+        const claimed = this.claimedTeamNotices.get(session.id)
+        const id = (event.data as { id?: unknown }).id
+        if (claimed !== undefined && typeof id === 'string') {
+          const index = claimed.indexOf(id)
+          if (index >= 0) claimed.splice(index, 1)
+        }
+        return
+      }
+      if (event.type !== 'turn/end') return
       for (const [memberId, handle] of this.handles) {
         if (handle.agent.session !== session) continue
-        this.ordinaryScheduler.onCompletedTurn(memberId)
+        // A turn that ends without admitting its claimed Team notices is the
+        // claimed-never-admitted window: the notices left the durable queue,
+        // no `user/message` exists, and the facts stay owed and unread. The
+        // precise stage is named once per turn, never silently dropped.
+        const claimed = this.claimedTeamNotices.get(session.id)
+        this.claimedTeamNotices.delete(session.id)
+        if (claimed !== undefined && claimed.length > 0 && event.data.reason.kind !== 'completed') {
+          this.ctx.logger.warn(`agent-team: ${claimed.length} claimed Team notice(s) (${claimed.join(', ')}) never reached request input: the turn ended '${event.data.reason.kind}' after the claim, so the notices are not admitted; the durable facts stay owed and unread, and the next rederivation presents them at most once per recovery`)
+        }
+        if (event.data.reason.kind === 'completed') this.ordinaryScheduler.onCompletedTurn(memberId)
         return
       }
     })
@@ -951,11 +1043,16 @@ export default class AgentTeam extends TypertRemoteService {
         // drains them all.
         await Promise.all([...this.memberLifecycleTails.values(), ...this.additionLifecycleTails.values()])
         await this.reminderEvaluationTail
+        // The recovery verifications are Host-owned: the drain waits for every
+        // in-flight confirmation so no result is left unowned at unload. Their
+        // own guards decide what a settled result may still write.
+        await Promise.all([...this.recoveryEffects].map(promise => promise.catch(() => {})))
         await Promise.all([...this.handles.values()].map(handle => this.disposeWithWakeGuard(handle)))
         this.handles.clear()
         this.modelSelections.clear()
         this.memberRuntime.disposeAll()
         this.runningAgents.clear()
+        this.claimedTeamNotices.clear()
         await domain.close()
         await this.backend?.close()
       } catch (error) {
@@ -1408,8 +1505,115 @@ export default class AgentTeam extends TypertRemoteService {
       await this.reactivateMember(request.memberId)
       return Object.freeze({ status: this.memberStatus(member) })
     }
-    this.steerResume(member, this.manualResumeText(), 'operator recovery')
-    return Object.freeze({ status: this.memberStatus(member) })
+    // The operator recovery re-verifies what a stop names before anything
+    // re-arms: the stored-prefix read and the durability confirmation both
+    // have to succeed AND apply — a superseded outcome (unload, suspend, a
+    // newer verification, a generation that moved on) ends the recovery here,
+    // never falls through to a continuation. The verification runs inside the
+    // Member's lifecycle chain — Host-tracked and drainable — and every await
+    // returns through the same guards. A still-failing stage keeps or
+    // re-establishes its stop with the precise reason — the automatic path
+    // stays stopped — while the continuation itself still steers the
+    // unchanged generation, because the operator asked for it.
+    // The operator recovery re-verifies what a stop names before anything
+    // re-arms: the stored-prefix read and the durability confirmation both
+    // have to succeed AND apply — a superseded outcome (unload, suspend, a
+    // newer verification, a generation that moved on) ends the recovery here,
+    // never falls through to a continuation. The whole journey, including the
+    // final guard and the steer itself, lives inside the Member's lifecycle
+    // chain — Host-tracked and drainable — so an unload that starts mid-way
+    // serializes behind it and the guards decide with the Host's own state.
+    let steered = false
+    await this.enqueueLifecycle(request.memberId, async () => {
+      let live = this.handles.get(request.memberId)
+      if (live === undefined || live.agent !== handle.agent) return
+      if (await this.recoverNotificationBookkeeping(member, live.agent) === 'superseded') return
+      live = this.handles.get(request.memberId)
+      const afterRead = this.requireLedger().getMember(request.memberId)
+      if (live === undefined || live.agent !== handle.agent || afterRead === undefined || afterRead.sessionId !== live.agent.id || afterRead.state !== 'enabled') return
+      if (await this.verifyRecoveryDurability(afterRead, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' }) === 'superseded') return
+      // The final unified check, immediately before the steer: the Host still
+      // accepts, the exact Agent is live, the ledger still binds this
+      // Session, the Member is enabled, and nothing is retiring.
+      live = this.handles.get(request.memberId)
+      const beforeSteer = this.requireLedger().getMember(request.memberId)
+      if (live === undefined || live.agent !== handle.agent || beforeSteer === undefined
+        || beforeSteer.sessionId !== live.agent.id || beforeSteer.state !== 'enabled'
+        || !this.accepting || this.retiringAgents.has(live.agent)) return
+      this.steerResume(member, this.manualResumeText(), 'operator recovery')
+      steered = true
+    })
+    if (!steered) {
+      this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ended without a continuation: the re-verification did not apply (superseded by unload, suspension, a newer verification, or a generation that moved on); the successor's own activation rederives the durable facts`)
+    }
+    return Object.freeze({ status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
+  }
+
+  /**
+   * The durability half of an explicit recovery: confirm the Session medium
+   * can actually take a notice. A successful flush clears the flush-stage
+   * stops; a rejection, a no-listener flush, or a composition without any
+   * durability capability keeps or re-establishes the stop with its precise
+   * reason. Awaited on the operator-recovery path so the outcome is known
+   * before the recovery reports; the activation-path check runs from the
+   * delivery with exact-generation guards instead.
+   */
+  private async verifyRecoveryDurability(member: AgentTeamAgentMember, agent: Agent, context: {
+    readonly scope: string
+    readonly causeText: string
+    readonly attempt?: number
+    readonly lane?: NotificationLane
+    readonly facts?: string
+  }): Promise<'applied' | 'superseded'> {
+    // Each verification supersedes the previous one for this Member: a late
+    // result of an older attempt must never rewrite what a newer attempt —
+    // for example a successful explicit recovery — already settled. Every
+    // await returns through the same lifecycle guards: exact Agent identity,
+    // the durable binding, enabled state, a Host that still accepts, and no
+    // retirement in flight.
+    const lane = context.lane ?? 'recovery'
+    const token = this.beginRecoveryVerification(member.memberId, lane)
+    const superseded = (): boolean => {
+      if (this.currentRecoveryVerificationToken(member.memberId, lane) !== token) return true
+      const live = this.handles.get(member.memberId)?.agent
+      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      // memberForAgent resolves by handle, not by the durable binding: the
+      // ledger's current Session must still be exactly the one verified.
+      const bound = liveMember === undefined ? undefined : this.requireLedger().getMember(liveMember.memberId)
+      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
+      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return true
+      return false
+    }
+    const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
+    if (sessions === undefined) {
+      if (superseded()) return 'superseded'
+      this.setStopStage(member.memberId, 'flush', {
+        detail: 'no durability capability is composed to confirm queued notices against',
+        ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
+      return 'applied'
+    }
+    try {
+      const participated = await sessions.flush(agent.session)
+      if (superseded()) return 'superseded'
+      if (participated) {
+        this.clearStopStage(member.memberId, 'flush')
+        return 'applied'
+      }
+      this.setStopStage(member.memberId, 'flush', {
+        detail: 'flush confirmed no durability listener: queued notices are not durable',
+        ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
+      this.ctx.logger.warn(`agent-team: Team Inbox notice flush found no durability listener for ${context.scope} cause ${context.causeText} stage 'flush'${context.facts === undefined ? '' : ` (${context.facts})`}: the queued notice is not durable, the durable unread facts and control markers stand, and the automatic notification retry is stopped until explicit recovery`)
+      this.emitMemberPresenceChanged(member)
+      return 'applied'
+    } catch (error) {
+      if (superseded()) return 'superseded'
+      this.setStopStage(member.memberId, 'flush', {
+        detail: `flush rejected: ${failureDetail(error)}`,
+        ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
+      this.ctx.logger.warn(`agent-team: Team Inbox notice flush failed for ${context.scope} cause ${context.causeText} stage 'flush'${context.facts === undefined ? '' : ` (${context.facts})`}: ${failureDetail(error)}; the queued notice stays for this generation, the durable unread facts and control markers stand, the automatic notification retry is stopped until explicit recovery`)
+      this.emitMemberPresenceChanged(member)
+      return 'applied'
+    }
   }
 
   /**
@@ -1613,26 +1817,23 @@ export default class AgentTeam extends TypertRemoteService {
   private steerResume(member: AgentTeamAgentMember, text: string, trigger: 'automatic recovery' | 'operator recovery'): void {
     const handle = this.handles.get(member.memberId)
     if (handle === undefined) throw new Error(`member '${member.handle}' has no active session`)
-    const material = this.requireLedger().notificationSnapshot(member.memberId)
-    const notifications = material.threads
-    const mainNotifications = material.main
-    const notice = notifications.length === 0 && mainNotifications.length === 0 ? undefined : this.notificationText(handle.agent, notifications, member.memberId, mainNotifications, undefined, text)
-    const body = notice === undefined ? text : `${text}\n\n${notice.text}`
+    // The continuation carries the recovery instruction alone — never a
+    // merged whole-Inbox dump. The durable facts rederive through the bounded
+    // per-lane delivery right after, so each lane's notice stays scoped to
+    // its own facts and the unknown-window bound holds per activation.
     const hint = createUserMessage({
-      content: [{ type: 'text', text: body }],
+      content: [{ type: 'text', text }],
       source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_RECOVERY_NOTICE_SUMMARY,
-        teamFacts: teamMessageSurface(body, notice?.messages ?? [], notice?.activities ?? []) },
+        teamFacts: teamMessageSurface(text, [], []) },
     })
-    for (const pending of [...handle.agent.inbox.nextStep, ...handle.agent.inbox.nextTurn]) {
-      if (this.isInboxNotice(pending)) this.removeExpectedTeamWake(handle.agent, pending)
-    }
     this.trackTeamWake(handle.agent, hint)
     handle.agent.steer(hint)
-    // The recovery continuation carries the durable Inbox with it, so an armed
-    // ordinary batch is presented by it: consume the batch, and leave the
-    // cooldown alone — another's wake is not an ordinary automatic wake.
+    // An armed ordinary batch is presented by the per-lane rederivation this
+    // reissue triggers: consume the batch, and leave the cooldown alone —
+    // another's wake is not an ordinary automatic wake.
     this.ordinaryScheduler.consume(member.memberId)
-    this.ctx.logger.info(`agent-team: ${trigger} continuation steered for ${this.memberScope(member.memberId, handle.agent.session.id)}${notifications.length === 0 && mainNotifications.length === 0 ? '' : ` carrying ${this.notificationIdentity(notifications, mainNotifications)}`}: it is queued for the Member's next step, not yet read by the model`)
+    this.notifyMember(handle.agent, { kind: 'running', recoveryReissue: true })
+    this.ctx.logger.info(`agent-team: ${trigger} continuation steered for ${this.memberScope(member.memberId, handle.agent.session.id)}: the recovery instruction is queued for the Member's next step and the durable Inbox rederives through the bounded per-lane delivery, not yet read by the model`)
   }
 
   /** Automatic-recovery wakeup; throwing tells the coordinator the target is gone. */
@@ -2617,6 +2818,141 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
+   * Rederive the two lanes' delivery bookkeeping for a fresh process from the
+   * Member's trusted Session prefix. The fold yields the batch digest the
+   * newest queued-or-admitted notice binds per lane; the first rederivation
+   * after activation verifies it against a live `planInboxDelivery` run before
+   * anything stands down — a covered record is never copied from the dead
+   * process. An admitted notice's timestamp anchors the ordinary cooldown the
+   * dead process would have kept, and claimed-never-admitted notices leave one
+   * precise diagnostic: queue evidence is not presentation, so no coverage is
+   * invented for them. A failed stored-Session read is conservative: the
+   * bookkeeping stays empty and every durable unread fact rederives on the
+   * next wake, which is the pre-recovery behavior, never a skipped delivery.
+   */
+  private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent): Promise<'applied' | 'superseded'> {
+    // A read epoch the application guards check: a newer re-verification on
+    // the same Member supersedes an older one, so a late failure cannot
+    // rebuild a stop that a newer success already cleared.
+    const epoch = (this.recoveryReadEpochs.get(member.memberId) ?? 0) + 1
+    this.recoveryReadEpochs.set(member.memberId, epoch)
+    const read = await this.sessionReader.read(agent.session.id)
+    // The stored read is an await: everything applied below returns through
+    // the lifecycle guards, so a generation that moved on during the read
+    // inherits neither stops nor rederived coverage.
+    const superseded = (): boolean => {
+      const live = this.handles.get(member.memberId)?.agent
+      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      const bound = liveMember === undefined ? undefined : this.requireLedger().getMember(liveMember.memberId)
+      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
+      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return true
+      return false
+    }
+    if (!read.ok) {
+      if (superseded() || this.recoveryReadEpochs.get(member.memberId) !== epoch) return 'superseded'
+      // The trusted evidence rederivation is blocked: not a fallback to the
+      // old blind delivery. The stop names the read stage, the generic
+      // activation never clears it, and the next successful read — from an
+      // explicit recovery re-verification or a repaired store — releases it.
+      this.setStopStage(member.memberId, 'recovery-read', {
+        detail: `the stored Session could not be read (${read.failure.kind}): ${read.failure.detail}`,
+        occurredAt: new Date().toISOString() })
+      this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
+      return 'applied'
+    }
+    if (superseded() || this.recoveryReadEpochs.get(member.memberId) !== epoch) return 'superseded'
+    // A readable prefix re-arms the recovery path — and only that path: a
+    // delivery or flush stop from a failed attempt stands until its own
+    // re-verification.
+    this.clearStopStage(member.memberId, 'recovery-read')
+    const fold = foldNotificationRecovery(read.inspection.events as never)
+    const batches: { timely?: string; ordinary?: string } = {}
+    const sources: { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding } = {}
+    // Only a settled outcome may stand a lane down: a queued notice still
+    // rides toward presentation, and an admitted one counts when a completed
+    // turn consumed it. An admitted notice whose turn failed, was blocked, or
+    // never ended is the unknown window — no coverage, so the activation
+    // delivers its one bounded hint instead.
+    if (fold.timely.batch !== undefined && fold.timely.settled) { batches.timely = fold.timely.batch; if (fold.timely.source !== undefined) sources.timely = fold.timely.source }
+    if (fold.ordinary.batch !== undefined && fold.ordinary.settled) { batches.ordinary = fold.ordinary.batch; if (fold.ordinary.source !== undefined) sources.ordinary = fold.ordinary.source }
+    if (batches.timely !== undefined || batches.ordinary !== undefined) {
+      this.recoveredNotificationBatches.set(member.memberId, batches)
+      this.recoveredNotificationSources.set(member.memberId, sources)
+    }
+    if (fold.ordinary.lastWakeMs !== undefined) this.ordinaryScheduler.noteWake(member.memberId, fold.ordinary.lastWakeMs)
+    const lost = fold.timely.claimed.length + fold.ordinary.claimed.length
+    if (lost > 0) {
+      this.ctx.logger.warn(`agent-team: notification recovery found ${lost} claimed-never-admitted Team notice(s) in the trusted Session prefix for member '${this.memberLabel(member.memberId)}' (timely ${fold.timely.claimed.length}, ordinary ${fold.ordinary.claimed.length}); their facts stay owed in the ledger — queue evidence is not presentation, and this activation rederives them at most once`)
+    }
+    const admitted = fold.timely.admitted.length + fold.ordinary.admitted.length
+    if (admitted > 0 || fold.ordinary.lastWakeMs !== undefined) {
+      this.ctx.logger.info(`agent-team: notification recovery rederived ${admitted} admitted notice(s) from the trusted Session prefix for member '${this.memberLabel(member.memberId)}' (timely ${fold.timely.admitted.length}, ordinary ${fold.ordinary.admitted.length}${fold.ordinary.lastWakeMs === undefined ? '' : `, wake anchored ${new Date(fold.ordinary.lastWakeMs).toISOString()}`}); admitted-unread facts inside their batch keep their covered standing and do not re-present`)
+    }
+    return 'applied'
+  }
+
+  /**
+   * Turn the trusted batch digests into the first rederivation's covered
+   * records, once: each lane's live material is planned fresh and stands down
+   * only when its own `delivered` record hashes to the trusted batch — an
+   * unchanged unread set the dead process really presented. A digest mismatch
+   * (new facts, reordered material, a dropped thread) leaves the lane
+   * uncovered, so the activation re-presents the whole bounded batch instead
+   * of trusting a stale record.
+   */
+  private consumeRecoveredCoverage(memberId: AgentTeamMemberId, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): InboxNoticeDelivery | undefined {
+    const batches = this.recoveredNotificationBatches.get(memberId)
+    if (batches === undefined) return undefined
+    const sources = this.recoveredNotificationSources.get(memberId)
+    this.recoveredNotificationBatches.delete(memberId)
+    this.recoveredNotificationSources.delete(memberId)
+    const previous = this.inboxNoticeDeliveries.get(memberId)
+    // A fact the trusted source never rendered is debt, not coverage: the
+    // thread holding it stays owed so the next signature re-attempts it
+    // instead of treating the whole plan as answered. The timely lane
+    // presents fact-level detail, so any ref the source did not render is
+    // debt; the ordinary lane presents whole-thread route counts, so its
+    // debt is what the source itself recorded as omitted.
+    const unpaidThreads = (lane: 'timely' | 'ordinary', source: NoticeSourceBinding | undefined, material: LaneMaterial): readonly AgentTeamThreadRef[] => {
+      if (source === undefined) return []
+      const rendered = new Set(source.factRefs)
+      const owed: AgentTeamThreadRef[] = []
+      for (const { item, facts } of material.threads) {
+        const threadRef = item.thread.threadRef
+        const unpaid = facts.some(fact => {
+          if (fact.fact.kind !== 'message' && fact.fact.kind !== 'activity') return lane === 'timely'
+          const ref = fact.fact.kind === 'message' ? fact.fact.message.messageRef : fact.fact.activity.activityRef
+          return lane === 'timely' ? !rendered.has(ref) : source.omissions.includes(ref)
+        })
+        if (unpaid) owed.push(threadRef)
+      }
+      return owed
+    }
+    const verify = (lane: 'timely' | 'ordinary', batch: string | undefined, material: LaneMaterial): LaneDeliveryState | undefined => {
+      if (batch === undefined) return undefined
+      const plan = this.inboxDeliveryPlan(material.threads, material.main)
+      // The digest anchors the whole record the dead process planned, so a
+      // changed material re-presents instead of trusting a stale record.
+      if (plan.delivered === '' || deliveryBatchId(plan.delivered) !== batch) return undefined
+      return { covered: plan.delivered, attempt: previous?.[lane]?.attempt ?? 0, undelivered: [...unpaidThreads(lane, sources?.[lane], material)] }
+    }
+    const timely = verify('timely', batches.timely, lanes.timely)
+    const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)
+    if (timely === undefined && ordinary === undefined) return undefined
+    // The verified coverage becomes the Member's standing runtime bookkeeping:
+    // without this write the next ordinary commit or input edge would plan
+    // against an empty `covered` and re-present the very batch the trusted
+    // prefix already answered. It stands until a legitimate invalidation —
+    // new facts, a failed delivery, a generation change.
+    const recovered: InboxNoticeDelivery = {
+      ...(timely === undefined ? {} : { timely }),
+      ...(ordinary === undefined ? {} : { ordinary }),
+    }
+    this.inboxNoticeDeliveries.set(memberId, { ...this.inboxNoticeDeliveries.get(memberId), ...recovered })
+    return recovered
+  }
+
+  /**
    * Jobs this Agent owns that cannot survive a generation swap: any
    * running/stopping job, and any settled job whose terminal output was
    * never reported (disposal would silently discard it). In-place hard
@@ -2890,6 +3226,20 @@ export default class AgentTeam extends TypertRemoteService {
         this.contextManagement.repairContinuations(created.agent, state)
         // Carried input redelivery binds to the committed transition target (this Session), so a crash after the binding flipped still replays here.
         recoveryCarried = await this.replayCarriedInput(member, created.agent, generationStarted)
+        // A fresh process starts with empty delivery bookkeeping; without the
+        // trusted prefix an activation would re-present facts an earlier
+        // process already admitted. The fold rederives covered and the
+        // ordinary wake anchor from the Session log alone — the ledger stays
+        // the only authority for what is unread. A planned successor skips
+        // this: exact generation never inherits a dead process's coverage. A
+        // superseded fold (the generation moved on during the read) skips the
+        // activation notice entirely — the successor's own activation
+        // rederives.
+        if (await this.recoverNotificationBookkeeping(member, created.agent) === 'superseded') {
+          this.ctx.logger.info(`agent-team: activation for member '${this.memberLabel(member.memberId)}' skipped its recovery rederivation notice: the fold was superseded while reading the stored prefix; the successor generation rederives`)
+          this.scheduleTaskReminderEvaluation()
+          return
+        }
       } else if (lineageParent !== undefined) {
         recoveryCarried = await this.replayCarriedInput(member, created.agent, generationStarted)
       }
@@ -3008,9 +3358,24 @@ export default class AgentTeam extends TypertRemoteService {
       })
     }
     const capabilityWarnings = this.memberRuntime.capabilityWarningsFor(member.memberId)
+    // A stopped notification retry is not a failing Member: it runs, but its
+    // automatic notice path is stopped until an explicit recovery. The typed
+    // diagnostic rides the healthy row so the operator sees why the durable
+    // debt is not being presented, without any new surface.
+    const stop = this.notificationStops.get(member.memberId)
+    const stopStages = stop === undefined ? [] : (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
+      .filter(([, detail]) => detail !== undefined)
+      .map(([stage, detail]) => ({ stage, detail: detail! }))
+    const firstStage = stopStages[0]?.detail
     return Object.freeze({
       member, availability: 'active', presence: handle.agent.status === 'running' ? 'working' : 'available',
       capabilityState,
+      ...(stopStages.length === 0 || firstStage === undefined ? {} : { diagnostic: {
+        class: 'notification-stopped' as const,
+        detail: stopStages.map(entry => `${entry.stage}: ${entry.detail.detail}`).join(' | '),
+        sessionId: handle.agent.session.id,
+        ...(firstStage.occurredAt === undefined ? {} : { occurredAt: firstStage.occurredAt }),
+      } }),
       ...(capabilityWarnings === undefined ? {} : { capabilityWarnings }),
     })
   }
@@ -3313,15 +3678,35 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private deliverInboxNotice(agent: Agent, member: AgentTeamAgentMember, cause: NotificationCause, sequenced = false): void {
+    // The final delivery gate, one check for every cause: the exact Agent is
+    // still live, the Member is enabled, the Host still accepts, and nothing
+    // is retiring. (The durable Session binding is enforced on the recovery
+    // helpers themselves, whose awaited results are the ones that can lose a
+    // race.) A result that lost the race — an unload, a suspension, a
+    // generation that moved on — delivers nothing and leaves the durable
+    // facts to the successor's own rederivation.
+    const live = this.handles.get(member.memberId)?.agent
+    const bound = this.requireLedger().getMember(member.memberId)
+    if (live !== agent || bound === undefined || bound.state !== 'enabled'
+      || bound.sessionId !== agent.session.id
+      || !this.accepting || this.retiringAgents.has(agent)) {
+      this.ctx.logger.debug(`agent-team: Team Inbox notice not delivered for ${this.memberScope(member.memberId, agent.id)} cause ${this.notificationCauseText(cause)}: the delivery gate found the Member superseded (unload, suspension, a newer generation, or a retirement in flight); the durable facts stay owed and the successor rederives`)
+      return
+    }
     const material = this.requireLedger().notificationSnapshot(member.memberId)
     const notifications = material.threads
     const mainNotifications = material.main
     const scope = this.memberScope(member.memberId, agent.id)
     const causeText = this.notificationCauseText(cause)
-    // Explicit recovery re-arms a stopped Member: an activation is the
-    // operator's own action, and a session transition is a new generation
-    // rederiving the same durable facts.
-    if (cause.kind === 'transition' || cause.kind === 'activation') this.notificationStops.delete(member.memberId)
+    // A recovery-read stop means the trusted evidence rederivation itself is
+    // blocked: no activation may fall back to the old blind delivery, because
+    // presenting anything without a readable prefix is exactly what the stop
+    // exists to prevent. Only a successful stored-prefix read clears it.
+    const existingStop = this.notificationStops.get(member.memberId)
+    if (existingStop?.stages['recovery-read'] !== undefined) {
+      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the recovery evidence rederivation is stopped by an unreadable stored Session (${existingStop.stages['recovery-read']!.detail}); the durable unread facts stay owed until a successful re-verification`)
+      return
+    }
     if (notifications.length === 0 && mainNotifications.length === 0) {
       this.dropInboxCoverage(member.memberId)
       // Nothing unread anywhere: an armed batch would have nothing to release.
@@ -3332,10 +3717,17 @@ export default class AgentTeam extends TypertRemoteService {
     // A stopped Member's automatic notification retry waits for explicit
     // recovery: the ledger debt stands, the diagnostic is kept, and a commit,
     // deadline or status edge must not spin on a Session that could not take
-    // the last notice.
+    // the last notice. A recovery cause is not an automatic edge — it is the
+    // re-run of the failed stage itself, so it passes this gate and the
+    // attempt clears the stage it owns before spending it again.
     const stop = this.notificationStops.get(member.memberId)
-    if (stop !== undefined) {
-      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the automatic notification retry is stopped by an earlier failed ${stop.lane} delivery (${stop.detail}); the durable unread facts stay owed for explicit recovery`)
+    const reattemptingRecoveryStage = cause.kind === 'activation' || cause.kind === 'transition'
+      || (cause.kind === 'running' && cause.recoveryReissue === true)
+    if (stop !== undefined && !reattemptingRecoveryStage) {
+      const stages = (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
+        .filter(([, detail]) => detail !== undefined)
+        .map(([stage, detail]) => `${stage}${detail!.lane === undefined ? '' : ` (${detail!.lane} lane)`}: ${detail!.detail}`)
+      this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the automatic notification retry is stopped by earlier failed stages (${stages.join(' | ')}); the durable unread facts stay owed for explicit recovery`)
       return
     }
     // Any ordinary next-turn input already queued (a rollover's or recovery's
@@ -3345,12 +3737,23 @@ export default class AgentTeam extends TypertRemoteService {
       sequenced = agent.inbox.nextTurn.some(message => message.source.kind === 'user')
     }
     const lanes = splitInboxLanes({ threads: notifications, main: mainNotifications })
-    const previous = this.inboxNoticeDeliveries.get(member.memberId)
+    const previous = this.consumeRecoveredCoverage(member.memberId, lanes) ?? this.inboxNoticeDeliveries.get(member.memberId)
     const plans = planTwoLaneInboxDelivery({
       timely: lanes.timely, ordinary: lanes.ordinary,
       covered: { timely: previous?.timely?.covered, ordinary: previous?.ordinary?.covered },
       undelivered: { timely: previous?.timely?.undelivered, ordinary: previous?.ordinary?.undelivered },
     })
+    // A recovery cause is bounded to ONE notice per activation: the uncertain
+    // window's hint is the timely lane's own summons, and an ordinary backlog
+    // behind it stays owed in the ledger for the next window instead of
+    // stacking a second recovery notice onto the same wake. The ordinary debt
+    // keeps its unread standing, so the next commit arms a window that
+    // re-presents it.
+    if (reattemptingRecoveryStage && plans.timely.trigger !== undefined) {
+      this.ctx.logger.debug(`agent-team: Team Inbox ordinary notice not delivered for ${scope} cause ${causeText}: lane 'ordinary' keeps its debt for the next window — one bounded notice per recovery activation`)
+      this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
+      return
+    }
     // The reader's own summons goes first, alone: the timely notice carries no
     // ordinary backlog, and it withdraws the stale ordinary notice it supersedes
     // while the ordinary facts keep their debt.
@@ -3359,18 +3762,21 @@ export default class AgentTeam extends TypertRemoteService {
       this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
       // The timely delivery may have withdrawn the stale ordinary notice and
       // dropped that lane's coverage, so the ordinary plan rederives against
-      // the post-delivery state instead of the snapshot taken above.
+      // the post-delivery state instead of the snapshot taken above — over that
+      // lane's own material, never the both-lane snapshot: a Main entry the
+      // timely notice already presented was never ordinary debt.
       const after = this.inboxNoticeDeliveries.get(member.memberId)
-      ordinaryPlan = this.inboxDeliveryPlan(lanes.ordinary.threads, mainNotifications, {
+      ordinaryPlan = this.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main, {
         covered: after?.ordinary?.covered,
         undelivered: after?.ordinary?.undelivered,
       })
     }
     if (ordinaryPlan.trigger === undefined) {
       // Every unread fact the pending notice already presents, so an armed
-      // batch would have nothing new to release: its window is dropped with
-      // the coverage it can no longer answer.
-      this.ordinaryScheduler.forget(member.memberId)
+      // batch would have nothing new to release: the window is dropped with
+      // the coverage it can no longer answer. The wake anchor survives — the
+      // cooldown the trusted recovery restored is still the Member's own.
+      this.ordinaryScheduler.consume(member.memberId)
       if (plans.timely.trigger === undefined) {
         const facts = this.notificationIdentity(notifications, mainNotifications)
         this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: ${plans.timely.signature === '' && plans.ordinary.signature === ''
@@ -3456,17 +3862,6 @@ export default class AgentTeam extends TypertRemoteService {
     const causeText = this.notificationCauseText(cause)
     const facts = this.notificationIdentity(material.threads, material.main)
     const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
-    // steerResume already combines the recovery instruction and these durable
-    // facts. Its synchronous running transition must not replace that notice.
-    if (pending.some(message => this.isRecoveryNotice(message))) {
-      this.coverLaneFacts(member.memberId, lane, plan)
-      // The recovery instruction already carries these durable facts, so an
-      // armed ordinary batch is presented with them even though no new wake
-      // runs: consume it, but do not restart the cooldown on another's wake.
-      if (lane === 'ordinary') this.ordinaryScheduler.consume(member.memberId)
-      this.ctx.logger.info(`agent-team: Team Inbox notice carried by the queued recovery instruction for ${scope} cause ${causeText} lane '${lane}' (${facts}): queued with that recovery instruction, not yet read by the model`)
-      return
-    }
     if (lane === 'timely') {
       for (const message of pending) {
         if (this.isInboxNotice(message) && this.pendingLaneOf(message) === 'ordinary'
@@ -3487,6 +3882,10 @@ export default class AgentTeam extends TypertRemoteService {
       source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY, teamFacts: teamMessageSurface(notice.text, notice.messages, notice.activities, source) },
     })
     this.trackTeamWake(agent, hint, lane)
+    // The queue write is this attempt's stage to spend: a new delivery
+    // supersedes the previous failure, and a new failure re-establishes it
+    // with its own reason.
+    this.clearStopStage(member.memberId, 'delivery')
     const attempt = this.beginLaneDelivery(member.memberId, lane, plan, notice.undelivered)
     try {
       // Steer normally claims the nearest step boundary — which would
@@ -3502,7 +3901,7 @@ export default class AgentTeam extends TypertRemoteService {
       // the facts stay owed, the diagnostic stands, and only an explicit
       // recovery — activation, a session transition, or a new generation —
       // re-arms the notice path.
-      this.notificationStops.set(member.memberId, { detail: failureDetail(error), lane, occurredAt: new Date().toISOString() })
+      this.setStopStage(member.memberId, 'delivery', { detail: failureDetail(error), lane, occurredAt: new Date().toISOString() })
       if (error instanceof AgentTeamInvariantError) throw error
       this.ctx.logger.warn(`agent-team: Team Inbox notice delivery failed for ${scope} cause ${causeText} attempt ${attempt} lane '${lane}' (${facts}): ${failureDetail(error)}; the operation is committed and stands, the failed delivery is not retried automatically, and the durable unread facts stay owed for explicit recovery`)
       return
@@ -3515,6 +3914,21 @@ export default class AgentTeam extends TypertRemoteService {
       this.ordinaryScheduler.noteWake(member.memberId, Date.now())
       this.ordinaryScheduler.consume(member.memberId)
     }
+    // A queued notice is delivery intent, not durability: on the recovery
+    // entries this card owns — an activation or a session transition's
+    // rederivation — confirm the Session medium actually took the notice.
+    // Every outcome that leaves the notice not durable stops this Member's
+    // automatic notification retry with the flush stage named: a rejected
+    // listener, a flush with no durability listener at all, and a composition
+    // with no durability capability to confirm against (the notice would be
+    // lost to a crash either way, so nothing further may ride on it until an
+    // explicit recovery re-arms the path). The verification is a Host-tracked
+    // promise: the shutdown drain awaits it, its result carries the exact
+    // generation and lifecycle guards, and a newer verification supersedes it.
+    // The in-process commit, release and recovery-reissue deliveries keep
+    // N07's shape — a failed steer there already stops the retry.
+    if (cause.kind !== 'activation' && cause.kind !== 'transition') return
+    this.trackRecoveryEffect(member.memberId, this.verifyRecoveryDurability(member, agent, { scope, causeText, attempt, lane, facts }))
   }
 
   /** Which lane a queued Inbox notice belongs to, from the wake tracked when it was queued. */
@@ -3901,9 +4315,37 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** Forget a Member's notice delivery entirely: a new generation starts over. */
+  /** One stage's unresolved reason, preserving every other stage's entry. */
+  private setStopStage(memberId: AgentTeamMemberId, stage: NotificationStopStage, detail: NotificationStopStageDetail): void {
+    const current = this.notificationStops.get(memberId)
+    const stages: Record<NotificationStopStage, NotificationStopStageDetail | undefined> = {
+      delivery: current?.stages.delivery,
+      flush: current?.stages.flush,
+      'recovery-read': current?.stages['recovery-read'],
+      [stage]: detail,
+    }
+    this.notificationStops.set(memberId, Object.freeze({ stages: Object.freeze(stages) }))
+  }
+
+  /** One stage re-verified successfully: its entry clears, the others stand. */
+  private clearStopStage(memberId: AgentTeamMemberId, stage: NotificationStopStage): void {
+    const current = this.notificationStops.get(memberId)
+    if (current === undefined || current.stages[stage] === undefined) return
+    const stages: Record<NotificationStopStage, NotificationStopStageDetail | undefined> = {
+      delivery: current.stages.delivery,
+      flush: current.stages.flush,
+      'recovery-read': current.stages['recovery-read'],
+      [stage]: undefined,
+    }
+    if (stages.delivery === undefined && stages.flush === undefined && stages['recovery-read'] === undefined) this.notificationStops.delete(memberId)
+    else this.notificationStops.set(memberId, Object.freeze({ stages: Object.freeze(stages) }))
+  }
+
   private clearMemberNotificationState(memberId: AgentTeamMemberId): void {
     this.inboxNoticeDeliveries.delete(memberId)
+    this.recoveredNotificationBatches.delete(memberId)
     this.notificationStops.delete(memberId)
+    this.recoveryVerificationTokens.delete(memberId)
     this.ordinaryScheduler.forget(memberId)
   }
 

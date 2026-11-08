@@ -308,6 +308,43 @@ describe('Team agent surfaces', () => {
     await b.runtime.dispose()
   })
 
+  it('offers the same recovery entry on a notification-stopped Member that still reports available or working', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    b.members.mockImplementation(async () => ({ ok: true, value: [
+      b.status('member:healthy', 'w1', 'healthy', 'available'),
+      // A stopped automatic notification retry with the Member otherwise
+      // healthy: the diagnostic rides the row, the presence stays available
+      // or working, and the same explicit recovery entry reaches it.
+      b.status('member:stopped-flush', 'w1', 'stopped-flush', 'available',
+        { class: 'notification-stopped', detail: 'flush: flush confirmed no durability listener: queued notices are not durable' }),
+      b.status('member:stopped-read', 'w1', 'stopped-read', 'working',
+        { class: 'notification-stopped', detail: 'recovery-read: the stored Session could not be read (corrupt)' }),
+    ] }))
+    b.publishProjectUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('healthy')
+
+    // The healthy Member's menu has no recovery entry.
+    fireEvent.click(b.view.getByRole('button', { name: 'healthy 的操作' }))
+    let menu = await within(document.body).findByRole('menu')
+    expect(within(menu).queryByRole('menuitem', { name: '恢复' })).toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape' })
+
+    // Both stopped Members — available and working — offer the entry, and it
+    // routes through the same Host remote the error rows use.
+    for (const handle of ['stopped-flush', 'stopped-read']) {
+      fireEvent.click(b.view.getByRole('button', { name: `${handle} 的操作` }))
+      menu = await within(document.body).findByRole('menu')
+      const entry = within(menu).getByRole('menuitem', { name: '恢复' })
+      fireEvent.click(entry)
+      await waitFor(() => {
+        expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ memberId: `member:${handle}` }))
+      })
+      b.recoverMember.mockClear()
+    }
+    await b.runtime.dispose()
+  })
+
   it('offers 恢复 and 重启 in the row menu only where they apply and routes both through the Host remote', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))

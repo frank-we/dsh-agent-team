@@ -88,6 +88,7 @@ export const UI06_SHOTS = join(BROWSER_ARTIFACTS, 'ui-06')
 export const UI07_SHOTS = join(BROWSER_ARTIFACTS, 'ui-07')
 export const UI08_SHOTS = join(BROWSER_ARTIFACTS, 'ui-08')
 export const UI09_SHOTS = join(BROWSER_ARTIFACTS, 'ui-09')
+export const UI10_SHOTS = join(BROWSER_ARTIFACTS, 'ui-10')
 export const SETTINGS_SHOTS = join(BROWSER_ARTIFACTS, 'settings-nav')
 export const MAIN_STREAM_SHOTS = join(BROWSER_ARTIFACTS, 'main-stream')
 /**
@@ -423,5 +424,6 @@ export async function installLocalBundle(): Promise<void> {
   await mkdir(UI07_SHOTS, { recursive: true })
   await mkdir(UI08_SHOTS, { recursive: true })
   await mkdir(UI09_SHOTS, { recursive: true })
+  await mkdir(UI10_SHOTS, { recursive: true })
   await mkdir(SETTINGS_SHOTS, { recursive: true })
 }

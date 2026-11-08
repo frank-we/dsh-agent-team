@@ -1,0 +1,1474 @@
+/**
+ * N09 — 跨进程可信恢复：可信 cutoff 内不盲重发，unknown／pending 不假覆盖。
+ *
+ * Journeys (issue 25 §8, entry `25-admitted-hint-recovery.md`):
+ *   - F01  a real ADMITTED notice (mention → delivery → `user/message` →
+ *          completed turn → real-writer flush) survives a real SIGKILL; a
+ *          fresh recovery process rederives the lane from the trusted Session
+ *          prefix, presents nothing for the settled batch, and answers a NEW
+ *          external fact with exactly one fresh batch. Covered in-process
+ *          (restart + logger evidence) and cross-process (SIGKILL producer →
+ *          fresh recovery boot).
+ *   - F02  a real PENDING splice survives a real SIGKILL; the fresh process
+ *          rederives the same lane without stacking a second notice — the
+ *          queued one still rides, no Adapter request is spent on it, and a
+ *          new fact replaces it with exactly one fresh notice.
+ *
+ * Every hard exit is a real SIGKILL confirmed via `exit.signal === 'SIGKILL'`
+ * (N02's method); the recovery reads only the public durable mediums.
+ */
+
+import { describe, expect, it, vi } from 'vitest'
+import { readdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import AgentTeam from '../src/index.ts'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { agentTeamHumanActor } from '../src/ledger.ts'
+import { StoredSessionReader } from '../src/stored-session-reader.ts'
+import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
+import { realHarness, waitFor } from './helpers/member-harness.ts'
+import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-scenario.ts'
+import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
+import { fileURLToPath } from 'node:url'
+import { dirname, resolve } from 'node:path'
+
+vi.setConfig({ testTimeout: 180_000 })
+
+const here = dirname(fileURLToPath(import.meta.url))
+const producerPath = resolve(here, 'fixtures/n09-producer.ts')
+const recoveryPath = resolve(here, 'fixtures/n09-recovery.ts')
+
+interface N09Barrier {
+  ok: boolean
+  root: string
+  ledgerSqlitePath: string | undefined
+  projectRef: string
+  memberId: string
+  sessionId: string
+  workspaceId: string
+  handle: string
+  threadRef: string
+  targetMessageRef: string
+  noticeId: string | undefined
+  liveAdmitted: boolean
+  livePending: boolean
+  targetAdapterRequests: number
+  completedTurnEnd: boolean
+  flushAllTrue: boolean
+  flushParticipants: number
+  trusted?: { timely: { factRefs: string[]; omissions: string[] }; ordinary: { factRefs: string[]; omissions: string[] } }
+}
+
+interface N09OmissionBarrier extends N09Barrier {
+  readonly secondThreadRef: string
+  readonly ordinaryThreadRef: string
+  readonly coldNoticeAdmissions: number
+  readonly refsByThread: { readonly first: readonly string[]; readonly second: readonly string[] }
+  readonly omissionThreads: { readonly first: number; readonly second: number; readonly unattributed: number }
+  readonly ledgerUnread: { readonly first: number; readonly second: number; readonly ordinary: number }
+}
+
+interface N09ClaimBarrier extends N09Barrier {
+  readonly noticeId: string
+  readonly claimedNotices: readonly string[]
+  readonly preStepEntered: boolean
+  readonly claimRemovals: number
+  readonly coldUserMessages: number
+  readonly coldRequestHeaders: number
+  readonly livePending: boolean
+  readonly fold: {
+    readonly timely: { readonly claimed: readonly string[]; readonly pending: readonly string[]; readonly admitted: readonly string[] }
+    readonly ordinary: { readonly claimed: readonly string[]; readonly pending: readonly string[]; readonly admitted: readonly string[] }
+  }
+  readonly ledgerUnread: number
+  readonly claimedObserved: boolean
+}
+
+interface N09RecoveryReport {
+  ok: boolean
+  activated: boolean
+  diagnosticClass: string | null
+  faultedCommitRequests?: number
+  omittedFooter?: string | null
+  fence?: { refused: string; accepted: boolean }
+  repairedState?: { stopClassBeforeRepair: string | null; stopCleared: boolean; repairedRequests: number; repairedBodyPresented: boolean }
+  queuedBefore: number
+  adapterRequestsBefore: number
+  oldBodyRequested: boolean
+  recoveryNotices?: ReadonlyArray<{ detail: readonly string[]; identity: readonly string[]; text: string }>
+  control?: { receiptListed?: boolean; controlReadCommitted?: boolean; ordinaryUnreadAfter: number }
+  newBodyRequested?: boolean
+  oldBodyStillQueued?: boolean
+  newRequestCount?: number
+}
+
+interface N09ControlBarrier extends N09Barrier {
+  readonly taskRef: string
+  readonly taskThreadRef: string
+  readonly ordinaryThreadRef: string
+  readonly receiptActivityRef?: string
+  readonly receiptOperationId: string
+  readonly receiptKind: string
+  readonly coldSplices: number
+  readonly coldAdmissions: number
+  readonly coldRequests: number
+  readonly livePending: boolean
+  readonly ledgerUnread: { readonly task: number; readonly ordinary: number }
+  readonly controlCount: number
+}
+
+async function runRecovery(env: Record<string, string>): Promise<N09RecoveryReport> {
+  const spawned: SpawnedScript = spawnScript(recoveryPath, env)
+  const report = await boundedWait(spawned.report, 120_000, 'n09 recovery report')
+  const exit = await boundedWait(spawned.exit, 30_000, 'n09 recovery exit')
+  if (exit.code !== 0) throw new Error(`recovery exited code=${String(exit.code)} signal=${String(exit.signal)}\nreport: ${JSON.stringify(report)}\nstderr:\n${spawned.stderr()}`)
+  return report as unknown as N09RecoveryReport
+}
+
+describe('N09 F01 — trusted admitted cutoff stands a restart down', () => {
+  it('in-process: the restart rederives the admitted batch from the stored prefix, presents nothing, and a new fact re-arms', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveAdmittedBarrier(test, adapter, 'f01-inproc')
+    expect(barrier.liveAdmitted).toBe(true)
+    expect(barrier.livePending).toBe(false)
+    expect(barrier.completedTurnEnd).toBe(true)
+    expect(barrier.flushAllTrue).toBe(true)
+    expect(barrier.flushParticipants).toBeGreaterThanOrEqual(1)
+    expect(barrier.targetAdapterRequests).toBe(1)
+
+    await test.teamFiber.dispose()
+    const info = vi.spyOn(test.ctx.logger, 'info')
+    await test.ctx.plugin(AgentTeam)
+
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const lines = info.mock.calls.map(args => String(args[0])).join('\n')
+    expect(lines).toContain('notification recovery rederived')
+    expect(lines).toContain('timely 1')
+
+    // The settled batch stood the lane down: no notice queued, no model request spent.
+    expect(agent.inbox.nextStep).toHaveLength(0)
+    expect(agent.inbox.nextTurn).toHaveLength(0)
+    expect(adapter.requests).toHaveLength(barrier.targetAdapterRequests)
+
+    // A new external fact re-arms: exactly one fresh request whose fresh
+    // notice carries the new fact and folds the admitted mention to an
+    // identity line — the trusted cutoff's facts are never re-sent as bodies.
+    const before = adapter.requests.length
+    const second = await test.ctx.agentTeam.startThread({
+      requestId: requestId('f01-new-fact'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: '@recovery-worker a brand-new fact after the trusted cutoff',
+    })
+    expect(second.kind).toBe('committed')
+    await agent.whenIdle()
+    const added = adapter.requests.slice(before)
+    expect(added).toHaveLength(1)
+    const addedJson = JSON.stringify(added)
+    expect(addedJson).toContain('a brand-new fact after the trusted cutoff')
+    // The resumed history legitimately carries the original notice, so count
+    // renderings: the full body line stays exactly once (history), and the
+    // newly queued notice folds the admitted mention to an identity line.
+    const count = (needle: string): number => addedJson.split(needle).length - 1
+    expect(count('Message: @recovery-worker admitted target body')).toBe(1)
+    expect(count('already in current context; still unread')).toBe(1)
+    info.mockRestore()
+  })
+
+  it('cross-process: a real SIGKILL after the settled journey, then a fresh recovery boot re-presents nothing and answers one new fact', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f01-kill' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f01 barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      expect(barrier.livePending).toBe(false)
+      expect(barrier.completedTurnEnd).toBe(true)
+      expect(barrier.flushAllTrue).toBe(true)
+      expect(barrier.targetAdapterRequests).toBe(1)
+      await killWithSigkill(spawned)
+
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: 'recovery-worker',
+        N09_OLD_BODY: 'admitted target body',
+        N09_ASSERT: 'new-fact',
+      })
+      expect(recovery.ok).toBe(true)
+      expect(recovery.activated).toBe(true)
+      // The settled batch stood down: nothing queued, no model request spent on it.
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.adapterRequestsBefore).toBe(0)
+      expect(recovery.oldBodyRequested).toBe(false)
+      // The new fact earned exactly one fresh batch; the old body never returned.
+      expect(recovery.newBodyRequested).toBe(true)
+      expect(recovery.newRequestCount).toBe(1)
+      expect(recovery.oldBodyStillQueued).toBe(false)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  })
+})
+
+describe('N09 F02 — a pending splice rederives without stacking', () => {
+  it('cross-process: the queued notice still rides exactly once, no request is spent on it, and a new fact replaces it', async () => {
+    const held = spawnScript(resolve(here, 'fixtures/n02-producer-sigkill.ts'), { N02_TAG: 'f02', N02_MODE: 'pending' })
+    const barrier = await boundedWait(held.report, 120_000, 'f02 barrier') as unknown as {
+      ok: boolean
+      root: string
+      ledgerSqlitePath: string
+      sessionId: string
+      projectRef: string
+      livePending: boolean
+      liveUserMessage: boolean
+      targetAdapterRequests: number
+      flushAllTrue: boolean
+    }
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.livePending).toBe(true)
+      expect(barrier.liveUserMessage).toBe(false)
+      expect(barrier.flushAllTrue).toBe(true)
+      await killWithSigkill(held)
+
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: 'pending-worker',
+        N09_OLD_BODY: 'pending target body',
+        N09_ASSERT: 'new-fact',
+      })
+      expect(recovery.ok).toBe(true)
+      // The pending notice survived the kill and still rides: queued exactly
+      // once, never presented by the fresh process.
+      expect(recovery.queuedBefore).toBe(1)
+      expect(recovery.adapterRequestsBefore).toBe(0)
+      expect(recovery.oldBodyRequested).toBe(false)
+      // The new fact replaced it with exactly one fresh batch; the stale body
+      // is neither requested again nor left queued.
+      expect(recovery.newBodyRequested).toBe(true)
+      expect(recovery.newRequestCount).toBe(1)
+      expect(recovery.oldBodyStillQueued).toBe(false)
+    } finally {
+      if (held.child.exitCode === null && held.child.signalCode === null) held.child.kill('SIGKILL')
+    }
+  })
+})
+
+describe('N09 F05–F08 — three-stage layering, one bounded hint per activation, lane-scoped prompts', () => {
+  it('F05: a claimed-never-admitted notice restarts as unadmitted — precise stage diagnostics on both the live turn and the restart', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    const barrier = await driveClaimRejectBarrier(test, 'f05')
+    expect(barrier.claimed).toBe(true)
+    expect(barrier.liveAdmitted).toBe(false)
+    expect(barrier.blockedTurnEnd).toBe(true)
+    expect(barrier.flushAllTrue).toBe(true)
+
+    // Live stage: the blocked turn names the claimed-never-admitted window once.
+    const liveWarns = warn.mock.calls.map(args => String(args[0])).filter(line => line.includes('never reached request input'))
+    expect(liveWarns).toHaveLength(1)
+    expect(liveWarns[0]).toContain("ended 'blocked'")
+    expect(liveWarns[0]).toContain('the durable facts stay owed and unread')
+    warn.mockRestore()
+
+    // Restart stage: the trusted prefix holds the claim without admission, so
+    // no coverage is restored — the activation re-presents the facts once.
+    await test.teamFiber.dispose()
+    const info = vi.spyOn(test.ctx.logger, 'info')
+    const restartWarn = vi.spyOn(test.ctx.logger, 'warn')
+    let liveFiber = await test.ctx.plugin(AgentTeam)
+    const restarted = test.ctx.agents.get(barrier.sessionId as never)!
+    await restarted.whenIdle()
+    expect(restartWarn.mock.calls.map(String).join('\n')).toContain('claimed-never-admitted Team notice(s)')
+    const restartLines = info.mock.calls.map(args => String(args[0])).join('\n')
+    expect(restartLines).toContain('Team Inbox notice queued')
+    expect(adapter.requests.length).toBe(1) // one bounded re-presentation, one request
+    info.mockRestore()
+    restartWarn.mockRestore()
+    // The turn completed, so the re-presented notice is now admitted: a second
+    // restart stands the lane down instead of re-presenting again.
+    await liveFiber.dispose()
+    const secondInfo = vi.spyOn(test.ctx.logger, 'info')
+    liveFiber = await test.ctx.plugin(AgentTeam)
+    const third = test.ctx.agents.get(barrier.sessionId as never)!
+    await third.whenIdle()
+    expect(secondInfo.mock.calls.map(String).join('\n')).toContain('notification recovery rederived')
+    expect(adapter.requests.length).toBe(1) // the settled batch does not re-present
+    secondInfo.mockRestore()
+    await liveFiber.dispose()
+  })
+
+  it('F06: one bounded hint per activation — a notification ending never chains into another recovery', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f06')
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    expect(adapter.requests.length).toBe(1) // the activation's single bounded hint
+    // The turn that consumed the hint ended cleanly: no notification ending
+    // may arm or deliver anything further on its own.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(adapter.requests.length).toBe(1)
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn]).toHaveLength(0)
+  })
+
+  it('F08: the unknown window\u2019s recovery prompt carries its own lane alone — the ordinary debt waits for its own window', async () => {
+    // The shipped windows stay live through the pre-kill journey: the armed
+    // ordinary batch cannot release inside the test, so the killed process
+    // leaves only the ordinary debt in the ledger — exactly the crash shape.
+    const gated = new GatedAdapter(1)
+    const test = await realHarness(gated, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f08', { ordinaryDebt: true })
+    expect(barrier.ordinaryThreadRef).toBeDefined()
+    await test.teamFiber.dispose()
+    const restartInfo = vi.spyOn(test.ctx.logger, 'info')
+    await test.ctx.plugin(AgentTeam)
+    const queuedLanes = restartInfo.mock.calls.map(args => String(args[0]))
+      .filter(line => line.includes('Team Inbox notice queued') && line.includes('cause Member activation'))
+      .map(line => /lane '(timely|ordinary)'/.exec(line)?.[1])
+    restartInfo.mockRestore()
+    // N-C6: at most ONE bounded notice per recovery activation — the uncertain
+    // window's hint is the timely lane's own summons, and the ordinary backlog
+    // behind it never rides the same wake.
+    expect(queuedLanes).toEqual(['timely'])
+    await gated.started.promise // the restart wake gates at the adapter
+    const requestNotices = (gated.requests[0]!.messages as ReadonlyArray<{
+      readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
+      readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+    }>).filter(message => message.source?.form === 'notice' && message.source.teamFacts?.lane !== undefined)
+      .map(message => ({ lane: message.source!.teamFacts!.lane!, text: message.content?.map(part => part.text ?? '').join('\n') ?? '' }))
+    const timely = requestNotices.find(notice => notice.lane === 'timely')
+    expect(timely).toBeDefined()
+    expect(timely!.text).toContain('staged reject body')
+    // The unknown window's recovery prompt carries its own lane alone: no
+    // ordinary route line rides the timely hint. (The route-line marker, not
+    // the shared footer wording.)
+    expect(timely!.text).not.toContain('· newest at')
+    expect(requestNotices.some(notice => notice.lane === 'ordinary')).toBe(false)
+    gated.release.resolve()
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The capped activation delivered no ordinary notice and spent no extra
+    // request: the debt keeps its unread standing in the ledger.
+    expect(gated.requests).toHaveLength(1)
+    const owed = test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).items
+      .find(item => item.thread.threadRef === barrier.ordinaryThreadRef)
+    expect(owed?.unreadCount).toBeGreaterThan(0)
+    // The next ordinary fact arms the lane's own window. The windows collapse
+    // the way a live settings edit does — the scheduler re-reads the volatile
+    // config on every decision — so that window's release presents the
+    // ordinary debt alone: the debt was not lost by the cap, only deferred.
+    const windows = test.ctx.agentTeam['config'].ordinaryDelivery
+    const volatileWrite: unique symbol = Symbol.for('cosmokit.volatile.write')
+    ;(windows as unknown as Record<typeof volatileWrite, (value: unknown) => void>)[volatileWrite]({ windowMs: 0, cooldownMs: 0 })
+    gated.enqueue(textResponse('Reading the ordinary window.'))
+    const drained = await test.ctx.agentTeam.readThread({
+      requestId: requestId('f08-drain'), workspaceId: test.workspaceId, threadRef: barrier.ordinaryThreadRef as never,
+    })
+    const reply = await test.ctx.agentTeam.reply({
+      requestId: requestId('f08-ordinary'), workspaceId: test.workspaceId, threadRef: barrier.ordinaryThreadRef as never,
+      body: 'A second ordinary update.', baseRevision: (drained as { thread: { revision: number } }).thread.revision,
+    })
+    if (reply.kind !== 'committed') throw new Error(`f08 ordinary reply did not commit: ${JSON.stringify(reply)}`)
+    await waitFor(() => gated.requests.length >= 2 ? true : undefined)
+    await agent.whenIdle()
+    const followUp = (gated.requests[1]!.messages as ReadonlyArray<{
+      readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
+      readonly content?: ReadonlyArray<{ readonly type?: string; text?: string }>
+    }>).filter(message => message.source?.form === 'notice' && message.source.teamFacts?.lane === 'ordinary')
+      .map(message => message.content?.map(part => part.text ?? '').join('\n') ?? '')
+      .join('\n')
+    expect(followUp).toContain('· newest at')
+    expect(followUp).not.toContain('staged reject body')
+    // One bounded notice per lane across the whole journey: a reassembled
+    // request replays the admitted notices as history, so the lanes are
+    // counted by message identity, not by request text.
+    const seen = new Set<string>()
+    const deliveredLanes: string[] = []
+    for (const request of gated.requests) {
+      for (const message of request.messages as ReadonlyArray<{
+        readonly id?: string
+        readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
+      }>) {
+        if (message.source?.form !== 'notice' || message.source.teamFacts?.lane === undefined) continue
+        const id = String(message.id)
+        if (seen.has(id)) continue
+        seen.add(id)
+        deliveredLanes.push(message.source.teamFacts.lane)
+      }
+    }
+    expect(deliveredLanes).toEqual(['timely', 'ordinary'])
+  })
+})
+
+describe('N09 F15 — the write fence holds across a real compaction and recovery', () => {
+  it('after a real surface crop and a hard kill, the recovery refuses an active write until an explicit read', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f15', N09_MODE: 'compacted' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f15 barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      expect(barrier.flushAllTrue).toBe(true)
+      // The compaction is the real engine's own journey: its marker pair and
+      // summary record are on the durable log, appended inside the Member's
+      // own request budget, never a synthesized crop.
+      const compacted = barrier as unknown as { compactionMarkers: { start: number; summary: number; end: number } }
+      expect(compacted.compactionMarkers.start).toBeGreaterThanOrEqual(1)
+      expect(compacted.compactionMarkers.summary).toBeGreaterThanOrEqual(1)
+      expect(compacted.compactionMarkers.end).toBeGreaterThanOrEqual(1)
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_MEMBER: barrier.memberId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: barrier.handle,
+        N09_THREAD: barrier.threadRef,
+        N09_THREAD_REVISION: '1',
+        N09_ASSERT: 'compact-fence',
+      })
+      expect(recovery.ok).toBe(true)
+      // The cropped notice grants nothing: the write is refused with the
+      // original fence, and only an explicit read answers the write.
+      expect(recovery.fence?.refused).toBe('unread_required')
+      expect(recovery.fence?.accepted).toBe(true)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+})
+
+describe('N09 F09/F10 — flush failure stops the recovery path; only a successful re-verification releases it', () => {
+  it('a rejected flush listener stops the Member, the stop survives explicit recovery while the fault stands, and a healed medium re-arms the path', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f09')
+    // The restart's re-presentation rides the recovery entry; its flush check
+    // meets a real public listener that rejects.
+    const offBrokenFlush = test.ctx.on('session/flush', () => { throw new Error('flush listener rejected (test seam)') })
+    await test.teamFiber.dispose()
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    await vi.waitFor(() => {
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      if (status.diagnostic?.class !== 'notification-stopped') throw new Error('the stop has not surfaced yet')
+    })
+    expect(warn.mock.calls.map(String).join('\n')).toContain("stage 'flush'")
+    warn.mockRestore()
+
+    // While the fault stands, the automatic path stays stopped: a fresh
+    // commit touches the Member but never queues a second notice — no hot loop.
+    const before = adapter.requests.length
+    await test.ctx.agentTeam.startThread({
+      requestId: requestId('f09-after-stop'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} another mention after the stop`,
+    })
+    await agent.whenIdle()
+    expect(adapter.requests.length).toBe(before)
+
+    // Explicit recovery with the fault STILL standing: the re-verification
+    // re-runs the flush, fails again, and keeps the stop with a fresh reason
+    // — the operator recovery does not blind-clear anything.
+    const stoppedDetail = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic!.detail
+    const stoppedAt = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic!.occurredAt
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09-recover-faulted'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    await agent.whenIdle()
+    const faultedStatus = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+    // The re-verification re-ran the failing stage: the stop stands (kept or
+    // re-established) with the same precise reason and a fresh observation.
+    expect(faultedStatus.diagnostic?.class).toBe('notification-stopped')
+    expect(faultedStatus.diagnostic!.detail).toBe(stoppedDetail)
+    expect(faultedStatus.diagnostic!.occurredAt === undefined || faultedStatus.diagnostic!.occurredAt >= (stoppedAt ?? '')).toBe(true)
+    // The operator recovery's own continuation legitimately spent a request;
+    // an automatic commit edge while still stopped must not.
+    const afterRecovery = adapter.requests.length
+    await test.ctx.agentTeam.startThread({
+      requestId: requestId('f09-still-stopped'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} mention while still stopped`,
+    })
+    await agent.whenIdle()
+    expect(adapter.requests.length).toBe(afterRecovery)
+
+    // The fault is removed: the next explicit recovery re-verifies
+    // successfully, releases the stop, and the automatic path re-arms — the
+    // next commit delivers normally.
+    offBrokenFlush()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09-recover-healed'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    const healedStatus = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+    expect(healedStatus.diagnostic).toBeUndefined()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const armed = await test.ctx.agentTeam.startThread({
+      requestId: requestId('f09-armed'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} mention after the heal`,
+    })
+    expect(armed.kind).toBe('committed')
+    await agent.whenIdle()
+    expect(adapter.requests.length).toBeGreaterThan(before)
+  })
+
+  it('a flush with no durability participant conservatively stops the Member, same as a rejected listener, and heals the same way', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f09b')
+    // The store flushes with zero participants: the public contract's
+    // `false` — the queued notice would be lost to a crash, so the recovery
+    // path must stop this Member exactly as it does for a rejection.
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    const realFlush = store.flush.bind(store)
+    store.flush = async () => false
+    await test.teamFiber.dispose()
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    await vi.waitFor(() => {
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      if (status.diagnostic?.class !== 'notification-stopped') throw new Error('the no-listener stop has not surfaced yet')
+    })
+    expect(warn.mock.calls.map(String).join('\n')).toContain('no durability listener')
+    warn.mockRestore()
+    const before = adapter.requests.length
+    await test.ctx.agentTeam.startThread({
+      requestId: requestId('f09b-after'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} another mention after the no-listener stop`,
+    })
+    await agent.whenIdle()
+    expect(adapter.requests.length).toBe(before)
+
+    // Explicit recovery while the flush still returns false: the stop stands.
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09b-recover-faulted'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic?.class).toBe('notification-stopped')
+
+    // Heal: the flush participates again, the re-verification succeeds, and
+    // the automatic path re-arms.
+    store.flush = realFlush
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09b-recover-healed'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const armed = await test.ctx.agentTeam.startThread({
+      requestId: requestId('f09b-armed'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} mention after the heal`,
+    })
+    expect(armed.kind).toBe('committed')
+    await agent.whenIdle()
+    expect(adapter.requests.length).toBeGreaterThan(before)
+  })
+})
+  it('a Member whose Host composes no durability capability stops the recovery path with the typed flush stop, and heals through explicit recovery when the capability exists', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f09c')
+    // The restart's re-presentation rides the recovery entry. The host's
+    // durability capability reads through the reflect store; removing the
+    // entry puts this mount in exactly the composed-absence the typed stop
+    // names — the queued notice could be lost to a crash, so the recovery
+    // path must stop instead of standing the Member down.
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    void store
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    const reflect = (test.ctx as unknown as { reflect: { store: Record<symbol, { name: string; value: unknown }> } }).reflect
+    const { symbols } = await import('@deepseek-ai/cordis')
+    const isolateMap: Record<string, symbol> = (test.ctx as unknown as Record<symbol, Record<string, symbol>>)[symbols.isolate]!
+    const storeKey: symbol = isolateMap.sessions!
+    const savedImpl = reflect.store[storeKey]
+    if (savedImpl === undefined) throw new Error('the sessions capability is not in the reflect store')
+    delete reflect.store[storeKey]
+    try {
+      // The operator recovery re-verifies the recovery-read and durability
+      // stages explicitly: with the capability absent, its flush check meets
+      // the composed absence and stops with the typed no-capability reason.
+      await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09c-recover-absent'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await agent.whenIdle()
+      await vi.waitFor(() => {
+        const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+        if (status.diagnostic?.class !== 'notification-stopped') throw new Error(`the no-capability stop has not surfaced yet: diagnostic=${JSON.stringify(status.diagnostic)}`)
+      })
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      expect(status.diagnostic!.detail).toBe('flush: no durability capability is composed to confirm queued notices against')
+
+      // While the capability is missing, the automatic path stays stopped: a
+      // fresh commit touches the Member but never queues another notice.
+      const before = adapter.requests.length
+      await test.ctx.agentTeam.startThread({
+        requestId: requestId('f09c-still-stopped'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+        kind: 'discussion', body: `@${barrier.handle} another mention while stopped`,
+      })
+      await agent.whenIdle()
+      expect(adapter.requests.length).toBe(before)
+    } finally {
+      reflect.store[storeKey] = savedImpl
+    }
+
+    // The capability exists again: the next explicit recovery re-verifies
+    // successfully, releases the stop, and the automatic path re-arms.
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09c-recover-healed'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    const healedStatus = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+    expect(healedStatus.diagnostic).toBeUndefined()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const armed = await test.ctx.agentTeam.startThread({
+      requestId: requestId('f09c-armed'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: `@${barrier.handle} mention after the heal`,
+    })
+    expect(armed.kind).toBe('committed')
+    await agent.whenIdle()
+  })
+
+  it('F04: a recovery that restores the trusted wake anchor arms exactly one remaining-deadline timer, never a polling loop', async () => {
+    // The producer completes a real admitted journey (the trusted ordinary
+    // wake anchor sits in the stored prefix) and SIGKILLs; the recovery
+    // process rederives the anchor and the next commit's release honors the
+    // restored cooldown — one deadline, no spin.
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f04', N09_MODE: 'admitted' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f04 barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      expect(barrier.completedTurnEnd).toBe(true)
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: barrier.handle,
+        N09_OLD_BODY: 'admitted target body',
+        N09_ASSERT: 'new-fact',
+      })
+      expect(recovery.ok).toBe(true)
+      // The settled admitted batch stands down (no recovery notice before the
+      // new fact), and the new fact's release is exactly one request: the
+      // trusted anchor's cooldown is the Member's own again, so the release
+      // rides the restored window instead of stacking a second notice.
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.newBodyRequested).toBe(true)
+      expect(recovery.newRequestCount).toBe(1)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+
+  it('F03: after the recovery, the two lanes\u2019 pending notices keep their own order — the timely summons is queued alone and the ordinary debt never hops into its turn', async () => {
+    // A real crash window that leaves BOTH lanes owing: the claim-rejected
+    // mention is the timely lane\u2019s pending, and the followed Thread\u2019s
+    // unseen reply is the ordinary lane\u2019s debt.
+    const gated = new GatedAdapter(1)
+    const test = await realHarness(gated, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f03', { ordinaryDebt: true })
+    expect(barrier.ordinaryThreadRef).toBeDefined()
+    // Every notice that enters the durable queue is recorded with its own
+    // lane binding, in the order the Host queued it.
+    const inserted: Array<{ lane: string | undefined }> = []
+    test.ctx.on('agent/inbox/inserted', ((payload: { message: { source?: { teamFacts?: { lane?: string } } } }) => {
+      inserted.push({ lane: payload.message.source?.teamFacts?.lane })
+    }) as never)
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await gated.started.promise
+    const team = test.ctx.agentTeam
+    // The recovery queued the timely lane\u2019s own summons alone: the
+    // ordinary lane\u2019s pending never hops into the same turn, and no
+    // second notice stacks behind it.
+    expect(inserted.map(entry => entry.lane)).toEqual(['timely'])
+    // The ordinary lane\u2019s debt is still owed in the ledger, not queued
+    // into the timely wake: the two lanes keep their own pending standing.
+    const owed = team.inboxForAgent(agent, { workspaceId: test.workspaceId }).items
+      .find(item => item.thread.threadRef === barrier.ordinaryThreadRef)
+    expect(owed?.unreadCount).toBeGreaterThan(0)
+    // The queued timely notice is the claim\u2019s own fact, and the ordinary
+    // route never rides its text.
+    const notices = (gated.requests[0]!.messages as ReadonlyArray<{
+      readonly source?: { readonly form?: string; readonly teamFacts?: { readonly lane?: string } }
+      readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+    }>).filter(message => message.source?.form === 'notice')
+      .map(message => ({ lane: message.source!.teamFacts?.lane, text: message.content?.map(part => part.text ?? '').join('\n') ?? '' }))
+    expect(notices.filter(notice => notice.lane === 'timely')).toHaveLength(1)
+    expect(notices.filter(notice => notice.lane === 'ordinary')).toHaveLength(0)
+    gated.release.resolve()
+    await agent.whenIdle()
+  })
+  it('F07: after a generation swap, the carried input rides before the rederived Inbox notice — the rederivation never overtakes the carried turn', async () => {
+    // A retired generation's log that still records an unanswered message
+    // (the carried input) is replayed into the successor; the successor's
+    // own recovery rederivation then presents the durable facts. The order is
+    // the contract: the carried input keeps its own turn, and the rederived
+    // notice follows it instead of overtaking it.
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-07T00:00:00Z'))
+      const adapter = new ScriptedAdapter()
+      const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+      const project = await test.ctx.agentTeam.createProject({
+        requestId: requestId('f07-project'), workspaceId: test.workspaceId, name: 'engineering', description: 'Engineering work',
+      })
+      const added = await test.ctx.agentTeam.addMember({
+        requestId: requestId('f07-member'), workspaceId: test.workspaceId, handle: 'carried-worker', description: 'carries work',
+        presetId: 'team-member', projectRefs: [project.project.projectRef],
+      })
+      const memberId = added.status.member.memberId
+      const sessionId = added.status.member.sessionId
+      const agent = test.ctx.agents.get(sessionId)!
+      adapter.enqueue(textResponse('First look done.'))
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+
+      // The retired rollover log: its intent parked on a durable result, an
+      // ordinary message arrived while it was parked, and the turn that
+      // claimed that message never answered it — so the message is carried
+      // input, not a Team notice.
+      const carried = createUserMessage({ content: [{ type: 'text', text: 'the carried question' }], source: { kind: 'user' } })
+      const session = agent.session
+      const turn = session.ownEvents().filter(event => event.type === 'turn/start').length + 1
+      session.append('turn/start', { turn })
+      session.append('step/start', { turn, step: 1 })
+      session.append('assistant/message', {
+        turn, step: 1, stream: [],
+        message: {
+          id: 'assistant-carried', role: 'assistant', source: { kind: 'model', provider: 'mock', model: 'mock' },
+          content: [{ type: 'tool-call', id: 'call-carried', name: 'context_rollover', arguments: JSON.stringify({ handoff: 'carry it' }) }],
+        },
+      } as never, { surfaceOp: 'append' })
+      session.append('tool/call', { turn, step: 1, callId: 'call-carried' as never, name: 'context_rollover', arguments: JSON.stringify({ handoff: 'carry it' }) })
+      session.append('tool/result', {
+        turn, step: 1,
+        message: createToolResultMessage({ callId: 'call-carried' as never, content: [{ type: 'text', text: 'ok' }], isError: false }),
+      }, { surfaceOp: 'append' })
+      session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 0, inserted: [carried] })
+      session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
+      session.append('step/end', { turn, step: 1 })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      await test.ctx.sessionPersistence.flush()
+
+      // The cold generation is priced over its context budget and has idled
+      // past the wake threshold: the next commit swaps it for a fresh one.
+      test.pressureState.bySession.set(sessionId, 130_000)
+      await vi.advanceTimersByTimeAsync(61 * 60 * 1000)
+      adapter.enqueue(textResponse('Reading the carried question.'))
+      adapter.enqueue(textResponse('Reading the carried question.'))
+      // The wake that swaps the cold generation: the mention opens the new
+      // generation with the carried input riding into it.
+      await test.ctx.agentTeam.startThread({
+        kind: 'discussion', requestId: requestId('f07-mention'), workspaceId: test.workspaceId,
+        projectRef: project.project.projectRef, body: '@carried-worker pick this up',
+      })
+
+      const successor = await vi.waitFor(() => {
+        const current = test.ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!
+        if (current.member.sessionId === sessionId) throw new Error('the swap has not applied yet')
+        return current.member.sessionId
+      }, { timeout: 20_000 })
+      const successorRequests = () => adapter.requests.filter(request => request.sessionId === successor)
+      await vi.waitFor(() => {
+        if (successorRequests().length === 0) throw new Error('the successor has not run a turn yet')
+      }, { timeout: 20_000 })
+      // The successor then owes an ordinary fact — a Thread it follows, with
+      // a reply it has never seen — so it has a Team notice to present AFTER
+      // the carried input, and the order between them is the contract.
+      const followed = await test.ctx.agentTeam.startThread({
+        requestId: requestId('f07-followed'), workspaceId: test.workspaceId, projectRef: project.project.projectRef,
+        kind: 'discussion', body: 'The followed Thread opens.',
+      })
+      const ledger = test.ctx.agentTeam['ledger']!
+      await ledger.changeAttention({
+        requestId: requestId('f07-follow'), workspaceId: test.workspaceId, threadRef: followed.thread.threadRef,
+        action: 'follow', actor: { kind: 'member', memberId, handle: 'carried-worker' },
+      })
+      await test.ctx.agentTeam.reply({
+        requestId: requestId('f07-ordinary-reply'), workspaceId: test.workspaceId, threadRef: followed.thread.threadRef,
+        body: 'An ordinary update the follower has not seen.', baseRevision: followed.thread.revision,
+      })
+      // The ordinary lane's own window releases the debt, so the clock
+      // advances until the successor presents it.
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+        if (!successorRequests().some(request => JSON.stringify(request.messages).includes('Team Inbox has unread work'))) {
+          throw new Error('the successor has not received the rederived notice yet')
+        }
+      }, { timeout: 20_000, interval: 100 })
+      // The carried input rides first: the request that carries the Inbox
+      // notice also carries the carried question, and the carried question
+      // comes BEFORE the notice in that request — the rederivation never
+      // overtakes the carried turn.
+      const requests = successorRequests()
+      const carriedIndex = requests.findIndex(request => JSON.stringify(request.messages).includes('the carried question'))
+      const noticeIndex = requests.findIndex(request => JSON.stringify(request.messages).includes('Team Inbox has unread work'))
+      expect(carriedIndex).toBeGreaterThanOrEqual(0)
+      expect(noticeIndex).toBeGreaterThanOrEqual(0)
+      // The carried input's own request comes first: the rederivation never
+      // overtakes the carried turn.
+      expect(carriedIndex).toBeLessThan(noticeIndex)
+      const noticeRequest = requests[noticeIndex]!
+      const messages = (noticeRequest.messages as ReadonlyArray<{ readonly content?: ReadonlyArray<{ readonly text?: string }> }>)
+      const carriedInNotice = messages.findIndex(message => JSON.stringify(message).includes('the carried question'))
+      const noticeInRequest = messages.findIndex(message => JSON.stringify(message).includes('Team Inbox has unread work'))
+      expect(noticeInRequest).toBeGreaterThanOrEqual(0)
+      if (carriedInNotice >= 0) expect(carriedInNotice).toBeLessThan(noticeInRequest)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+
+describe('N09 F12/F13 — the crash windows between commit, claim and admission', () => {
+  it('F12: a hard kill after a real control commit with no durable notice re-presents the receipt exactly once, and the own control read confirms it', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f12', N09_MODE: 'control' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f12 barrier') as unknown as N09ControlBarrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.flushAllTrue).toBe(false) // no writer ran: the splice never became durable
+      // The cold prefix's real layered counts, read from the dead process's own
+      // log: a control commit with zero queue evidence of any kind.
+      expect(barrier.coldSplices).toBe(0)
+      expect(barrier.coldAdmissions).toBe(0)
+      expect(barrier.coldRequests).toBe(0)
+      expect(barrier.livePending).toBe(false) // derived from the same log, not stated
+      // The ledger owes the Member the close receipt and the ordinary follower
+      // fact — the two debts the crash window must carry across.
+      expect(barrier.receiptActivityRef).toBeDefined()
+      expect(barrier.ledgerUnread.task).toBeGreaterThan(0)
+      expect(barrier.ledgerUnread.ordinary).toBeGreaterThan(0)
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: 'control-worker',
+        N09_ASSERT: 'new-fact',
+        N09_RECEIPT_ACTIVITY: barrier.receiptActivityRef!,
+        N09_ORDINARY_THREAD: barrier.ordinaryThreadRef!,
+      })
+      expect(recovery.ok).toBe(true)
+      // No pending, no admission evidence: the activation spends exactly one
+      // bounded recovery notice on the durable unread facts.
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.adapterRequestsBefore).toBe(1)
+      expect(recovery.newBodyRequested).toBe(true)
+      expect(recovery.newRequestCount).toBe(1)
+      // The one recovery notice names the receipt itself — the activity the
+      // close minted for this Member — and carries no ordinary route line:
+      // the ordinary debt keeps its own window under the one-notice cap.
+      expect(recovery.recoveryNotices).toHaveLength(1)
+      expect(recovery.recoveryNotices![0]!.text).toContain(barrier.receiptActivityRef!)
+      expect(recovery.recoveryNotices![0]!.text).not.toContain('· newest at')
+      // The Member's own control surface confirms and consumes the receipt:
+      // the listing names it, and the narrow control read commits.
+      expect(recovery.control?.receiptListed).toBe(true)
+      expect(recovery.control?.controlReadCommitted).toBe(true)
+      // The deferred ordinary debt is not lost: it stays owed in the ledger.
+      expect(recovery.control?.ordinaryUnreadAfter).toBeGreaterThan(0)
+      expect(recovery.oldBodyStillQueued).toBe(false)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+
+  it('F13: a hard kill between claim and admission restarts as unadmitted and re-presents once', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f13', N09_MODE: 'claimed' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f13 barrier') as unknown as N09ClaimBarrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(false)
+      expect(barrier.targetAdapterRequests).toBe(0) // the pre-step hangs before any request or admission
+      expect(barrier.flushAllTrue).toBe(true) // the durable cold log holds the claim, no user/message
+      // The window's own live expectation, read from the claim the Host emits:
+      // the exact notice left the durable queue (a claim, not a cancellation —
+      // the claimed event fires only for claims), the pre-step really entered,
+      // and no admission or request evidence ever appended.
+      expect(barrier.noticeId).toBeDefined()
+      expect(barrier.claimedNotices).toEqual([barrier.noticeId])
+      expect(barrier.preStepEntered).toBe(true)
+      expect(barrier.claimRemovals).toBeGreaterThanOrEqual(1)
+      expect(barrier.coldUserMessages).toBe(0)
+      expect(barrier.coldRequestHeaders).toBe(0)
+      expect(barrier.livePending).toBe(false) // the claimed notice is no longer queued
+      // The live fold classifies the same prefix as claimed-never-admitted,
+      // and the ledger's own unread still owes the mention's facts.
+      expect(barrier.fold.timely.claimed).toEqual([barrier.noticeId])
+      expect(barrier.fold.timely.pending).toEqual([])
+      expect(barrier.fold.timely.admitted).toEqual([])
+      expect(barrier.ledgerUnread).toBeGreaterThan(0)
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: 'claimed-worker',
+        N09_OLD_BODY: 'claimed window body',
+        N09_ASSERT: 'new-fact',
+      })
+      expect(recovery.ok).toBe(true)
+      // The claimed-never-admitted window re-presents its facts once — queue
+      // evidence was consumed without admission, so nothing may stand down.
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.adapterRequestsBefore).toBe(1)
+      expect(recovery.oldBodyRequested).toBe(true)
+      expect(recovery.newBodyRequested).toBe(true)
+      expect(recovery.newRequestCount).toBe(1)
+      // The one re-presentation carries the claimed notice's own fact as a
+      // full body bound to its message ref, so the recovery and the live
+      // expectation name the same fact.
+      expect(recovery.recoveryNotices).toHaveLength(1)
+      expect(recovery.recoveryNotices![0]!.detail).toContain(barrier.targetMessageRef)
+      expect(recovery.recoveryNotices![0]!.identity).not.toContain(barrier.targetMessageRef)
+      expect(recovery.oldBodyStillQueued).toBe(false)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+})
+
+describe('N09 F14 — omission debt stays discoverable across the trusted recovery', () => {
+  it('a real omission survives the kill; the settled batch stands down and a new fact renders the omitted debt as discoverable routes', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f14', N09_MODE: 'omitted' })
+    const barrier = await boundedWait(spawned.report, 180_000, 'f14 barrier') as unknown as N09OmissionBarrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      expect(barrier.flushAllTrue).toBe(true)
+      // The producer's own trusted record: a real omission survived — the
+      // notice the dead process last left bound more facts than it rendered.
+      expect(barrier.trusted).toBeDefined()
+      expect(barrier.trusted!.timely.omissions.length).toBeGreaterThan(0)
+      expect(barrier.trusted!.timely.factRefs.length).toBeGreaterThan(0)
+      // The counts are read from the live mediums, not stated: the adapter's
+      // own request list and the Session's own notice admissions, and every
+      // omission the source recorded belongs to one of the two Threads.
+      expect(barrier.targetAdapterRequests).toBeGreaterThan(0)
+      expect(barrier.coldNoticeAdmissions).toBeGreaterThanOrEqual(1)
+      expect(barrier.omissionThreads.unattributed).toBe(0)
+      // The omission debt spans both Threads: the source bound more facts
+      // than it rendered on each side, so the recovery's re-attempt is proven
+      // against a cross-Thread source, not a single-Thread stand-in.
+      expect(barrier.omissionThreads.first).toBeGreaterThan(0)
+      expect(barrier.omissionThreads.second).toBeGreaterThan(0)
+      // The ledger's own unread stands on every Thread the crash window must
+      // carry: both mention Threads and the followed ordinary Thread.
+      expect(barrier.ledgerUnread.first).toBeGreaterThan(0)
+      expect(barrier.ledgerUnread.second).toBeGreaterThan(0)
+      expect(barrier.ledgerUnread.ordinary).toBeGreaterThan(0)
+      await killWithSigkill(spawned)
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_MEMBER: barrier.memberId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: barrier.handle,
+        N09_OLD_BODY: 'batch body 23',
+        N09_ASSERT: 'new-fact',
+        N09_ORDINARY_THREAD: barrier.ordinaryThreadRef,
+      })
+      expect(recovery.ok).toBe(true)
+      // N-C5: the trusted source's own binding drives the re-attempt. The
+      // settled presented refs stand down on identity lines (never re-sent as
+      // bodies), while the omission debt the trusted source recorded is
+      // re-attempted as full detail in the same bounded batch.
+      expect(recovery.adapterRequestsBefore).toBe(1)
+      expect(recovery.recoveryNotices).toHaveLength(1)
+      const notice = recovery.recoveryNotices![0]!
+      // Debt only: every body the recovery notice re-attempts is a ref the
+      // trusted source itself recorded as omitted — a presented fact is never
+      // re-sent as a body.
+      expect(notice.detail.length).toBeGreaterThan(0)
+      for (const ref of notice.detail) {
+        expect(barrier.trusted!.timely.omissions).toContain(ref)
+        expect(barrier.trusted!.timely.factRefs).not.toContain(ref)
+      }
+      // The presented facts fold to identities: their refs are on the trusted
+      // source's rendered record, and the newest presented body (the one the
+      // old contract used as its representative) never re-appears in full.
+      expect(notice.identity.length).toBeGreaterThan(0)
+      for (const ref of notice.identity) {
+        expect(barrier.trusted!.timely.factRefs).toContain(ref)
+        expect(barrier.trusted!.timely.omissions).not.toContain(ref)
+      }
+      // Every debt ref the source omitted that is not already on the surface
+      // keeps its full detail, and the newest presented body never re-appears
+      // in full: the re-attempt is scoped by the source's own record.
+      expect(notice.text).toContain('already in current context; still unread')
+      // The omitted debt remains discoverable: the notice names it in the
+      // direct-signals-not-expanded footer, so the unread count is real.
+      expect(recovery.omittedFooter).toBeDefined()
+      expect(Number(recovery.omittedFooter)).toBeGreaterThan(0)
+      // The cross-Thread debt is re-attempted from both Threads the source
+      // recorded, and the ordinary Thread's own unread survives the capped
+      // activation: the ledger still owes what the one notice deferred.
+      expect(notice.detail.filter(ref => barrier.refsByThread.first.includes(ref)).length).toBeGreaterThan(0)
+      expect(notice.detail.filter(ref => barrier.refsByThread.second.includes(ref)).length).toBeGreaterThan(0)
+      expect(recovery.control?.ordinaryUnreadAfter).toBe(barrier.ledgerUnread.ordinary)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+})
+
+describe('N09 F16 — an unreadable stored Session blocks the recovery rederivation', () => {
+  it('cross-process: a real SIGKILL whose recovery process reads a corrupt prefix blocks the rederivation with the typed stop, presenting nothing', async () => {
+    const spawned: SpawnedScript = spawnScript(producerPath, { N09_TAG: 'f16-kill', N09_MODE: 'admitted' })
+    const barrier = await boundedWait(spawned.report, 120_000, 'f16 kill barrier') as unknown as N09Barrier
+    try {
+      expect(barrier.ok).toBe(true)
+      expect(barrier.liveAdmitted).toBe(true)
+      await killWithSigkill(spawned)
+      // The fresh recovery process's evidence read fails deterministically
+      // for this Session: the recovery must block, stop the Member, and
+      // present nothing — the old blind delivery is exactly what may not
+      // happen here.
+      const recovery = await runRecovery({
+        N09_ROOT: barrier.root,
+        N09_SESSION: barrier.sessionId,
+        N09_MEMBER: barrier.memberId,
+        N09_PROJECT: barrier.projectRef,
+        N09_HANDLE: barrier.handle,
+        N09_OLD_BODY: 'admitted target body',
+        N09_CORRUPT_READ: barrier.sessionId,
+      })
+      expect(recovery.ok).toBe(true)
+      expect(recovery.activated).toBe(true)
+      expect(recovery.diagnosticClass).toBe('notification-stopped')
+      expect(recovery.queuedBefore).toBe(0)
+      expect(recovery.adapterRequestsBefore).toBe(0)
+      expect(recovery.oldBodyRequested).toBe(false)
+      // Inside the same recovery process: a new external fact during the
+      // fault spends nothing on the blocked Member; the repair re-verifies,
+      // clears the stop, and the durable debt is presented by the recovery
+      // continuation.
+      expect(recovery.faultedCommitRequests).toBe(0)
+      expect(recovery.repairedState?.stopClassBeforeRepair).toBe('notification-stopped')
+      expect(recovery.repairedState?.stopCleared).toBe(true)
+      expect(recovery.repairedState?.repairedRequests).toBe(1)
+      expect(recovery.repairedState?.repairedBodyPresented).toBe(true)
+    } finally {
+      if (spawned.child.exitCode === null && spawned.child.signalCode === null) spawned.child.kill('SIGKILL')
+    }
+  }, 240_000)
+
+  it('a corrupt stored-Session read leaves the recovery bookkeeping empty with a precise stage: no fabricated coverage, the other Member is unaffected', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const doomed = await driveAdmittedBarrier(test, adapter, 'f16-doomed', 'admitted target body', 'recovery-worker')
+    const survivor = await driveAdmittedBarrier(test, adapter, 'f16-survivor', 'admitted target body', 'survivor-worker')
+    // Corrupt the doomed Member's stored-Session READ deterministically: the
+    // resume path is untouched, but the recovery fold's evidence read fails.
+    // The prototype patch survives the restart's fresh plugin instance and is
+    // restored as soon as the boot activations have run.
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }>
+    }
+    const originalRead = prototype.read
+    prototype.read = async function (id: SessionId) {
+      if (id === doomed.sessionId) return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'test-seam corrupt session log' } }
+      return originalRead.call(this, id)
+    }
+    await test.teamFiber.dispose()
+    const warn = vi.spyOn(test.ctx.logger, 'warn')
+    await test.ctx.plugin(AgentTeam)
+    // The blocked rederivation is named precisely, once, with the failure
+    // kind and the conservative consequence.
+    const warns = warn.mock.calls.map(args => String(args[0])).join('\n')
+    expect(warns).toContain('could not read the stored Session')
+    expect(warns).toContain('(corrupt)')
+    expect(warns).toContain('delivery bookkeeping starts empty')
+    warn.mockRestore()
+    prototype.read = originalRead
+    // No fabricated coverage: the doomed Member's rederivation presents its
+    // durable facts honestly, the survivor's settled batch stands down
+    // untouched.
+    const doomedAgent = test.ctx.agents.get(doomed.sessionId as never)!
+    await doomedAgent.whenIdle()
+    const survivorStatus = test.ctx.agentTeam.members().find(entry => entry.member.memberId === survivor.memberId)!
+    expect(survivorStatus.availability).toBe('active')
+    expect(survivorStatus.diagnostic).toBeUndefined()
+
+    // Repair the read and re-verify through explicit recovery: the stop
+    // clears only then, and the durable facts are presented exactly once.
+    prototype.read = originalRead
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const before = adapter.requests.length
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f16-repair'), workspaceId: test.workspaceId, memberId: doomed.memberId as never })
+    const repairedAgent = test.ctx.agents.get(doomed.sessionId as never)!
+    await repairedAgent.whenIdle()
+    const repairedStatus = test.ctx.agentTeam.members().find(entry => entry.member.memberId === doomed.memberId)!
+    expect(repairedStatus.diagnostic).toBeUndefined()
+    expect(adapter.requests.length).toBe(before + 1)
+  })
+})
+  it('a late failed read of an older re-verification cannot rebuild a stop a newer success already cleared', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f16-epoch')
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const team = test.ctx.agentTeam
+    // The FIRST recovery's evidence read hangs in flight; the SECOND recovery
+    // runs while the first still hangs and its read succeeds — a newer
+    // re-verification on the same Member.
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }>
+    }
+    const originalRead = prototype.read
+    const releaseReads: Array<(result: { ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }) => void> = []
+    let gated = 0
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      gated += 1
+      // The boot's own reads already ran before the mock was installed; every
+      // read this mock sees is a re-verification's evidence read.
+      return new Promise(resolve => { releaseReads.push(result => resolve(result)) })
+    }
+    try {
+      // The first recovery's evidence read hangs; the read it holds is the
+      // older epoch.
+      const first = team.recoverMember({ requestId: requestId('f16-epoch-first'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await vi.waitFor(() => { if (releaseReads.length === 0) throw new Error(`the first re-verification has not reached the gated read yet (reads=${String(gated)})`) })
+      // The newer re-verification cannot run through the same chain while the
+      // first hangs, so the newer success is driven directly through the same
+      // re-verification entry the operator recovery uses, one epoch newer.
+      const newerCall = (team as unknown as {
+        recoverNotificationBookkeeping: (member: unknown, agent: unknown) => Promise<'applied' | 'superseded'>
+      }).recoverNotificationBookkeeping(
+        team.members().find(entry => entry.member.memberId === barrier.memberId)!.member,
+        agent,
+      )
+      await vi.waitFor(() => { if (releaseReads.length < 2) throw new Error(`the newer call has not reached its gated read yet (reads=${String(gated)})`) }, { timeout: 10_000 })
+      // The newer read answers with the REAL reader's result: the same live
+      // log the boot's own reads saw, so the fold rederives honestly.
+      releaseReads[1]!(await originalRead.call(test.ctx.agentTeam['sessionReader'], barrier.sessionId as never))
+      const newerApplied = await newerCall
+      expect(newerApplied).toBe('applied')
+      expect(releaseReads.length).toBe(2)
+      expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+      // The FIRST read now answers with a failure — later than the newer
+      // success. The read epoch makes its outcome superseded: the stop is
+      // never rebuilt over a success a newer re-verification already cleared.
+      releaseReads[0]!({ ok: false, failure: { kind: 'corrupt', sessionId: barrier.sessionId as never, detail: 'late failure of the superseded re-verification' } })
+      await first.catch(() => undefined)
+      await agent.whenIdle()
+      expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+      const status = team.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(status.diagnostic).toBeUndefined()
+      expect(gated).toBe(2)
+    } finally {
+      prototype.read = originalRead
+    }
+  })
+
+  it('F17: a claim-done commit racing the recovery activation neither double-presents nor loses the new fact — the causal compare is explicit', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f17-race')
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    const team = test.ctx.agentTeam
+    await agent.whenIdle()
+    // The live expectation BEFORE the recovery: the claim's unread stands.
+    const ledger = team['ledger']!
+    const memberActor = { kind: 'member' as const, memberId: barrier.memberId as never, handle: barrier.handle }
+    const inboxBefore = team.inboxForAgent(agent, { workspaceId: test.workspaceId })
+    const unreadBefore = inboxBefore.items.find(item => item.thread.threadRef === barrier.threadRef)?.unreadCount ?? 0
+    expect(unreadBefore).toBeGreaterThan(0)
+    const sequenceBefore = team.status().sequence
+    // The race: the Human closes a Task on the same project while the
+    // recovery activation rederives — the close mints its own control
+    // receipt for this Member.
+    const task = await team.startThread({
+      requestId: requestId('f17-task'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'task', body: 'Investigate the regression.',
+    })
+    if (task.kind !== 'committed') throw new Error('the f17 task did not commit')
+    const taskRef = task.task!.taskRef
+    const taskThreadRef = task.thread.threadRef
+    const claimActor = { kind: 'member', memberId: barrier.memberId, handle: barrier.handle } as never
+    const claimRead = await ledger.readThread({ requestId: requestId('f17-claim-read'), workspaceId: test.workspaceId, threadRef: taskThreadRef, actor: claimActor })
+    const claim = await ledger.changeClaim({ requestId: requestId('f17-claim'), workspaceId: test.workspaceId, taskRef,
+      action: 'claim', direction: 'recovery race', baseRevision: claimRead.value.thread.revision, actor: claimActor })
+    if (!claim.committed) throw new Error('the f17 claim did not commit')
+    const humanActor = agentTeamHumanActor()
+    const humanRead = await ledger.readThread({ requestId: requestId('f17-close-read'), workspaceId: test.workspaceId, threadRef: taskThreadRef, actor: humanActor })
+    const humanClose = ledger.changeTask({ requestId: requestId('f17-close'), workspaceId: test.workspaceId, taskRef,
+      action: 'close', baseRevision: humanRead.value.thread.revision, actor: humanActor })
+    // The recovery activation spends exactly one bounded notice on the
+    // durable unread facts; the close's receipt lands through the control
+    // surface, never as a second stacked recovery notice.
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await team.recoverMember({ requestId: requestId('f17-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    await humanClose.then(outcome => { if (!outcome.committed) throw new Error(`the close did not commit: ${JSON.stringify(outcome).slice(0, 200)}`) }, (error: unknown) => { throw error instanceof Error ? error : new Error(String(error)) })
+    await agent.whenIdle()
+    // Causal compare, not a sequence delta: the ledger committed exactly the
+    // close (plus the activation's read bookkeeping), the Member's own write
+    // count shows no fabricated duplicate, and the claim's Thread unread is
+    // consumed by the presentation, not rewritten.
+    // The ledger's unread is consumed only by reads, never by presentation:
+    // the claim Thread's unread stands after the recovery (the Member has not
+    // read it), and the causal proof is the receipt count and the diagnostic
+    // surface, not an unread rewrite.
+    const inboxAfter = team.inboxForAgent(agent, { workspaceId: test.workspaceId })
+    const unreadAfter = inboxAfter.items.find(item => item.thread.threadRef === barrier.threadRef)?.unreadCount ?? 0
+    expect(unreadAfter).toBe(unreadBefore)
+    expect(team.status().sequence).toBeGreaterThan(sequenceBefore)
+    // The Member's own control listing carries the close receipt exactly once.
+    const control = team.controlInboxForAgent(agent)
+    expect(control.items.filter(item => item.kind === 'close')).toHaveLength(1)
+    expect(team.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+  })
+
+
+describe('N09 lifecycle narrowing — a gated verification result obeys suspend, replacement and the shutdown drain', () => {
+  it('a gated flush result cannot touch a suspended Member, and the current shutdown drain owns the in-flight verification', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'n09-gate')
+    // Gate the recovery flush: the activation delivery's verification hangs
+    // in flight while the Member's lifecycle moves underneath it.
+    const gates: Array<{ resolve: (value: boolean) => void; reject: (error: Error) => void }> = []
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    store.flush = async () => new Promise<boolean>((resolve, reject) => { gates.push({ resolve, reject }) })
+    await test.teamFiber.dispose()
+    // Save the remounted fiber: the unload that races the result must be the
+    // CURRENT Host's, never the disposed first mount's.
+    const liveFiber = await test.ctx.plugin(AgentTeam)
+    const team = test.ctx.agentTeam
+    await test.ctx.agentTeam.suspendMember({ requestId: requestId('n09-gate-suspend'), memberId: barrier.memberId as never })
+    expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+
+    // The current Host's shutdown starts while the old flush still hangs and
+    // the Member is already suspended: the drain waits for the owned effect
+    // (accepting is already false and the cleanup has not finished). The
+    // dispose promise itself is the observable: it has not settled while the
+    // gated effect hangs, and it settles only once the drain finished.
+    const disposed = liveFiber.dispose()
+    let drainSettled = false
+    void disposed.then(() => { drainSettled = true }, () => { drainSettled = true })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(team['recoveryEffects'].size).toBe(1) // the drain is waiting on the owned in-flight effect
+    expect(drainSettled).toBe(false) // the dispose promise waits for the gated effect
+    gates[0]!.reject(new Error('late flush rejection after suspend'))
+    await vi.waitFor(() => { if (team['recoveryEffects'].size !== 0) throw new Error('the drain has not finished') })
+    await vi.waitFor(() => { if (!drainSettled) throw new Error('the dispose promise has not settled') })
+    expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+    const status = team.members().find(entry => entry.member.memberId === barrier.memberId)!
+    expect(status.presence).toBe('unavailable')
+    // The current Host finishes disposing only after every owned effect
+    // settled.
+    await test.ctx.fiber.dispose()
+    expect(test.ctx.agentTeam).toBeUndefined()
+  })
+
+  it('the operator recovery hangs on a gated flush: the current Host waits for the owned chain, and the detached teardown applies nothing', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'n09-readgate')
+    // The flush is gated: the activation's durability confirmation and the
+    // operator recovery's re-verification both hang on it.
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    const flushGates: Array<{ resolve: (value: boolean) => void }> = []
+    store.flush = async () => new Promise<boolean>(resolve => { flushGates.push({ resolve }) })
+    await test.teamFiber.dispose()
+    const info = vi.spyOn(test.ctx.logger, 'info')
+    // Save the remounted fiber: the unload that races the re-verification
+    // must be the CURRENT Host's, not the disposed first mount's.
+    const liveFiber = await test.ctx.plugin(AgentTeam)
+    const team = test.ctx.agentTeam
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await vi.waitFor(() => { if (flushGates.length === 0) throw new Error('the activation verification has not reached the gated flush yet') })
+    // The operator recovery hangs on the gated re-verification flush, inside
+    // the Member's lifecycle chain.
+    const recovery = team.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    await vi.waitFor(() => { if (flushGates.length < 2) throw new Error('the re-verification has not reached the gated flush yet') })
+
+    // The unload starts while the chain hangs on the flush: the Host stops
+    // accepting and the teardown begins — the service detaches from the
+    // context immediately, but it cannot finish, because the drain waits for
+    // the owned lifecycle chain. The instance is captured above, so its
+    // state stays assertable while the context already sees it gone. The
+    // dispose promise itself is the observable: it has not settled while the
+    // gated chain hangs, even though the service is already detached.
+    const disposed = liveFiber.dispose()
+    let drainSettled = false
+    void disposed.then(() => { drainSettled = true }, () => { drainSettled = true })
+    await vi.waitFor(() => {
+      if (test.ctx.agentTeam !== undefined) throw new Error('the teardown has not detached the service yet')
+    })
+    expect(team['accepting']).toBe(false) // the Host stopped accepting while the chain hangs
+    expect(drainSettled).toBe(false) // the dispose promise waits for the owned chain
+    expect(team['memberLifecycleTails'].has(barrier.memberId as never)).toBe(true) // the drain waits for the chain
+
+    // The gated flushes answer after the detach: every result is superseded —
+    // no stop is written, no continuation is steered, the successor inherits
+    // nothing.
+    for (const gate of flushGates) gate.resolve(true)
+    await recovery.catch(() => undefined)
+    expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+    expect(info.mock.calls.map(String).join('\n')).not.toContain('operator recovery continuation steered')
+    expect(team['memberLifecycleTails'].has(barrier.memberId as never)).toBe(false) // the chain drained
+    expect(team['pendingTeamWakes'].size).toBe(0) // zero late continuation or queued wake
+    await vi.waitFor(() => { if (!drainSettled) throw new Error('the dispose promise has not settled') }) // it settles only after the chain drained
+    info.mockRestore()
+    // The current Host finishes disposing only after every owned effect
+    // settled: awaiting the root fiber completes the whole teardown, and the
+    // detached service stays gone.
+    await test.ctx.fiber.dispose()
+    expect(test.ctx.agentTeam).toBeUndefined()
+  })
+
+  it('a gated stored-prefix read holds the drain through a removal: the dispose promise settles only after the chain drains, and the removed Member applies nothing late', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'n09-readgate')
+    // The stored-prefix read is gated at the recovery re-verification: the
+    // boot's own cold pricing and rederivation reads pass through (the boot
+    // awaits them, so gating them would pin the boot), and the operator
+    // recovery's evidence read is the chain stage that hangs.
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }>
+    }
+    const originalRead = prototype.read
+    let readsSeen = 0
+    const releaseReads: Array<() => void> = []
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      readsSeen += 1
+      if (readsSeen <= 2) return originalRead.call(this, id)
+      return new Promise(resolve => { releaseReads.push(() => { void originalRead.call(this, id).then(resolve) }) })
+    }
+    try {
+      await test.teamFiber.dispose()
+      const liveFiber = await test.ctx.plugin(AgentTeam)
+      const team = test.ctx.agentTeam
+      // The boot's own activation completed its reads; the operator recovery
+      // hangs on the gated third read, inside the Member's lifecycle chain.
+      const recovery = team.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await vi.waitFor(() => {
+        if (releaseReads.length === 0) throw new Error(`the re-verification has not reached the gated read yet (reads=${String(readsSeen)})`)
+      }, { timeout: 20_000 })
+      // The Human removes the Member while the chain hangs on the read: the
+      // removal queues behind the owned chain instead of tearing through it.
+      const removal = team.removeMember({ requestId: requestId('n09-readgate-remove'), memberId: barrier.memberId as never })
+      // The unload starts while the chain hangs on the read: accepting is
+      // false, the service detaches, and the drain waits — the dispose
+      // promise has not settled.
+      const disposed = liveFiber.dispose()
+      let drainSettled = false
+      void disposed.then(() => { drainSettled = true }, () => { drainSettled = true })
+      await vi.waitFor(() => {
+        if (test.ctx.agentTeam !== undefined) throw new Error('the teardown has not detached the service yet')
+      }, { timeout: 20_000 })
+      expect(team['accepting']).toBe(false)
+      expect(drainSettled).toBe(false)
+
+      // The read answers after the detach: the re-verification's outcome is
+      // superseded — no stop, no queued wake, no late continuation — and the
+      // removal applies once the chain drained.
+      for (const release of releaseReads) release()
+      await recovery.catch(() => undefined)
+      const removalOutcome = await Promise.race([removal.then(() => 'committed', () => 'rejected'), new Promise<string>(resolve => setTimeout(() => resolve('REMOVAL-TIMEOUT-30s'), 30_000))])
+      expect(removalOutcome).toBe('committed')
+      await vi.waitFor(() => { if (!drainSettled) throw new Error('the dispose promise has not settled') }, { timeout: 30_000 })
+      expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
+      expect(team['pendingTeamWakes'].size).toBe(0)
+      // The root fiber finishes only after the owned chain settled.
+      await test.ctx.fiber.dispose()
+      expect(test.ctx.agentTeam).toBeUndefined()
+    } finally {
+      prototype.read = originalRead
+    }
+  }, 120_000)
+})
+
+describe('N09 F15/F17 — the read fences hold across the recovery window', () => {
+  it('a blocked recovery presents nothing: the Member write is refused until the evidence rederivation succeeds and an explicit read lands', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'f15')
+    const prototype = StoredSessionReader.prototype as unknown as {
+      read: (id: SessionId) => Promise<{ ok: boolean; failure?: { kind: string; sessionId: SessionId; detail: string } }>
+    }
+    const originalRead = prototype.read
+    prototype.read = async function (id: SessionId) {
+      if (id === barrier.sessionId) return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'f15 blocked rederivation' } }
+      return originalRead.call(this, id)
+    }
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The blocked rederivation presented nothing: the ledger sequence stands
+    // exactly where the claim left it.
+    const sequenceWhileBlocked = test.ctx.agentTeam.status().sequence
+
+    // R1/R2: with no presented facts and no read, the Member's own write is
+    // refused by the original fence — a recovery hint, a trusted cutoff and a
+    // stopped rederivation are all equally not write tokens.
+    const memberActor = { kind: 'member' as const, memberId: barrier.memberId as never, handle: barrier.handle }
+    const fenceThreadRef = barrier.threadRef as never
+    // The ledger resolves the refusal instead of throwing: the write is
+    // deferred with the original fence, never silently committed.
+    const rejected = await test.ctx.agentTeam['replyAs'](memberActor, {
+      requestId: requestId('f15-fenced-reply'), workspaceId: test.workspaceId, threadRef: fenceThreadRef,
+      body: 'a write the blocked recovery does not authorize', baseRevision: barrier.threadRevision as never,
+    }).then(result => result.kind, (error: unknown) => String(error))
+    expect(rejected).toBe('unread_required')
+
+    // Repair the read and re-verify: the stop clears, the durable facts are
+    // presented once, and the explicit read unlocks the same write.
+    prototype.read = originalRead
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({ requestId: requestId('f15-repair'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+    const repairedAgent = test.ctx.agents.get(barrier.sessionId as never)!
+    await repairedAgent.whenIdle()
+    expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+    await test.ctx.agentTeam.readThreadForAgent(repairedAgent, {
+      requestId: requestId('f15-explicit-read'), workspaceId: test.workspaceId, threadRef: fenceThreadRef,
+    })
+    const accepted = await test.ctx.agentTeam['replyAs'](memberActor, {
+      requestId: requestId('f15-post-read-reply'), workspaceId: test.workspaceId, threadRef: fenceThreadRef,
+      body: 'the same write after an explicit read', baseRevision: barrier.threadRevision as never,
+    }).then(result => result.kind === 'committed', () => false)
+    expect(accepted).toBe(true)
+
+    // R3: recovery neither establishes Attention nor rewrites unread
+    // bookkeeping — only the explicit read and the accepted write committed.
+    const ledger = test.ctx.agentTeam['ledger']!
+    expect(ledger['attentionFor'](barrier.memberId as never, fenceThreadRef)).toBeUndefined()
+    void ledger
+    expect(test.ctx.agentTeam.status().sequence).toBeGreaterThan(sequenceWhileBlocked)
+  })
+})

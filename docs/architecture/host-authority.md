@@ -44,7 +44,7 @@ When changing a Host capability, read package source/tests first and then the ma
 - After the ledger append, delivery effects follow — commit listeners, Client change invalidation, the participation notice, and one wake per affected Member. Each runs in a boundary that logs an ordinary failure instead of failing the operation, so the caller still receives the committed result.
 - Notification reads reuse Thread/Main unread material only within one synchronous read set; text rendering reuses that attempt's delivery plan. Nothing is cached across commits. A `running` edge rederives current unread facts before deciding whether delivery is already covered; a prior notice's coverage alone cannot establish this after a read.
 - A commit affecting at least eight identities defers notification effects until after durable commit and Client invalidation. Each Member has an ordered queue; a later small batch joins any pending queue instead of overtaking it. Different Members are scheduled independently. Shutdown skips effects that have not started; activation rederives durable unread facts. Queue drain means dispatch has finished, not that an Agent has read or answered the notice.
-- Synchronous invariant divergence still rejects its caller; a deferred notification reports the divergence at error level because its commit has already returned. A failed Inbox wake stops that Member's automatic retry: the failure is recorded with its lane and cause, the lane's coverage is dropped, and its facts stay owed for explicit recovery — a transition or activation clears the stop. DM keeps its explicit recorded-but-not-delivered error.
+- Synchronous invariant divergence still rejects its caller; a deferred notification reports the divergence at error level because its commit has already returned. A failed Inbox wake stops that Member's automatic retry: the stop names its stage (queue write, durability confirmation, or recovery evidence read), the lane's coverage is dropped, and its facts stay owed. An activation or transition re-runs the failed stage and the stop clears only when it succeeds. DM keeps its explicit recorded-but-not-delivered error.
 
 ## Which operations wake a Member, and how recovery is chosen
 
@@ -57,7 +57,7 @@ A wake is one bounded coalesced notice the Host delivers over one of four causes
 | `activation` | a fresh activation, carrying the previous Session id when input was carried forward |
 | `running` | the Member's own `agent/status` going `running` — one wake per transition, not per step |
 
-Waking is not a second authority and never promises exactly-once model processing. A wake whose delivery fails stops that Member's automatic retry for the failed lane; its durable facts stay owed, and a transition or activation rederives them under explicit recovery.
+Waking is not a second authority and never promises exactly-once model processing. A wake whose delivery fails stops that Member's automatic retry for the failed stage; its durable facts stay owed. A transition or activation re-runs the failed stage — and a restart rederives lane coverage from the trusted Session prefix before presenting anything.
 
 `recoverMember` is the manual path and picks exactly one of these, in order:
 

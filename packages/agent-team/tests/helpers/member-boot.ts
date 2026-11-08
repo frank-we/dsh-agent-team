@@ -184,8 +184,8 @@ export interface MemberBootResult {
   /** One-shot failures for the workspace archive side effect. */
   readonly archiveFailures: { remaining: number }
   readonly presets: TestablePresets
-  /** Writable fake meter pressure; tests drive the thresholds through it. */
-  readonly pressureState: { usageTokens: number; bySession: Map<string, number>; failFor: Set<string> }
+  /** Writable fake meter pressure; tests drive the thresholds through it. `realNodes` opts one Session into surface-aligned node pricing so the real compaction engine's range selection can read it. */
+  readonly pressureState: { usageTokens: number; bySession: Map<string, number>; failFor: Set<string>; realNodes: Set<string> }
   /** Writable fake owned-jobs list; tests drive the rollover guard through it. */
   readonly jobsState: { jobs: Array<{ id: string; label: string; status: string; reported: boolean }> }
   /** The Team storage domain the composition consumes; a durable SQLite one when `storageBackend === 'sqlite'`. */
@@ -264,14 +264,36 @@ export async function bootMemberHarness(
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  const pressureState = { usageTokens: 0, bySession: new Map<string, number>(), failFor: new Set<string>() }
-  ctx.provide('tokenMeter', { estimateMessage: () => 0, measure: (session: { id: string }): { totalTokens: number; nodes: { seq: number; tokens: number }[] } => {
+  const pressureState = { usageTokens: 0, bySession: new Map<string, number>(), failFor: new Set<string>(), realNodes: new Set<string>() }
+  ctx.provide('tokenMeter', { estimateMessage: () => 0, measure: (session: { id: string }): {
+    totalTokens: number
+    surfaceTokens: number
+    logRevision: number
+    baseline: { kind: 'estimated'; tokens: number }
+    surfaceDeltaTokens: number
+    nodes: { seq: number; tokens: number; heuristicTokens: number }[]
+  } => {
     if (pressureState.failFor.has(session.id)) throw new Error('meter unavailable for this session')
     // One node at the head of the surface, so any retained prefix through an
     // anchor prices at the whole source's measured size - the shape the real
-    // meter reports, and what the engine prices a return off.
+    // meter reports, and what the engine prices a return off. A Session opted
+    // into `realNodes` prices every surface node instead: the real compaction
+    // engine's range selection compares its priced surface against the
+    // session's own, so it needs the aligned shape.
     const totalTokens = pressureState.bySession.get(session.id) ?? pressureState.usageTokens
-    return { totalTokens, nodes: [{ seq: 0, tokens: totalTokens }] }
+    if (pressureState.realNodes.has(session.id)) {
+      const surface = (session as unknown as { surface: { nodes: ReadonlyArray<number> } }).surface.nodes
+      const perNode = surface.length === 0 ? 0 : Math.max(1, Math.floor(totalTokens / surface.length))
+      return {
+        logRevision: 0, baseline: { kind: 'estimated', tokens: totalTokens }, surfaceDeltaTokens: 0,
+        totalTokens, surfaceTokens: perNode * surface.length,
+        nodes: surface.map(seq => ({ seq, tokens: perNode, heuristicTokens: perNode })),
+      }
+    }
+    return {
+      logRevision: 0, baseline: { kind: 'estimated', tokens: totalTokens }, surfaceDeltaTokens: 0,
+      totalTokens, surfaceTokens: totalTokens, nodes: [{ seq: 0, tokens: totalTokens, heuristicTokens: totalTokens }],
+    }
   } })
   // The generation swap's job guard reads the member-scoped jobs registry; a
   // writable fake keeps the service present.

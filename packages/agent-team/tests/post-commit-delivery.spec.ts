@@ -12,6 +12,9 @@ import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.
 import AgentTeam from '../src/index.ts'
 import { agentTeamHumanActor } from '../src/ledger.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
+import { splitInboxLanes } from '../src/notification-lanes.ts'
+import { planInboxDelivery } from '../src/inbox-delivery.ts'
+import { deliveryBatchId } from '../src/notification-lanes.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentTeamProjectRef, AgentTeamMemberActor, AgentTeamRequestId } from '../src/types.ts'
@@ -41,6 +44,10 @@ async function harness(ordinaryDelivery?: { readonly windowMs: number; readonly 
   ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
+  // A deterministic durable medium for the N09 recovery flush verification:
+  // the recovery deliveries confirm durability, and this minimal composition
+  // proves it with an always-participating stub instead of the real store.
+  ctx.provide('sessions', { flush: async () => true })
   provideQuietTokenMeter(ctx)
   await ctx.plugin(agentTeamInvariant)
   await ctx.plugin(SessionProjectionRegistry)
@@ -68,7 +75,7 @@ async function addLiveMember(ctx: Context, projectRef: AgentTeamProjectRef, hand
     requestId: requestId(`ledger-member-${memberId}`), workspaceId: alpha, handle, description: 'Reads work', presetId: 'team-member',
     projectRefs: [projectRef], actor: agentTeamHumanActor(),
     member: {
-      memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle, description: 'Reads work',
+      memberId, sessionId: SessionId('session:post-commit-delivery'), workspaceId: alpha, handle, description: 'Reads work',
       presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' as const,
     },
   })
@@ -150,6 +157,7 @@ describe('post-commit delivery', () => {
       threadRef: sent.thread.threadRef, body: `@${member.handle} following up`, baseRevision: sent.thread.revision })
     expect(second.kind).toBe('committed')
     if (second.kind !== 'committed') return
+    console.log('PCD stops', JSON.stringify([...ctx.agentTeam['notificationStops'].entries()].map(([id, stop]) => ({ id, stages: stop.stages }))))
     expect(state.calls).toHaveLength(0)
     const stopped = lines(debug).find(line => line.includes('automatic notification retry is stopped'))
     expect(stopped).toBeDefined()
@@ -172,6 +180,146 @@ describe('post-commit delivery', () => {
     info.mockRestore()
     warn.mockRestore()
     debug.mockRestore()
+  })
+
+  it('a flush failure on one lane is never retired by another lane success, and only that lane own re-verification clears it', async () => {
+    const { ctx } = await harness()
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('lane-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    const member = await addLiveMember(ctx, project.project.projectRef)
+    // A seam whose Session id IS the ledger member's durable binding: the
+    // recovery verification's binding guard must pass it.
+    const agent = {
+      id: SessionId('session:post-commit-delivery'),
+      session: Session.create(SessionId('session:post-commit-delivery')),
+      status: 'idle',
+      inbox: { nextTurn: [], nextStep: [], remove: () => {} },
+      steer: () => { throw new Error('no wake in this test') },
+      followup: () => { throw new Error('no wake in this test') },
+    } as unknown as Agent
+    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    const team = ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { readonly scope: string; readonly causeText: string; readonly lane?: 'timely' | 'ordinary' }) => Promise<'applied' | 'superseded'>
+      notificationStops: Map<string, unknown>
+    }
+    const gates: Array<{ resolve: (value: boolean) => void }> = []
+    const store = ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    store.flush = async () => new Promise<boolean>(resolve => { gates.push({ resolve }) })
+    const context = (lane: 'timely' | 'ordinary') => ({ scope: 'test', causeText: 'test', lane })
+
+    // timely fails while another lane succeeds: the failure stands.
+    const timely = team.verifyRecoveryDurability(member, agent, context('timely'))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(gates.length).toBe(1)
+    const ordinary = team.verifyRecoveryDurability(member, agent, context('ordinary'))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(gates.length).toBe(2)
+    gates[1]!.resolve(true)
+    expect(await ordinary).toBe('applied')
+    gates[0]!.resolve(false)
+    expect(await timely).toBe('applied')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(true)
+    const detail = JSON.stringify(team.notificationStops.get(member.memberId as never))
+    expect(detail).toContain('no durability listener')
+
+    // The timely lane's own re-verification clears it.
+    const retry = team.verifyRecoveryDurability(member, agent, context('timely'))
+    await new Promise(resolve => setTimeout(resolve, 5))
+    gates[2]!.resolve(true)
+    expect(await retry).toBe('applied')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+  })
+
+  it('a late stored-read failure never rebuilds a stop a newer read already cleared', async () => {
+    const { ctx } = await harness()
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('epoch-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    const member = await addLiveMember(ctx, project.project.projectRef)
+    const agent = {
+      id: SessionId('session:post-commit-delivery'),
+      session: Session.create(SessionId('session:post-commit-delivery')),
+      status: 'idle',
+      inbox: { nextTurn: [], nextStep: [], remove: () => {} },
+      steer: () => { throw new Error('no wake in this test') },
+      followup: () => { throw new Error('no wake in this test') },
+    } as unknown as Agent
+    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    const team = ctx.agentTeam as unknown as {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown) => Promise<'applied' | 'superseded'>
+      notificationStops: Map<string, unknown>
+      sessionReader: { read: (id: unknown) => Promise<unknown> }
+    }
+    // A controllable stored read: the first attempt fails (establishing the
+    // stop), the second hangs, the third succeeds, and the hung one answers
+    // late.
+    const answers: Array<(value: unknown) => void> = []
+    const outcomes: Array<{ ok: boolean }> = [{ ok: false }, { ok: true }, { ok: true }]
+    let call = 0
+    team.sessionReader.read = async () => {
+      const index = call
+      call += 1
+      const outcome = outcomes[index] ?? { ok: false }
+      if (index === 1) return new Promise<unknown>(resolve => { answers.push(resolve) })
+      return outcome.ok
+        ? { ok: true, inspection: { header: {}, inheritedEventCount: 0, events: [] } }
+        : { ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } }
+    }
+    expect(await team.recoverNotificationBookkeeping(member, agent)).toBe('applied')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(true)
+    const older = team.recoverNotificationBookkeeping(member, agent) // hangs on the second read
+    await new Promise(resolve => setTimeout(resolve, 5))
+    const newer = team.recoverNotificationBookkeeping(member, agent)
+    expect(await newer).toBe('applied')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+    answers[0]!({ ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } })
+    expect(await older).toBe('superseded')
+    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+  })
+
+  it('re-seeds the trusted source omission debt as undelivered, so a restart re-presents the debt instead of covering it', async () => {
+    const { ctx } = await harness()
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('debt-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    const member = await addLiveMember(ctx, project.project.projectRef)
+    const seamAgent = {
+      id: SessionId('session:post-commit-delivery'),
+      session: Session.create(SessionId('session:post-commit-delivery')),
+      status: 'idle',
+      inbox: { nextTurn: [], nextStep: [], remove: () => {} },
+      steer: (message: UserMessage) => { seamCalls.push(message) },
+      followup: (message: UserMessage) => { seamCalls.push(message) },
+    } as unknown as Agent
+    const seamCalls: UserMessage[] = []
+    ctx.agentTeam['handles'].set(member.memberId, { agent: seamAgent, dispose: async () => {} })
+    const started = await ctx.agentTeam.startThread({ kind: 'discussion', requestId: requestId('debt-start'), workspaceId: alpha,
+      projectRef: project.project.projectRef, body: `@${member.handle} first mention` })
+    if (started.kind !== 'committed') throw new Error('the anchor mention did not commit')
+    const threadRef = started.thread.threadRef
+    // A second unread mention on the same Thread: the material now holds both
+    // facts, while the trusted notice rendered only the first.
+    const replied = await ctx.agentTeam.reply({ requestId: requestId('debt-second'), workspaceId: alpha,
+      threadRef, body: `@${member.handle} second mention`, baseRevision: started.thread.revision })
+    if (replied.kind !== 'committed') throw new Error('the second mention did not commit')
+    // The batch the trusted prefix would attest: both mentions present in the
+    // material, while the notice rendered only the first (the second is the
+    // omission debt the source records by leaving it out of `factRefs`).
+    const ledger = ctx.agentTeam['ledger']!
+    const material = ledger.notificationSnapshot(member.memberId as never)
+    const lanes = splitInboxLanes({ threads: material.threads as never, main: material.main as never })
+    const plan = planInboxDelivery({
+      threads: lanes.timely.threads as never,
+      main: lanes.timely.main.map(({ project: mainProject, entries }: { project: { projectRef: string }; entries: readonly unknown[] }) => ({ projectRef: mainProject.projectRef as never, entries: entries as never })),
+      covered: undefined,
+    })
+    const batch = deliveryBatchId(plan.delivered)
+    const firstRef = (seamCalls[0]!.source as unknown as { teamFacts?: { factRefs?: readonly string[] } }).teamFacts?.factRefs ?? []
+    ctx.agentTeam['recoveredNotificationBatches'].set(member.memberId, { timely: batch })
+    ctx.agentTeam['recoveredNotificationSources'].set(member.memberId, {
+      timely: { lane: 'timely', batch, hintCutoff: started.thread.revision, factRefs: [...firstRef], omissions: [] },
+    })
+    // The re-derivation: the second mention is debt, so the restart presents
+    // it instead of standing the whole plan down.
+    seamCalls.length = 0
+    ctx.agentTeam['notifyMember'](seamAgent, { kind: 'activation', previousSessionId: seamAgent.id })
+    expect(seamCalls).toHaveLength(1)
+    expect(JSON.stringify(seamCalls[0])).toContain('second mention')
   })
 
   it('retries a failed wake over ordinary Thread unread alone, which no marker explains', async () => {

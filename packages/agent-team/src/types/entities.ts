@@ -133,6 +133,7 @@ export type AgentTeamMemberDiagnosticClass =
   | 'runtime' // live runtime or compaction failure
   | 'activation' // unclassified activation failure
   | 'capability-apply' // post-commit configuration apply failed at the runtime
+  | 'notification-stopped' // the Member's automatic notification retry is stopped pending explicit recovery
 
 /** One Member failure's structured reason; rendered, never persisted. */
 export interface AgentTeamMemberDiagnostic {

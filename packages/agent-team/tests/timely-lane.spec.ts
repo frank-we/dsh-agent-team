@@ -412,7 +412,7 @@ describe('the pending-notice race over a scripted inbox', () => {
   }
 
   /** A seam whose inbox actually holds queued notices, so claimed races are real. */
-  function raceSeam(): RaceSeam {
+  function raceSeam(sessionId: SessionId): RaceSeam {
     const calls: UserMessage[] = []
     const inbox = {
       nextStep: [] as UserMessage[], nextTurn: [] as UserMessage[], claimed: new Set<string>(),
@@ -423,8 +423,8 @@ describe('the pending-notice race over a scripted inbox', () => {
       inbox.nextStep.push(message)
     }
     const agent = {
-      id: SessionId('session:timely-race'),
-      session: Session.create(SessionId('session:timely-race')),
+      id: sessionId,
+      session: Session.create(sessionId),
       status: 'idle',
       inbox,
       steer: wake,
@@ -437,7 +437,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     const adapter = new ScriptedAdapter()
     const { ctx, workspaceId, projectRef } = await setup(adapter)
     const member = await addMember(ctx, workspaceId, projectRef, 'builder')
-    const seam = raceSeam()
+    const seam = raceSeam(member.added.status.member.sessionId as never)
     ctx.agentTeam['handles'].set(member.memberId, { agent: seam.agent, dispose: async () => {} })
     const started = await ctx.agentTeam.startThread({ requestId: requestId('anchor'), workspaceId,
       projectRef, kind: 'discussion', body: `@builder FIRST-FACT` })
@@ -470,7 +470,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     if (started.kind !== 'committed') throw new Error('anchor failed')
     await ctx.agentTeam.changeAttentionForAgent(member.agent, { requestId: requestId('follow'), workspaceId,
       threadRef: started.thread.threadRef, action: 'follow' })
-    const seam = raceSeam()
+    const seam = raceSeam(member.added.status.member.sessionId as never)
     ctx.agentTeam['handles'].set(member.memberId, { agent: seam.agent, dispose: async () => {} })
 
     // An ordinary fact first: the following builder learns of it on the
