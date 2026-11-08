@@ -126,8 +126,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // range is a positional span of the pre-cut surface rather than a sequence pair,
 // and an unknown outcome never re-sends anything. Each is stated once, at the
 // place that reads it.
+// 2026-11-08 (delta): agent-team 4320→4340, audited increment +26 lines against
+// `5b88c93` (4311). The delta added three more rules the code cannot show on its
+// own: a migration's range is part of its proof, so a record that does not name
+// the history it compacted identifies no transaction; an associated label this
+// Session cannot prove stops the Session instead of being skipped over; and the
+// zero-effect close of a cancelled admission is a writer in the gate's owner set,
+// so a drain waits for the stop it is about to trust.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4320,
+  'packages/agent-team/src': 4340,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
