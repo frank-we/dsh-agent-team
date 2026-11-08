@@ -107,6 +107,18 @@ export interface MemberRouteAttemptRecord {
   /** The logical admission's turn and step, so a cold claim matches the exact call. */
   readonly turn: number
   readonly step: number
+  /**
+   * The safe history span a migration selected before any effect ran, when this
+   * attempt is one. It is a positional span of the original Session's surface:
+   * the gate proves its endpoints are surface positions, ordered as the surface
+   * orders them, with a balanced tool pairing, before it writes. All of it lies
+   * before the cut — the cut is the gap the attempt opened at and does not belong
+   * to that history yet, while the compaction markers land after it. Only a
+   * migration carries a range; a first, same, or effort-only admission never
+   * invents one, and a surface whose replacement nodes make the span's sequence
+   * numbers non-monotonic is still the span the engine compacts.
+   */
+  readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined
   /** Message identities of the pending input the attempt carries; never their bodies. */
   readonly pendingMessageIds: readonly string[]
 }
@@ -272,7 +284,7 @@ export function routeMigrationRangeSafe(
  * route change the next admission then cannot migrate.
  */
 export function durableActualRoute(agent: Agent, attempts: readonly MemberRouteAttemptView[]): AgentTeamModelSelection | null {
-  return provenRouteOf(attempts, agent.session.id, lastProvenVersion(attempts, agent.session.id))
+  return provenRouteOf(agent.session, attempts, agent.session.id, lastProvenVersion(agent.session, attempts, agent.session.id))
 }
 
 /** The request header in force at a Session position: the route evidence a settlement cannot carry, because a model source never names the effort. */
@@ -294,24 +306,62 @@ export function headerInForceAt(session: { ownEvents(): readonly { readonly type
   return found
 }
 
-/** The newest version whose ordinary request this Session generation really ran. */
-export function lastProvenVersion(attempts: readonly MemberRouteAttemptView[], sessionId: SessionId): number | undefined {
+/**
+ * Whether an associated label names a settlement this Session really holds
+ * (§18.2-2): the exact event at the sequence and type it names, for its own turn
+ * and step, after its cut, on the route it froze, under the header then in force
+ * naming that whole route. Another, similar success never substitutes for it.
+ */
+export function associatedProven(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+  view: MemberRouteAttemptView,
+): boolean {
+  if (view.status !== 'associated' || view.settlementType !== 'assistant/message' || view.settlementSeq === undefined || view.headerSeq === undefined) return false
+  const settlement = session.ownEvents().find(event => event.seq === view.settlementSeq && event.type === view.settlementType)
+  if (settlement === undefined || settlement.seq < view.sessionCutoffSeq) return false
+  const data = settlement.data as {
+    readonly turn?: unknown; readonly step?: unknown
+    readonly message?: { readonly source?: { readonly kind?: unknown; readonly provider?: unknown; readonly model?: unknown }; readonly content?: readonly unknown[] }
+  }
+  if (data.turn !== view.turn || data.step !== view.step) return false
+  const source = data.message?.source
+  if (source?.kind !== 'model' || source.provider !== view.attempt.route.provider || source.model !== view.attempt.route.model) return false
+  if (!Array.isArray(data.message?.content) || data.message!.content.length === 0) return false
+  const header = headerInForceAt(session, settlement.seq)
+  if (header === undefined || header.seq !== view.headerSeq) return false
+  if (header.config.provider !== view.attempt.route.provider || header.config.model !== view.attempt.route.model) return false
+  return (header.config.reasoningEffort ?? null) === (view.attempt.route.reasoningEffort ?? null)
+}
+
+/** The newest version this generation really ran, as its label and this Session both prove. */
+export function lastProvenVersion(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+  attempts: readonly MemberRouteAttemptView[],
+  sessionId: SessionId,
+): number | undefined {
   let version: number | undefined
   for (const view of attempts) {
     if (view.attempt.sessionId !== sessionId) continue
     if (view.status !== 'associated' || view.settlementType !== 'assistant/message') continue
+    if (!associatedProven(session, view)) continue
     if (version === undefined || view.attempt.targetVersion > version) version = view.attempt.targetVersion
   }
   return version
 }
 
-/** The route the newest proven request ran on, from that request's own attempt. */
-export function provenRouteOf(attempts: readonly MemberRouteAttemptView[], sessionId: SessionId, version: number | undefined): AgentTeamModelSelection | null {
+/** The route the newest proven request ran on, from its own attempt and settlement. */
+export function provenRouteOf(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+  attempts: readonly MemberRouteAttemptView[],
+  sessionId: SessionId,
+  version: number | undefined,
+): AgentTeamModelSelection | null {
   if (version === undefined) return null
   let route: AgentTeamModelSelection | null = null
   for (const view of attempts) {
     if (view.attempt.sessionId !== sessionId || view.attempt.targetVersion !== version) continue
     if (view.status !== 'associated' || view.settlementType !== 'assistant/message') continue
+    if (!associatedProven(session, view)) continue
     route = view.attempt.route
   }
   return route
@@ -355,43 +405,84 @@ export function exactSettlementFor(
 }
 
 /**
- * Whether this attempt's irreversible effect already started, read from the
- * original Session. A migration's compaction is such an effect: the engine marks
- * it on the log when it begins, and a cancelled summary leaves the transaction's
- * outcome unprovable — so the next normal must not re-run it. An ordinary
- * request is not one: a cancelled turn's call is a provider round trip whose
- * answer was discarded, and the canceller owns it, so a cancelled ordinary turn
- * resumes.
+ * Whether this attempt's own request already produced an external effect (§18.1),
+ * read from the original Session: the stream the loop opened for it — an
+ * `assistant/attempt` names the turn and step, an `assistant/message` carries the
+ * same pair and keeps the provider text it received — or a migration's compaction
+ * marker. A turn's ending label never decides this.
  */
-export function irreversibleEffectStarted(session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] }, view: MemberRouteAttemptView): boolean {
-  if (view.phase !== 'migration') return false
-  return session.ownEvents().some(event => event.type === 'compaction/start' && event.seq >= view.sessionCutoffSeq)
+export function externalEffectStarted(session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] }, view: MemberRouteAttemptView): boolean {
+  return session.ownEvents().some(event => {
+    if (event.type === 'compaction/start') return event.seq >= view.sessionCutoffSeq
+    if (event.type !== 'assistant/attempt' && event.type !== 'assistant/message') return false
+    const data = event.data as { readonly turn?: unknown; readonly step?: unknown }
+    return data.turn === view.turn && data.step === view.step
+  })
+}
+
+/** The settlement a cancelled request left behind when it had already received provider text. */
+export function retainedPrefixFor(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+  view: MemberRouteAttemptView,
+): number | undefined {
+  for (const event of session.ownEvents()) {
+    if (event.type !== 'assistant/message') continue
+    const data = event.data as { readonly turn?: unknown; readonly step?: unknown }
+    if (data.turn !== view.turn || data.step !== view.step) continue
+    return event.seq
+  }
+  return undefined
 }
 
 /**
- * The unique migration transaction this Session holds for one migration attempt,
- * whether the fold still reads it prepared or already committed: the marker pair
- * the real compaction appended after the attempt's cut and after the safe range
- * it claimed, with matching compaction ids on both ends. A second pair, a half
- * pair, or none is not a claim — it leaves the attempt unresolved, and it bars a
- * committed label from standing in for the transaction it names.
+ * The one complete successful compaction transaction this Session holds for one
+ * migration attempt (§18.2-3): a numbered owner turn opening after the cut, the
+ * summary it produced, the checkpoint replacement that summary drove, and a clean
+ * close — never a marker pair alone. A failed or partial transaction, a second
+ * candidate, or a label the medium does not hold is unknown, and unknown never
+ * re-sends anything.
  */
-export function uniqueMigrationTransaction(
-  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+export function migrationTransactionOf(
+  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown; readonly surfaceOp?: unknown; readonly sourceEventSeqs?: readonly number[] }[] },
   view: MemberRouteAttemptView,
 ): { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined {
-  if (view.phase !== 'migration' || (view.status !== 'prepared' && view.status !== 'committed')) return undefined
+  if (view.phase !== 'migration') return undefined
   const events = session.ownEvents()
+  const approved = [view.attempt.route, view.attempt.fromRoute].filter((route): route is AgentTeamModelSelection => route !== undefined)
   let claimed: { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined
   for (const start of events) {
     if (start.type !== 'compaction/start' || start.seq < view.sessionCutoffSeq) continue
-    const startData = start.data as { readonly compactionId?: unknown }
+    const startData = start.data as { readonly compactionId?: unknown; readonly turn?: unknown }
+    // A numbered owner turn, not a standalone manual transaction between turns.
     if (typeof startData.compactionId !== 'string' || startData.compactionId === '') continue
+    if (typeof startData.turn !== 'number' || startData.turn !== view.turn) continue
     const end = events.find(event => event.type === 'compaction/end' && event.seq > start.seq
       && (event.data as { readonly compactionId?: unknown }).compactionId === startData.compactionId)
-    if (end === undefined) continue
-    // The pair summarizes the range the attempt claimed, so it follows that range.
-    if (view.range !== undefined && start.seq < view.range.endSeq) continue
+    // A failed close is a failed transaction, written once per failed attempt.
+    if (end === undefined || (end.data as { readonly error?: unknown }).error !== undefined) continue
+    const summary = events.find(event => event.type === 'compaction/summary' && event.seq > start.seq && event.seq < end.seq
+      && (event.data as { readonly compactionId?: unknown }).compactionId === startData.compactionId)
+    if (summary === undefined) continue
+    const summaryData = summary.data as {
+      readonly summary?: readonly unknown[]; readonly provider?: unknown; readonly model?: unknown
+      readonly shadowedRange?: { readonly start?: unknown; readonly end?: unknown }
+    }
+    if (!Array.isArray(summaryData.summary) || summaryData.summary.length === 0) continue
+    const shadowed = summaryData.shadowedRange
+    if (shadowed === undefined || typeof shadowed.start !== 'number' || typeof shadowed.end !== 'number') continue
+    // The summary replaced exactly the history this attempt claimed.
+    if (view.range !== undefined && (shadowed.start !== view.range.startSeq || shadowed.end !== view.range.endSeq)) continue
+    // One of the approved candidate routes wrote it, never a third model.
+    if (typeof summaryData.provider !== 'string' || typeof summaryData.model !== 'string') continue
+    if (!approved.some(route => route.provider === summaryData.provider && route.model === summaryData.model)) continue
+    // The replacement this summary drove: a replace over the same span, sourced
+    // by the opening marker and the summary. The surface facts ride on the event.
+    const replacement = events.find(event => event.type === 'user/message' && event.seq > summary.seq && event.seq < end.seq
+      && (event.sourceEventSeqs ?? []).includes(summary.seq)
+      && (event.sourceEventSeqs ?? []).includes(start.seq))
+    if (replacement === undefined) continue
+    const surfaceOp = replacement.surfaceOp as { readonly op?: unknown; readonly startSeq?: unknown; readonly endSeq?: unknown } | undefined
+    if (surfaceOp?.op !== 'replace' || surfaceOp.startSeq !== shadowed.start || surfaceOp.endSeq !== shadowed.end) continue
     const candidate = { compactionId: startData.compactionId, startSeq: start.seq, endSeq: end.seq }
     if (claimed !== undefined) return undefined
     claimed = candidate
@@ -400,25 +491,20 @@ export function uniqueMigrationTransaction(
 }
 
 /**
- * Whether this Session really holds the transaction a committed migration label
- * names: the marker pair at the offsets the label records, under the compaction
- * id it carries, after the attempt's cut. A label whose transaction is not on
- * the log is a word without a fact — the ledger outlived the Session it
- * described, or a fold was replayed over a different medium — and it may never
- * stand in for the migration it names.
+ * Whether this Session really holds the transaction a committed label names: the
+ * complete transaction, at the offsets and id the label records. A label whose
+ * transaction is not on the log never stands in for the migration it names.
  */
 export function committedMigrationProven(
   session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
   view: MemberRouteAttemptView,
 ): boolean {
   if (view.phase !== 'migration' || view.status !== 'committed' || view.migration === undefined) return false
-  const start = session.ownEvents().find(event => event.type === 'compaction/start' && event.seq === view.migration!.startSeq && event.seq >= view.sessionCutoffSeq)
-  if (start === undefined) return false
-  const end = session.ownEvents().find(event => event.type === 'compaction/end' && event.seq === view.migration!.endSeq)
-  if (end === undefined) return false
-  const startData = start.data as { readonly compactionId?: unknown }
-  const endData = end.data as { readonly compactionId?: unknown }
-  return startData.compactionId === view.migration.compactionId && endData.compactionId === view.migration.compactionId
+  const transaction = migrationTransactionOf(session, view)
+  return transaction !== undefined
+    && transaction.compactionId === view.migration.compactionId
+    && transaction.startSeq === view.migration.startSeq
+    && transaction.endSeq === view.migration.endSeq
 }
 
 /** How the turn this attempt belonged to durably ended, from the original Session. */
@@ -604,11 +690,16 @@ export function installRouteAdmission(
     }
     // §17.3: an unclosed admission is a durable guard, not a process-local flag:
     // every writer that could have closed it has settled, so a prepared attempt
-    // is unresolved and the next normal must not walk past it — a cancelled turn
-    // excepted, whose canceller owns the outcome.
+    // is unresolved and the next normal must not walk past it. What a cancelled
+    // turn proves is read from its own request's facts, never from the turn's
+    // ending label.
     const unresolved = deriveUnresolvedAttempt(deps.attempts(), agent.session.id)
-    if (unresolved !== undefined
-      && (durableTurnOutcome(agent.session, unresolved.turn) !== 'aborted' || irreversibleEffectStarted(agent.session, unresolved))) {
+    // An unclosed admission is a guard, not a flag: whatever ended its turn, the
+    // next normal waits for a durable close. A cancelled admission that provably
+    // sent nothing is closed by its own stopped record below, so it is not
+    // unresolved any more; one that reached the adapter stays prepared until its
+    // outcome is proven or explicitly recovered.
+    if (unresolved !== undefined) {
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({
         kind: 'migration-unsafe',
@@ -684,13 +775,16 @@ export function installRouteAdmission(
     // actual still names the pre-migration request (a summary appends no header),
     // and a second attempt there would never close.
     const reusable = actual === null ? undefined : deriveReusableMigration(deps.attempts(), agent.session.id, actual, frozen.route)
-    // A committed label alone is not a claim: the transaction it names must be
-    // provable on this Session — the same marker pair, at the same offsets, with
-    // the same compaction id, exactly as the write that recorded the label had to
-    // verify. A label this Session cannot prove leaves the route change
-    // unmigrated, so this normal migrates itself rather than resuming over a
-    // summary nobody can find.
-    const reusableMigration = reusable !== undefined && committedMigrationProven(agent.session, reusable) ? reusable : undefined
+    // A committed label this Session cannot prove is unknown, and unknown never
+    // re-runs a migration to paper over itself (§13–17): the Session pauses with
+    // the label named, its input kept, and zero sends.
+    if (reusable !== undefined && !committedMigrationProven(agent.session, reusable)) {
+      const detail = `the committed migration this route change reuses cannot be proven on this Session (transaction '${reusable.migration?.compactionId ?? 'unnamed'}' is not on its log); the Session pauses for explicit recovery instead of re-running a summary`
+      await pauseAdmission(reusable.attempt, 'commit-unknown', detail, payload.signal)
+      restoreInput(claimed, payload.signal)
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+    }
+    const reusableMigration = reusable
     const migrating = actual !== null && !sameRoute(actual, frozen.route) && reusableMigration === undefined
     let openedAttempt: RouteAttemptIdentity | undefined
     const attempt: RouteAttemptIdentity = {
@@ -993,6 +1087,62 @@ export function installRouteAdmission(
     return resolved
   }, { prepend: true })
 
+  /**
+   * Record one proven settlement as its attempt's association: the real Session
+   * flush first, then the ledger write. The settlement a cancelled request left
+   * behind — the provider text it had already received — goes through the same
+   * path a committed stream end does, because it is the same fact: this
+   * admission's request really ran on this route.
+   */
+  const writeAssociation = async (
+    attempt: RouteAttemptIdentity,
+    settlement: { readonly settlementType: 'assistant/message'; readonly settlementSeq: number; readonly headerSeq: number; readonly turn: number; readonly step: number },
+  ): Promise<void> => {
+    const durable = await ctx.sessions.flush(agent.session)
+    if (durable !== true) throw new Error('the session flush joined no persistence listener')
+    await deps.records.associated(attempt, settlement)
+  }
+
+  /**
+   * Associate one attempt with a settlement this Session already holds, through
+   * the gate's own writer chain. The header in force at that settlement is the
+   * route evidence: a model source names provider and model but never the
+   * effort, so the association is only written when the header names the whole
+   * frozen route.
+   */
+  const associateSettlement = (attempt: RouteAttemptIdentity, settlement: { readonly seq: number; readonly turn: number; readonly step: number }): void => {
+    if (associatedAttempts.has(attempt.attemptId)) return
+    const header = headerInForceAt(agent.session, settlement.seq)
+    if (header === undefined) return
+    if (header.config.provider !== attempt.route.provider || header.config.model !== attempt.route.model) return
+    if ((header.config.reasoningEffort ?? null) !== (attempt.route.reasoningEffort ?? null)) return
+    associatedAttempts.add(attempt.attemptId)
+    const chain = (async () => {
+      try {
+        await writeAssociation(attempt, {
+          settlementType: 'assistant/message',
+          settlementSeq: settlement.seq,
+          headerSeq: header.seq,
+          turn: settlement.turn,
+          step: settlement.step,
+        })
+      } catch (error) {
+        associatedAttempts.delete(attempt.attemptId)
+        const detail = error instanceof Error ? error.message : String(error)
+        // A chain arriving after its Session handle closed has no live Session
+        // to protect: the attempt stays unresolved for a cold reconciliation.
+        if (detail.includes('closed handle')) return
+        await latchFromFailure(attempt, `the route association could not be recorded (${detail}); the Session stops admitting new normals`)
+      }
+    })()
+    gateWriters.add(chain)
+    void chain.then(
+      () => { gateWriters.delete(chain) },
+      () => { gateWriters.delete(chain) },
+    )
+    deps.trackWriter(chain)
+  }
+
   // §15: the stream end is the evidence: a committed end names the exact
   // settlement, and the header in force then carries the route evidence it
   // cannot (a model source names provider and model, never the effort).
@@ -1035,70 +1185,71 @@ export function installRouteAdmission(
       // A failure settlement proves the recorded failure, never an application:
     // several runtime attempts belong to one admission, so an intermediate one
     // closes nothing and waits for the final outcome.
-      unresolvedFailures.set(target.attemptId, stream.failure ?? 'the request settled as a failed attempt')
+      unresolvedFailures.set(target.attemptId, stream.failure === undefined || stream.failure === '' ? 'the request settled as a failed attempt' : stream.failure)
       return
     }
     unresolvedFailures.delete(target.attemptId)
     const message = (settlement.data as { readonly message?: { readonly source?: { readonly kind?: string; readonly provider?: string; readonly model?: string } } }).message
     const source = message?.source
     if (source?.kind !== 'model' || source.provider !== target.route.provider || source.model !== target.route.model) return
-    // The header in force then is the route evidence: the same provider and model
-    // under another effort is not this admission's request.
-    const header = headerInForceAt(agent.session, committed.seq)
-    if (header === undefined) return
-    if (header.config.provider !== target.route.provider || header.config.model !== target.route.model) return
-    if ((header.config.reasoningEffort ?? null) !== (target.route.reasoningEffort ?? null)) return
     // §15.2 item 4: flush the real Session first, then record the association;
     // the chain goes to the Host's writer lifecycle and this gate's own set.
-    if (associatedAttempts.has(target.attemptId)) return
-    associatedAttempts.add(target.attemptId)
-    const chain = (async () => {
-      try {
-        const durable = await ctx.sessions.flush(agent.session)
-        if (durable !== true) throw new Error('the session flush joined no persistence listener')
-        await deps.records.associated(target, {
-          settlementType: eventType,
-          settlementSeq: committed.seq,
-          headerSeq: header.seq,
-          turn: stream.turn,
-          step: stream.step,
-        })
-
-      } catch (error) {
-        associatedAttempts.delete(target.attemptId)
-        const detail = error instanceof Error ? error.message : String(error)
-        // A chain arriving after its Session handle closed has no live Session
-        // to protect: the attempt stays unresolved for a cold reconciliation.
-        if (detail.includes('closed handle')) return
-        await latchFromFailure(target, `the route association could not be recorded (${detail}); the Session stops admitting new normals`)
-      }
-    })()
-    gateWriters.add(chain)
-    void chain.then(
-      () => { gateWriters.delete(chain) },
-      () => { gateWriters.delete(chain) },
-    )
-    deps.trackWriter(chain)
+    associateSettlement(target, { seq: committed.seq, turn: stream.turn, step: stream.step })
   })
 
-  // §17.3: a turn's final outcome settles its admissions. A failed admission
-  // that never recovered has no trusted settlement, so the turn that ends over
-  // it stops the Session; an aborted one settles nothing.
+  // §17.3: a turn's final outcome settles its admissions. A cancelled turn is
+  // classified by what its own request really did — never by the turn's label:
+  // one that provably sent nothing is closed here with a durable stopped record
+  // (the trusted zero-effect terminal a cold reader can also trust), one that
+  // reached the adapter and kept provider text is associated as the execution it
+  // really was, and one whose effect is unknown keeps its prepared guard.
   ctx.on('session/event', (session, event) => {
     if (session !== agent.session || event.type !== 'turn/end') return
-    if (unresolvedFailures.size === 0) return
-    const reason = (event.data as { readonly reason?: { readonly kind?: string } }).reason
+    const data = event.data as { readonly turn?: unknown; readonly reason?: { readonly kind?: string } }
+    const reason = data.reason
     if (reason?.kind === 'aborted') {
-      // A cancelled turn that never sent is the canceller's; one whose request
-      // already reached the adapter keeps its unresolved evidence.
-      for (const attemptId of [...unresolvedFailures.keys()]) {
-        const view = deps.attempts().find(candidate => candidate.attempt.attemptId === attemptId)
-        if (view !== undefined && !irreversibleEffectStarted(agent.session, view)) unresolvedFailures.delete(attemptId)
+      // A cancelled turn is classified by what its own requests really did —
+      // for every admission this turn still holds open, not only the ones a
+      // failed settlement reported.
+      for (const view of deps.attempts()) {
+        if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
+        if (view.turn !== data.turn) continue
+        const failed = unresolvedFailures.get(view.attempt.attemptId)
+        unresolvedFailures.delete(view.attempt.attemptId)
+        if (!externalEffectStarted(agent.session, view)) {
+          // The canceller owns this one: nothing was sent, so the attempt ends
+          // before any effect and the next independent input re-freezes.
+          void (async () => {
+            try {
+              await deps.records.stopped(view.attempt, 'the turn was cancelled before its request reached the adapter; nothing was sent')
+            } catch {
+              // A refused stopped record leaves the prepared record as the guard:
+              // a cold reader re-derives the stop instead of resuming over it.
+            }
+          })()
+          continue
+        }
+        const settlement = exactSettlementFor(agent.session, view)
+        if (settlement !== undefined) {
+          // The provider text the cancelled request had already received is a
+          // real execution of this admission: associate it by its own facts.
+          associateSettlement(view.attempt, { seq: settlement.seq, turn: view.turn, step: view.step })
+          continue
+        }
+        // Its request reached the adapter and this Session cannot prove what
+        // became of it: the stop is durable now, under the attempt's own
+        // identity, so a cold reader re-derives the same stop.
+        void latchFromFailure(view.attempt, `the cancelled turn's request had already reached the adapter and its outcome cannot be proven (${failed ?? 'the request settled without a provable outcome'}); the Session stays stopped for explicit recovery`)
       }
       if (unresolvedFailures.size === 0) return
     }
-    const detail = `the route admission's final outcome failed (${[...unresolvedFailures.values()].join('; ')}); the Session stops admitting new normals`
+    // Only an admission this Session still holds open can stop it: an entry whose
+    // attempt a cancelled turn already closed is a stale notification, not a fact.
+    const live = [...unresolvedFailures.entries()].filter(([attemptId]) =>
+      deps.attempts().some(view => view.attempt.attemptId === attemptId && view.status === 'prepared'))
     unresolvedFailures.clear()
+    if (live.length === 0) return
+    const detail = `the route admission's final outcome failed (${live.map(([, failure]) => failure).join('; ')}); the Session stops admitting new normals`
     void latchFromFailure(undefined, detail)
   })
 
@@ -1112,14 +1263,14 @@ export function installRouteAdmission(
   const reconcileColdClaims = async (): Promise<void> => {
     for (const view of deps.attempts()) {
       if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
-      // A cancelled turn is resumable only when nothing was ever sent: the
-      // canceller owns the input and the intent, never an effect that already
-      // reached the adapter.
-      if (durableTurnOutcome(agent.session, view.turn) === 'aborted' && !irreversibleEffectStarted(agent.session, view)) continue
-      // A migration whose Session transaction is durable is claimed here: the
-      // compaction and its flush are facts on the original medium, so the
-      // missing completion record is written instead of pausing over it.
-      const transaction = uniqueMigrationTransaction(agent.session, view)
+      // A cold reader has no owner left to confirm a zero-effect cancel, so a
+      // prepared attempt that this Session cannot close with a durable fact stays
+      // unknown: it pauses rather than resuming over it.
+      // A migration whose complete transaction is on this Session is claimed
+      // here: the compaction, its summary and its replacement are facts on the
+      // original medium, so the missing completion record is written instead of
+      // pausing over it.
+      const transaction = migrationTransactionOf(agent.session, view)
       if (transaction !== undefined) {
         try {
           await deps.records.committed(view.attempt, { ...transaction, flushParticipated: true })
@@ -1160,8 +1311,8 @@ export function installRouteAdmission(
     reconcile: reconcileColdClaims,
     // The route the last real request ran on, proven by its settlement: a header
     // alone never rewrites it, and a cold boot re-derives it durably.
-    lastActual: () => provenRouteOf(deps.attempts(), agent.session.id, lastProvenVersion(deps.attempts(), agent.session.id)),
-    appliedVersion: () => lastProvenVersion(deps.attempts(), agent.session.id),
+    lastActual: () => provenRouteOf(agent.session, deps.attempts(), agent.session.id, lastProvenVersion(agent.session, deps.attempts(), agent.session.id)),
+    appliedVersion: () => lastProvenVersion(agent.session, deps.attempts(), agent.session.id),
   }
 }
 

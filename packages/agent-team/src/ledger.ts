@@ -1285,6 +1285,20 @@ export class AgentTeamLedger {
       }
       this.requireHostActor(request.actor)
       this.assertRouteAttemptMember(request.attempt)
+      // The range a migration selected is history the Session already held, and
+      // all of it lies before the cut this attempt opened at: the cut is the gap
+      // offset, not part of that history, and the compaction markers land after
+      // it. Its ordering is the surface's — the compaction engine compacts a
+      // positional span, whose sequence numbers a replacement node may leave
+      // non-monotonic — so the gate proves the span's positions and tool pairing
+      // before it writes, and this ledger refuses only a range that cannot be
+      // history before the cut at all.
+      if (request.range !== undefined
+        && (!Number.isSafeInteger(request.range.startSeq) || request.range.startSeq < 0
+          || !Number.isSafeInteger(request.range.endSeq) || request.range.endSeq < 0
+          || request.range.endSeq >= request.sessionCutoffSeq)) {
+        throw new Error('a migration range must be history that lies before the attempt cut')
+      }
       const operation: AgentTeamRouteAdmissionPreparedOperation = Object.freeze({
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-admission-prepared',
@@ -4401,13 +4415,15 @@ export class AgentTeamLedger {
         // Every phase may name the durable actual it starts from — the actual
         // exists with or without an accepted target, so its presence is not the
         // phase's tell. A named range is the safe history this attempt selected
-        // before its effect ran: a cold claim must be able to find the exact
-        // transaction inside it, so its endpoints must be ordered and lie after
-        // the cut the attempt opened with.
+        // before its effect ran: a positional span of the original Session's
+        // surface, all of it before the cut — the cut is the gap the attempt
+        // opened at, not part of that history, while the compaction markers land
+        // after it. Its ordering is the surface's own, so replay checks that the
+        // span is history before the cut and leaves the positions to the gate.
         || (operation.data.range !== undefined
-          && (!Number.isSafeInteger(operation.data.range.startSeq) || !Number.isSafeInteger(operation.data.range.endSeq)
-            || operation.data.range.startSeq >= operation.data.range.endSeq
-            || operation.data.range.startSeq < operation.data.sessionCutoffSeq))
+          && (!Number.isSafeInteger(operation.data.range.startSeq) || operation.data.range.startSeq < 0
+            || !Number.isSafeInteger(operation.data.range.endSeq) || operation.data.range.endSeq < 0
+            || operation.data.range.endSeq >= operation.data.sessionCutoffSeq))
         ) {
         throw new Error('invalid route admission prepared operation')
       }

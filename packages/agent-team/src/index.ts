@@ -3283,7 +3283,7 @@ export default class AgentTeam extends TypertRemoteService {
   private routeAttemptRecords(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): MemberRouteAttemptRecords {
     const actor = agentTeamHostActor()
     return {
-      prepared: async record => { await this.requireLedger().recordRouteAdmissionPrepared({ actor, attempt: { ...record.attempt, memberId }, workspaceId, phase: record.phase, sessionCutoffSeq: record.sessionCutoffSeq, turn: record.turn, step: record.step, pendingMessageIds: record.pendingMessageIds }) },
+      prepared: async record => { await this.requireLedger().recordRouteAdmissionPrepared({ actor, attempt: { ...record.attempt, memberId }, workspaceId, phase: record.phase, sessionCutoffSeq: record.sessionCutoffSeq, turn: record.turn, step: record.step, ...(record.range === undefined ? {} : { range: record.range }), pendingMessageIds: record.pendingMessageIds }) },
       stopped: async (attempt, detail) => { await this.requireLedger().recordRouteAdmissionStopped({ actor, attemptId: attempt.attemptId, detail }) },
       committed: async (attempt, record) => { await this.requireLedger().recordRouteMigrationCommitted({ actor, attemptId: attempt.attemptId, ...record }) },
       associated: async (attempt, settlement) => { await this.requireLedger().recordRouteRequestAssociated({
