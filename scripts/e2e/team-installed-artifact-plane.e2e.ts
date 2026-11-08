@@ -85,6 +85,25 @@ async function rowState(rowPrefix: string): Promise<{ id: string; module: string
   return (await inventory()).rows.find(row => row.id.includes(rowPrefix))
 }
 
+/**
+ * The broken row must first be a real, enabled configuration row — a row that
+ * is simply absent is a different fact — and only then be shown to have no
+ * live fiber. The two are asserted separately, never one `?? null`.
+ */
+async function expectRowWithoutActiveFiber(rowPrefix: string, module: string): Promise<void> {
+  const row = await rowState(rowPrefix)
+  expect(row, `the inventory lists row ${rowPrefix}`).toBeDefined()
+  expect(row!.module, `row ${rowPrefix} module`).toBe(module)
+  expect(row!.enabled, `row ${rowPrefix} is enabled in configuration`).toBe(true)
+  expect(row!.phase, `row ${rowPrefix} has no live fiber`).toBe(null)
+}
+
+async function expectRowActive(rowPrefix: string): Promise<void> {
+  const row = await rowState(rowPrefix)
+  expect(row, `the inventory lists row ${rowPrefix}`).toBeDefined()
+  expect(row!.phase, `row ${rowPrefix} fiberPhase`).toBe('active')
+}
+
 /** Boot while capturing the real boot diagnostic channel, then restore it. */
 async function bootCapturingDiagnostic(): Promise<{ error: unknown; diagnostic: string }> {
   const original = process.stderr.write.bind(process.stderr)
@@ -249,11 +268,6 @@ it('mounts no Team surface in the same installed-profile ordinary session', asyn
   expect(consoleWatch).toEqual({ warnings: [], pageErrors: [] })
 }, 240_000)
 
-/** Boot a possibly broken staged bundle; a thrown boot is itself an explicit refusal. */
-async function bootMaybeBroken(): Promise<unknown> {
-  return (await bootCapturingDiagnostic()).error
-}
-
 it('refuses a missing client entry at mount instead of silently composing it', async () => {
   // Mutation 1: the bundle's client entry export disappears from the staged
   // copy. The Client row must not end up composed as if the file were there.
@@ -262,21 +276,26 @@ it('refuses a missing client entry at mount instead of silently composing it', a
   const boot = await bootCapturingDiagnostic()
   if (boot.error !== undefined) {
     console.log('PROBE_CLIENT_THREW', String(boot.error), boot.diagnostic)
-    expect(`${String(boot.error)}${boot.diagnostic}`).toMatch(/Cannot find module|index\.js|client/)
+    const text = `${String(boot.error)}${boot.diagnostic}`
+    // No disjunction: the refusal must name the entry, the module failure and
+    // the exact missing file together — any one of them alone proves nothing.
+    expect(text).toMatch(/contexera-agent-team-client/)
+    expect(text).toMatch(/Cannot find module/)
+    expect(text).toMatch(/client-agent-team\/lib\/index\.js/)
     return
   }
   console.log('PROBE_CLIENT_GRAPH', JSON.stringify(scaffold!.ctx.clientModules.graph().entries.map(entry => entry.id)))
   expect(scaffold!.ctx.clientModules.graph().entries.some(entry => entry.id === '@contexera/dsh-agent-team'),
     'the Client row composed from a missing entry — silent skip').toBe(false)
-  // The real boot diagnostic names the entry and its module error …
+  // The real boot diagnostic names the entry, the module error and the exact
+  // missing file …
   expect(boot.diagnostic).toMatch(/contexera-agent-team-client/)
   expect(boot.diagnostic).toMatch(/Cannot find module/)
-  // … and the Host's inventory shows that row without a live fiber, while the
-  // Host row keeps its active one — sibling rows surviving is not success.
-  const clientRow = await rowState('contexera-agent-team-client')
-  expect(clientRow?.phase ?? null, 'the client row kept an active fiber').toBe(null)
-  const hostRow = await rowState('contexera-agent-team-host')
-  expect(hostRow?.phase, 'the host row stopped serving').toBe('active')
+  expect(boot.diagnostic).toMatch(/client-agent-team\/lib\/index\.js/)
+  // … and the inventory shows that configured row without a live fiber, while
+  // the Host row keeps its active one — sibling rows surviving is not success.
+  await expectRowWithoutActiveFiber('contexera-agent-team-client', '@contexera/dsh-agent-team')
+  await expectRowActive('contexera-agent-team-host')
   await closeScenario()
 }, 240_000)
 
@@ -289,16 +308,18 @@ it('names the failing satellite row at boot and leaves it without an active fibe
   const boot = await bootCapturingDiagnostic()
   if (boot.error !== undefined) {
     console.log('PROBE_INV_THREW', String(boot.error), boot.diagnostic)
-    expect(`${String(boot.error)}${boot.diagnostic}`).toMatch(/invariant|Cannot find module/)
+    const text = `${String(boot.error)}${boot.diagnostic}`
+    // No disjunction: entry, module failure and the exact missing file.
+    expect(text).toMatch(/contexera-agent-team-invariant/)
+    expect(text).toMatch(/Cannot find module/)
+    expect(text).toMatch(/agent-team\/lib\/invariant\.js/)
     return
   }
   expect(boot.diagnostic, 'the boot diagnostic must name the failing row').toMatch(/contexera-agent-team-invariant/)
   expect(boot.diagnostic).toMatch(/Cannot find module/)
   expect(boot.diagnostic).toMatch(/invariant\.js/)
-  const invariantRow = await rowState('contexera-agent-team-invariant')
-  expect(invariantRow?.phase ?? null, 'the invariant row kept an active fiber').toBe(null)
-  const hostRow = await rowState('contexera-agent-team-host')
-  expect(hostRow?.phase, 'the host row stopped serving').toBe('active')
+  await expectRowWithoutActiveFiber('contexera-agent-team-invariant', '@contexera/dsh-agent-team/invariant')
+  await expectRowActive('contexera-agent-team-host')
   const page = (await bootInstalledPage()).page
   await page.screenshot({ path: join(UI11_SHOTS, 'broken-artifact-missing-export.png'), fullPage: true })
   await closeScenario()
