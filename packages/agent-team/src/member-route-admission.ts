@@ -326,7 +326,6 @@ export function associatedProven(
   if (data.turn !== view.turn || data.step !== view.step) return false
   const source = data.message?.source
   if (source?.kind !== 'model' || source.provider !== view.attempt.route.provider || source.model !== view.attempt.route.model) return false
-  if (!Array.isArray(data.message?.content) || data.message!.content.length === 0) return false
   const header = headerInForceAt(session, settlement.seq)
   if (header === undefined || header.seq !== view.headerSeq) return false
   if (header.config.provider !== view.attempt.route.provider || header.config.model !== view.attempt.route.model) return false
@@ -447,6 +446,10 @@ export function migrationTransactionOf(
   view: MemberRouteAttemptView,
 ): { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined {
   if (view.phase !== 'migration') return undefined
+  // The range the attempt claimed before its effect ran is part of the proof: a
+  // migration whose prepared record does not name the history it compacted has no
+  // transaction to identify, whatever the log holds.
+  if (view.range === undefined) return undefined
   const events = session.ownEvents()
   const approved = [view.attempt.route, view.attempt.fromRoute].filter((route): route is AgentTeamModelSelection => route !== undefined)
   let claimed: { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined
@@ -466,21 +469,29 @@ export function migrationTransactionOf(
     const summaryData = summary.data as {
       readonly summary?: readonly unknown[]; readonly provider?: unknown; readonly model?: unknown
       readonly shadowedRange?: { readonly start?: unknown; readonly end?: unknown }
+      readonly shadowedSeqs?: readonly unknown[]
     }
     if (!Array.isArray(summaryData.summary) || summaryData.summary.length === 0) continue
     const shadowed = summaryData.shadowedRange
     if (shadowed === undefined || typeof shadowed.start !== 'number' || typeof shadowed.end !== 'number') continue
-    // The summary replaced exactly the history this attempt claimed.
-    if (view.range !== undefined && (shadowed.start !== view.range.startSeq || shadowed.end !== view.range.endSeq)) continue
+    // The summary replaced exactly the history this attempt claimed: the named
+    // span's endpoints, and the whole span it lists, are the attempt's own.
+    if (shadowed.start !== view.range.startSeq || shadowed.end !== view.range.endSeq) continue
+    const shadowedSeqs = summaryData.shadowedSeqs
+    if (!Array.isArray(shadowedSeqs) || shadowedSeqs.length === 0) continue
+    if (shadowedSeqs[0] !== view.range.startSeq || shadowedSeqs[shadowedSeqs.length - 1] !== view.range.endSeq) continue
     // One of the approved candidate routes wrote it, never a third model.
     if (typeof summaryData.provider !== 'string' || typeof summaryData.model !== 'string') continue
     if (!approved.some(route => route.provider === summaryData.provider && route.model === summaryData.model)) continue
-    // The replacement this summary drove: a replace over the same span, sourced
-    // by the opening marker and the summary. The surface facts ride on the event.
+    // The replacement this summary drove, immediately after it: a replace over
+    // the named span whose sources are the opening marker, the summary and
+    // exactly that span — the surface facts ride on the event, not its message.
     const replacement = events.find(event => event.type === 'user/message' && event.seq > summary.seq && event.seq < end.seq
       && (event.sourceEventSeqs ?? []).includes(summary.seq)
       && (event.sourceEventSeqs ?? []).includes(start.seq))
     if (replacement === undefined) continue
+    const sourced = (replacement.sourceEventSeqs ?? []).slice(2)
+    if (sourced.length !== shadowedSeqs.length || sourced.some((seq, index) => seq !== shadowedSeqs[index])) continue
     const surfaceOp = replacement.surfaceOp as { readonly op?: unknown; readonly startSeq?: unknown; readonly endSeq?: unknown } | undefined
     if (surfaceOp?.op !== 'replace' || surfaceOp.startSeq !== shadowed.start || surfaceOp.endSeq !== shadowed.end) continue
     const candidate = { compactionId: startData.compactionId, startSeq: start.seq, endSeq: end.seq }
@@ -602,16 +613,24 @@ export function installRouteAdmission(
   const attemptIdFor = (sessionId: SessionId, targetVersion: number, route: AgentTeamModelSelection, cutoffSeq: number): string =>
     `attempt:${sessionId}:${targetVersion}:${route.provider}/${route.model}:${cutoffSeq}`
 
-  /** Verify the real marker pair on the session log, after this attempt's cutoff. */
-  const verifyMarkerPair = (cutoffSeq: number, record: MemberRouteCommitRecord): boolean => {
-    const start = agent.session.eventAt(record.startSeq as SessionSeq)
-    const end = agent.session.eventAt(record.endSeq as SessionSeq)
-    if (start === undefined || end === undefined) return false
-    if (start.type !== 'compaction/start' || end.type !== 'compaction/end') return false
-    if (record.startSeq < cutoffSeq || record.endSeq <= record.startSeq) return false
-    const startData = start.data as { readonly compactionId?: unknown }
-    const endData = end.data as { readonly compactionId?: unknown }
-    return startData.compactionId === record.compactionId && endData.compactionId === record.compactionId
+  /**
+   * Verify the compaction this call really ran, by the same complete criterion a
+   * cold reader uses: the transaction on this Session's log, for this attempt's
+   * identity, range and turn. A marker pair alone never closes a migration.
+   */
+  const verifyMigrationTransaction = (
+    record: MemberRouteCommitRecord,
+    view: { readonly attempt: RouteAttemptIdentity; readonly sessionCutoffSeq: number; readonly turn: number; readonly step: number; readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined },
+  ): boolean => {
+    const transaction = migrationTransactionOf(agent.session, {
+      ...view,
+      status: 'prepared',
+      phase: 'migration',
+    })
+    return transaction !== undefined
+      && transaction.compactionId === record.compactionId
+      && transaction.startSeq === record.startSeq
+      && transaction.endSeq === record.endSeq
   }
 
   /** A pause is a durable fact of the attempt; a refused write leaves it unresolved. */
@@ -639,6 +658,20 @@ export function installRouteAdmission(
         // every new normal in this process.
       }
     }
+  }
+
+  /**
+   * One route-writer chain belongs to this gate's own set and the Host's: a drain
+   * waits for every chain that started, so a record the Session is about to trust
+   * is never still in flight when a reader looks (§17).
+   */
+  const trackRouteChain = (chain: Promise<unknown>): void => {
+    gateWriters.add(chain)
+    void chain.then(
+      () => { gateWriters.delete(chain) },
+      () => { gateWriters.delete(chain) },
+    )
+    deps.trackWriter(chain)
   }
 
   const restoreInput = (messages: readonly UserMessage[], signal: AbortSignal): void => {
@@ -699,6 +732,18 @@ export function installRouteAdmission(
     // sent nothing is closed by its own stopped record below, so it is not
     // unresolved any more; one that reached the adapter stays prepared until its
     // outcome is proven or explicitly recovered.
+    // An associated label this Session cannot prove is the same unknown: it is not
+    // ignored, and the admission it names is not skipped over. The last route a
+    // proven request really ran on stays the durable actual; the unprovable one
+    // pauses the Session with its identity named.
+    const unprovenLabel = deps.attempts().find(view => view.attempt.sessionId === agent.session.id
+      && view.status === 'associated' && !associatedProven(agent.session, view))
+    if (unprovenLabel !== undefined) {
+      const detail = `the route association '${unprovenLabel.attempt.attemptId}' cannot be proven on this Session; the Session stays stopped for explicit recovery`
+      await pauseAdmission(unprovenLabel.attempt, 'commit-unknown', detail, payload.signal)
+      restoreInput(claimed, payload.signal)
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+    }
     if (unresolved !== undefined) {
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({
@@ -890,7 +935,13 @@ export function installRouteAdmission(
               endSeq: compacted.endSeq,
               flushParticipated: false,
             }
-            if (!verifyMarkerPair(cutoffSeq, commit)) {
+            if (!verifyMigrationTransaction(commit, {
+              attempt,
+              sessionCutoffSeq: cutoffSeq,
+              turn: admissionTurn,
+              step: admissionStep,
+              ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
+            })) {
               const detail = `the migration's marker pair (seq ${commit.startSeq}–${commit.endSeq}) is not this Session's compaction transaction; the Session pauses instead of recording an unproven commit`
               await pauseAdmission(attempt, 'summary-failed', detail, payload.signal)
               restoreInput(claimed, payload.signal)
@@ -1135,12 +1186,7 @@ export function installRouteAdmission(
         await latchFromFailure(attempt, `the route association could not be recorded (${detail}); the Session stops admitting new normals`)
       }
     })()
-    gateWriters.add(chain)
-    void chain.then(
-      () => { gateWriters.delete(chain) },
-      () => { gateWriters.delete(chain) },
-    )
-    deps.trackWriter(chain)
+    trackRouteChain(chain)
   }
 
   // §15: the stream end is the evidence: a committed end names the exact
@@ -1218,15 +1264,19 @@ export function installRouteAdmission(
         unresolvedFailures.delete(view.attempt.attemptId)
         if (!externalEffectStarted(agent.session, view)) {
           // The canceller owns this one: nothing was sent, so the attempt ends
-          // before any effect and the next independent input re-freezes.
-          void (async () => {
+          // before any effect and the next independent input re-freezes. This
+          // close is a real writer in the gate's owner set — a drain waits for
+          // it — but it does not wait for a successful barrier the way an
+          // association does: a zero-effect close is a statement about what did
+          // not happen, and a pause must stay writable when the flush is not.
+          trackRouteChain((async () => {
             try {
               await deps.records.stopped(view.attempt, 'the turn was cancelled before its request reached the adapter; nothing was sent')
             } catch {
-              // A refused stopped record leaves the prepared record as the guard:
-              // a cold reader re-derives the stop instead of resuming over it.
+              // A refused stop leaves the prepared record as the guard: a cold
+              // reader re-derives the stop instead of resuming over it.
             }
-          })()
+          })())
           continue
         }
         const settlement = exactSettlementFor(agent.session, view)
@@ -1238,8 +1288,9 @@ export function installRouteAdmission(
         }
         // Its request reached the adapter and this Session cannot prove what
         // became of it: the stop is durable now, under the attempt's own
-        // identity, so a cold reader re-derives the same stop.
-        void latchFromFailure(view.attempt, `the cancelled turn's request had already reached the adapter and its outcome cannot be proven (${failed ?? 'the request settled without a provable outcome'}); the Session stays stopped for explicit recovery`)
+        // identity, so a cold reader re-derives the same stop. The pause write is
+        // a tracked writer like every other one this gate starts.
+        trackRouteChain(latchFromFailure(view.attempt, `the cancelled turn's request had already reached the adapter and its outcome cannot be proven (${failed ?? 'the request settled without a provable outcome'}); the Session stays stopped for explicit recovery`))
       }
       if (unresolvedFailures.size === 0) return
     }
@@ -1250,7 +1301,7 @@ export function installRouteAdmission(
     unresolvedFailures.clear()
     if (live.length === 0) return
     const detail = `the route admission's final outcome failed (${live.map(([, failure]) => failure).join('; ')}); the Session stops admitting new normals`
-    void latchFromFailure(undefined, detail)
+    trackRouteChain(latchFromFailure(undefined, detail))
   })
 
   /**
@@ -1261,6 +1312,16 @@ export function installRouteAdmission(
    * the prepared record as the guard.
    */
   const reconcileColdClaims = async (): Promise<void> => {
+    // An associated label the original Session cannot prove is unknown, and a cold
+    // reader has no owner left to ask: it stops the Session here rather than
+    // skipping over the label to whatever it would have admitted next.
+    for (const view of deps.attempts()) {
+      if (view.attempt.sessionId !== agent.session.id || view.status !== 'associated') continue
+      if (associatedProven(agent.session, view)) continue
+      const detail = `the route association '${view.attempt.attemptId}' cannot be proven on this Session; the Session stays stopped for explicit recovery`
+      await latchFromFailure(view.attempt, detail)
+      return
+    }
     for (const view of deps.attempts()) {
       if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
       // A cold reader has no owner left to confirm a zero-effect cancel, so a

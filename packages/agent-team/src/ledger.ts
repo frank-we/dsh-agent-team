@@ -1285,19 +1285,20 @@ export class AgentTeamLedger {
       }
       this.requireHostActor(request.actor)
       this.assertRouteAttemptMember(request.attempt)
-      // The range a migration selected is history the Session already held, and
-      // all of it lies before the cut this attempt opened at: the cut is the gap
-      // offset, not part of that history, and the compaction markers land after
-      // it. Its ordering is the surface's — the compaction engine compacts a
-      // positional span, whose sequence numbers a replacement node may leave
-      // non-monotonic — so the gate proves the span's positions and tool pairing
-      // before it writes, and this ledger refuses only a range that cannot be
-      // history before the cut at all.
+      // Both endpoints of a migration's range are history the Session already
+      // held, and both lie strictly before the cut this attempt opened at: the
+      // cut is the gap offset, not part of that history, and the compaction
+      // markers land after it. Its ordering is the surface's — the compaction
+      // engine compacts a positional span, whose sequence numbers a replacement
+      // node may leave non-monotonic — so the gate proves the span's positions
+      // and tool pairing before it writes, and this ledger refuses a range whose
+      // either endpoint is not history before the cut.
       if (request.range !== undefined
         && (!Number.isSafeInteger(request.range.startSeq) || request.range.startSeq < 0
           || !Number.isSafeInteger(request.range.endSeq) || request.range.endSeq < 0
+          || request.range.startSeq >= request.sessionCutoffSeq
           || request.range.endSeq >= request.sessionCutoffSeq)) {
-        throw new Error('a migration range must be history that lies before the attempt cut')
+        throw new Error('a migration range must be history whose both endpoints lie before the attempt cut')
       }
       const operation: AgentTeamRouteAdmissionPreparedOperation = Object.freeze({
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
@@ -4423,6 +4424,7 @@ export class AgentTeamLedger {
         || (operation.data.range !== undefined
           && (!Number.isSafeInteger(operation.data.range.startSeq) || operation.data.range.startSeq < 0
             || !Number.isSafeInteger(operation.data.range.endSeq) || operation.data.range.endSeq < 0
+            || operation.data.range.startSeq >= operation.data.sessionCutoffSeq
             || operation.data.range.endSeq >= operation.data.sessionCutoffSeq))
         ) {
         throw new Error('invalid route admission prepared operation')
