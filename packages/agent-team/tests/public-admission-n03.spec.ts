@@ -227,8 +227,11 @@ describe('N03 P03 — keepInbox cancel aborts active but preserves pending; noti
       expect(obs.reachedAdapter('P03 own pending probe body')).toBe(false)
       expect(obs.reachedAdapter('P03 resume wake body')).toBe(false)
       expect(boot.ctx.agentTeam.memberModelTarget({ memberId, workspaceId: boot.workspaceId }).application.kind).toBe('paused')
+      // Every identity the cancel preserved is still the pending one — the
+      // carried user's and the wake's own — and only the removed probe is gone.
       const kept = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
       expect(kept.has(carried.id)).toBe(true)
+      expect(kept.has(wake.id)).toBe(true)
       expect(kept.has(probe.id)).toBe(false)
     } finally {
       await boot.dispose()
@@ -288,6 +291,47 @@ describe('N03 P04 — default cancel clears pending; admitted carried user survi
       // The original Session basis is untouched by the stop: the carried user is
       // still the durable user/message it was at cancel time.
       expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 carried user body'))).toBe(true)
+      // The continuation input is kept as pending, under its own identity: the
+      // stop consumed nothing to make room.
+      const keptAfterStop = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
+      expect(keptAfterStop.has(continuation.id)).toBe(true)
+    } finally {
+      await boot.dispose()
+    }
+  }, 60_000)
+
+  it('rebuilds the carried-then-continuation order through an ordinary normal, with no Team gate in the way', async () => {
+    // The positive that makes the P04 order assertions about input order rather
+    // than about the Team gate: one ordinary Session — no Team Member, no route
+    // admission — carries a user message, cancels by default, and continues,
+    // keeping the carried message first and the probe absent.
+    const adapter = new GatedAdapter(1)
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'memory')
+    try {
+      const ordinary = (await boot.ctx.agents.create({ sessionId: SessionId('p04-ordinary-order'), agentOptions: { provider: 'mock', model: 'mock' } })).agent
+      const carried = new CandidateController('P04 ordinary carried body', 'p04-ordinary-user')
+      const probe = new CandidateController('P04 ordinary probe body', 'p04-ordinary-probe')
+      carried.deliverFollowup(ordinary)
+      await adapter.started.promise // the carried turn is really in flight
+      expect(ordinary.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 ordinary carried body'))).toBe(true)
+      probe.deliverFollowup(ordinary)
+      await until(() => (new Set([...ordinary.inbox.nextTurn.map(m => m.id), ...ordinary.inbox.nextStep.map(m => m.id)]).has(probe.id) ? true : undefined))
+      ordinary.cancel({ kind: 'user' })
+      await ordinary.whenIdle()
+      const afterCancel = new Set([...ordinary.inbox.nextTurn.map(m => m.id), ...ordinary.inbox.nextStep.map(m => m.id)])
+      expect(afterCancel.size).toBe(0)
+      // The ordinary Session really sends after a default cancel: the order the
+      // P04 assertions describe is ordinary input order, not a gate's behaviour.
+      adapter.enqueue(textResponse('p04 ordinary continuation answer'))
+      const continuation = new CandidateController('P04 ordinary continuation body', 'p04-ordinary-cont')
+      continuation.deliverFollowup(ordinary)
+      await ordinary.whenIdle()
+      const last = JSON.stringify(adapter.requests.at(-1) ?? {})
+      expect(last).toContain('P04 ordinary carried body')
+      expect(last).toContain('P04 ordinary continuation body')
+      expect(last).not.toContain('P04 ordinary probe body')
+      expect(last.indexOf('P04 ordinary carried body')).toBeGreaterThanOrEqual(0)
+      expect(last.indexOf('P04 ordinary continuation body')).toBeGreaterThan(last.indexOf('P04 ordinary carried body'))
     } finally {
       await boot.dispose()
     }

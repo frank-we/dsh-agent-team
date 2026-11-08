@@ -22,8 +22,13 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { LlmAdapter, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { Context } from '@deepseek-ai/cordis'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { join } from 'node:path'
 import { bootMemberHarness, requestId, textResponse, type MemberBootResult } from './helpers/member-boot.ts'
+import { readSession } from './helpers/durable-reader.ts'
 import type { AgentTeamMemberId, AgentTeamModelSelection } from '../src/types.ts'
+import { migrationTransactionOf, surfaceBeforeCutOf } from '../src/member-route-admission.ts'
 
 /** The output cap a route declares, which the request itself carries. */
 const OUTPUT_CAP = 20_000
@@ -36,6 +41,17 @@ afterEach(async () => {
     await harness.dispose()
   }
 })
+
+
+/** Append one already-shaped event through the public Session API, whatever its surface intent. */
+const appendRawEvent = (
+  session: { append: unknown },
+  type: string,
+  data: unknown,
+  intent: { readonly surfaceOp?: unknown; readonly sourceEventSeqs?: readonly number[] },
+): void => {
+  (session.append as (t: string, d: unknown, i?: unknown) => unknown)(type, data, intent)
+}
 
 interface RouteAttemptView {
   readonly status: string
@@ -171,6 +187,7 @@ const markerPair = (journey: Journey): { readonly startSeq: number; readonly end
   const end = events.find(event => event.type === 'compaction/end' && (event.data as { readonly compactionId?: unknown }).compactionId === compactionId)
   return typeof compactionId === 'string' && end !== undefined ? { startSeq: start.seq, endSeq: end.seq, compactionId } : undefined
 }
+
 
 describe('M05 rework: the migration range is real history, durably carried (D1/D4)', () => {
   it('D1: a real migration prepares with the source range it selected, all of it before the cut', async () => {
@@ -548,5 +565,237 @@ describe('M05 rework: the range invariant and the missing range (E1/E4)', () => 
     await drain(cold)
     expect(cold.adapter.requests).toHaveLength(before)
     expect(projection(cold).application.kind).toBe('paused')
+  })
+})
+
+/**
+ * F1/F2/F3 — the complete-transaction proof is made against the surface the
+ * Session really held before the attempt's cut (ar's counter-examples, mi's
+ * acceptance set). Each layer states where its evidence lives:
+ *   F1  live layer — the gate's own caller reads a Session the public append API
+ *       built, and a span naming a log-only event as a source node proves nothing.
+ *       (The upstream JSONL reader would refuse such a log; that refusal is not
+ *       this layer's proof, so F1 does not claim to cross a cold read.)
+ *   F2  cold layer — an independent durable medium, a fresh reader, and a real
+ *       cold boot: a replacement that does not immediately follow its summary.
+ *   F3  cold layer — same medium path, a span that carries a node created after
+ *       the cut, so the summary's list disagrees with the pre-cut surface.
+ */
+
+describe('M05 rework: the transaction is proved against the rebuilt surface (F1/F2/F3)', () => {
+  /** The shape the transaction proof reads off one attempt: identity, cut, turn, range. */
+type ForgedView = Pick<RouteAttemptView, 'turn' | 'sessionCutoffSeq' | 'range'> & {
+  readonly attempt: Pick<RouteAttemptView['attempt'], 'sessionId' | 'route' | 'fromRoute'>
+}
+
+/** A prepared migration attempt whose summary really failed: its Session holds no successful transaction yet. */
+  const preparedAfterFailedSummary = async (tag: string): Promise<{ journey: Journey; prepared: RouteAttemptView }> => {
+    const journey = await setup(tag)
+    await seedTurns(journey, 4)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    journey.adapter.failCompactionWith = new Error('f2 the summary provider failed')
+    // Refuse the ledger's own pause write as well: the failed transaction and the
+    // Session events are real, so the attempt stays prepared and the proof below
+    // has to decide from the Session alone.
+    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const put = table.put.bind(table)
+    ;(table as unknown as { put: (key: string, value: unknown) => Promise<void> }).put = async (key: string, value: unknown) => {
+      if ((value as { kind?: unknown }).kind === 'team/route-admission-paused') {
+        throw new Error('f2 refused the pause write')
+      }
+      return put(key, value)
+    }
+    await run(journey, 'migrate and fail')
+    await drain(journey)
+    ;(table as unknown as { put: typeof put }).put = put
+    const prepared = attemptsOf(journey).find(view => view.status === 'prepared' && view.attempt.route.model === 'pinned')
+    expect(prepared).toBeDefined()
+    return { journey, prepared: prepared! }
+  }
+
+/**
+ * One tampered compaction transaction, appended to a real Member's durable
+ * Session through the public persistence seam and then read back by a fresh
+ * reader: a span the surface never held (F3), or a replacement that does not
+ * immediately follow its summary (F2). The turn holding it is opened by the
+ * tamper itself, so the stored log stays a legal stored Session.
+ */
+const tamperMedium = async (
+  tag: string,
+  options: { readonly interleave?: boolean; readonly postCutNode?: boolean },
+): Promise<{ readonly root: string; readonly sessionId: string; readonly view: never }> => {
+  const { journey, prepared } = await preparedAfterFailedSummary(tag)
+  await journey.harness.ctx.sessions.flush(journey.agent.session)
+  const root = await tearDown(journey)
+  const span = surfaceBeforeCutOf(journey.agent.session, prepared.sessionCutoffSeq)!
+  const from = span.indexOf(prepared.range!.startSeq)
+  const to = span.indexOf(prepared.range!.endSeq)
+  const realSpan = span.slice(from, to + 1)
+  const turn = prepared.turn + 1
+  const base = journey.agent.session.ownEvents().at(-1)!.seq + 1
+  const events: { type: string; seq: number; time: number; data: unknown; surfaceOp?: unknown; sourceEventSeqs?: readonly number[] }[] = []
+  const append = (type: string, data: unknown, extra?: { surfaceOp?: unknown; sourceEventSeqs?: readonly number[] }): number => {
+    const seq = base + events.length
+    events.push({ type, seq, time: Date.now(), data, ...(extra ?? {}) })
+    return seq
+  }
+  append('turn/start', { turn })
+  append('step/start', { turn, step: 1 })
+  let listed = [...realSpan]
+  if (options.postCutNode === true) {
+    // A legitimate replacement of the span's middle node after the cut: the
+    // surface the summary will run against now holds a new node there, so the
+    // reader accepts a summary that lists it — while the attempt's range still
+    // names the history the Session held before its cut.
+    const middle = realSpan[Math.floor(realSpan.length / 2)]!
+    const replaced = append('user/message', {
+      content: [{ type: 'text', text: 'a legitimate later replacement' }],
+      source: { kind: 'user' }, role: 'user', id: `tampered-post-cut-${tag}`,
+    }, { surfaceOp: { op: 'replace', startSeq: middle, endSeq: middle }, sourceEventSeqs: [middle] })
+    listed = realSpan.map(seq => (seq === middle ? replaced : seq))
+  }
+  const startSeq = append('compaction/start', { compactionId: `${tag}-transaction`, turn })
+  const summarySeq = append('compaction/summary', {
+    compactionId: `${tag}-transaction`,
+    summary: [{ type: 'text', text: 'tampered checkpoint' }],
+    shadowedRange: { start: prepared.range!.startSeq, end: prepared.range!.endSeq },
+    shadowedSeqs: listed,
+    shadowedTokenCount: 1,
+    provider: 'mock',
+    model: 'pinned',
+  })
+  if (options.interleave === true) append('session/title', { title: 'between the summary and its replacement', messageSeqs: [], source: { kind: 'user' } })
+  append('user/message', {
+    content: [{ type: 'text', text: 'tampered checkpoint' }],
+    source: { kind: 'user' }, role: 'user', id: `tampered-${tag}`,
+  }, {
+    surfaceOp: { op: 'replace', startSeq: prepared.range!.startSeq, endSeq: prepared.range!.endSeq },
+    sourceEventSeqs: [startSeq, summarySeq, ...listed],
+  })
+  append('compaction/end', { compactionId: `${tag}-transaction`, turn })
+  append('step/end', { turn, step: 1 })
+  append('turn/end', { turn, reason: { kind: 'completed' } })
+  const ctx = new Context()
+  try {
+    await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions') })
+    const persistence = ctx.get('sessionPersistence') as {
+      open: (id: never, access: 'write') => Promise<{ append: (events: readonly unknown[]) => Promise<void>; flush: () => Promise<unknown>; close: () => Promise<void> }>
+    }
+    const handle = await persistence.open(prepared.attempt.sessionId as never, 'write')
+    try {
+      await handle.append(events as readonly unknown[])
+      await handle.flush()
+    } finally {
+      await handle.close()
+    }
+  } finally {
+    await ctx.fiber.dispose()
+  }
+  const view = {
+    attempt: { route: { provider: 'mock', model: 'pinned' }, fromRoute: { provider: 'mock', model: 'mock' } },
+    phase: 'migration',
+    status: 'prepared',
+    sessionCutoffSeq: base,
+    turn,
+    step: 1,
+    range: { startSeq: prepared.range!.startSeq, endSeq: prepared.range!.endSeq },
+  }
+  return { root: join(root, 'sessions'), sessionId: String(prepared.attempt.sessionId), view: view as never }
+}
+
+  /** The events of the tampered transaction this attempt's Session will carry. */
+  const forgedTransaction = (
+    journey: Journey,
+    prepared: ForgedView,
+    options: { readonly span: readonly number[]; readonly compactionId: string; readonly interleave?: boolean },
+  ): readonly unknown[] => {
+    const session = journey.agent.session
+    const startSeq = session.ownEvents().at(-1)!.seq + 1
+    const summarySeq = startSeq + 1
+    const compactionId = options.compactionId as never
+    const events: unknown[] = [{
+      type: 'compaction/start', seq: startSeq, time: Date.now(),
+      data: { compactionId, turn: prepared.turn },
+    }, {
+      type: 'compaction/summary', seq: summarySeq, time: Date.now(),
+      data: {
+        compactionId,
+        summary: [{ type: 'text', text: 'forged checkpoint' }],
+        shadowedRange: { start: prepared.range!.startSeq, end: prepared.range!.endSeq },
+        shadowedSeqs: [...options.span],
+        shadowedTokenCount: 1,
+        provider: 'mock',
+        model: 'pinned',
+      },
+    }]
+    if (options.interleave === true) {
+      events.push({
+        type: 'session/title', seq: summarySeq + 1, time: Date.now(),
+        data: { title: 'between the summary and its replacement', messageSeqs: [], source: { kind: 'user' } },
+      })
+    }
+    events.push({
+      type: 'user/message', seq: events.length + startSeq, time: Date.now(),
+      data: {
+        content: [{ type: 'text', text: 'forged checkpoint' }],
+        source: { kind: 'user' }, role: 'user', id: `forged-${options.compactionId}`,
+      },
+      surfaceOp: { op: 'replace', startSeq: prepared.range!.startSeq, endSeq: prepared.range!.endSeq },
+      sourceEventSeqs: [startSeq, summarySeq, ...options.span],
+    }, {
+      type: 'compaction/end', seq: events.length + startSeq + 1, time: Date.now(),
+      data: { compactionId, turn: prepared.turn },
+    })
+    return events
+  }
+
+  it('F1: a span naming a log-only event as a source node proves nothing (live layer)', async () => {
+    const { journey, prepared } = await preparedAfterFailedSummary('f1-logonly-source')
+    const events = journey.agent.session.ownEvents()
+    const logOnly = events.find(event => event.type === 'step/start' || event.type === 'step/end')
+    expect(logOnly).toBeDefined()
+    const surface = surfaceBeforeCutOf(journey.agent.session, prepared.sessionCutoffSeq)
+    expect(surface).toBeDefined()
+    const from = surface!.indexOf(prepared.range!.startSeq)
+    const span = [logOnly!.seq, ...surface!.slice(from)]
+    for (const event of forgedTransaction(journey, prepared, { span, compactionId: 'f1-forged-transaction' })) {
+      const typed = event as { readonly type: string; readonly data: unknown; readonly surfaceOp?: unknown; readonly sourceEventSeqs?: readonly number[] }
+      appendRawEvent(journey.agent.session, typed.type, typed.data, {
+        ...(typed.surfaceOp === undefined ? {} : { surfaceOp: typed.surfaceOp }),
+        ...(typed.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: typed.sourceEventSeqs }),
+      })
+    }
+    await drain(journey)
+    // The rebuilt surface holds no log-only event, so the span the summary names
+    // is not the span this attempt compacted.
+    expect(migrationTransactionOf(journey.agent.session, prepared as never)).toBeUndefined()
+  })
+
+  it('F2: a replacement that does not immediately follow its summary proves nothing (cold reader layer)', async () => {
+    const tampered = await tamperMedium('f2-not-adjacent', { interleave: true })
+    // A genuinely fresh reader over the durable medium restores the Session
+    // successfully — and the proof still refuses the transaction, because the
+    // replacement is not the event the engine commits a summary with.
+    const restored = await readSession(tampered.root, tampered.sessionId as never)
+    try {
+      expect(restored.events.some((event: { type: string }) => event.type === 'compaction/summary')).toBe(true)
+      expect(migrationTransactionOf({ ownEvents: () => restored.events as never }, tampered.view)).toBeUndefined()
+    } finally {
+      await restored.dispose()
+    }
+  })
+
+  it('F3: a span carrying a node created after the cut proves nothing (cold reader layer)', async () => {
+    const tampered = await tamperMedium('f3-post-cut-node', { postCutNode: true })
+    const restored = await readSession(tampered.root, tampered.sessionId as never)
+    try {
+      expect(restored.events.some((event: { type: string }) => event.type === 'compaction/summary')).toBe(true)
+      // The range endpoints are untouched and the summary's list is internally
+      // consistent; the span simply is not the surface this Session held before
+      // the cut, because it carries a node created after it.
+      expect(migrationTransactionOf({ ownEvents: () => restored.events as never }, tampered.view)).toBeUndefined()
+    } finally {
+      await restored.dispose()
+    }
   })
 })
