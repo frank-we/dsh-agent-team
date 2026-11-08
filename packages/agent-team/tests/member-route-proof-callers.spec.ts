@@ -1152,78 +1152,69 @@ describe('M05 rework: one guard for every asynchronous admission step (H1–H6)'
     }
   }, 60_000)
 
-  it('U5: a target change held behind the flush barrier is not relabelled a barrier failure', async () => {
+  it('U5: a target change held behind the real flush barrier is not relabelled a barrier failure', async () => {
     const held = await migratingJourney('u5-target-behind-flush')
-    const sessions = held.journey.harness.ctx.sessions as unknown as { flush: (session: unknown) => Promise<boolean> }
-    const flush = sessions.flush.bind(sessions)
     const entered = Promise.withResolvers<void>()
-    const hold = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
     let blocking = false
-    sessions.flush = (async (session: unknown) => {
-      const result = await flush(session)
-      if (session === (held.journey.agent.session as unknown) && !blocking) {
-        blocking = true
-        entered.resolve()
-        await hold.promise
-      }
-      return result
-    }) as typeof sessions.flush
+    // The Host's own flush event, armed only for this migration's commit barrier:
+    // the boundary ar's probe holds, where a legitimate version stop used to be
+    // recast as a flush failure.
+    const off = held.journey.harness.ctx.on('session/flush', async (session: never) => {
+      const log = (session as unknown as { id: string; ownEvents: () => readonly { type: string; data: unknown }[] })
+      if (log.id !== held.journey.agent.session.id || blocking) return undefined
+      if (!log.ownEvents().some(event => event.type === 'compaction/end'
+        && (event.data as { readonly error?: unknown }).error === undefined)) return undefined
+      blocking = true
+      entered.resolve()
+      await release.promise
+      return undefined
+    })
+    const running = run(held.journey, 'target changes while migration flush is held')
     try {
-      const running = run(held.journey, 'the target moved while the barrier was held')
-      await entered
+      await entered.promise
+      expect(held.migrationViews()[0]!.status).toBe('prepared')
       await save(held.journey, { provider: 'mock', model: 'other' }, 1)
-      hold.resolve()
+      release.resolve()
       await running
       await drain(held.journey)
-      expect(held.migrationViews().some(view => view.status === 'paused' && (view.detail ?? '').includes('barrier')),
-        'a legitimate version stop must never be relabelled as a durability barrier failure').toBe(false)
+      expect(held.migrationViews().some(view => view.status === 'paused' && (view.detail ?? '').includes('durability barrier failed')),
+        'a guard disposition thrown after the flush must stay target-version-changed, not become a stale flush-failure pause').toBe(false)
       expect(projection(held.journey).targetVersion).toBe(2)
     } finally {
-      sessions.flush = flush
-      hold.resolve()
+      release.resolve()
+      off()
       held.release()
       held.restore()
     }
   }, 60_000)
 
-  it('U6: a target change held behind the final capacity lookup is not buried under a capacity pause', async () => {
-    const held = await migratingJourney('u6-target-behind-capacity')
-    const adapter = held.journey.adapter
-    const resolve = adapter.resolveModel.bind(adapter)
+  it('U6: a downstream preparation rejection after a target movement writes no stale capacity pause', async () => {
+    const held = await migratingJourney('u6-next-target')
+    // A same-route save keeps this journey on one route, so the request whose
+    // downstream preparation is held is an ordinary one.
+    await save(held.journey, { provider: 'mock', model: 'mock' }, 1)
     const entered = Promise.withResolvers<void>()
-    const hold = Promise.withResolvers<void>()
-    let armed = false
-    adapter.resolveModel = (async (provider: string, model: string) => {
-      if (armed) {
-        armed = false
-        entered.resolve()
-        await hold.promise
-      }
-      return resolve(provider, model)
-    }) as typeof adapter.resolveModel
+    const release = Promise.withResolvers<void>()
+    const off = held.journey.harness.ctx.on('agent/request', async () => {
+      entered.resolve()
+      await release.promise
+      throw new Error('u downstream preparation old failure')
+    })
+    const running = run(held.journey, 'target changes while downstream preparation is held')
     try {
-      // The migration's own proof read is held first: release it so the commit
-      // lands, then arm the boundary the second normal moves the target behind.
-      const committing = run(held.journey, 'the migration that commits')
-      await held.entered
-      held.release()
-      await committing
-      await drain(held.journey)
-      expect(held.migrationViews()[0]!.status).toBe('committed')
-      armed = true
-      const running = run(held.journey, 'the normal whose target moves behind the capacity lookup')
-      await entered
-      await save(held.journey, { provider: 'mock', model: 'other' }, 1)
-      hold.resolve()
+      await entered.promise
+      await save(held.journey, { provider: 'mock', model: 'other' }, 2)
+      release.resolve()
       await running
       await drain(held.journey)
-      expect(projection(held.journey).targetVersion).toBe(2)
-      expect(projection(held.journey).application.kind).not.toBe('paused')
-      expect(held.migrationViews().every(view => !(view.detail ?? '').includes('capacity')),
-        'a moved target outranks a late capacity failure, so no capacity pause buries it').toBe(true)
+      expect(attemptsOf(held.journey).some(view => view.status === 'paused'
+        && (view.detail ?? '').includes('u downstream preparation old failure')),
+        'a downstream rejection must consume the current frozen disposition before classifying an older preparation error').toBe(false)
+      expect(projection(held.journey).targetVersion).toBe(3)
     } finally {
-      adapter.resolveModel = resolve
-      hold.resolve()
+      release.resolve()
+      off()
       held.release()
       held.restore()
     }
