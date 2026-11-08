@@ -32,11 +32,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ModelSelectionRef } from '@deepseek-ai/dsh-agent'
 import { toolPairingBalancedAfter, toolPairingBalancedBefore, type CompactionResult } from '@deepseek-ai/dsh-compaction'
-import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { Session } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionMessageProjection, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { LlmCallConfig, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { isDeepStrictEqual } from 'node:util'
 import { measureMemberInput, MEMBER_OUTPUT_RESERVE } from './member-compaction.ts'
+import type { StoredSessionReadResult } from './stored-session-reader.ts'
 import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamReceiptRef } from './types.ts'
 
 /** Routes equal on the fields that make one route a different provider destination. */
@@ -209,6 +211,10 @@ export interface MemberRouteAdmissionDeps {
   readonly records: MemberRouteAttemptRecords
   /** Every route attempt the ledger fold currently derives, read fresh. */
   readonly attempts: () => readonly MemberRouteAttemptView[]
+  /** Read one Member Session's original durable medium through the Team's single stored-Session seam; a failure proves nothing. */
+  readonly readStoredSession: (sessionId: SessionId) => Promise<StoredSessionReadResult>
+  /** The message interpreters the reading context installs; the cutoff rebuild refuses to guess without them. */
+  readonly messageProjections: () => readonly SessionMessageProjection[]
   /** Hand one route-writer chain to the Host's writer lifecycle, which drains it. */
   readonly trackWriter: (chain: Promise<unknown>) => void
 }
@@ -434,100 +440,108 @@ export function retainedPrefixFor(
 }
 
 /**
- * The surface this Session held before the cut, rebuilt from its own log (§18.2-3).
- * Only surface events are nodes, placed in the order the log placed them: a
- * `replace` swaps the positional span it names for its own event, and a log-only
- * event — a boundary marker, an attempt, an error — contributes nothing, because
- * no model ever saw it as input. A log that cannot be replayed this way is not a
- * basis for any claim.
+ * One complete read of a Member Session's original durable medium, as the
+ * transaction proof consumes it (§18.9). The proof never folds a live Session's
+ * append buffer: the medium owns the transaction facts, and a read the seam
+ * refuses leaves nothing provable.
  */
-export function surfaceBeforeCutOf(
-  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly surfaceOp?: unknown }[] },
-  cutoffSeq: number,
-): readonly number[] | undefined {
-  const nodes: number[] = []
-  for (const event of session.ownEvents()) {
-    if (event.seq >= cutoffSeq) break
-    const op = event.surfaceOp
-    if (op === 'append') {
-      nodes.push(event.seq)
-      continue
-    }
-    if (typeof op === 'object' && op !== null && (op as { readonly op?: unknown }).op === 'replace') {
-      const span = op as { readonly startSeq?: unknown; readonly endSeq?: unknown }
-      const from = nodes.indexOf(Number(span.startSeq))
-      const to = nodes.indexOf(Number(span.endSeq))
-      if (from === -1 || to === -1 || from > to) return undefined
-      nodes.splice(from, to - from + 1, event.seq)
-    }
-  }
-  return nodes
+export interface RouteTransactionSource {
+  readonly sessionId: SessionId
+  readonly header: SessionHeader
+  readonly inheritedEventCount: SessionLogOffset
+  /** The complete stored log, dense from seq 0 — the inherited prefix included. */
+  readonly events: readonly SessionEvent[]
+  /** The message interpreters the reading context installs; missing ones refuse the rebuild. */
+  readonly projections: readonly SessionMessageProjection[]
+}
+
+/** One stored read as the proof's source; a read that failed proves nothing. */
+export function transactionSourceOf(
+  sessionId: SessionId,
+  read: StoredSessionReadResult,
+  projections: readonly SessionMessageProjection[],
+): RouteTransactionSource | undefined {
+  if (!read.ok) return undefined
+  const { header, inheritedEventCount, events } = read.inspection
+  return { sessionId, header, inheritedEventCount, events, projections }
 }
 
 /**
- * Whether the cuts around a rebuilt span are tool-pairing balanced: no unanswered
- * tool call crosses either edge. The same rule the compaction engine applies to
- * its own live surface, recomputed over the rebuilt history, so a cold reader
- * proves the span is a legal replacement target rather than trusting the write.
+ * The complete Session as it stood at the attempt's cut, rebuilt from the
+ * original medium through the public constructor (§18.9): every event before
+ * the cut — the fork-inherited prefix included — replayed by the canonical
+ * surface fold the Session package itself owns. There is no second surface
+ * authority here, so an inherited node is a node exactly as the official
+ * constructor sees it, and a missing message interpreter, a non-dense log, or
+ * an inherited prefix that overruns the cut rebuilds nothing at all.
  */
-export function rebuiltSpanPairingBalanced(
-  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
-  span: readonly number[],
-): boolean {
-  const events = new Map(session.ownEvents().map(event => [event.seq, event]))
-  let open = 0
-  for (const seq of span) {
-    const event = events.get(seq)
-    if (event === undefined) return false
-    if (event.type === 'assistant/message') {
-      const content = (event.data as { readonly message?: { readonly content?: readonly { readonly type?: string }[] } }).message?.content ?? []
-      open += content.filter(block => block.type === 'tool-call').length
-    } else if (event.type === 'tool/result') {
-      open -= 1
-    }
-    if (open < 0) return false
+function cutoffSessionOf(source: RouteTransactionSource, cutoffSeq: number): Session | undefined {
+  if (!Number.isSafeInteger(cutoffSeq) || cutoffSeq < 0) return undefined
+  if (source.inheritedEventCount < 0 || source.inheritedEventCount > cutoffSeq) return undefined
+  const prefix = source.events.filter(event => event.seq < cutoffSeq)
+  // The prefix is the log from seq 0: a short or non-dense read is not the
+  // history this attempt cut into.
+  if (prefix.length !== cutoffSeq) return undefined
+  if (prefix.some((event, index) => event.seq !== index)) return undefined
+  try {
+    return Session.create(source.sessionId, prefix, source.header, source.inheritedEventCount, source.projections)
+  } catch {
+    // A missing projection or an event the constructor refuses: unknown, never a guess.
+    return undefined
   }
-  return open === 0
 }
 
 /**
- * The one complete successful compaction transaction this Session holds for one
- * migration attempt (§18.2-3): a numbered owner turn opening after the cut, the
- * one summary it produced, the checkpoint replacement that immediately follows
- * it, and a clean close — never a marker pair alone, and never two derived lists
- * agreeing with each other. The history the transaction compacted is proved
- * against the surface the Session really held before the cut — the span, its
- * tool pairing, and the summary's own list must all be that history — so a span
- * the log never placed there proves nothing. A failed or partial transaction, a
- * second candidate, or a label the medium does not hold is unknown, and unknown
- * never re-sends anything.
+ * The one complete successful compaction transaction one migration attempt
+ * really committed (§18.2-3/§18.9): a numbered owner turn opening after the cut,
+ * the one summary it produced, the checkpoint replacement immediately following
+ * it, and a clean close. The history the transaction compacted is proved
+ * against the Session as the original medium held it before the cut — the span,
+ * the summary's own list, and both tool-pairing cuts on that complete surface —
+ * so a span the log never placed there proves nothing. A failed or partial
+ * transaction, a second candidate, a refused read, or a label the medium does
+ * not hold is unknown, and unknown never re-sends anything.
  */
-export function migrationTransactionOf(
-  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown; readonly surfaceOp?: unknown; readonly sourceEventSeqs?: readonly number[] }[] },
+export async function migrationTransactionOf(
+  source: RouteTransactionSource,
   view: MemberRouteAttemptView,
-): { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined {
+): Promise<{ readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined> {
   if (view.phase !== 'migration') return undefined
   // The range the attempt claimed before its effect ran is part of the proof: a
   // migration whose prepared record does not name the history it compacted has no
-  // transaction to identify, whatever the log holds.
+  // transaction to identify, whatever the medium holds.
   if (view.range === undefined) return undefined
-  const events = session.ownEvents()
+  if (view.attempt.sessionId !== source.sessionId) return undefined
+  const events = source.events
+  const cutoffSeq = view.sessionCutoffSeq
   const approved = [view.attempt.route, view.attempt.fromRoute].filter((route): route is AgentTeamModelSelection => route !== undefined)
-  // The history the Session really held before the cut, and the span this
-  // attempt's range names inside it: both endpoints must be surface nodes of that
-  // history, in the order the surface placed them.
-  const beforeCut = surfaceBeforeCutOf(session, view.sessionCutoffSeq)
-  if (beforeCut === undefined) return undefined
-  const from = beforeCut.indexOf(view.range.startSeq)
-  const to = beforeCut.indexOf(view.range.endSeq)
+  // The complete Session at the cut, and the span this attempt's range names
+  // inside it: both endpoints must be positions of that surface, in the order
+  // the surface placed them.
+  const cutoffSession = cutoffSessionOf(source, cutoffSeq)
+  if (cutoffSession === undefined) return undefined
+  const from = cutoffSession.surface.nodes.indexOf(view.range.startSeq as SessionSeq)
+  const to = cutoffSession.surface.nodes.indexOf(view.range.endSeq as SessionSeq)
   if (from === -1 || to === -1 || from > to) return undefined
-  const span = beforeCut.slice(from, to + 1)
-  // The span is a legal replacement target: both of its cuts are tool-pairing
-  // balanced, recomputed over the rebuilt history rather than trusted.
-  if (!rebuiltSpanPairingBalanced(session, span)) return undefined
+  const span = cutoffSession.surface.nodes.slice(from, to + 1)
+  // The protected head the engine never compacts: a `system/message` holding
+  // surface node 0 stays outside the span (region.ts's own rule, over the same
+  // rebuilt surface).
+  const head = events.find(event => event.seq === cutoffSession.surface.nodes[0])
+  if (head?.type === 'system/message' && span.includes(cutoffSession.surface.nodes[0]!)) return undefined
+  // Both cuts of that span on the complete cutoff surface. The official balance
+  // carries unanswered tool calls forward from the surface's start, so a call
+  // opened before the span and closed inside it — or one left open across
+  // either edge — is exactly what these two checks refuse.
+  try {
+    if (!toolPairingBalancedBefore(cutoffSession, span[0]!)) return undefined
+    if (!toolPairingBalancedAfter(cutoffSession, span[span.length - 1]!)) return undefined
+  } catch {
+    return undefined
+  }
   let claimed: { readonly compactionId: string; readonly startSeq: number; readonly endSeq: number } | undefined
   for (const start of events) {
-    if (start.type !== 'compaction/start' || start.seq < view.sessionCutoffSeq) continue
+    if (start.type !== 'compaction/start' || start.seq < cutoffSeq) continue
     const startData = start.data as { readonly compactionId?: unknown; readonly turn?: unknown }
     // A numbered owner turn, not a standalone manual transaction between turns.
     if (typeof startData.compactionId !== 'string' || startData.compactionId === '') continue
@@ -551,8 +565,9 @@ export function migrationTransactionOf(
     const shadowed = summaryData.shadowedRange
     if (shadowed === undefined || typeof shadowed.start !== 'number' || typeof shadowed.end !== 'number') continue
     if (shadowed.start !== view.range.startSeq || shadowed.end !== view.range.endSeq) continue
-    // The span it lists is the span the surface held: a log-only event added to
-    // the list, or a node dropped from it, makes the two disagree.
+    // The span it lists is the span the complete cutoff surface held: a log-only
+    // event added to the list, a node created after the cut, or a dropped node
+    // makes the two disagree.
     const shadowedSeqs = summaryData.shadowedSeqs
     if (!Array.isArray(shadowedSeqs) || shadowedSeqs.length !== span.length) continue
     if (shadowedSeqs.some((seq, index) => seq !== span[index])) continue
@@ -570,8 +585,9 @@ export function migrationTransactionOf(
     if (sourced.length !== span.length + 2) continue
     if (sourced[0] !== start.seq || sourced[1] !== summary.seq) continue
     if (sourced.slice(2).some((seq, index) => seq !== span[index])) continue
-    const surfaceOp = replacement.surfaceOp as { readonly op?: unknown; readonly startSeq?: unknown; readonly endSeq?: unknown } | undefined
-    if (surfaceOp?.op !== 'replace' || surfaceOp.startSeq !== view.range.startSeq || surfaceOp.endSeq !== view.range.endSeq) continue
+    const surfaceOp = replacement.surfaceOp
+    if (surfaceOp === undefined || typeof surfaceOp !== 'object' || surfaceOp.op !== 'replace') continue
+    if (surfaceOp.startSeq !== view.range.startSeq || surfaceOp.endSeq !== view.range.endSeq) continue
     const candidate = { compactionId: startData.compactionId, startSeq: start.seq, endSeq: end.seq }
     if (claimed !== undefined) return undefined
     claimed = candidate
@@ -580,16 +596,17 @@ export function migrationTransactionOf(
 }
 
 /**
- * Whether this Session really holds the transaction a committed label names: the
- * complete transaction, at the offsets and id the label records. A label whose
- * transaction is not on the log never stands in for the migration it names.
+ * Whether the original medium really holds the transaction a committed label
+ * names: the complete transaction, at the offsets and id the label records. A
+ * label whose transaction the medium does not hold never stands in for the
+ * migration it names.
  */
-export function committedMigrationProven(
-  session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] },
+export async function committedMigrationProven(
+  source: RouteTransactionSource,
   view: MemberRouteAttemptView,
-): boolean {
+): Promise<boolean> {
   if (view.phase !== 'migration' || view.status !== 'committed' || view.migration === undefined) return false
-  const transaction = migrationTransactionOf(session, view)
+  const transaction = await migrationTransactionOf(source, view)
   return transaction !== undefined
     && transaction.compactionId === view.migration.compactionId
     && transaction.startSeq === view.migration.startSeq
@@ -692,15 +709,31 @@ export function installRouteAdmission(
     `attempt:${sessionId}:${targetVersion}:${route.provider}/${route.model}:${cutoffSeq}`
 
   /**
-   * Verify the compaction this call really ran, by the same complete criterion a
-   * cold reader uses: the transaction on this Session's log, for this attempt's
-   * identity, range and turn. A marker pair alone never closes a migration.
+   * The original medium of one Member Session as the proof's source, read
+   * through the Team's single stored-Session seam (§18.9). Every proof the gate
+   * runs — the live commit, the cold claim, the reused label — starts here, so
+   * all three read the same bytes through the same seam: a read that fails
+   * yields no source, and no source proves nothing.
    */
-  const verifyMigrationTransaction = (
+  const routeTransactionSource = async (sessionId: SessionId): Promise<RouteTransactionSource | undefined> =>
+    transactionSourceOf(sessionId, await deps.readStoredSession(sessionId), deps.messageProjections())
+
+  /**
+   * Prove the compaction this call really committed, by the same canonical
+   * criterion a cold reader uses (§18.9): the original medium is read explicitly
+   * through the Team's stored-Session seam, the cutoff is rebuilt from that read
+   * through the public constructor, and the span and both its cuts are proved on
+   * the complete surface. A marker pair alone, or an append that never reached
+   * the medium, never closes a migration.
+   */
+  const proveMigrationTransaction = async (
     record: MemberRouteCommitRecord,
+    sessionId: SessionId,
     view: { readonly attempt: RouteAttemptIdentity; readonly sessionCutoffSeq: number; readonly turn: number; readonly step: number; readonly range?: { readonly startSeq: number; readonly endSeq: number } | undefined },
-  ): boolean => {
-    const transaction = migrationTransactionOf(agent.session, {
+  ): Promise<boolean> => {
+    const source = await routeTransactionSource(sessionId)
+    if (source === undefined) return false
+    const transaction = await migrationTransactionOf(source, {
       ...view,
       status: 'prepared',
       phase: 'migration',
@@ -898,14 +931,19 @@ export function installRouteAdmission(
     // actual still names the pre-migration request (a summary appends no header),
     // and a second attempt there would never close.
     const reusable = actual === null ? undefined : deriveReusableMigration(deps.attempts(), agent.session.id, actual, frozen.route)
-    // A committed label this Session cannot prove is unknown, and unknown never
-    // re-runs a migration to paper over itself (§13–17): the Session pauses with
-    // the label named, its input kept, and zero sends.
-    if (reusable !== undefined && !committedMigrationProven(agent.session, reusable)) {
-      const detail = `the committed migration this route change reuses cannot be proven on this Session (transaction '${reusable.migration?.compactionId ?? 'unnamed'}' is not on its log); the Session pauses for explicit recovery instead of re-running a summary`
-      await pauseAdmission(reusable.attempt, 'commit-unknown', detail, payload.signal)
-      restoreInput(claimed, payload.signal)
-      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+    // A committed label the original medium cannot prove is unknown, and unknown
+    // never re-runs a migration to paper over itself (§13–17): the Session pauses
+    // with the label named, its input kept, and zero sends. The same predicate
+    // the live commit and the cold claim consume proves the label it reuses.
+    if (reusable !== undefined) {
+      const reusableSource = await routeTransactionSource(agent.session.id)
+      const proven = reusableSource === undefined ? false : await committedMigrationProven(reusableSource, reusable)
+      if (!proven) {
+        const detail = `the committed migration this route change reuses cannot be proven on this Session (transaction '${reusable.migration?.compactionId ?? 'unnamed'}' is not on its durable log); the Session pauses for explicit recovery instead of re-running a summary`
+        await pauseAdmission(reusable.attempt, 'commit-unknown', detail, payload.signal)
+        restoreInput(claimed, payload.signal)
+        throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+      }
     }
     const reusableMigration = reusable
     const migrating = actual !== null && !sameRoute(actual, frozen.route) && reusableMigration === undefined
@@ -1004,26 +1042,11 @@ export function installRouteAdmission(
           engine!.setMigrationCandidates(candidates)
           try {
             const compacted = await engine!.compactRegion(range!.start, range!.end, agent, payload.signal)
-            // Claim the exact transaction: the marker pair the compaction
-            // appended must be on this Session's log after this attempt's
-            // cutoff, and it must be the one compaction this call names.
             const commit: MemberRouteCommitRecord = {
               compactionId: compacted.compactionId,
               startSeq: compacted.startSeq,
               endSeq: compacted.endSeq,
               flushParticipated: false,
-            }
-            if (!verifyMigrationTransaction(commit, {
-              attempt,
-              sessionCutoffSeq: cutoffSeq,
-              turn: admissionTurn,
-              step: admissionStep,
-              ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
-            })) {
-              const detail = `the migration's marker pair (seq ${commit.startSeq}–${commit.endSeq}) is not this Session's compaction transaction; the Session pauses instead of recording an unproven commit`
-              await pauseAdmission(attempt, 'summary-failed', detail, payload.signal)
-              restoreInput(claimed, payload.signal)
-              throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
             }
             // The append is not the commit: the barrier decides, and only a
             // barrier a real persistence listener joined is durable proof. A
@@ -1049,6 +1072,31 @@ export function installRouteAdmission(
               await pauseAdmission(attempt, 'commit-unknown', detail, payload.signal)
               restoreInput(claimed, payload.signal)
               throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+            }
+            // The durable medium owns the transaction facts: read it explicitly
+            // and prove the complete transaction on the cutoff it rebuilt —
+            // span, both tool-pairing cuts, summary list, adjacency — before
+            // anything is recorded. A read the seam refuses, a missing
+            // interpreter, or any unproven fact leaves the commit unrecorded.
+            if (!(await proveMigrationTransaction(commit, agent.session.id, {
+              attempt,
+              sessionCutoffSeq: cutoffSeq,
+              turn: admissionTurn,
+              step: admissionStep,
+              ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
+            }))) {
+              const detail = `the migration's transaction (seq ${commit.startSeq}–${commit.endSeq}) cannot be proven on this Session's durable log; the Session pauses instead of recording an unproven commit`
+              await pauseAdmission(attempt, 'commit-unknown', detail, payload.signal)
+              restoreInput(claimed, payload.signal)
+              throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+            }
+            // The proof awaited: the frozen identity is rechecked before the
+            // ledger write, so a target that moved while the medium was read
+            // stops this admission instead of committing under it.
+            const settled = stopOnFrozenChange()
+            if (settled !== undefined) {
+              restoreInput(claimed, payload.signal)
+              throw settled
             }
             // The completion is durable only now, in the ledger.
             try {
@@ -1400,16 +1448,19 @@ export function installRouteAdmission(
       await latchFromFailure(view.attempt, detail)
       return
     }
+    // This cold reader's own read of the original medium: one seam, one
+    // predicate, the same proof the live commit and the reused label consume.
+    const source = await routeTransactionSource(agent.session.id)
     for (const view of deps.attempts()) {
       if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
       // A cold reader has no owner left to confirm a zero-effect cancel, so a
       // prepared attempt that this Session cannot close with a durable fact stays
       // unknown: it pauses rather than resuming over it.
-      // A migration whose complete transaction is on this Session is claimed
-      // here: the compaction, its summary and its replacement are facts on the
-      // original medium, so the missing completion record is written instead of
+      // A migration whose complete transaction the medium really holds is
+      // claimed here: the compaction, its summary and its replacement are
+      // durable facts, so the missing completion record is written instead of
       // pausing over it.
-      const transaction = migrationTransactionOf(agent.session, view)
+      const transaction = source === undefined ? undefined : await migrationTransactionOf(source, view)
       if (transaction !== undefined) {
         try {
           await deps.records.committed(view.attempt, { ...transaction, flushParticipated: true })

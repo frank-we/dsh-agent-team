@@ -140,8 +140,20 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // node, because no model saw it as input), the span's two cuts must be
 // tool-pairing balanced over that rebuilt history, and the replacement is the
 // event immediately after the summary rather than the first one found.
+// 2026-11-08 (§18.9 rework): agent-team 4370→4403, audited increment +33 lines
+// against `d438efb` (4364 measured). That first fold was returned: ar's two
+// independent counter-examples showed a hand-written `ownEvents()` fold drops
+// the fork-inherited prefix and refuses a legal transaction, and a span-local
+// net count passes a span that crosses an outstanding tool call. The proof now
+// reads the original medium through the Team's one stored-Session seam, rebuilds
+// the cutoff as a complete detached Session through the public constructor
+// (header, inherited count and the reading context's message projections), and
+// proves both cuts with the engine's own `toolPairingBalancedBefore/After` over
+// that complete surface. The comments state where the parallelism stopped being
+// acceptable — one seam, one predicate, three completion points — and why an
+// appended event is never a durability proof.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4370,
+  'packages/agent-team/src': 4403,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

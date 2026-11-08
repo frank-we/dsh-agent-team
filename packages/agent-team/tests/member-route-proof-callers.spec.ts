@@ -21,7 +21,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { LlmAdapter, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { Context } from '@deepseek-ai/cordis'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { join } from 'node:path'
@@ -142,6 +142,19 @@ const attemptsOf = (journey: Journey): readonly RouteAttemptView[] =>
 
 const normals = (journey: Journey): readonly GenerateOptions[] => journey.adapter.requests.filter(request => request.purpose !== 'compaction')
 const compactions = (journey: Journey): readonly GenerateOptions[] => journey.adapter.requests.filter(request => request.purpose === 'compaction')
+/**
+ * One public append-built Session's full log as the proof's source. The proof
+ * itself always reads the durable medium (§18.9); a test that never persisted
+ * what it built hands the same predicate the same full log instead, so the
+ * layer under test stays the predicate rather than the medium.
+ */
+const sourceOf = (journey: Journey) => ({
+  sessionId: journey.agent.session.id,
+  header: journey.agent.session.header,
+  inheritedEventCount: journey.agent.session.inheritedEventCount,
+  events: journey.agent.session.snapshotEvents(),
+  projections: (journey.harness.ctx.sessions as unknown as { messageProjections: readonly unknown[] }).messageProjections as never,
+})
 const projection = (journey: Journey) => journey.team.memberModelTarget({ memberId: journey.memberId, workspaceId: journey.harness.workspaceId })
 const drain = async (journey: Journey): Promise<void> => {
   await (journey.team as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
@@ -833,7 +846,11 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
     expect(evs.find(event => event.type === 'compaction/summary' && event.seq === summarySeq)).toBeDefined()
     expect(evs.find(event => event.type === 'user/message' && event.seq === summarySeq + 1)).toBeDefined()
     expect(evs.find(event => event.type === 'compaction/end' && event.seq === startSeq + 3)).toBeDefined()
-    expect(committedMigrationProven(journey.agent.session, {
+    // The proof reads the original medium (§18.9); this layer's tamper never
+    // reached a medium the upstream reader would accept, so the source is the
+    // full log of this public append-built Session — the same predicate, with
+    // the medium's own read left to the F2/F3 cold layer.
+    expect(await committedMigrationProven(sourceOf(journey), {
       ...view,
       attempt: { ...view.attempt, intent: null },
       status: 'committed',
@@ -859,5 +876,109 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
     await drain(cold)
     expect(cold.adapter.requests).toHaveLength(before)
     expect(projection(cold).application.kind).toBe('paused')
+  })
+})
+
+/**
+ * G1/G2 — §18.9's two counter-examples as permanent regressions (ar 4249, mi's
+ * rework work order). Both drive the same predicate the gate drives, over a
+ * public append-built Session whose full log is handed to it, so the layer under
+ * test is the rebuilt cutoff surface and its two cuts — never the medium:
+ *   G1  a legal transaction whose original surface includes fork-inherited
+ *       nodes stays provable (a rebuild that drops the inherited prefix refuses
+ *       a legal migration);
+ *   G2  a span inside an outstanding tool pair — zero net change locally — is
+ *       not a balanced replacement target: both cuts on the complete surface
+ *       are unbalanced, so the transaction proves nothing.
+ */
+describe('M05 rework: the cutoff is rebuilt as a complete public Session (G1/G2)', () => {
+  /** One complete transaction appended to a public Session, labelled as the attempt that ran it. */
+  const transaction = (
+    session: Journey['agent']['session'],
+    start: SessionSeq, end: SessionSeq, cutoff: number, turn: number, span: readonly SessionSeq[],
+  ): RouteAttemptView => {
+    const compactionId = 'g-cutoff-complete-transaction' as never
+    const opening = session.append('compaction/start', { compactionId, turn })
+    const summary = session.append('compaction/summary', {
+      compactionId, summary: [{ type: 'text', text: 'checkpoint' }],
+      shadowedRange: { start, end },
+      shadowedSeqs: span as SessionSeq[], shadowedTokenCount: 1, provider: 'mock', model: 'pinned',
+    })
+    session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'checkpoint' }], source: { kind: 'user' } }), {
+      surfaceOp: { op: 'replace', startSeq: start, endSeq: end },
+      sourceEventSeqs: [opening.seq, summary.seq, ...span],
+    })
+    const closing = session.append('compaction/end', { compactionId, turn })
+    return {
+      attempt: {
+        attemptId: 'g-cutoff-attempt', sessionId: session.id, memberId: 'member:probe' as never,
+        targetVersion: 0, intent: null, route: { provider: 'mock', model: 'pinned' }, fromRoute: { provider: 'mock', model: 'mock' },
+      },
+      status: 'committed', phase: 'migration', sessionCutoffSeq: cutoff, turn, step: 1,
+      range: { startSeq: Number(start), endSeq: Number(end) },
+      migration: { compactionId, startSeq: Number(opening.seq), endSeq: Number(closing.seq) },
+    } as never
+  }
+
+  it('G1: a legal transaction over the fork-inherited original surface remains provable', async () => {
+    const parent = await setup('g1-parent')
+    await seedTurns(parent, 2)
+    const parentSurface = [...parent.agent.session.surface.nodes]
+    // The child inherits that whole prefix, so its original surface at the cut is
+    // the parent's history — a migration over it is a legal one, and a proof
+    // that rebuilds the cutoff without the inherited nodes refuses it.
+    const child = parent.harness.ctx.sessions.fork(
+      parent.agent.session, undefined, `${parent.agent.session.id}-g1-child` as never,
+    )
+    child.append('turn/start', { turn: 1 })
+    child.append('step/start', { turn: 1, step: 1 })
+    const cutoff = child.seq
+    const original = [...child.surface.nodes]
+    expect(child.inheritedEventCount).toBeGreaterThan(0)
+    expect(original).toEqual(parentSurface)
+    expect(original.some(seq => seq < child.inheritedEventCount)).toBe(true)
+    // The protected head the engine never compacts stays outside the span; every
+    // node after it — inherited ones included — is the history this migration
+    // legally summarizes.
+    const headType = child.snapshotEvents().find(event => event.seq === original[0])?.type
+    const from = headType === 'system/message' ? 1 : 0
+    const span = original.slice(from)
+    const view = transaction(child, span[0]!, span[span.length - 1]!, cutoff, 1, span)
+    expect(span.some(seq => seq < child.inheritedEventCount)).toBe(true)
+    expect(await committedMigrationProven({
+      sessionId: child.id, header: child.header, inheritedEventCount: child.inheritedEventCount,
+      events: child.snapshotEvents(),
+      projections: (parent.harness.ctx.sessions as unknown as { messageProjections: readonly unknown[] }).messageProjections as never,
+    }, view as never), 'legal source inherited by this exact Session must participate in its original cutoff proof').toBe(true)
+  })
+
+  it('G2: a zero-net span inside an outstanding tool pair is not a balanced replacement target', async () => {
+    const journey = await setup('g2-pair-crossing')
+    const session = journey.agent.session
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    const callId = ToolCallId('g2-outstanding-call')
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({
+        content: [{ type: 'tool-call', id: callId, name: 'ordinary', arguments: '{}' }], source: { provider: 'mock', model: 'mock' },
+      }),
+    }, { surfaceOp: 'append' })
+    // A lone user message between the open call and its result: locally its
+    // tool-pairing count changes by zero, and both of its cuts cross the pair.
+    const middle = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'inside the outstanding tool pair' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('tool/result', {
+      turn: 1, step: 1,
+      message: createToolResultMessage({ callId, content: [{ type: 'text', text: 'result' }], isError: false }),
+    }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
+    session.append('step/start', { turn: 2, step: 1 })
+    const cutoff = session.seq
+    const view = transaction(session, middle.seq, middle.seq, cutoff, 2, [middle.seq])
+    expect(await committedMigrationProven(sourceOf(journey), view as never), 'a zero-net local span does not prove that its leading and trailing cuts are balanced on the full original surface').toBe(false)
   })
 })

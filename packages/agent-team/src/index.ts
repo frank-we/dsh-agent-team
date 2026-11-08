@@ -2934,6 +2934,14 @@ export default class AgentTeam extends TypertRemoteService {
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
           attempts: () => this.routeAttemptViews(member.memberId),
           records: this.routeAttemptRecords(member.memberId, member.workspaceId),
+          // One seam for the original medium, so every proof the gate runs reads
+          // the same stored bytes: the live commit, the cold claim and a reused
+          // committed label never fold a live append buffer instead (§18.9).
+          readStoredSession: sessionId => this.sessionReader.read(sessionId),
+          // The Member Agent's own session scope: the detached cutoff replay
+          // must see the message interpreters registered there, not a scope
+          // that never carried them.
+          messageProjections: () => agentCtx.sessions.messageProjections,
           trackWriter: chain => { this.trackRouteWriter(chain) },
           onPause: detail => {
             // A stale generation's gate can still fire while its successor is
