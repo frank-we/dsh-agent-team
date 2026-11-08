@@ -59,6 +59,7 @@ interface RouteAttemptView {
     readonly memberId: string
     readonly targetVersion: number
     readonly receiptRef?: string
+    readonly intent: AgentTeamModelSelection | null
     readonly route: AgentTeamModelSelection
     readonly fromRoute?: AgentTeamModelSelection | undefined
   }
@@ -568,6 +569,11 @@ describe('M05 rework: the range invariant and the missing range (E1/E4)', () => 
  *       this layer's proof, so F1 does not claim to cross a cold read.)
  *   F2  cold layer — an independent durable medium, a fresh reader, and a real
  *       cold boot: a replacement that does not immediately follow its summary.
+ *       The tamper must sit inside the turn its attempt names, because the proof
+ *       routes on the owner turn; the Session's own turn is closed on the medium,
+ *       so the journey opens the tamper's turn and carries a second prepared
+ *       attempt over the same frozen history in it — the record shape the gate's
+ *       own write path produces — and only the placement differs.
  *   F3  cold layer — same medium path, a span that carries a node created after
  *       the cut, so the summary's list disagrees with the pre-cut surface.
  */
@@ -628,6 +634,46 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
     const prepared = attemptsOf(journey).find(view => view.status === 'prepared' && view.attempt.route.model === 'pinned')
     expect(prepared).toBeDefined()
     const view = prepared!
+    // The proof routes on the attempt's own owner turn, and this Session's turn
+    // is closed on the medium, so the medium only accepts a tamper inside a new
+    // turn. The durable ledger therefore holds a second prepared attempt over
+    // the same frozen history — the record shape its own write path produces,
+    // opened by the turn the tamper occupies — so the transaction under test
+    // differs from a real one only by the placement and the span it claims.
+    const ledger = journey.harness.storageDomain.get('agent_team')!.table('operations')
+    const head = [...ledger.entries()]
+      .map(([, operation]) => operation as { readonly sequence: number; readonly operationId: string })
+      .sort((left, right) => left.sequence - right.sequence)
+      .at(-1)!
+    const tamperTurn = view.turn + 1
+    const tamperTag = `f-tamper-${tag}`
+    const attemptId = `${view.attempt.attemptId}:turn-${tamperTurn}`
+    await put(`operation:${tamperTag}`, {
+      sequence: head.sequence + 1,
+      operationId: `operation:${tamperTag}`,
+      requestId: `agent-team:route-prepared:${attemptId}`,
+      occurredAt: new Date().toISOString(),
+      actor: { kind: 'host', handle: 'agent-team' },
+      previousOperationId: head.operationId,
+      kind: 'team/route-admission-prepared',
+      data: {
+        attempt: {
+          attemptId, memberId: view.attempt.memberId, sessionId: view.attempt.sessionId,
+          targetVersion: view.attempt.targetVersion,
+          ...(view.attempt.receiptRef === undefined ? {} : { receiptRef: view.attempt.receiptRef }),
+          intent: view.attempt.intent,
+          route: view.attempt.route,
+          ...(view.attempt.fromRoute === undefined ? {} : { fromRoute: view.attempt.fromRoute }),
+        },
+        workspaceId: journey.harness.workspaceId,
+        phase: 'migration',
+        sessionCutoffSeq: view.sessionCutoffSeq,
+        turn: tamperTurn,
+        step: view.step,
+        range: { startSeq: view.range!.startSeq, endSeq: view.range!.endSeq },
+        pendingMessageIds: [],
+      },
+    })
     // The surface this Session holds is the pre-cut surface: nothing replaced a
     // node since the cut, because the migration never completed.
     const surface = [...journey.agent.session.surface.nodes]
@@ -644,7 +690,6 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
     if (options.logOnlyNode === true) listed = [logOnly!.seq as SessionSeq, ...listed]
     await journey.harness.ctx.sessions.flush(journey.agent.session)
     const root = await tearDown(journey)
-    const turn = view.turn + 1
     // The base is what the durable medium holds, read fresh — not what the live
     // session's RAM fold remembers.
     const probe = new Context()
@@ -670,8 +715,8 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
       events.push({ type, seq, time: Date.now(), data, ...(extra ?? {}) })
       return seq
     }
-    append('turn/start', { turn })
-    append('step/start', { turn, step: 1 })
+    append('turn/start', { turn: tamperTurn })
+    append('step/start', { turn: tamperTurn, step: 1 })
     if (options.postCutNode === true) {
       // A legitimate replacement of the span's middle node after the cut: the
       // surface the summary runs against now holds a new node there, so the span
@@ -684,7 +729,7 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
       }, { surfaceOp: { op: 'replace', startSeq: middle, endSeq: middle } as never, sourceEventSeqs: [middle as SessionSeq] })
       listed = listed.map(seq => (seq === middle ? replaced as SessionSeq : seq))
     }
-    const startSeq = append('compaction/start', { compactionId: `${tag}-transaction`, turn })
+    const startSeq = append('compaction/start', { compactionId: `${tag}-transaction`, turn: tamperTurn })
     const summarySeq = append('compaction/summary', {
       compactionId: `${tag}-transaction`,
       summary: [{ type: 'text', text: 'tampered checkpoint' }],
@@ -702,9 +747,9 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
       surfaceOp: { op: 'replace', startSeq: view.range!.startSeq, endSeq: view.range!.endSeq },
       sourceEventSeqs: [startSeq as SessionSeq, summarySeq as SessionSeq, ...listed as SessionSeq[]],
     })
-    append('compaction/end', { compactionId: `${tag}-transaction`, turn })
-    append('step/end', { turn, step: 1 })
-    append('turn/end', { turn, reason: { kind: 'completed' } })
+    append('compaction/end', { compactionId: `${tag}-transaction`, turn: tamperTurn })
+    append('step/end', { turn: tamperTurn, step: 1 })
+    append('turn/end', { turn: tamperTurn, reason: { kind: 'completed' } })
     // The tamper lands on the durable medium through the public persistence seam,
     // so the stored Session stays a legal stored Session — and is then read back
     // by a genuinely fresh reader, as a real cold boot does.
@@ -742,8 +787,12 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
     const from = surface.indexOf(view.range!.startSeq as never)
     const to = surface.indexOf(view.range!.endSeq as never)
     const realSpan = surface.slice(from, to + 1) as SessionSeq[]
-    const listed = [logOnly!.seq as never, ...realSpan]
-    const turn = view.turn + 1
+    // The log-only event sits inside the span, after the first node: the endpoints
+    // the weaker proof checked still match, and only the span's membership is wrong.
+    const listed = [realSpan[0]!, logOnly!.seq as SessionSeq, ...realSpan.slice(1)]
+    // The tamper claims the attempt's own owner turn, so every check the weaker
+    // proof already performed is satisfied and only the span is wrong.
+    const turn = view.turn
     const compactionId = 'f1-forged-transaction'
     const base = journey.agent.session.ownEvents().at(-1)!.seq + 1
     const events: { type: string; data: unknown; surfaceOp?: unknown; sourceEventSeqs?: readonly SessionSeq[] }[] = []
@@ -752,13 +801,11 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
       events.push({ type, data, ...(extra ?? {}) })
       return seq
     }
-    append('turn/start', { turn })
-    append('step/start', { turn, step: 1 })
     const startSeq = append('compaction/start', { compactionId, turn })
     const summarySeq = append('compaction/summary', {
       compactionId,
       summary: [{ type: 'text', text: 'forged checkpoint' }],
-      shadowedRange: { start: view.range!.startSeq, endSeq: view.range!.endSeq },
+      shadowedRange: { start: view.range!.startSeq, end: view.range!.endSeq },
       shadowedSeqs: listed as SessionSeq[],
       shadowedTokenCount: 1,
       provider: 'mock',
@@ -772,19 +819,25 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
       sourceEventSeqs: [startSeq as SessionSeq, summarySeq as SessionSeq, ...listed as SessionSeq[]],
     })
     append('compaction/end', { compactionId, turn })
-    append('step/end', { turn, step: 1 })
-    append('turn/end', { turn, reason: { kind: 'completed' } })
     for (const event of events) {
       (journey.agent.session.append as unknown as (t: string, d: unknown, i?: unknown) => unknown)(event.type, event.data, event)
     }
     await drain(journey)
     // A label naming this transaction is not proven: the span it lists is not the
     // surface this Session held, because a log-only event is not a source node.
+    // The forged transaction really sits on this Session's log at the offsets its
+    // label names, so the refusal below is about what the span lists, not about
+    // whether the transaction exists.
+    const evs = journey.agent.session.ownEvents()
+    expect(evs.find(event => event.type === 'compaction/start' && event.seq === startSeq)).toBeDefined()
+    expect(evs.find(event => event.type === 'compaction/summary' && event.seq === summarySeq)).toBeDefined()
+    expect(evs.find(event => event.type === 'user/message' && event.seq === summarySeq + 1)).toBeDefined()
+    expect(evs.find(event => event.type === 'compaction/end' && event.seq === startSeq + 3)).toBeDefined()
     expect(committedMigrationProven(journey.agent.session, {
       ...view,
       attempt: { ...view.attempt, intent: null },
       status: 'committed',
-      migration: { compactionId, startSeq, endSeq: summarySeq + 2 },
+      migration: { compactionId, startSeq, endSeq: startSeq + 3 },
     } as never)).toBe(false)
   })
 
@@ -800,7 +853,6 @@ describe('M05 rework: the transaction is proved against the rebuilt surface (F1/
 
   it('F3: a span carrying a node created after the cut proves nothing (cold reader layer)', async () => {
     const cold = await tamperedColdBoot('f3-post-cut-node', { postCutNode: true })
-    console.log('PROBE-F3', JSON.stringify({ app: cold.team.members().map(m => ({ s: m.availability, d: m.diagnostic })) }))
     expect(attemptsOf(cold).filter(view => view.status === 'committed')).toHaveLength(0)
     const before = cold.adapter.requests.length
     await run(cold, 'the normal after the post-cut span', 8)
