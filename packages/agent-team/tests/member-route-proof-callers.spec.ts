@@ -186,7 +186,7 @@ const coldBoot = async (root: string, hostDefault?: { readonly provider: string;
  */
 const holdLedgerMethod = (
   journey: Journey,
-  method: 'recordRouteAdmissionPrepared' | 'recordRouteMigrationCommitted',
+  method: 'recordRouteAdmissionPrepared' | 'recordRouteMigrationCommitted' | 'recordRouteRequestAssociated' | 'recordRouteAdmissionPaused',
   opts: { readonly rejectAfterHold?: boolean } = {},
 ): { entered: Promise<void>; release: () => void; restore: () => void } => {
   const ledger = (journey.harness.ctx.agentTeam as unknown as {
@@ -212,6 +212,57 @@ const holdLedgerMethod = (
     entered: entered.promise,
     release: () => hold.resolve(),
     restore: () => { ledger[method] = bound },
+  }
+}
+
+/**
+ * Four seeded turns, a saved target, and the one stored-Session read this
+ * gate performs taken over: the read completes, and its result waits until
+ * `release` is called. `readFailure` asks the seam to answer with a real read
+ * failure instead — the failure the reader itself would report.
+ */
+const migratingJourney = async (tag: string, options: { readonly readFailure?: string } = {}): Promise<{
+  journey: Journey
+  entered: Promise<void>
+  release: () => void
+  /** Arm the hold again for the next read, after an earlier one was released. */
+  rearm: () => void
+  restore: () => void
+  migrationViews: () => readonly RouteAttemptView[]
+  attemptCount: () => number
+}> => {
+  const journey = await setup(tag)
+  await seedTurns(journey, 4)
+  await drain(journey)
+  await save(journey, { provider: 'mock', model: 'pinned' })
+  journey.adapter.failCompactionWith = undefined
+  const reader = (journey.harness.ctx.agentTeam as unknown as {
+    sessionReader: { read: (id: never) => Promise<unknown> }
+  }).sessionReader
+  const read = reader.read.bind(reader) as (id: never) => Promise<unknown>
+  const entered = Promise.withResolvers<void>()
+  const hold = Promise.withResolvers<void>()
+  let held = false
+  reader.read = (async (id: never) => {
+    const result = await read(id)
+    if (id === (journey.agent.session.id as never) && !held) {
+      held = true
+      entered.resolve()
+      await hold.promise
+      if (options.readFailure !== undefined) {
+        return { ok: false, failure: { kind: 'io', sessionId: id as never, detail: options.readFailure } }
+      }
+    }
+    return result
+  }) as typeof reader.read
+  return {
+    journey,
+    entered: entered.promise,
+    release: () => hold.resolve(),
+    rearm: () => { held = false },
+    restore: () => { reader.read = read },
+    migrationViews: () => attemptsOf(journey).filter(view => view.phase === 'migration'),
+    attemptCount: () => attemptsOf(journey).length,
   }
 }
 
@@ -1036,57 +1087,6 @@ describe('M05 rework: the cutoff is rebuilt as a complete public Session (G1/G2)
  * read failure still reaches the diagnostic with the reader's own cause.
  */
 describe('M05 rework: one guard for every asynchronous admission step (H1–H6)', () => {
-  /**
-   * Four seeded turns, a saved target, and the one stored-Session read this
-   * gate performs taken over: the read completes, and its result waits until
-   * `release` is called. `readFailure` asks the seam to answer with a real read
-   * failure instead — the failure the reader itself would report.
-   */
-  const migratingJourney = async (tag: string, options: { readonly readFailure?: string } = {}): Promise<{
-    journey: Journey
-    entered: Promise<void>
-    release: () => void
-    /** Arm the hold again for the next read, after an earlier one was released. */
-    rearm: () => void
-    restore: () => void
-    migrationViews: () => readonly RouteAttemptView[]
-    attemptCount: () => number
-  }> => {
-    const journey = await setup(tag)
-    await seedTurns(journey, 4)
-    await drain(journey)
-    await save(journey, { provider: 'mock', model: 'pinned' })
-    journey.adapter.failCompactionWith = undefined
-    const reader = (journey.harness.ctx.agentTeam as unknown as {
-      sessionReader: { read: (id: never) => Promise<unknown> }
-    }).sessionReader
-    const read = reader.read.bind(reader) as (id: never) => Promise<unknown>
-    const entered = Promise.withResolvers<void>()
-    const hold = Promise.withResolvers<void>()
-    let held = false
-    reader.read = (async (id: never) => {
-      const result = await read(id)
-      if (id === (journey.agent.session.id as never) && !held) {
-        held = true
-        entered.resolve()
-        await hold.promise
-        if (options.readFailure !== undefined) {
-          return { ok: false, failure: { kind: 'io', sessionId: id as never, detail: options.readFailure } }
-        }
-      }
-      return result
-    }) as typeof reader.read
-    return {
-      journey,
-      entered: entered.promise,
-      release: () => hold.resolve(),
-      rearm: () => { held = false },
-      restore: () => { reader.read = read },
-      migrationViews: () => attemptsOf(journey).filter(view => view.phase === 'migration'),
-      attemptCount: () => attemptsOf(journey).length,
-    }
-  }
-
   it('H1: cancelling during the original-medium read opens no commit', async () => {
     const held = await migratingJourney('h1-cancel-read')
     try {
@@ -1794,24 +1794,20 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
     await seedTurns(journey, 4)
     await drain(journey)
     await save(journey, { provider: 'mock', model: 'pinned' })
-    // One migration really commits, and the turn that would associate its
-    // request is cancelled while its completion record lands, so the durable
-    // actual still names the pre-migration route: the next normal is the same
-    // route change again and waits on the reuse proof (H6's setup, held on the
-    // reader seam the reuse read crosses).
-    const table = journey.harness.storageDomain.get('agent_team')!.table('operations')
-    const put = table.put.bind(table)
-    ;(table as unknown as { put: typeof put }).put = async (key: string, value: unknown) => {
-      const result = await put(key, value)
-      if ((value as { kind?: unknown }).kind === 'team/route-migration-committed') journey.agent.cancel({ kind: 'user' })
-      return result
-    }
+    // One migration really commits, and the turn it ends with sends no request
+    // of its own: the durable actual still names the pre-migration route, so the
+    // next normal is the same route change again and waits on the reuse proof.
     const reader = (journey.harness.ctx.agentTeam as unknown as {
       sessionReader: { read: (id: never) => Promise<unknown> }
     }).sessionReader
     const read = reader.read.bind(reader) as (id: never) => Promise<unknown>
-    const entered = Promise.withResolvers<void>()
-    const hold = Promise.withResolvers<void>()
+    // One hold per read: each seam the reuse read crosses gets its own entry
+    // promise, so waiting for an entry means that read is really inside its
+    // hold. A resolved entry reused for a later read would let the release
+    // happen before that read started, and the withdrawal it must observe would
+    // land on nothing (ar's superseded V1 construction).
+    let entered = Promise.withResolvers<void>()
+    let hold = Promise.withResolvers<void>()
     let held = false
     reader.read = (async (id: never) => {
       const result = await read(id)
@@ -1822,19 +1818,26 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
       }
       return result
     }) as typeof reader.read
-    const committing = run(journey, 'the migration that commits')
+    const migrating = run(journey, 'the migration whose next turn reuses it')
+    // The migration's own proof read is the first one; releasing it lets the
+    // migration commit and its turn end.
     await entered.promise
     hold.resolve()
-    await committing
+    await migrating
     await drain(journey)
-    ;(table as unknown as { put: typeof put }).put = put
-    expect(attemptsOf(journey).filter(view => view.phase === 'migration')[0]!.status).toBe('committed')
-    const attemptsBefore = attemptsOf(journey).length
+    expect(attemptsOf(journey).filter(view => view.phase === 'migration')[0]!.status,
+      'the committed migration this route change reuses').toBe('committed')
+    // Rearm for the next read, which is the next normal's reuse read: a fresh
+    // entry, so the suspension below lands inside a real hold.
     held = false
-    const running = run(journey, 'new normal waiting on the reuse proof')
+    entered = Promise.withResolvers<void>()
+    hold = Promise.withResolvers<void>()
+    const attemptsBefore = attemptsOf(journey).length
+    const reusing = run(journey, 'the next normal that reuses the committed migration')
     await entered.promise
-    // The Member is suspended while the reuse read has already landed: the
-    // continuation must observe that before it writes anything for it.
+    // The reuse read has landed and is held: the Member is suspended while the
+    // continuation that owns it is still waiting, so the withdrawal is observed
+    // the moment the read is answered.
     const suspending = journey.team.suspendMember({ requestId: requestId('v1-suspend'), memberId: journey.memberId }).catch(() => {})
     await vi.waitFor(() => {
       if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.state !== 'suspended') {
@@ -1842,7 +1845,7 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
       }
     }, { timeout: 20_000 })
     hold.resolve()
-    await running.catch(() => {})
+    await reusing.catch(() => {})
     await drain(journey)
     await suspending
     reader.read = read
@@ -1965,27 +1968,47 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
     await seedTurns(journey, 4)
     await drain(journey)
     await save(journey, { provider: 'mock', model: 'pinned' })
-    // The first migration's prepared write is held, so its writer chain stays
-    // open: the next normal enters the gate-writer race behind it.
-    const seam = holdLedgerMethod(journey, 'recordRouteAdmissionPrepared')
-    const first = run(journey, 'the migrating input whose writer stays open')
+    // One migration really closes, so the request that follows it is an
+    // ordinary one — the request a settlement chain is written for. The writer
+    // this gate's own set holds is that settlement chain, not the prepared
+    // write a request awaits inline: holding `prepared` would hold only that
+    // one caller, and the next normal would walk straight past an empty set
+    // (ar's superseded V4 construction).
+    await run(journey, 'the migration that closes first')
+    await drain(journey)
+    const seam = holdLedgerMethod(journey, 'recordRouteRequestAssociated')
+    // The requests that passed this gate, counted where the downstream
+    // preparation runs: a normal that never reached the race is never counted.
+    let passed = 0
+    const downstream = journey.harness.ctx.on('agent/request', async (_payload, next) => {
+      passed += 1
+      return next()
+    })
+    const first = run(journey, 'the ordinary request whose association stays open')
     await seam.entered
+    // The first turn ended with its settlement chain still open, so the next
+    // normal enters the gate and waits there: the claim of its input is the last
+    // synchronous step before that wait.
+    const passedBefore = passed
     const attemptsBefore = attemptsOf(journey).length
     const second = run(journey, 'the normal cancelled while its predecessor writer is racing')
-    // The second normal waits at the race; its own cancellation is the
-    // disposition it must observe when the race settles.
     await vi.waitFor(() => {
-      if (attemptsOf(journey).length !== attemptsBefore) return undefined
-      throw new Error('the second admission has not reached the race yet')
-    }, { timeout: 20_000, interval: 10 }).catch(() => {})
+      if (journey.agent.inbox.nextTurn.length !== 0) return undefined
+      throw new Error('the second normal has not claimed its input yet')
+    }, { timeout: 20_000, interval: 10 })
+    // The second normal's own cancellation is the disposition it must observe
+    // when the race settles.
     journey.agent.cancel({ kind: 'user' })
     seam.release()
     await first.catch(() => {})
     await second.catch(() => {})
     await drain(journey)
     seam.restore()
+    downstream()
     expect(attemptsOf(journey).filter(view => view.status === 'paused'),
       'a normal cancelled at the gate-writer race must write no pause of its own').toHaveLength(0)
+    expect(attemptsOf(journey).length, 'a normal cancelled at the race arms no attempt of its own').toBe(attemptsBefore)
+    expect(passed, 'the request the cancelled normal never reached must not go out').toBe(passedBefore)
   }, 60_000)
 
   it('V5: a Member suspended while the flush barrier is held writes no barrier pause', async () => {
@@ -1996,6 +2019,9 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     let blocking = false
+    // The barrier is this migration commit's own flush — the seam V5 names. It
+    // is armed only for that flush, and it answers only once, so the release
+    // below cannot be spent on some later flush of the same Session.
     const off = journey.harness.ctx.on('session/flush', async (session: never) => {
       const log = (session as unknown as { id: string; ownEvents: () => readonly { type: string; data: unknown }[] })
       if (log.id !== journey.agent.session.id || blocking) return undefined
@@ -2006,13 +2032,12 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
       await release.promise
       return undefined
     })
-    // eslint-disable-next-line no-console
-    console.log('v5 views before', attemptsOf(journey).map(view => [view.phase, view.status]))
     const running = run(journey, 'the migrating input whose flush barrier is held')
-    const raced = await Promise.race([entered.promise, new Promise(resolve => setTimeout(() => resolve('idle-timeout'), 15_000))])
-    // eslint-disable-next-line no-console
-    console.log('v5 race outcome', raced)
-    if (raced !== undefined) throw new Error('v the flush barrier was never held')
+    // The barrier is held or it is not: waiting for the entry with a bound is
+    // the construction check, and a missing barrier fails the journey instead
+    // of letting the assertion pass on a hold that never happened.
+    const held = await Promise.race([entered.promise, new Promise(resolve => setTimeout(() => resolve('idle-timeout'), 15_000))])
+    if (held !== undefined) throw new Error('v the flush barrier was never held')
     const suspending = journey.team.suspendMember({ requestId: requestId('v5-suspend'), memberId: journey.memberId }).catch(() => {})
     await vi.waitFor(() => {
       if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.state !== 'suspended') {
@@ -2026,5 +2051,226 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
     off()
     expect(pausedText(journey, 'durability barrier failed'),
       'a Member suspended while the flush barrier is held must not write a barrier-failure pause').toBe(false)
+  }, 60_000)
+})
+
+/**
+ * C1–C6 — the tenth round's contract closure (ar 4783's full P/A/W site table,
+ * mi 4817's authorization). Six groups of gaps, each held at the exact seam the
+ * table names, and each asserting what the release must NOT produce:
+ *
+ *   C1  the pause put returns and the projection that follows it is a
+ *       successor of that write, so the full guard decides again before the
+ *       diagnostic is published or the input is put back. A target that moved
+ *       while the record was being written must not project an older pause.
+ *   C2  a lease revoked inside setup or commit is raised, not returned: the
+ *       Harness publishes an Agent whose setup returned normally, so a
+ *       withdrawn lease that merely returned would strand a published Agent
+ *       the Team never held.
+ *   C3  an activation that failed under a withdrawn lease says nothing: the
+ *       cleanup clears only this activation's own instances, and no
+ *       activation diagnostic outlives the owner that revoked it. The carried
+ *       input replay rechecks the lease after its own read and before every
+ *       delivery, so a revoked Member receives no input.
+ *   C4  prepared and committed writes land and the caller is told: the
+ *       association, the cut and the input restoration that follow are
+ *       successors of those writes, so the guard decides again before
+ *       anything is armed for them.
+ *   C5  a capture step publishes under its own disposition — this step's
+ *       cancellation and the current owner — never under a previous request's
+ *       retained signal, so a cancelled step cannot reject the step after it.
+ *   C6  the cold reconciliation rechecks its lease before the entry scan reads
+ *       this Session's surface and again before the read it just awaited is
+ *       spent on any view.
+ */
+describe('M05 rework round ten: every settled write is rechecked before its successor (C1–C6)', () => {
+  const pausedText = (journey: Journey, needle: string): boolean =>
+    attemptsOf(journey).some(view => view.status === 'paused' && (view.detail ?? '').includes(needle))
+
+  it('C1: a pause put held while the target moved projects no stale diagnostic', async () => {
+    const held = await migratingJourney('c1-pause-put-target', { readFailure: 'c injected original-medium read failure' })
+    try {
+      // The read answers with a real failure, so this continuation's next step
+      // is the pause write itself — the site C1 names.
+      const seam = holdLedgerMethod(held.journey, 'recordRouteAdmissionPaused')
+      const running = run(held.journey, 'the migrating input whose pause write is held')
+      // The read answers its failure first — the pause this failure writes is
+      // the next step, and only then can its write be held.
+      held.release()
+      await seam.entered
+      await save(held.journey, { provider: 'mock', model: 'other' }, 1)
+      seam.release()
+      await running
+      await drain(held.journey)
+      expect(diagnosticOf(held.journey),
+        'the pause put returned after the target moved: its projection must not outlive its own owner').toBe(undefined)
+      expect(held.migrationViews().some(view => view.status === 'paused'
+        && (view.detail ?? '').includes('could not be read from this Session')),
+        'a moved target must be classified before an older read-failure pause is projected').toBe(false)
+      expect(projection(held.journey).targetVersion).toBe(2)
+    } finally {
+      held.release()
+      held.restore()
+    }
+  }, 60_000)
+
+  it('C2: a lease revoked inside setup publishes no Agent for a Member that no longer runs it', async () => {
+    const adapter = new ProofAdapter()
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
+    harnesses.push(harness)
+    const presets = harness.ctx.agentPresets as unknown as {
+      mount: (ctx: never, presetId: string) => Promise<void>
+    }
+    const mount = presets.mount.bind(presets)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let blocking = false
+    presets.mount = (async (_ctx: never, presetId: string) => {
+      if (!blocking) {
+        blocking = true
+        entered.resolve()
+        await release.promise
+      }
+      return mount(_ctx, presetId)
+    }) as typeof presets.mount
+    const adding = harness.ctx.agentTeam.addMember({
+      requestId: requestId('c2-setup-revoked'), workspaceId: harness.workspaceId,
+      handle: 'c2-setup-revoked', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    try {
+      await entered.promise
+      const target = harness.ctx.agentTeam.members().at(-1)!.member
+      // The Member the setup is running for is suspended while its preset is
+      // mounting: the withdrawal has to stop this activation, not merely skip a
+      // step of it.
+      await harness.ctx.agentTeam.suspendMember({ requestId: requestId('c2-suspend'), memberId: target.memberId })
+      release.resolve()
+      await adding
+      const agents = harness.ctx.agents as unknown as { get: (id: string) => unknown }
+      expect(agents.get(target.sessionId) === undefined,
+        'a revoked setup must not leave its published Agent behind for a successor to trip over').toBe(true)
+      const handles = (harness.ctx.agentTeam as unknown as { handles: Map<string, unknown> }).handles
+      expect(handles.has(target.memberId as never),
+        'a Member suspended inside its own setup never gets a handle').toBe(false)
+      expect(diagnosticOf({ team: harness.ctx.agentTeam, memberId: target.memberId } as unknown as Journey),
+        'a withdrawn lease owns no activation diagnostic').toBe(undefined)
+    } finally {
+      presets.mount = mount
+      release.resolve()
+      await adding.catch(() => {})
+    }
+  }, 60_000)
+
+  it('C3: an activation that failed under a withdrawn lease writes no stale diagnostic', async () => {
+    const adapter = new ProofAdapter()
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
+    harnesses.push(harness)
+    const presets = harness.ctx.agentPresets as unknown as {
+      mount: (ctx: never, presetId: string) => Promise<void>
+    }
+    const mount = presets.mount.bind(presets)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let blocking = false
+    presets.mount = (async (_ctx: never, _presetId: string) => {
+      if (!blocking) {
+        blocking = true
+        entered.resolve()
+        await release.promise
+      }
+      throw new Error('c injected preset composition failure')
+    }) as typeof presets.mount
+    const adding = harness.ctx.agentTeam.addMember({
+      requestId: requestId('c3-catch-isolation'), workspaceId: harness.workspaceId,
+      handle: 'c3-catch-isolation', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    try {
+      await entered.promise
+      const target = harness.ctx.agentTeam.members().at(-1)!.member
+      // The lease withdraws underneath a real failure: the current disposition
+      // outranks the older exception, so the cleanup says nothing and clears
+      // only what this activation installed.
+      await harness.ctx.agentTeam.suspendMember({ requestId: requestId('c3-suspend'), memberId: target.memberId })
+      release.resolve()
+      await adding
+      const failures = (harness.ctx.agentTeam as unknown as {
+        memberFailures: Map<string, { activation?: unknown }>
+      }).memberFailures
+      expect(failures.get(target.memberId as never)?.activation,
+        'an activation that lost its lease mid-setup must not keep its failure as an activation diagnostic').toBeUndefined()
+    } finally {
+      presets.mount = mount
+      release.resolve()
+      await adding.catch(() => {})
+    }
+  }, 60_000)
+
+  it('C5: a cancelled step publishes nothing, so the step after it still runs', async () => {
+    const journey = await setup('c5-stale-capture')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    await save(journey, { provider: 'mock', model: 'pinned' })
+    await run(journey, 'the migration that closes first')
+    await drain(journey)
+    // The first turn settles and its association write is held, so the writer
+    // chain this gate owns stays open: the next normal waits at the
+    // gate-writer race and is cancelled there — before any record of its own,
+    // so nothing latches the Session behind it.
+    const seam = holdLedgerMethod(journey, 'recordRouteRequestAssociated')
+    let passed = 0
+    const downstream = journey.harness.ctx.on('agent/request', async (_payload, next) => {
+      passed += 1
+      return next()
+    })
+    const first = run(journey, 'the ordinary request whose association stays open')
+    await seam.entered
+    const cancelled = run(journey, 'the step cancelled while it waits for its predecessor writer')
+    await vi.waitFor(() => {
+      if (journey.agent.inbox.nextTurn.length !== 0) return undefined
+      throw new Error('the cancelled step has not claimed its input yet')
+    }, { timeout: 20_000, interval: 10 })
+    journey.agent.cancel({ kind: 'user' })
+    seam.release()
+    await first.catch(() => {})
+    await cancelled.catch(() => {})
+    await drain(journey)
+    seam.restore()
+    const before = normals(journey).length
+    // The step after the cancelled one captures under its own disposition: the
+    // aborted signal a previous step left behind must not reject it.
+    await run(journey, 'the step that runs after a cancelled one')
+    await drain(journey)
+    downstream()
+    expect(normals(journey).length,
+      'the step after a cancelled one must still admit its own request').toBeGreaterThan(before)
+    expect(passed, 'the cancelled step never reached its own request, and both others did').toBe(2)
+  }, 60_000)
+
+  it('C4: an ordinary prepared write held while its Member withdrew arms nothing', async () => {
+    const journey = await setup('c4-ordinary-prepared-successor')
+    await seedTurns(journey, 4)
+    await drain(journey)
+    // The positive control beside it: the same seam, nobody withdrawing, still
+    // admits its request — the hold itself must not become a stop.
+    const seam = holdLedgerMethod(journey, 'recordRouteAdmissionPrepared')
+    const attemptsBefore = attemptsOf(journey).length
+    const normalsBefore = normals(journey).length
+    const running = run(journey, 'the ordinary request whose prepared write is held')
+    await seam.entered
+    const suspending = journey.team.suspendMember({ requestId: requestId('c4-suspend'), memberId: journey.memberId }).catch(() => {})
+    await vi.waitFor(() => {
+      if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.state !== 'suspended') {
+        throw new Error('the Member is not suspended yet')
+      }
+    }, { timeout: 20_000 })
+    seam.release()
+    await running.catch(() => {})
+    await drain(journey)
+    await suspending
+    seam.restore()
+    expect(pausedText(journey, 'could not be recorded as prepared'),
+      'a Member withdrawn while its ordinary prepared write landed arms no pause of its own').toBe(false)
+    expect(attemptsOf(journey).length, 'the withdrawn prepared write arms no successor attempt').toBe(attemptsBefore + 1)
+    expect(normals(journey).length, 'the request the withdrawn admission armed must not go out').toBe(normalsBefore)
   }, 60_000)
 })

@@ -161,6 +161,20 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // whole promise, so the comments state where each inner boundary rechecks, why
 // the two exits (a refused read and a withdrawn owner) are told apart, and why
 // a parent catch classifies the current disposition before an older exception.
+// 2026-11-09 (round 10): agent-team 4680→4777, audited increment +97 lines
+// against `fc51345` (4680); the 4780 row carries the same three lines of
+// headroom the scopes above it do, so one ordinary comment commit still lands
+// without tripping the ratchet. The contract axis closed the six groups its full
+// P/A/W site table named, and each group is a place where a settled result used
+// to be consumed before its owner was re-read: a pause published after its put
+// returned, a setup that returned instead of aborting a revoked publication, a
+// catch that wrote a diagnostic and cleared maps for an owner it no longer had,
+// prepared/committed successors armed before their recheck, a capture step
+// reading a previous request's retained signal, and a cold scan reading this
+// Session's surface before its lease was read. The comments therefore state
+// which successor each settled write owns, why a withdrawn lease raises rather
+// than returns, what one activation may clear of its own, and why the
+// gate-writer race removes its own listener.
 // 2026-11-08 (round 9): agent-team 4590→4680, audited increment +90 lines against
 // `6ff2a8b` (4590). The review axis returned five more real counter-examples in
 // the continuation chain: a started writer's rejection reclassified as a record
@@ -184,7 +198,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4680,
+  'packages/agent-team/src': 4780,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
