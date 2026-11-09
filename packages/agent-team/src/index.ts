@@ -647,7 +647,7 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly notificationVerifications = new Map<string, NotificationVerificationInFlight>()
   /** Verifications a successful whole-stage review spent, keyed the same way: their late results write nothing, whatever unit they later raise. */
   /** Verifications a successful whole-stage review spent, keyed the same way: their late results write nothing, whatever unit they later raise. */
-  private readonly notificationSpentVerifications = new Map<string, Map<number, SessionId>>()
+  private readonly notificationSpentVerifications = new Map<string, { readonly sessionId: SessionId; readonly sequence: number }>()
   /**
    * The ordinary lane's delivery clock: per-Member armed batch, first-fact
    * window, cooldown anchor and the one owned deadline timer. Delivery-period
@@ -3227,7 +3227,7 @@ export default class AgentTeam extends TypertRemoteService {
     }
     const timely = verify('timely', batches.timely, lanes.timely)
     const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)
-    if (timely === undefined && ordinary === undefined) return undefined
+
     // The verified coverage becomes the Member's standing runtime bookkeeping:
     // without this write the next ordinary commit or input edge would plan
     // against an empty `covered` and re-present the very batch the trusted
@@ -5091,15 +5091,13 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Record that a successful whole-stage review spent this verification, so its late results write nothing. */
   private recordSpentBoundary(memberId: AgentTeamMemberId, domain: string, sessionId: SessionId, sequence: number): void {
-    // One slot per verification identity, not per domain: a later review covers
-    // the verifications its own boundary names, and nothing it covers retracts a
-    // spend an earlier review already made for a different identity. The domain's
-    // spent set therefore accumulates — overwriting the domain's record here
-    // would hand a superseded verification's late failure back the power to
-    // rebuild a stop a review already cleared.
-    const spent = this.notificationSpentVerifications.get(`${memberId}:${domain}`) ?? new Map<number, SessionId>()
-    spent.set(sequence, sessionId)
-    this.notificationSpentVerifications.set(`${memberId}:${domain}`, spent)
+    // One slot per domain, holding the whole identity of the verification it
+    // spent. What keeps a superseded verification's late result from writing is
+    // the same-lane token (and the read epoch) the real writer carries: an older
+    // verification that has been superseded never reaches this check at all, so
+    // the slot does not need to remember every identity a long-lived Member's
+    // reviews ever spent.
+    this.notificationSpentVerifications.set(`${memberId}:${domain}`, { sessionId, sequence })
   }
 
   /** Whether a successful whole-stage review already spent this verification's outcome. */
@@ -5107,7 +5105,8 @@ export default class AgentTeam extends TypertRemoteService {
     if (sequence === undefined) return false
     // The whole identity, not the sequence alone: a spend names the Session it
     // was made for as well as the verification it covered.
-    return this.notificationSpentVerifications.get(`${memberId}:${domain}`)?.get(sequence) === sessionId
+    const spent = this.notificationSpentVerifications.get(`${memberId}:${domain}`)
+    return spent !== undefined && spent.sequence === sequence && spent.sessionId === sessionId
   }
 
   /** Mark one verification in flight for the boundary a newer review captures. */
