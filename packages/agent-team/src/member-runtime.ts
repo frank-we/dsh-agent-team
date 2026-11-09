@@ -11,6 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
+import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type {
@@ -87,6 +88,8 @@ export class MemberRuntime {
   private readonly capabilityWarnings = new Map<AgentTeamMemberId, readonly AgentTeamCapabilityWarning[]>()
   /** Per-Member skill provider mounts. One entry holds the selection swap and the disposer, so a catalog re-filter and the unmount never disagree about which provider is live. */
   private readonly skillProviderMounts = new Map<AgentTeamMemberId, MemberSkillProviderMount>()
+  /** The scope whose surface each Member's current tool-policy registration describes. A registration is only ever valid for the Agent scope that built it, so this identity — never a "was mounted" flag — decides both reuse and cleanup. */
+  private readonly toolPolicyScopes = new Map<AgentTeamMemberId, ScopeKey>()
 
   constructor(private readonly deps: MemberRuntimeDeps) {}
 
@@ -95,9 +98,15 @@ export class MemberRuntime {
     return this.capabilityWarnings.get(memberId)
   }
 
-  /** Restrict every Member to its preset tools; a stored allow-list can only narrow them, retaining Team tools and `working_directory`. */
-  applyMemberToolPolicy(agentCtx: Context, member: AgentTeamAgentMember): void {
-    const bindings = this.memberToolBindings.get(member.memberId) ?? this.mountMemberToolBindings(agentCtx, member.memberId)
+  /** Restrict every Member to its preset tools; a stored allow-list can only narrow them, retaining Team tools and `working_directory`. Returns the scope the live registration now describes, which is the identity a caller must present to have that registration cleaned up. */
+  applyMemberToolPolicy(agentCtx: Context, member: AgentTeamAgentMember): ScopeKey | undefined {
+    const scope = scopeOf(agentCtx)
+    // The cached bindings are a description of the surface of the scope that built them, and the execution guard and prompt filter are registered on that scope alone: bindings that outlived their own Agent (an activation that failed or rolled back after mounting them) must never be adopted by the next Agent, whose own scope would otherwise keep none of the Team's guards.
+    const cached = this.memberToolBindings.get(member.memberId)
+    const bindings = cached !== undefined && scope !== undefined && this.toolPolicyScopes.get(member.memberId) === scope
+      ? cached
+      : this.mountMemberToolBindings(agentCtx, member.memberId)
+    if (scope !== undefined) this.toolPolicyScopes.set(member.memberId, scope)
     const configured = member.capabilities?.tools?.allow
     // Drop unknown names instead of failing activation: a Harness upgrade renaming a tool must not make the Member unavailable. The warning carries the known-name digest for diagnosing drift.
     const known = [...bindings.keys()]
@@ -114,6 +123,7 @@ export class MemberRuntime {
     const dispose = agentCtx.tools.restrict({ allow })
     this.memberRestrictions.set(member.memberId, dispose)
     this.enforcedToolAllow.set(member.memberId, Object.freeze([...allow]))
+    return scope
   }
 
   private mountMemberToolBindings(agentCtx: Context, memberId: AgentTeamMemberId): ReadonlyMap<string, ToolDefinition> {
@@ -308,6 +318,13 @@ export class MemberRuntime {
     if (failures.length > 0) throw new AggregateError(failures, `failed to clean up removed Member '${member.memberId}'`)
   }
 
+  /** Forget one Member's tool-policy registration, but only when that registration was installed into this very scope: a successor that already published its own registration on another scope keeps it. Called by an activation cleaning up after itself, so a later Agent never finds the identity of an earlier, disposed one. */
+  forgetToolPolicyInstalledIn(memberId: AgentTeamMemberId, scope: ScopeKey | undefined): void {
+    if (scope === undefined) return
+    if (this.toolPolicyScopes.get(memberId) !== scope) return
+    this.forgetMember(memberId)
+  }
+
   /** Drop one Member's transient selection/disposer state after its handle is gone; safe to call twice. */
   forgetMember(memberId: AgentTeamMemberId): void {
     const mount = this.skillProviderMounts.get(memberId)
@@ -317,6 +334,7 @@ export class MemberRuntime {
     }
     this.releaseMemberToolPolicy(memberId)
     this.memberToolBindings.delete(memberId)
+    this.toolPolicyScopes.delete(memberId)
   }
 
     /** Every Member id any per-Member map holds, so a release path cannot miss one only a single map knows. */

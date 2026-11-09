@@ -1045,11 +1045,25 @@ export function installRouteAdmission(
     deps.trackWriter(chain)
   }
 
+  /**
+   * Put this admission's claimed input back on this Agent's own pending queue.
+   *
+   * Whether it may is a three-way split over why the admission is ending, not a
+   * single cancellation test (M05-R1, input attribution): a cancelled admission
+   * and one whose lifecycle owner withdrew both leave the inbox semantics to
+   * whoever ended them — splicing would resurrect input the cancel already
+   * disposed, or park input on a Session that is no longer this Member's — while
+   * an admission that ends for its own reason (a moved target, a pause with its
+   * own durable stop, an unprovable attempt) keeps its input pending so the next
+   * legitimate turn carries it.
+   *
+   * The owner half is the same `lifecycleStop()` predicate the guard runs, not
+   * the narrower retired-only test it used to be: a Member that stopped
+   * accepting, lost its enabled state, or was re-bound to another Session is as
+   * much a withdrawal as a retirement, and its input belongs to whoever ends it.
+   */
   const restoreInput = (messages: readonly UserMessage[], signal: AbortSignal): void => {
-    // A cancelled or retiring admission's inbox semantics belong to the
-    // canceller: splicing would resurrect input the cancel already disposed,
-    // or park retired input on a successor's queue.
-    if (messages.length === 0 || signal.aborted || deps.retired()) return
+    if (messages.length === 0 || signal.aborted || lifecycleStop() !== undefined) return
     agent.inbox.splice('next-turn', 0, 0, [...messages])
   }
 
@@ -1312,208 +1326,219 @@ export function installRouteAdmission(
       const measurement = meter.measure(agent.session, agent.session.requestHeader())
       selectedRange = selectRouteMigrationRange(agent.session, measurement)
     }
-    if (migrating) {
-      openedAttempt = attempt
-      preparingNow = true
-      try {
-        await deps.records.prepared({
-          attempt,
-          phase: 'migration',
-          sessionCutoffSeq: cutoffSeq,
-          turn: admissionTurn,
-          step: admissionStep,
-          ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
-          pendingMessageIds: claimed.map(message => message.id),
-        })
-      } catch (error) {
-        const failure = classifyCaught(error)
-        if (failure instanceof MemberRouteAdmissionStop) throw failure
-        const detail = `the route attempt could not be recorded as prepared (${failure.message}); the Session pauses`
-        await pauseAdmission(undefined, 'commit-unknown', detail, guard, payload.signal)
-        restoreInput(claimed, payload.signal)
-        throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
-      }
-      // The write landed and this caller is being told: the association it arms
-      // is a successor of that write, so the guard decides again before
-      // anything is armed for it (§18.11). A target that moved or an owner that
-      // withdrew while the record was being written buys no successor state —
-      // the prepared record stays the unresolved guard it already is.
-      const armedStop = guard.check()
-      if (armedStop !== undefined) {
-        restoreInput(claimed, payload.signal)
-        throw armedStop
-      }
-      associationTarget = attempt
-    }
-    if (actual !== null && !sameRoute(actual, frozen.route)) {
-      const stopBeforeEffect = (stage: RoutePauseStage, detail: string): never => {
-        // The attempt is prepared and no effect ran: the pause is the durable
-        // terminal fact of this attempt, and the input stays pending.
-        throw Object.assign(new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail }), { attempt })
-      }
-      try {
-        const engine = engineForMigration
-        if (meter === undefined) {
-          const detail = 'the token meter is unavailable; the migration capacity cannot be metered'
-          await pauseAdmission(attempt, 'capacity-unknown', detail, guard, payload.signal)
+    // One `finally` covers the whole period this flag stands for (M05-R4): the
+    // prepared write, the recheck that follows it, and the migration machinery
+    // itself. A stop raised between the set and the machinery — a refused write,
+    // a target that moved or an owner that withdrew — is an ended preparation,
+    // not an in-flight one, and the projection must read it that way. Splitting
+    // the reset across the inner writes left exactly those exits reporting a
+    // Session still preparing. The flag stands only for a migrating admission:
+    // a route change whose migration already committed runs the same machinery
+    // as a reuse, never as a fresh preparation.
+    try {
+      if (migrating) {
+        openedAttempt = attempt
+        preparingNow = true
+        try {
+          await deps.records.prepared({
+            attempt,
+            phase: 'migration',
+            sessionCutoffSeq: cutoffSeq,
+            turn: admissionTurn,
+            step: admissionStep,
+            ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
+            pendingMessageIds: claimed.map(message => message.id),
+          })
+        } catch (error) {
+          const failure = classifyCaught(error)
+          if (failure instanceof MemberRouteAdmissionStop) throw failure
+          const detail = `the route attempt could not be recorded as prepared (${failure.message}); the Session pauses`
+          await pauseAdmission(undefined, 'commit-unknown', detail, guard, payload.signal)
           restoreInput(claimed, payload.signal)
-          throw stopBeforeEffect('capacity-unknown', detail)
+          throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
-        // The range was selected before this attempt was written; a migration
-        // that found none pauses with a durable identity of its own, because the
-        // prepared record already exists.
-        const range = alreadyCommitted ? null : (selectedRange ?? null)
-        if (!alreadyCommitted && (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range))) {
-          const detail = engine === undefined
-            ? 'no compaction engine is mounted for the route migration'
-            : range === null ? 'no safe compactable history range exists for the route migration' : 'the selected migration range is not a balanced replacement target'
-          await pauseAdmission(attempt, 'summary-failed', detail, guard, payload.signal)
+        // The write landed and this caller is being told: the association it
+        // arms is a successor of that write, so the guard decides again before
+        // anything is armed for it (§18.11). A target that moved or an owner
+        // that withdrew while the record was being written buys no successor
+        // state — the prepared record stays the unresolved guard it already is.
+        const armedStop = guard.check()
+        if (armedStop !== undefined) {
           restoreInput(claimed, payload.signal)
-          throw stopBeforeEffect('summary-failed', detail)
+          throw armedStop
         }
-        // Build the ordered approved candidates for the migration summary:
-        // the approved new route first, the still-approved old actual route as
-        // the only fallback. The engine's summarize override meters the actual
-        // envelope it receives and picks the first candidate whose window
-        // fits; unknown capacity routes are excluded before the call.
-        const candidates: { route: AgentTeamModelSelection; contextWindow: number }[] = []
-        for (const route of [frozen.route, actual]) {
-          // The capacity lookup awaited: the frozen target may have moved, the
-          // payload may have been cancelled, or the binding may have left while
-          // it ran — a summary armed for any of those must not go out.
-          const capacity = await guard.effect(() => deps.routeCapacity(route, payload.signal))
-          if (capacity.known && capacity.contextWindow !== undefined) {
-            candidates.push({ route, contextWindow: capacity.contextWindow })
-          }
+        associationTarget = attempt
+      }
+      if (actual !== null && !sameRoute(actual, frozen.route)) {
+        const stopBeforeEffect = (stage: RoutePauseStage, detail: string): never => {
+          // The attempt is prepared and no effect ran: the pause is the durable
+          // terminal fact of this attempt, and the input stays pending.
+          throw Object.assign(new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail }), { attempt })
         }
-        if (!alreadyCommitted) {
-          engine!.setMigrationCandidates(candidates)
-          try {
-            // The engine call and the durability barrier that follows are both
-            // guarded effects: each is rechecked when it settles, before the
-            // next step may start.
-            const compacted = await guard.effect(() => engine!.compactRegion(range!.start, range!.end, agent, payload.signal))
-            const commit: MemberRouteCommitRecord = {
-              compactionId: compacted.compactionId,
-              startSeq: compacted.startSeq,
-              endSeq: compacted.endSeq,
-              flushParticipated: false,
-            }
-            // The append is not the commit: the barrier decides, and only a
-            // barrier a real persistence listener joined is durable proof. A
-            // flush that answers `false` has no listener — recording a commit
-            // on it would claim durability nothing witnessed.
-            let barrier: boolean
-            try {
-              barrier = await guard.effect(() => ctx.sessions.flush(agent.session))
-            } catch (error) {
-              const failure = classifyCaught(error)
-              if (failure instanceof MemberRouteAdmissionStop) throw failure
-              const detail = `the migration commit's durability barrier failed (${failure.message}); the Session pauses instead of assuming the commit`
-              await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
-              restoreInput(claimed, payload.signal)
-              throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
-            }
-            if (barrier === false) {
-              const detail = 'no persistence listener joined the migration commit\'s barrier; the commit is not durable and the Session pauses'
-              await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
-              restoreInput(claimed, payload.signal)
-              throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
-            }
-            // The durable medium owns the transaction facts: read it explicitly
-            // and prove the complete transaction on the cutoff it rebuilt —
-            // span, both tool-pairing cuts, summary list, adjacency — before
-            // anything is recorded. The read and the proof behind it are one
-            // guarded effect, so a cancellation that lands while the medium is
-            // being read stops this admission before the ledger write instead
-            // of committing under a stale wake (§18.10, H1).
-            const proof = await proveMigrationTransaction({ kind: 'admission', check: guard.check }, commit, agent.session.id, {
-              attempt,
-              sessionCutoffSeq: cutoffSeq,
-              turn: admissionTurn,
-              step: admissionStep,
-              ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
-            })
-            // The failure is classified before anything is written for it: a
-            // cancellation or a lost owner outranks a late proof failure, and a
-            // frozen fact that moved outranks it too, so no stale
-            // proof-failure pause is written over either (§18.10, H3/H4).
-            if (!proof.proven) {
-              const stop = guard.check()
-              if (stop !== undefined) {
-                restoreInput(claimed, payload.signal)
-                throw stop
-              }
-              const detail = proof.reason === undefined
-                ? `the migration's transaction (seq ${commit.startSeq}–${commit.endSeq}) is not this Session's compaction transaction; the Session pauses instead of recording an unproven commit`
-                : `the migration's transaction (seq ${commit.startSeq}–${commit.endSeq}) cannot be read from this Session's durable log (${proof.reason}); the Session pauses instead of recording an unproven commit`
-              await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
-              restoreInput(claimed, payload.signal)
-              throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
-            }
-            // The completion is durable only now, in the ledger.
-            try {
-              await deps.records.committed(attempt, { ...commit, flushParticipated: true })
-            } catch (error) {
-              const failure = classifyCaught(error)
-              if (failure instanceof MemberRouteAdmissionStop) throw failure
-              const detail = `the migration commit could not be recorded (${failure.message}); the attempt stays unresolved and the Session pauses`
-              await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
-              restoreInput(claimed, payload.signal)
-              throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
-            }
-            // The commit landed and this caller is being told: the association,
-            // the input restoration and the turn this continuation ends are all
-            // successors of that write, so the guard decides again first
-            // (§18.11). A target that moved or an owner that withdrew while the
-            // record was written closes nothing of its own.
-            const committedStop = guard.check()
-            if (committedStop !== undefined) {
-              restoreInput(claimed, payload.signal)
-              throw committedStop
-            }
-            associationTarget = attempt
-            // Assembly–admission consistency (S03): the prompt was built for the
-            // pre-migration route, so this admission ends and the next turn
-            // re-assembles on the migrated surface under the durable target.
+        try {
+          const engine = engineForMigration
+          if (meter === undefined) {
+            const detail = 'the token meter is unavailable; the migration capacity cannot be metered'
+            await pauseAdmission(attempt, 'capacity-unknown', detail, guard, payload.signal)
             restoreInput(claimed, payload.signal)
-            throw new MemberRouteAdmissionStop({ kind: 'route-diverged' })
-          } finally {
-            // The approved candidates arm exactly this one compaction call —
-            // its summary retries included — and must outlive nothing: a call
-            // that fails, is cancelled, or ends without a completed send drops
-            // them here, so no later ordinary compaction inherits a migration's
-            // approved routes or falls back through them.
-            engine!.clearMigrationCandidates()
+            throw stopBeforeEffect('capacity-unknown', detail)
           }
+          // The range was selected before this attempt was written; a migration
+          // that found none pauses with a durable identity of its own, because the
+          // prepared record already exists.
+          const range = alreadyCommitted ? null : (selectedRange ?? null)
+          if (!alreadyCommitted && (engine === undefined || range === null || !routeMigrationRangeSafe(agent.session, range))) {
+            const detail = engine === undefined
+              ? 'no compaction engine is mounted for the route migration'
+              : range === null ? 'no safe compactable history range exists for the route migration' : 'the selected migration range is not a balanced replacement target'
+            await pauseAdmission(attempt, 'summary-failed', detail, guard, payload.signal)
+            restoreInput(claimed, payload.signal)
+            throw stopBeforeEffect('summary-failed', detail)
+          }
+          // Build the ordered approved candidates for the migration summary:
+          // the approved new route first, the still-approved old actual route as
+          // the only fallback. The engine's summarize override meters the actual
+          // envelope it receives and picks the first candidate whose window
+          // fits; unknown capacity routes are excluded before the call.
+          const candidates: { route: AgentTeamModelSelection; contextWindow: number }[] = []
+          for (const route of [frozen.route, actual]) {
+            // The capacity lookup awaited: the frozen target may have moved, the
+            // payload may have been cancelled, or the binding may have left while
+            // it ran — a summary armed for any of those must not go out.
+            const capacity = await guard.effect(() => deps.routeCapacity(route, payload.signal))
+            if (capacity.known && capacity.contextWindow !== undefined) {
+              candidates.push({ route, contextWindow: capacity.contextWindow })
+            }
+          }
+          if (!alreadyCommitted) {
+            engine!.setMigrationCandidates(candidates)
+            try {
+              // The engine call and the durability barrier that follows are both
+              // guarded effects: each is rechecked when it settles, before the
+              // next step may start.
+              const compacted = await guard.effect(() => engine!.compactRegion(range!.start, range!.end, agent, payload.signal))
+              const commit: MemberRouteCommitRecord = {
+                compactionId: compacted.compactionId,
+                startSeq: compacted.startSeq,
+                endSeq: compacted.endSeq,
+                flushParticipated: false,
+              }
+              // The append is not the commit: the barrier decides, and only a
+              // barrier a real persistence listener joined is durable proof. A
+              // flush that answers `false` has no listener — recording a commit
+              // on it would claim durability nothing witnessed.
+              let barrier: boolean
+              try {
+                barrier = await guard.effect(() => ctx.sessions.flush(agent.session))
+              } catch (error) {
+                const failure = classifyCaught(error)
+                if (failure instanceof MemberRouteAdmissionStop) throw failure
+                const detail = `the migration commit's durability barrier failed (${failure.message}); the Session pauses instead of assuming the commit`
+                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
+                restoreInput(claimed, payload.signal)
+                throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+              }
+              if (barrier === false) {
+                const detail = 'no persistence listener joined the migration commit\'s barrier; the commit is not durable and the Session pauses'
+                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
+                restoreInput(claimed, payload.signal)
+                throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+              }
+              // The durable medium owns the transaction facts: read it explicitly
+              // and prove the complete transaction on the cutoff it rebuilt —
+              // span, both tool-pairing cuts, summary list, adjacency — before
+              // anything is recorded. The read and the proof behind it are one
+              // guarded effect, so a cancellation that lands while the medium is
+              // being read stops this admission before the ledger write instead
+              // of committing under a stale wake (§18.10, H1).
+              const proof = await proveMigrationTransaction({ kind: 'admission', check: guard.check }, commit, agent.session.id, {
+                attempt,
+                sessionCutoffSeq: cutoffSeq,
+                turn: admissionTurn,
+                step: admissionStep,
+                ...(selectedRange === null || selectedRange === undefined ? {} : { range: { startSeq: Number(selectedRange.start), endSeq: Number(selectedRange.end) } }),
+              })
+              // The failure is classified before anything is written for it: a
+              // cancellation or a lost owner outranks a late proof failure, and a
+              // frozen fact that moved outranks it too, so no stale
+              // proof-failure pause is written over either (§18.10, H3/H4).
+              if (!proof.proven) {
+                const stop = guard.check()
+                if (stop !== undefined) {
+                  restoreInput(claimed, payload.signal)
+                  throw stop
+                }
+                const detail = proof.reason === undefined
+                  ? `the migration's transaction (seq ${commit.startSeq}–${commit.endSeq}) is not this Session's compaction transaction; the Session pauses instead of recording an unproven commit`
+                  : `the migration's transaction (seq ${commit.startSeq}–${commit.endSeq}) cannot be read from this Session's durable log (${proof.reason}); the Session pauses instead of recording an unproven commit`
+                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
+                restoreInput(claimed, payload.signal)
+                throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+              }
+              // The completion is durable only now, in the ledger.
+              try {
+                await deps.records.committed(attempt, { ...commit, flushParticipated: true })
+              } catch (error) {
+                const failure = classifyCaught(error)
+                if (failure instanceof MemberRouteAdmissionStop) throw failure
+                const detail = `the migration commit could not be recorded (${failure.message}); the attempt stays unresolved and the Session pauses`
+                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
+                restoreInput(claimed, payload.signal)
+                throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+              }
+              // The commit landed and this caller is being told: the association,
+              // the input restoration and the turn this continuation ends are all
+              // successors of that write, so the guard decides again first
+              // (§18.11). A target that moved or an owner that withdrew while the
+              // record was written closes nothing of its own.
+              const committedStop = guard.check()
+              if (committedStop !== undefined) {
+                restoreInput(claimed, payload.signal)
+                throw committedStop
+              }
+              associationTarget = attempt
+              // Assembly–admission consistency (S03): the prompt was built for the
+              // pre-migration route, so this admission ends and the next turn
+              // re-assembles on the migrated surface under the durable target.
+              restoreInput(claimed, payload.signal)
+              throw new MemberRouteAdmissionStop({ kind: 'route-diverged' })
+            } finally {
+              // The approved candidates arm exactly this one compaction call —
+              // its summary retries included — and must outlive nothing: a call
+              // that fails, is cancelled, or ends without a completed send drops
+              // them here, so no later ordinary compaction inherits a migration's
+              // approved routes or falls back through them.
+              engine!.clearMigrationCandidates()
+            }
+          }
+          if (associationTarget === undefined) {
+            // The migration this route change needs already committed under this
+            // version (the fold says so): the request admitted below associates
+            // with that committed attempt, by its own header position.
+            const committedAttempt = deps.attempts().find(view => view.status === 'committed'
+              && view.attempt.sessionId === agent.session.id && view.attempt.targetVersion === frozen.targetVersion)
+            if (committedAttempt !== undefined) associationTarget = committedAttempt.attempt
+          }
+          // alreadyCommitted: the assembly ran on the migrated surface (the
+          // summary checkpoint is a surface node), so the assembled selection
+          // matches the frozen route — the admission proceeds normally.
+        } catch (error) {
+          // A migration engine failure (throw / reject / invalid summary) pauses
+          // this Session's new normal with its diagnostic — the input stays
+          // pending, the accepted target is not rolled back, and nothing retries.
+          // A cancelled or retiring admission is not a migration failure: the
+          // canceller owns the inbox semantics, and the pause must not leak to
+          // the successor as a stale diagnostic.
+          if (!(error instanceof MemberRouteAdmissionStop) && !payload.signal.aborted && !deps.retired()) {
+            const detail = error instanceof Error ? error.message : String(error)
+            await pauseAdmission(openedAttempt, 'summary-failed', detail, guard, payload.signal)
+            restoreInput(claimed, payload.signal)
+          }
+          throw error
         }
-        if (associationTarget === undefined) {
-          // The migration this route change needs already committed under this
-          // version (the fold says so): the request admitted below associates
-          // with that committed attempt, by its own header position.
-          const committedAttempt = deps.attempts().find(view => view.status === 'committed'
-            && view.attempt.sessionId === agent.session.id && view.attempt.targetVersion === frozen.targetVersion)
-          if (committedAttempt !== undefined) associationTarget = committedAttempt.attempt
-        }
-        // alreadyCommitted: the assembly ran on the migrated surface (the
-        // summary checkpoint is a surface node), so the assembled selection
-        // matches the frozen route — the admission proceeds normally.
-      } catch (error) {
-        // A migration engine failure (throw / reject / invalid summary) pauses
-        // this Session's new normal with its diagnostic — the input stays
-        // pending, the accepted target is not rolled back, and nothing retries.
-        // A cancelled or retiring admission is not a migration failure: the
-        // canceller owns the inbox semantics, and the pause must not leak to
-        // the successor as a stale diagnostic.
-        if (!(error instanceof MemberRouteAdmissionStop) && !payload.signal.aborted && !deps.retired()) {
-          const detail = error instanceof Error ? error.message : String(error)
-          await pauseAdmission(openedAttempt, 'summary-failed', detail, guard, payload.signal)
-          restoreInput(claimed, payload.signal)
-        }
-        throw error
-      } finally {
-        preparingNow = false
       }
+    } finally {
+      if (migrating) preparingNow = false
     }
     const late = stopOnFrozenChange()
     if (late !== undefined) {

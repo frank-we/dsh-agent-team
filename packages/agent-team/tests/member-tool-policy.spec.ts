@@ -9,6 +9,7 @@ import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import { scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { TeamService as OfficialTeamService } from '@deepseek-ai/dsh-experimental-agent-team'
 import * as OfficialTeamTools from '@deepseek-ai/dsh-experimental-tool-agent-team'
 import AgentTeam, { AGENT_TEAM_TOOL_NAMES } from '../src/index.ts'
@@ -258,6 +259,93 @@ describe('Agent Team member tool policy', () => {
     testCleanups.push(async () => { await ordinary.dispose() })
     expect((await ctx.tools.execute({ ...call, agent: ordinary.agent, callId: ToolCallId('t17-other') })).isError).not.toBe(true)
     expect(body).toHaveBeenCalledTimes(1)
+  })
+
+  it('registers the Member guard on the Agent its own failed setup left behind', async () => {
+    useAdapter(new EmptyAdapter())
+    const { ctx, workspaceId } = shared
+    // One public read inside `validateMemberPreset` fails: `tools.restrict()` does
+    // not read schemas, so by then `applyMemberToolPolicy` has already mounted its
+    // bindings and registered this Agent scope's execution guard and prompt filter.
+    // The activation aborts from there, so the registration it leaves behind
+    // describes a scope the Harness rolls back without publishing. The injection is
+    // one call for the Agent's own scope — a child of the preset scope the policy
+    // enumeration reads — and every other read delegates.
+    const realSchemas = ctx.tools.schemas.bind(ctx.tools)
+    const seen = new Set<unknown>()
+    let armed = false
+    let failed = false
+    ctx.tools.schemas = ((scope?: never) => {
+      if (armed && !failed && scope !== undefined) {
+        for (const known of seen) {
+          if (scopeParentOf(scope) === known) {
+            failed = true
+            throw new Error('tool schemas unavailable for this scope (test seam)')
+          }
+        }
+        seen.add(scope)
+      }
+      return realSchemas(scope)
+    }) as typeof ctx.tools.schemas
+    testCleanups.push(() => { ctx.tools.schemas = realSchemas })
+    armed = true
+    const added = await ctx.agentTeam.addMember({
+      requestId: requestId('t21-residue'), workspaceId, handle: 't21-residue', description: 'Policy member',
+      presetId: 'team-member', projectRefs: [],
+    })
+    armed = false
+    // The diagnostic names the injected dependency failure, not the allow-list
+    // stage the policy runs before it: the tool policy had already completed.
+    expect(added.status.availability).toBe('unavailable')
+    expect(added.status.diagnostic?.class).toBe('preset-composition')
+    expect(added.status.diagnostic?.detail).toContain('tool schemas unavailable')
+    // The failed activation published nothing: its scope is gone, and the
+    // identity-scoped cleanup released the registration it had installed, so
+    // nothing of it survives for the next Agent to adopt.
+    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    const memberId = added.status.member.memberId
+
+    // The same Member recovers in this process through the same preset.
+    const restarted = await ctx.agentTeam.recoverMember({
+      requestId: requestId('t21-recover'), workspaceId, memberId,
+    })
+    expect(restarted.status.availability).toBe('active')
+    const agent = liveAgent(ctx, { memberId, sessionId: restarted.status.member.sessionId, privateMemoryPath: '' })
+
+    // A tool registered on the recovered Agent's own scope after its setup: the
+    // Member's own guard rejects it directly and nested, and its prompt filter
+    // never offers it, while the allow-listed preset tool really executes.
+    const body = vi.fn(async () => [{ type: 'text' as const, text: 'foreign executed' }])
+    testCleanups.push(agent.ctx.tools.register(defineContentToolFixture({
+      name: 'foreign_late', description: 'foreign', parameters: {}, execute: body,
+    })))
+    const call = { signal: new AbortController().signal, agent, name: 'foreign_late', arguments: {} }
+    const denied = await ctx.tools.execute({ ...call, callId: ToolCallId('t21-direct') })
+    expect(denied.isError).toBe(true)
+    expect(JSON.stringify(denied)).toContain('not declared for this Team Member')
+    // The nested case counts its own entry into the callback: an assertion made
+    // only inside a callback that never ran would pass just as quietly.
+    let nestedEntries = 0
+    const nested = ctx.on('tools/pre-execute', async (execution, next) => {
+      if (execution.agent === agent && execution.name === 'ordinary_tool') {
+        nestedEntries += 1
+        const result = await ctx.tools.execute({ ...call, callId: ToolCallId('t21-nested'), parent: execution.token })
+        expect(result.isError).toBe(true)
+      }
+      return next()
+    })
+    testCleanups.push(() => { nested() })
+    const ordinary = await ctx.tools.execute({
+      signal: new AbortController().signal, agent, name: 'ordinary_tool', arguments: {}, callId: ToolCallId('t21-ordinary'),
+    })
+    expect(ordinary.isError).not.toBe(true)
+    expect(nestedEntries, 'the nested rejection was really exercised').toBe(1)
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent })
+    expect(assembly.tools.map(tool => tool.name)).not.toContain('foreign_late')
+    expect(assembly.tools.map(tool => tool.name)).toContain('ordinary_tool')
+    expect(body).not.toHaveBeenCalled()
+    // The recovery stayed runtime-only: the durable ledger stays replay-consistent.
+    expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
   })
 
   it('rejects a same-name replacement without adopting it during a capability edit', async () => {

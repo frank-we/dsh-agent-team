@@ -22,6 +22,7 @@ import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
 import type {} from '@deepseek-ai/dsh-app-boot'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
+import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import { Session, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
@@ -400,10 +401,11 @@ interface NotificationStopWrite {
   readonly sequence?: number
 }
 
-/** One verification a whole-stage review's boundary names, by domain and the sequence that ran it. */
+/** One verification a whole-stage review's boundary names: its domain, the Session it read, and the sequence it ran as. */
 interface NotificationBoundaryEntry {
   readonly domain: string
   readonly sequence: number
+  readonly sessionId: SessionId
 }
 
 /** Which verification clears a stop unit: a lane's own success, or an explicit whole-stage review's captured boundary. */
@@ -632,6 +634,8 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly notificationFailureUnits = new Map<AgentTeamMemberId, Map<string, NotificationFailureUnit>>()
   /** In-flight stage verifications, keyed `${memberId}:${stage}:${lane ?? 'explicit'}`: the boundary an explicit whole-stage recovery captures. */
   private readonly notificationVerifications = new Map<string, NotificationVerificationInFlight>()
+  /** Verifications a successful whole-stage review spent, keyed the same way: their late results write nothing, whatever unit they later raise. */
+  private readonly notificationSpentVerifications = new Map<string, { readonly sessionId: SessionId; readonly sequence: number }>()
   /**
    * The ordinary lane's delivery clock: per-Member armed batch, first-fact
    * window, cooldown anchor and the one owned deadline timer. Delivery-period
@@ -1759,7 +1763,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.emitMemberPresenceChanged(member)
       return 'applied'
     } finally {
-      this.endNotificationVerification(member.memberId, 'flush', context.lane)
+      this.endNotificationVerification(member.memberId, 'flush', context.lane, token)
     }
   }
 
@@ -3111,7 +3115,7 @@ export default class AgentTeam extends TypertRemoteService {
     // delivery or flush stop from a failed attempt stands until its own
     // re-verification.
     this.clearStopStage(member.memberId, 'recovery-read', { lane: undefined, token: epoch, sessionId: agent.session.id, sequence: epoch, covered: this.captureRecoveryBoundary(member.memberId, 'recovery-read') })
-    this.endNotificationVerification(member.memberId, 'recovery-read', undefined)
+    this.endNotificationVerification(member.memberId, 'recovery-read', undefined, epoch)
     const fold = foldNotificationRecovery(read.inspection.events as never)
     const batches: { timely?: string; ordinary?: string } = {}
     const sources: { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding } = {}
@@ -3381,7 +3385,10 @@ export default class AgentTeam extends TypertRemoteService {
     // what a failure or a withdrawn lease may clear (§18.11).
     let selected: ModelSelectionRef | undefined
     let setupAdmission: MemberRouteAdmissionState | undefined
-    let capabilitiesMounted = false
+    // The scope this activation installed its tool policy into, once it had: the
+    // identity the catch below owes a cleanup decision to. A boolean "capabilities
+    // mounted" cannot tell whose registration is still standing, so the scope does.
+    let toolPolicyScope: ScopeKey | undefined
     try {
       const workspace = this.requireWorkspace(member.workspaceId)
       const workspacePath = knownWorkspacePath ?? workspace.path
@@ -3452,7 +3459,7 @@ export default class AgentTeam extends TypertRemoteService {
           // The mount awaited: the lease is rechecked before anything is
           // installed into this scope.
           if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its preset was mounting')
-          this.memberRuntime.applyMemberToolPolicy(agentCtx, member)
+          toolPolicyScope = this.memberRuntime.applyMemberToolPolicy(agentCtx, member)
           this.validateMemberPreset(agentCtx)
         } catch (error) {
           // Tag composition failures with their own class: the activation
@@ -3642,13 +3649,12 @@ export default class AgentTeam extends TypertRemoteService {
       // (§18.11). A bare `return` would strand a published Agent.
       if (!activationHeld()) {
         await this.disposeWithWakeGuard(created)
-        this.abandonActivation(member, created, setupAdmission, selected, capabilitiesMounted)
+        this.abandonActivation(member, created, setupAdmission, selected, toolPolicyScope)
         return
       }
       this.memberRuntime.mountMemberSkillProvider(member, created.agent.ctx, member.capabilities?.skills?.allow)
       // Both capability effects are now live: record the intent the surface reflects so a later edit or retry compares against reality.
       this.memberRuntime.recordAppliedCapabilities(member.memberId, member.capabilities)
-      capabilitiesMounted = true
       await workspace.attachSession(member.sessionId)
       // The attach awaited: the lease is rechecked before this handle is
       // published and before anything is projected onto it, so a Member
@@ -3660,7 +3666,7 @@ export default class AgentTeam extends TypertRemoteService {
         // itself owns rather than leaving an unpublished handle in the registry
         // for a successor to trip over (§18.11).
         await this.disposeWithWakeGuard(created)
-        this.abandonActivation(member, created, setupAdmission, selected, capabilitiesMounted)
+        this.abandonActivation(member, created, setupAdmission, selected, toolPolicyScope)
         return
       }
       this.handles.set(member.memberId, created)
@@ -3735,7 +3741,7 @@ export default class AgentTeam extends TypertRemoteService {
       // The cleanup clears this activation's own instances only: a successor
       // that already published its gate, its selection or its capability mount
       // is a different owner, and clearing it would strand the live one.
-      this.abandonActivation(member, created, setupAdmission, selected, capabilitiesMounted)
+      this.abandonActivation(member, created, setupAdmission, selected, toolPolicyScope)
       if (!revoked) {
         const message = error instanceof Error ? error.message : String(error)
         this.ctx.logger.warn(`agent-team: activation failed for member '${this.memberLabel(member.memberId)}': ${message}`)
@@ -3748,24 +3754,26 @@ export default class AgentTeam extends TypertRemoteService {
 
   /**
    * Clear exactly what one activation installed — its own admission gate, its
-   * own model selection, and its own capability mount — and forget the Member's
-   * runtime registration when that activation was the one that mounted it
-   * (§18.11). Shared by a withdrawn lease before the handle was published and
-   * by a failed activation, so neither path can clear a successor's state.
+   * own model selection, and the tool-policy registration it installed into its
+   * own scope — so neither a withdrawn lease nor a failed activation can clear a
+   * successor's live registration (§18.11). The registration is identified by the
+   * scope that built it, never by a "was mounted" flag: an activation whose
+   * preset mounted and then failed still installed one, and a successor that
+   * already published its own on another scope keeps it.
    */
   private abandonActivation(
     member: AgentTeamAgentMember,
     created: AgentHandle | undefined,
     setupAdmission: MemberRouteAdmissionState | undefined,
     selected: ModelSelectionRef | undefined,
-    capabilitiesMounted: boolean,
+    toolPolicyScope: ScopeKey | undefined,
   ): void {
     if (created !== undefined && this.handles.get(member.memberId) === created) this.handles.delete(member.memberId)
     if (setupAdmission !== undefined && this.routeAdmissions.get(member.memberId) === setupAdmission) {
       this.routeAdmissions.delete(member.memberId)
     }
     if (selected !== undefined && this.modelSelections.get(member.memberId) === selected) this.modelSelections.delete(member.memberId)
-    if (capabilitiesMounted) this.memberRuntime.forgetMember(member.memberId)
+    this.memberRuntime.forgetToolPolicyInstalledIn(member.memberId, toolPolicyScope)
   }
 
 
@@ -4921,6 +4929,7 @@ export default class AgentTeam extends TypertRemoteService {
     // its own failure stands — a heal is never a domain-wide exemption.
     if (existing !== undefined && source.sequence !== undefined
       && existing.coveredBy?.sequences.has(source.sequence) === true) return
+    if (this.spentVerification(memberId, domain, source.sessionId, source.sequence)) return
     units.set(domain, {
       domain, stage, detail: detail.detail, lane: source.lane, occurredAt: detail.occurredAt,
       sessionId: source.sessionId, origin: source.sequence ?? 0,
@@ -4939,23 +4948,37 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private clearStopStage(memberId: AgentTeamMemberId, stage: NotificationStopStage, source: NotificationStopClear): void {
     const units = this.notificationFailureUnits.get(memberId)
-    if (units !== undefined) {
-      if (source.covered !== undefined) {
-        // A successful whole-stage review covers exactly the verifications its
-        // boundary named: a unit whose identity the boundary named is healed
-        // and remembers which verifications are spent, and a unit raised by a
-        // verification that started after the boundary stands untouched.
-        for (const covered of source.covered) {
-          const unit = units.get(covered.domain)
-          if (unit === undefined || unit.stage !== stage) continue
-          if (source.sessionId !== undefined && unit.sessionId !== source.sessionId) continue
-          if (covered.sequence === undefined || unit.origin !== covered.sequence) continue
-          units.set(covered.domain, {
+    if (source.covered !== undefined) {
+      // A successful whole-stage review covers exactly the verifications its
+      // boundary named, whether or not one of them had already written a unit:
+      // a unit whose identity the boundary named is healed and remembers which
+      // verifications are spent, an in-flight verification with no unit yet
+      // keeps a spent boundary of its own so its late failure writes nothing,
+      // and a verification that started after the boundary stands untouched.
+      for (const covered of source.covered) {
+        // A boundary captured for another stage never names this stage's
+        // verifications, so the domain's own stage segment is the filter.
+        if (covered.domain.split(':')[0] !== stage) continue
+        if (source.sessionId !== undefined && covered.sessionId !== undefined && covered.sessionId !== source.sessionId) continue
+        const unit = units?.get(covered.domain)
+        if (unit !== undefined && unit.origin === covered.sequence) {
+          units!.set(covered.domain, {
             ...unit,
-            coveredBy: Object.freeze({ sessionId: source.sessionId ?? unit.sessionId, sequences: new Set([...(unit.coveredBy?.sequences ?? []), covered.sequence]) }),
+            coveredBy: Object.freeze({ sessionId: source.sessionId ?? covered.sessionId ?? unit.sessionId, sequences: new Set([...(unit.coveredBy?.sequences ?? []), covered.sequence]) }),
           })
+          continue
         }
-      } else {
+        // The domain may already hold a unit from an OLDER verification of its
+        // own: that unit is not the identity the boundary named here, so the
+        // coverage still has to be recorded — otherwise a domain that happens to
+        // hold a unit would silently cost the review its in-flight entry, and
+        // that verification's late failure would rebuild the stop the review
+        // already cleared.
+        this.recordSpentBoundary(memberId, covered.domain, source.sessionId ?? covered.sessionId, covered.sequence)
+      }
+    }
+    if (units !== undefined) {
+      {
         // A lane's own success clears only the failure it superseded: a unit a
         // heal already spent stays spent, and its identity keeps the heal.
         const domain = this.notificationFailureDomain(stage, source.lane)
@@ -5012,7 +5035,7 @@ export default class AgentTeam extends TypertRemoteService {
         // A healed verification is already spent: covering it again changes nothing.
         if (unit.stage !== stage) continue
         if (unit.coveredBy?.sequences.has(unit.origin) === true) continue
-        entries.push({ domain: unit.domain, sequence: unit.origin })
+        entries.push({ domain: unit.domain, sequence: unit.origin, sessionId: unit.sessionId })
       }
     }
     const prefix = `${memberId}:${stage}:`
@@ -5021,9 +5044,20 @@ export default class AgentTeam extends TypertRemoteService {
       if (entries.some(entry => entry.domain === verification.domain && entry.sequence === verification.sequence)) continue
       // An in-flight verification with no unit yet: the boundary records its
       // identity, so its late failure cannot re-establish what the heal covered.
-      entries.push({ domain: verification.domain, sequence: verification.sequence })
+      entries.push({ domain: verification.domain, sequence: verification.sequence, sessionId: verification.sessionId })
     }
     return entries
+  }
+
+  /** Record that a successful whole-stage review spent this verification, so its late results write nothing. */
+  private recordSpentBoundary(memberId: AgentTeamMemberId, domain: string, sessionId: SessionId, sequence: number): void {
+    this.notificationSpentVerifications.set(`${memberId}:${domain}`, { sessionId, sequence })
+  }
+
+  /** Whether a successful whole-stage review already spent this verification's outcome. */
+  private spentVerification(memberId: AgentTeamMemberId, domain: string, sessionId: SessionId, sequence: number | undefined): boolean {
+    if (sequence === undefined) return false
+    return this.notificationSpentVerifications.get(`${memberId}:${domain}`)?.sequence === sequence
   }
 
   /** Mark one verification in flight for the boundary a newer review captures. */
@@ -5032,8 +5066,12 @@ export default class AgentTeam extends TypertRemoteService {
     this.notificationVerifications.set(`${memberId}:${domain}`, { domain, sessionId, sequence })
   }
 
-  private endNotificationVerification(memberId: AgentTeamMemberId, stage: NotificationStopStage, lane: NotificationLane | undefined): void {
-    this.notificationVerifications.delete(`${memberId}:${this.notificationFailureDomain(stage, lane)}`)
+  private endNotificationVerification(memberId: AgentTeamMemberId, stage: NotificationStopStage, lane: NotificationLane | undefined, sequence: number): void {
+    const key = `${memberId}:${this.notificationFailureDomain(stage, lane)}`
+    const current = this.notificationVerifications.get(key)
+    // Only this verification's own in-flight entry is removed: a newer
+    // verification's registration must survive an older one's `finally`.
+    if (current !== undefined && current.sequence === sequence) this.notificationVerifications.delete(key)
   }
 
   private clearMemberNotificationState(memberId: AgentTeamMemberId): void {
@@ -5043,6 +5081,9 @@ export default class AgentTeam extends TypertRemoteService {
     this.notificationFailureUnits.delete(memberId)
     for (const key of [...this.notificationVerifications.keys()]) {
       if (key.startsWith(`${memberId}:`)) this.notificationVerifications.delete(key)
+    }
+    for (const key of [...this.notificationSpentVerifications.keys()]) {
+      if (key.startsWith(`${memberId}:`)) this.notificationSpentVerifications.delete(key)
     }
     this.recoveryVerificationTokens.delete(memberId)
     this.ordinaryScheduler.forget(memberId)

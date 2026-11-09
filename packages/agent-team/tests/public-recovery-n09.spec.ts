@@ -1245,6 +1245,247 @@ describe('N09 F16 — an unreadable stored Session blocks the recovery rederivat
   })
 
 
+
+/**
+ * The convergence repair's three boundary arms: a whole-stage review covers
+ * exactly the verifications its boundary named, so a heal is never a
+ * domain-wide exemption and a late result never rewrites a newer one.
+ */
+describe('convergence repair — the stop bookkeeping keys each failure by its verification identity', () => {
+  it('a healed domain fails again under a NEW verification, so a heal is not a permanent exemption', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'arm1-healed-refail')
+    // The first restart's flush check finds no durability capability: the
+    // explicit whole-stage review records its own failure and the Member stops.
+    const reflect = (test.ctx as unknown as { reflect: { store: Record<symbol, { name: string; value: unknown }> } }).reflect
+    const { symbols } = await import('@deepseek-ai/cordis')
+    const isolateMap: Record<string, symbol> = (test.ctx as unknown as Record<symbol, Record<string, symbol>>)[symbols.isolate]!
+    const storeKey: symbol = isolateMap.sessions!
+    const savedImpl = reflect.store[storeKey]
+    if (savedImpl === undefined) throw new Error('the sessions capability is not in the reflect store')
+    delete reflect.store[storeKey]
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    try {
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({ requestId: requestId('arm1-first'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await agent.whenIdle()
+      const stopped = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      expect(stopped.diagnostic?.class).toBe('notification-stopped')
+      expect(stopped.diagnostic!.detail).toContain('no durability capability')
+
+      // A real heal: the capability returns and the whole-stage review really
+      // flushes. The stop the FIRST verification proved is spent.
+      reflect.store[storeKey] = savedImpl
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({ requestId: requestId('arm1-heal'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await agent.whenIdle()
+      expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+
+      // The same domain fails again under a BRAND-NEW verification: the heal
+      // spent the old identity only, so this failure still stops the Member.
+      delete reflect.store[storeKey]
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({ requestId: requestId('arm1-refail'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await agent.whenIdle()
+      const refailed = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      expect(refailed.diagnostic?.class).toBe('notification-stopped')
+      expect(refailed.diagnostic!.detail).toContain('no durability capability')
+    } finally {
+      reflect.store[storeKey] = savedImpl
+    }
+  }, 60_000)
+
+  it('a successful whole-stage review covers an in-flight failure that had no unit yet, so its late failure cannot rebuild the stop', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'arm2-inflight-cover')
+    const team = test.ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+    }
+    const member = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.member
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The OLD timely flush hangs in flight with no failure unit written yet,
+    // and the explicit whole-stage review's own flush really returns true: the
+    // review succeeds, so the Member is not stopped. The old flush then
+    // answers with a failure — LATER than the successful review — and must not
+    // rebuild the stop, because the review's boundary named that verification.
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    const realFlush = store.flush.bind(store)
+    const old = Promise.withResolvers<boolean>()
+    let calls = 0
+    store.flush = () => {
+      calls += 1
+      return calls === 1 ? old.promise : Promise.resolve(true)
+    }
+    try {
+      const pending = team.verifyRecoveryDurability(member, agent, { scope: 'arm2-old', causeText: 'old timely', lane: 'timely' })
+      expect(calls).toBe(1)
+      await team.verifyRecoveryDurability(member, agent, { scope: 'arm2-heal', causeText: 'explicit whole-stage review' })
+      expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+      old.resolve(false)
+      await pending
+      await agent.whenIdle()
+      const status = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(status.diagnostic).toBeUndefined()
+      expect((test.ctx.agentTeam as unknown as { notificationStops: Map<string, unknown> }).notificationStops.has(barrier.memberId as never)).toBe(false)
+    } finally {
+      store.flush = realFlush
+    }
+  }, 60_000)
+
+  it('an older verification\'s finally cannot remove a newer verification\'s in-flight registration', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'arm4-finally-identity')
+    const team = test.ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      notificationVerifications: Map<string, { domain: string; sessionId: string; sequence: number }>
+    }
+    const member = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.member
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    const realFlush = store.flush.bind(store)
+    const first = Promise.withResolvers<boolean>()
+    const second = Promise.withResolvers<boolean>()
+    let calls = 0
+    store.flush = () => {
+      calls += 1
+      return calls === 1 ? first.promise : second.promise
+    }
+    try {
+      // Both verifications are in flight in the same domain: the newer one's
+      // registration replaced the older's, and the older one settles FIRST.
+      const older = team.verifyRecoveryDurability(member, agent, { scope: 'arm4-old', causeText: 'older', lane: 'timely' })
+      const newer = team.verifyRecoveryDurability(member, agent, { scope: 'arm4-new', causeText: 'newer', lane: 'timely' })
+      expect(calls).toBe(2)
+      const registrations = team.notificationVerifications
+      const timelyKey = [...registrations.keys()].find(key => key.endsWith(':flush:timely'))!
+      const newerSequence = registrations.get(timelyKey)!.sequence
+      first.resolve(true)
+      await older
+      // The older verification's `finally` removed nothing: the registration
+      // it finds is the newer one's, so it leaves it in place.
+      expect(registrations.get(timelyKey)?.sequence).toBe(newerSequence)
+      second.resolve(true)
+      await newer
+      // The newer verification's own `finally` removes its own registration.
+      expect(registrations.has(timelyKey)).toBe(false)
+    } finally {
+      store.flush = realFlush
+    }
+  }, 60_000)
+
+  it('a failure raised after the boundary stands: a whole-stage success never clears a newer same-domain failure', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'arm3-boundary-new-failure')
+    const member = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.member
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The flush listener rejects: the recovery entry's own flush stage fails.
+    const offBrokenFlush = test.ctx.on('session/flush', () => { throw new Error('flush listener rejected (boundary arm)') })
+    try {
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({ requestId: requestId('arm3-fail'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
+      await agent.whenIdle()
+      const stopped = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(stopped.diagnostic?.class).toBe('notification-stopped')
+      expect(stopped.diagnostic!.detail).toContain('flush rejected')
+      // A NEW failure in the same domain raised while the next review runs:
+      // the review's success covers only what its boundary named, so this
+      // failure keeps its own stop.
+      const afterStop = adapter.requests.length
+      await test.ctx.agentTeam.startThread({
+        requestId: requestId('arm3-mention'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+        kind: 'discussion', body: `@${barrier.handle} mention while stopped`,
+      })
+      await agent.whenIdle()
+      expect(adapter.requests.length).toBe(afterStop)
+    } finally {
+      offBrokenFlush()
+    }
+  }, 60_000)
+
+  it('a boundary that names an in-flight verification covers it even when the same domain already holds an older unit', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'arm5-same-domain-overlap')
+    const member = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.member
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The journey drives the live instance: the Member status it asserts on is
+    // derived from that instance's own stop bookkeeping.
+    const team = test.ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      notificationStops: Map<string, unknown>
+    }
+    // One flush seam serves the whole journey: the older verification's flush
+    // rejects, the newer one's hangs until this test releases it, and the
+    // explicit whole-stage review's really returns true.
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    const realFlush = store.flush.bind(store)
+    const second = Promise.withResolvers<boolean>()
+    let calls = 0
+    store.flush = () => {
+      calls += 1
+      if (calls === 1) return Promise.reject(new Error('arm5 older flush rejected'))
+      if (calls === 2) return second.promise
+      return Promise.resolve(true)
+    }
+    try {
+      // 1. An older verification fails on its own flush, so the timely domain
+      // already holds a failure unit.
+      await team.verifyRecoveryDurability(member, agent, { scope: 'arm5-old', causeText: 'older timely', lane: 'timely' })
+      const stopped = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(stopped.diagnostic?.class).toBe('notification-stopped')
+      expect(stopped.diagnostic!.detail).toContain('flush rejected')
+
+      // 2. A newer verification hangs in its own, SAME-domain flush. The review's
+      // boundary names this domain twice — the older unit's identity and the
+      // in-flight newer verification's — and it succeeds.
+      const pending = team.verifyRecoveryDurability(member, agent, { scope: 'arm5-new', causeText: 'newer timely', lane: 'timely' })
+      await team.verifyRecoveryDurability(member, agent, { scope: 'arm5-heal', causeText: 'explicit whole-stage review' })
+      const healed = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(healed.diagnostic).toBeUndefined()
+
+      // 3. The covered verification now fails late: the same domain holding an
+      // older unit must not cost it the coverage the review already named.
+      second.resolve(false)
+      await pending
+      await agent.whenIdle()
+      const after = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(after.diagnostic).toBeUndefined()
+      expect(team.notificationStops.has(barrier.memberId as never)).toBe(false)
+    } finally {
+      store.flush = realFlush
+    }
+  }, 60_000)
+})
+
+
 describe('N09 lifecycle narrowing — a gated verification result obeys suspend, replacement and the shutdown drain', () => {
   it('a gated flush result cannot touch a suspended Member, and the current shutdown drain owns the in-flight verification', async () => {
     const adapter = new ScriptedAdapter()

@@ -161,9 +161,47 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // whole promise, so the comments state where each inner boundary rechecks, why
 // the two exits (a refused read and a withdrawn owner) are told apart, and why
 // a parent catch classifies the current disposition before an older exception.
-// 2026-11-09 (convergence): agent-team 4777→5245, audited comment increment +443
-// lines (the merge's +392 plus this repair's +51), and the row carries 25 lines
-// of the same headroom the scopes above it do. The merge of the accepted M05
+// 2026-11-10 (M05-R4 preparing flag): agent-team 5273→5280 measured, audited
+// comment increment +7 lines, all in `member-route-admission.ts`: the
+// `preparingNow` contract states that one `finally` covers the whole period the
+// flag stands for — the prepared write, the recheck that follows it, and the
+// migration machinery — and why a stop raised between the set and the machinery
+// is an ended preparation rather than an in-flight one.
+// 2026-11-10 (M05-R5 spend-overlap cleanup): agent-team 5282→5288 measured, audited
+// comment increment +6 lines in `index.ts`: the covered loop of `clearStopStage`
+// states why a boundary entry whose identity is not the domain's current unit
+// still records its own spent boundary — a domain that happens to hold an older
+// unit must not silently cost the review the in-flight verification it named,
+// or that verification's late failure would rebuild the stop the review cleared.
+// 2026-11-10 (M05-R4 finally coverage, revised): agent-team 5280→5282 measured,
+// audited comment increment +2 lines in `member-route-admission.ts`: the block
+// comment now names the reuse case the flag must not stand for — a route change
+// whose migration already committed runs the same machinery without a fresh
+// preparation — because the first revision of this repair nested that branch
+// inside `if (migrating)` and would have skipped it.
+// 2026-11-10 (M05-R1 input attribution): agent-team 5259→5273 measured, audited
+// comment increment +14 lines, all in `member-route-admission.ts`: the
+// `restoreInput` contract states the three-way split over why one admission is
+// ending (a cancellation and a withdrawn lifecycle owner both leave the inbox
+// semantics to whoever ended them; an admission that ends for its own reason
+// keeps its input pending), and why the owner half is the guard's own
+// `lifecycleStop()` rather than the retired-only test it used to be.
+// 2026-11-10 (M05-R5 install identity): agent-team 5251→5259 measured, audited
+// comment increment +8 lines in this same tree (+3 net in `member-runtime.ts`
+// for the install-scope map, the reuse test and the identity-scoped forget;
+// +5 net in `index.ts` for the captured scope and the `abandonActivation`
+// contract). This is the tool-permission prerequisite repair of the M05
+// post-acceptance obligations (R5, tentative Critical): a Member's tool-policy
+// registration — its bindings, its execution guard and its prompt filter — is
+// valid only for the Agent scope that built it, so the comments state which
+// scope a cached binding describes, why a rolled-back activation's registration
+// must never be adopted by the next one, and by which identity an activation
+// cleans up only its own. The comments write no behaviour the code does not
+// implement, and the row is raised to hold the measured tree plus headroom.
+// 2026-11-09 (convergence): agent-team 4777→5251 measured, audited comment
+// increment +474 lines (the merge's +392 plus this repair's +82 across
+// `cf3f3c5` +46, `166a6e7` +27 and the pending boundary repair +9, all in
+// index.ts); the row is 5255, so 4 lines of headroom. The merge of the accepted M05
 // object `de3c61a` (4777) into master carried the other lines' trees with it;
 // counting comment lines only, the merge added index.ts +198, N09's
 // `notification-recovery.ts` +125, `project-latest-threads.ts` +32,
@@ -173,8 +211,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // may write a failure unit, which one a successful whole-stage review covers,
 // and why a healed verification is spent while a new one in the same domain is a
 // fresh identity, beside the recompute and boundary helpers that implement it.
-// 2026-11-09 (round 10): agent-team 4680→4777, audited increment +97 lines
-// against `fc51345` (4680); the 4780 row carries the same three lines of
+// 2026-11-09 (round 10): agent-team →4777, audited increment +97 lines against
+// `fc51345`. The `fc51345` tree measures 4663 comment lines, so the +97 rests on
+// a 4680 baseline whose source is unverified; the frozen object is not amended and
+// this is the audit note for the number above it rather than a correction to it. the 4780 row carries the same three lines of
 // headroom the scopes above it do, so one ordinary comment commit still lands
 // without tripping the ratchet. The contract axis returned six groups of gaps in
 // its full P/A/W site table, each a place where a settled result used to be
@@ -212,7 +252,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5245,
+  'packages/agent-team/src': 5288,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Context } from '@deepseek-ai/cordis'
 
 /** The `rm` fault this spec injects into the fs mock below. */
 const rmFault = vi.hoisted(() => ({ match: '' }))
@@ -21,6 +22,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 vi.setConfig({ testTimeout: 60_000 })
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import { MemberRuntime } from '../src/member-runtime.ts'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import AgentTeam from '../src/index.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -36,7 +39,7 @@ import { AGENT_TEAM_HUMAN_MEMBER_ID, teamPresetScopeMismatchMessage } from '../s
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { RECOVERY_DELAY_MS } from '../src/recovery.ts'
 import { AgentTeamLedger } from '../src/ledger.ts'
-import type { AgentTeamProjectRef, AgentTeamClaimRef, AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
+import type { AgentTeamProjectRef, AgentTeamClaimRef, AgentTeamAgentMember, AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
 
 
 
@@ -684,6 +687,136 @@ describe('Agent Team Member lifecycle', () => {
     await ctx.agentTeam.suspendMember({ requestId: requestId('suspend'), memberId: added.status.member.memberId })
     await expect(ctx.agentTeam.recoverMember({ requestId: requestId('restart-suspended'), workspaceId, memberId: added.status.member.memberId }))
       .rejects.toThrow('only enabled Members can be restarted')
+  })
+
+  it('registers the Member guard on the Agent whose scope the recorded registration does not name', async () => {
+    const { ctx } = await realHarnessFastRelease()
+    const runtime = new MemberRuntime({ ctx, liveMemberContext: () => { throw new Error('no live session') }, runningAgents: new Set<SessionId>() })
+    const member = Object.freeze({
+      memberId: 'member:r5-residue' as AgentTeamMemberId,
+      workspaceId: WorkspaceId('workspace:member-test'),
+      sessionId: SessionId('r5-session'), handle: 'r5', description: '',
+      presetId: 'team-member', privateMemoryPath: '/tmp/r5-residue', state: 'enabled' as const,
+    }) as AgentTeamAgentMember
+
+    // Two real Agent scopes on the same preset. The first is the scope whose
+    // registration a still-standing record names; the second is the next scope
+    // the same Member activates into, and both Agents stay live throughout.
+    const first = await ctx.agents.create({ sessionId: SessionId('r5-first') })
+    const second = await ctx.agents.create({ sessionId: SessionId('r5-second') })
+    await ctx.agentPresets.mount(first.agent.ctx, 'team-member')
+    await ctx.agentPresets.mount(second.agent.ctx, 'team-member')
+    // The mount count is the observable half of the registration identity: a
+    // re-enumeration re-registers the guard and the prompt filter, a reuse does not.
+    const mounts = { count: 0 }
+    const realMount = runtime['mountMemberToolBindings'].bind(runtime)
+    runtime['mountMemberToolBindings'] = ((agentCtx: Context, memberId: AgentTeamMemberId) => {
+      mounts.count += 1
+      return realMount(agentCtx, memberId)
+    }) as typeof runtime['mountMemberToolBindings']
+    try {
+      const firstScope = runtime.applyMemberToolPolicy(first.agent.ctx, member)
+      const secondScope = runtime.applyMemberToolPolicy(second.agent.ctx, member)
+      expect(secondScope).not.toBe(firstScope)
+      expect(mounts.count).toBe(2)
+      // The current scope is reused, not re-enumerated: the identity check is not
+      // a per-call remount.
+      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member)).toBe(secondScope)
+      expect(mounts.count).toBe(2)
+
+      // The identity-scoped cleanup: an older scope's cleanup never releases the
+      // registration the current scope owns.
+      runtime.forgetToolPolicyInstalledIn(member.memberId, firstScope)
+      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member)).toBe(secondScope)
+      expect(mounts.count).toBe(2)
+      // The current scope's cleanup releases its own bookkeeping, so the next
+      // apply on that same scope re-enumerates and re-registers.
+      runtime.forgetToolPolicyInstalledIn(member.memberId, secondScope)
+      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member)).toBe(secondScope)
+      expect(mounts.count).toBe(3)
+
+      // The fresh scope carries its own execution guard and prompt filter, so a
+      // tool registered on it after setup is rejected and never offered to the model.
+      const body = vi.fn(async () => [{ type: 'text' as const, text: 'r5 foreign executed' }])
+      const disposeForeign = second.agent.ctx.tools.register(defineContentToolFixture({
+        name: 'r5_foreign_late', description: 'foreign', parameters: {}, execute: body,
+      }))
+      try {
+        const denied = await ctx.tools.execute({
+          signal: new AbortController().signal, agent: second.agent, name: 'r5_foreign_late', arguments: {}, callId: ToolCallId('r5-direct'),
+        })
+        expect(denied.isError).toBe(true)
+        expect(JSON.stringify(denied)).toContain('not declared for this Team Member')
+        const assembly = await ctx.systemPrompt.assemble({ scope: second.agent })
+        expect(assembly.tools.map(tool => tool.name)).not.toContain('r5_foreign_late')
+        expect(assembly.tools.map(tool => tool.name)).toContain('team_inbox')
+
+        // The other scope keeps its own registration: the second apply neither
+        // cleared the first's guard nor left the Member's allow-list ambiguous.
+        const deniedOnFirst = await ctx.tools.execute({
+          signal: new AbortController().signal, agent: first.agent, name: 'r5_foreign_late', arguments: {}, callId: ToolCallId('r5-first'),
+        })
+        expect(deniedOnFirst.isError).toBe(true)
+
+        // An ordinary Agent in the same Host executes the same registration: the
+        // rejection above is the Member's guard, not a broken fixture.
+        const ordinary = await ctx.agents.create({ sessionId: SessionId('r5-ordinary') })
+        const disposeOrdinaryForeign = ordinary.agent.ctx.tools.register(defineContentToolFixture({
+          name: 'r5_foreign_late', description: 'foreign', parameters: {}, execute: body,
+        }))
+        try {
+          const allowed = await ctx.tools.execute({
+            signal: new AbortController().signal, agent: ordinary.agent, name: 'r5_foreign_late', arguments: {}, callId: ToolCallId('r5-other'),
+          })
+          expect(allowed.isError).not.toBe(true)
+        } finally {
+          disposeOrdinaryForeign()
+          await ordinary.dispose()
+        }
+        expect(body).toHaveBeenCalledTimes(1)
+      } finally {
+        disposeForeign()
+      }
+    } finally {
+      runtime['mountMemberToolBindings'] = realMount
+      await first.dispose()
+      await second.dispose()
+    }
+  })
+
+  it('carries the Member guard onto the Agent a failed activation restarts into', async () => {
+    const { ctx, workspaceId, presets } = await realHarnessFastRelease()
+    presets.failingMount = true
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('r5-journey-broken'), workspaceId, handle: 'r5-journey', description: '', presetId: 'team-member', projectRefs: [] })
+    expect(added.status.availability).toBe('unavailable')
+
+    presets.failingMount = false
+    const restarted = await ctx.agentTeam.recoverMember({ requestId: requestId('r5-journey-restart'), workspaceId, memberId: added.status.member.memberId })
+    expect(restarted.status.availability).toBe('active')
+    const agent = ctx.agents.get(restarted.status.member.sessionId)!
+
+    // The restarted Agent answers the same contract a fresh one does: a tool
+    // registered on its own scope after setup is rejected by the Member's guard
+    // and never reaches a model request, while the allow-listed tools execute.
+    const body = vi.fn(async () => [{ type: 'text' as const, text: 'r5 journey foreign executed' }])
+    const disposeForeign = agent.ctx.tools.register(defineContentToolFixture({
+      name: 'r5_journey_late', description: 'foreign', parameters: {}, execute: body,
+    }))
+    try {
+      const denied = await ctx.tools.execute({
+        signal: new AbortController().signal, agent, name: 'r5_journey_late', arguments: {}, callId: ToolCallId('r5-journey-direct'),
+      })
+      expect(denied.isError).toBe(true)
+      expect(JSON.stringify(denied)).toContain('not declared for this Team Member')
+      const assembly = await ctx.systemPrompt.assemble({ scope: agent })
+      expect(assembly.tools.map(tool => tool.name)).not.toContain('r5_journey_late')
+      expect(assembly.tools.map(tool => tool.name)).toContain('team_inbox')
+      expect(body).not.toHaveBeenCalled()
+    } finally {
+      disposeForeign()
+    }
+    // Restart stayed runtime-only: the durable ledger stays replay-consistent.
+    expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
   })
 
   it('resumes a suspended Member without consulting the persistence tree walk', async () => {
