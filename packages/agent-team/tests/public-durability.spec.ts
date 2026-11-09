@@ -58,6 +58,12 @@ function userMessage(text: string): UserMessage {
   return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 }
 
+/** Route admission attempts the Team ledger holds as closed by a real settlement. */
+function associationCount(test: { readonly ctx: { agentTeam: unknown } }): number {
+  const owner = test.ctx.agentTeam as unknown as { requireLedger(): { routeAttemptStates(): ReadonlyMap<string, { readonly status: string }> } }
+  return [...owner.requireLedger().routeAttemptStates().values()].filter(view => view.status === 'associated').length
+}
+
 /** Boot the shipped public stack over a throwaway tree; return one live Member agent. */
 async function bootMember(adapter: ScriptedAdapter): Promise<{
   readonly test: Awaited<ReturnType<typeof realHarness>>
@@ -272,24 +278,38 @@ describe('02 public durability — ctx.sessions.flush is the trusted coverage bo
     expect(afterFirst.length).toBe(agent.session.ownEvents().length)
     expect(afterFirst.filter(event => event.type === 'turn/end')).toHaveLength(1)
 
-    // Turn 2 without a flush: it is appended to the committed in-memory log but the
-    // stored prefix is unchanged — an append / turn/end is not presumed saved. A
-    // process crash before the next successful flush would lose it.
+    // --- Segment A: a real normal's input IS durable, through its own association
+    // chain (settlement verified → real Session flush → ledger association). The
+    // old premise "no flush happens before the test asks" no longer holds, so this
+    // segment proves the executed normal is committed rather than buffered.
     const second = userMessage('second turn body')
     adapter.enqueue(textResponse('turn two'))
     agent.followup(second)
     await agent.whenIdle()
-    expect(agent.session.ownEvents().length).toBeGreaterThan(afterFirst.length)
-    const beforeFlush = await coldRead(test.root, agent.session.id)
-    expect(beforeFlush.length).toBe(afterFirst.length)
-    expect(beforeFlush.filter(event => event.type === 'turn/end')).toHaveLength(1)
-    expect(admitted(beforeFlush, second.id)).toBe(false)
-
-    // A successful flush commits the buffered suffix; the cold read now matches.
-    expect(await test.ctx.sessions.flush(agent.session)).toBe(true)
+    await (test.ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     const afterSecond = await coldRead(test.root, agent.session.id)
     expect(afterSecond.length).toBe(agent.session.ownEvents().length)
     expect(afterSecond.filter(event => event.type === 'turn/end')).toHaveLength(2)
     expect(admitted(afterSecond, second.id)).toBe(true)
+    const associated = associationCount(test)
+    expect(associated, 'the executed normal closed its attempt by its own settlement').toBeGreaterThanOrEqual(1)
+
+    // --- Segment B: a controlled uncommitted suffix keeps the exact prefix. The
+    // append is real but no gate observes it, so nothing flushes it early; the
+    // stored prefix must stay exactly where the last success left it.
+    const prefixLength = agent.session.ownEvents().length
+    const held = userMessage('held suffix')
+    agent.session.append('user/message', held, { surfaceOp: 'append' })
+    expect(agent.session.ownEvents().length).toBeGreaterThan(prefixLength)
+    const beforeFlush = await coldRead(test.root, agent.session.id)
+    expect(beforeFlush.length).toBe(prefixLength)
+    expect(beforeFlush.filter(event => event.type === 'turn/end')).toHaveLength(2)
+    expect(admitted(beforeFlush, held.id)).toBe(false)
+
+    // A successful flush commits the buffered suffix; the cold read now matches.
+    expect(await test.ctx.sessions.flush(agent.session)).toBe(true)
+    const afterHeld = await coldRead(test.root, agent.session.id)
+    expect(afterHeld.length).toBe(agent.session.ownEvents().length)
+    expect(admitted(afterHeld, held.id)).toBe(true)
   })
 })

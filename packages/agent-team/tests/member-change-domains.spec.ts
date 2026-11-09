@@ -28,6 +28,13 @@ describe('Agent Team change version domains', () => {
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('domain-task'), workspaceId, projectRef: project.project.projectRef, body: '@builder Unread work' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
 
+    // The mention's own turn must have settled before the baseline: an ordinary
+    // request in flight would move the shared projection on its own admission
+    // records, which is a different fact from the private read under test.
+    await live.whenIdle()
+    // The admission's association lands on a writer chain the Host drains; the
+    // baseline is taken after that drain, not on a clock guess.
+    await (ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     const baseline = (await changeBaseline(ctx.agentTeam)).version
     const clients = Array.from({ length: 10 }, (_unused, index) => index % 2 === 0
       ? nextChange(ctx.agentTeam)

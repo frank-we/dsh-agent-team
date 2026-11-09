@@ -101,8 +101,106 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // path is not optional, none of which the code can show; scripts 1960→1980
 // carries the assertions that make that seat an equation (panel and feed edges
 // equal at top and bottom, panel+feed width conserved across a drag).
+// 2026-11-08: agent-team 4150→4200 seats the M05 route-admission durable proof
+// identity and its cold reconciliation: which header a settlement cannot carry
+// (a model source never names the effort), why an unclosed admission is a guard
+// rather than a flag, and why a cold reader completes a claim instead of
+// re-sending a model call. Those are the §13–17 constraints a reader cannot
+// recover from the code, which is what this budget is for.
+// 2026-11-08 (later): agent-team 4200→4260, audited increment +61 lines against
+// `a41a10d` (4191). The three contract rules the review axes added this round each
+// need a reason the code cannot show: a cancelled turn resumes only where the
+// original Session proves nothing was sent (the compaction marker, not the turn
+// label, is that proof), a committed migration is reused only while this Session
+// still holds the exact transaction its label names, and offered input is priced
+// under the route's own request projection because a heuristic prices an image
+// reference as structure rather than as what the route sends.
+// 2026-11-08 (third pass): agent-team 4260→4320, audited increment +59 lines
+// against `dd0cf31` (4252). The §18 rework ruling added five rules a reader
+// cannot recover from the code: a cancelled turn is classified by what its own
+// request really did (the stream the loop opened, or the compaction markers, are
+// that fact — never the turn's ending label), an associated label proves a
+// version only while the original Session holds the exact settlement and header
+// it names, a successful migration is the whole transaction (owner turn, summary,
+// checkpoint replacement, clean close) rather than a marker id pair, a migration
+// range is a positional span of the pre-cut surface rather than a sequence pair,
+// and an unknown outcome never re-sends anything. Each is stated once, at the
+// place that reads it.
+// 2026-11-08 (delta): agent-team 4320→4340, audited increment +26 lines against
+// `5b88c93` (4311). The delta added three more rules the code cannot show on its
+// own: a migration's range is part of its proof, so a record that does not name
+// the history it compacted identifies no transaction; an associated label this
+// Session cannot prove stops the Session instead of being skipped over; and the
+// zero-effect close of a cancelled admission is a writer in the gate's owner set,
+// so a drain waits for the stop it is about to trust.
+// 2026-11-08 (unit D): agent-team 4340→4370, audited increment +27 lines against
+// `5bd8232` (4337). The complete-transaction proof the review axes asked for
+// states three things the code alone cannot: the surface before the cut is
+// rebuilt from the log's own surface operations (a log-only event is never a
+// node, because no model saw it as input), the span's two cuts must be
+// tool-pairing balanced over that rebuilt history, and the replacement is the
+// event immediately after the summary rather than the first one found.
+// 2026-11-08 (§18.9 rework): agent-team 4370→4403, audited increment +33 lines
+// against `d438efb` (4364 measured). That first fold was returned: ar's two
+// independent counter-examples showed a hand-written `ownEvents()` fold drops
+// the fork-inherited prefix and refuses a legal transaction, and a span-local
+// net count passes a span that crosses an outstanding tool call. The proof now
+// reads the original medium through the Team's one stored-Session seam, rebuilds
+// the cutoff as a complete detached Session through the public constructor
+// (header, inherited count and the reading context's message projections), and
+// proves both cuts with the engine's own `toolPairingBalancedBefore/After` over
+// that complete surface. The comments state where the parallelism stopped being
+// acceptable — one seam, one predicate, three completion points — and why an
+// 2026-11-08 (§18.11 rework): agent-team 4483→4590, audited increment +107 lines
+// against `07f498d` (4483). The review axis returned six real counter-examples
+// in the async chain — an inner read still touching a projection after a cancel,
+// a cold reconciliation writing a pause after its lease was revoked, a reader
+// rejection escaping unwrapped, a lost reader cause, a legitimate stop
+// relabelled as a barrier failure, and a downstream rejection buried under a
+// capacity pause. The scope is now passed down instead of wrapped around the
+// whole promise, so the comments state where each inner boundary rechecks, why
+// the two exits (a refused read and a withdrawn owner) are told apart, and why
+// a parent catch classifies the current disposition before an older exception.
+// 2026-11-09 (round 10): agent-team 4680→4777, audited increment +97 lines
+// against `fc51345` (4680); the 4780 row carries the same three lines of
+// headroom the scopes above it do, so one ordinary comment commit still lands
+// without tripping the ratchet. The contract axis returned six groups of gaps in
+// its full P/A/W site table, each a place where a settled result used to be
+// consumed before its owner was re-read: a pause published after its put
+// returned, a setup that returned instead of aborting a revoked publication, a
+// catch that wrote a diagnostic and cleared maps for an owner it no longer had,
+// prepared/committed successors armed before their recheck, a capture step
+// reading a previous request's retained signal, and a cold scan reading this
+// Session's surface before its lease was read. This object turns four
+// demonstrated counterexamples green and adds or reorders owner checks across
+// the six groups, and the residual guarantees remain recorded in the risk
+// assessment. The comments therefore state which successor each settled write
+// owns, why a withdrawn lease raises rather than returns, what one activation
+// may clear of its own, and why the gate-writer race removes its own listener.
+// 2026-11-08 (round 9): agent-team 4590→4680, audited increment +90 lines against
+// `6ff2a8b` (4590). The review axis returned five more real counter-examples in
+// the continuation chain: a started writer's rejection reclassified as a record
+// failure, a success followed by a moved target still arming a new pause, a
+// committed write whose rejection latched locally, a disposed scope still
+// committing cold, and a real activation publishing its handle after a public
+// suspension. One activation lease now runs in both the gate and the Host (no
+// captured-Agent fallback), every parent catch classifies the current
+// disposition before an older exception, and a revoked activation cleans up the
+// handle it created instead of returning over it.
+// appended event is never a durability proof.
+// 2026-11-08 (§18.10 rework): agent-team 4403→4483, audited increment +80 lines
+// against `f1aabc0` (4403). Every asynchronous step an admission runs now passes
+// through one admission-scoped guard, and the ruling forbids the shape four
+// rounds kept rediscovering the hard way: checking the frozen target after an
+// await and calling that the whole check. The comments therefore state the
+// guard's order (this payload's cancellation first, then the lifecycle owner,
+// then the frozen target and route), why a cancellation rethrows the payload's
+// own reason instead of borrowing a lifecycle stop kind, why the cold
+// reconciliation owns its checks rather than a live `retired()` judgment, and
+// why an already-started writer is a different owner category that a waiting
+// payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4150,
+  'packages/agent-team/src': 4780,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

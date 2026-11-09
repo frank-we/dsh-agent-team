@@ -145,6 +145,17 @@ function typesOf(events: readonly RecordedEvent[]): string[] {
   return events.map(event => event.type)
 }
 
+/**
+ * Let an admission's settlement association land: the gate writes it from an
+ * async stream listener, which the agent loop does not await, so a ledger
+ * snapshot taken immediately after a turn can race the record.
+ */
+/** Await the Host's in-flight route-writer chains — the real drain, never a clock guess. */
+async function settleAssociations(test: { readonly ctx: { agentTeam: unknown } }): Promise<void> {
+  const team = test.ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }
+  await team.drainRouteWriters()
+}
+
 function ledgerShape(operations: readonly AgentTeamOperation[]): Array<{ id: string; sequence: number; kind: string }> {
   return operations.map(operation => ({ id: operation.operationId, sequence: operation.sequence, kind: operation.kind }))
 }
@@ -259,12 +270,15 @@ describe('02a — real durable ledger + normal dispose/flush reload', () => {
     offFlushProbe()
 
     // Oracle: the committed live ledger operations (with each target Message's
-    // real messageRef) and the live Session prefixes.
+    // real messageRef). Read after the turns have settled: an admission's
+    // settlement association is written by an async listener, so a snapshot
+    // taken too early races it and misses the record the durable copy has.
     const liveOperations = [...test.storageDomain.get('agent_team')!.table('operations').entries()].map(([, operation]) => operation as AgentTeamOperation)
     expect(ledgerShape(liveOperations).map(entry => entry.kind)).toEqual(expect.arrayContaining([
       'team/project-created', 'team/member-added', 'team/thread-started',
     ]))
     expect(threadAnchorRefs(liveOperations)).toEqual(expect.arrayContaining([pendingRef, rejectRef, admittedRef]))
+    await settleAssociations(test)
     const livePrefixes = {
       pending: typesOf(pendingLive),
       reject: typesOf(rejectLive),
@@ -274,8 +288,13 @@ describe('02a — real durable ledger + normal dispose/flush reload', () => {
     // --- stage A: same-process, second-instance cold read (producer still live) ---
     // The durable medium already holds exactly the pre-exit committed facts, and
     // each target Message ref is discoverable on BOTH sides.
+    // The live oracle is re-read here, after the association writes drained: the
+    // durable medium and the live ledger must agree at the same instant.
     const durableBeforeDispose = await coldLedgerOperations(sqlitePath)
-    expect(ledgerShape(durableBeforeDispose)).toEqual(ledgerShape(liveOperations))
+    // The live oracle is read after the cold read so neither side can outrun the
+    // other: with the writer drained, both must hold the same instant.
+    const liveOperationsAfterDrain = [...test.storageDomain.get('agent_team')!.table('operations').entries()].map(([, operation]) => operation as AgentTeamOperation)
+    expect(ledgerShape(durableBeforeDispose)).toEqual(ledgerShape(liveOperationsAfterDrain))
     expect(threadAnchorRefs(durableBeforeDispose)).toEqual(expect.arrayContaining([pendingRef, rejectRef, admittedRef]))
     const pendingDurable = await coldSessionPrefix(root, pendingAgent.session.id)
     expect(foldInbox(pendingDurable).pending.has(pendingNoticeId!)).toBe(true) // queued, not admitted
@@ -295,7 +314,16 @@ describe('02a — real durable ledger + normal dispose/flush reload', () => {
     await test.ctx.fiber.dispose()
 
     const reloadedOperations = await coldLedgerOperations(sqlitePath)
-    expect(ledgerShape(reloadedOperations)).toEqual(ledgerShape(liveOperations))
+    // The dispose aborts the gated call that had already reached the model: its
+    // admission's outcome is unprovable, so §17.3 stops the Session and this
+    // shutdown writes the one durable pause that says so. Everything else is
+    // exactly the pre-shutdown ledger.
+    const reloadedShapes = ledgerShape(reloadedOperations)
+    const liveShapes = ledgerShape(liveOperationsAfterDrain)
+    expect(reloadedShapes.filter(entry => entry.kind !== 'team/route-admission-paused')).toEqual(liveShapes)
+    const pauses = reloadedShapes.filter(entry => entry.kind === 'team/route-admission-paused')
+    expect(pauses).toHaveLength(1)
+    expect(pauses[0]!.sequence).toBe(liveShapes.length + 1)
     // The target Team facts survive replay: each real Thread anchor Message ref
     // is still resolvable from the replayed ledger, not just the projection.
     expect(threadAnchorRefs(reloadedOperations)).toEqual(expect.arrayContaining([pendingRef, rejectRef, admittedRef]))
@@ -314,13 +342,21 @@ describe('02a — real durable ledger + normal dispose/flush reload', () => {
     expect(replayed.getMember(admittedMember.status.member.memberId)?.handle).toBe('admitted-worker')
 
     // Admission and rejection survive a normal reload unchanged; the Session-side
-    // notice for each target still binds the same real Message ref.
+    // notice for each target still binds the same real Message ref. The oracle is
+    // the FULL snapshot taken after shutdown, not the mid-flight one: the abort of
+    // the gated call lands during dispose, so only a post-shutdown live prefix is
+    // at the same instant as the flushed medium.
+    const afterShutdown = {
+      reject: rejectAgent.session.ownEvents() as unknown as RecordedEvent[],
+      admitted: admittedAgent.session.ownEvents() as unknown as RecordedEvent[],
+      pending: pendingAgent.session.ownEvents() as unknown as RecordedEvent[],
+    }
     const rejectReloaded = await coldSessionPrefix(root, rejectAgent.session.id)
-    expect(typesOf(rejectReloaded)).toEqual(livePrefixes.reject)
+    expect(rejectReloaded).toEqual(afterShutdown.reject)
     expect(hasUserMessage(rejectReloaded, rejectNoticeId!)).toBe(false)
     expect(noticeIdForRef(rejectReloaded, rejectRef)).toBe(rejectNoticeId)
     const admittedReloaded = await coldSessionPrefix(root, admittedAgent.session.id)
-    expect(typesOf(admittedReloaded)).toEqual(livePrefixes.admitted)
+    expect(admittedReloaded).toEqual(afterShutdown.admitted)
     expect(hasUserMessage(admittedReloaded, admittedNoticeId!)).toBe(true)
     expect(noticeIdForRef(admittedReloaded, admittedRef)).toBe(admittedNoticeId)
 
@@ -330,10 +366,21 @@ describe('02a — real durable ledger + normal dispose/flush reload', () => {
     // Message ref) stays durable, so this is a clean-reload cancel, not the crash
     // recovery 02b covers.
     const pendingReloaded = await coldSessionPrefix(root, pendingAgent.session.id)
-    expect(typesOf(pendingReloaded).slice(0, livePrefixes.pending.length)).toEqual(livePrefixes.pending)
+    expect(pendingReloaded).toEqual(afterShutdown.pending)
     expect(hasUserMessage(pendingReloaded, pendingNoticeId!)).toBe(false)
     expect(foldInbox(pendingReloaded).pending.has(pendingNoticeId!)).toBe(false)
     expect(foldInbox(pendingReloaded).everSpliced.has(pendingNoticeId!)).toBe(true)
     expect(noticeIdForRef(pendingReloaded, pendingRef)).toBe(pendingNoticeId)
+
+    // The gated turn really ran and really ended: its own request reached the
+    // model (one `request/header`), and dispose aborted it into a closed
+    // `turn/end` — so the durable prefix records a gated call that never answered,
+    // not a turn that never started. Nothing it did admitted the notice.
+    const pendingTypes = typesOf(pendingReloaded)
+    expect(pendingTypes.filter(type => type === 'request/header')).toHaveLength(1)
+    expect(pendingTypes.at(-1)).toBe('turn/end')
+    expect(pendingTypes.slice(livePrefixes.pending.length)).toEqual([
+      'agent/inbox/spliced', 'assistant/attempt', 'step/end', 'turn/end',
+    ])
   })
 })

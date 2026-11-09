@@ -397,8 +397,13 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
     await preResume.dispose()
 
     // 3) Trusted CONTINUATION: resume from the same medium. Recovery re-derives
-    // the durable ledger unread and re-delivers it to the model — proving it reads
-    // the original ledger, NOT the discarded projection or any old in-memory copy.
+    // the durable ledger unread from the original ledger — NOT the discarded
+    // projection or any old in-memory copy. §18: the unload aborted an in-flight
+    // request that had already reached the adapter, so its outcome is unprovable
+    // and the Member's new normal stops instead of resuming over it. The
+    // pre-M05 expectation here was "re-delivery reaches the model"; that
+    // resume-and-send layer is what §18.3 voids, while the ledger unread, the new
+    // notice identity and the debt re-derivation below are the layers that stand.
     const adapter2 = new ScriptedAdapter()
     adapter2.enqueue(textResponse('l05a recovered turn'))
     adapter2.enqueue(textResponse('l05a recovered turn 2'))
@@ -406,7 +411,12 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
     cleanups.push(() => boot2.dispose())
     const resumed = await waitFor(() => boot2.ctx.agents.get(barrier.sessionId as never))
     await resumed.whenIdle()
-    expect(JSON.stringify(adapter2.requests)).toContain('l05a target body')
+    // The route admission is still stopped: no model call carries the target body.
+    expect(JSON.stringify(adapter2.requests)).not.toContain('l05a target body')
+    expect(adapter2.requests).toHaveLength(0)
+    const l05aMember = boot2.ctx.agentTeam.members().find(status => status.member.sessionId === barrier.sessionId)
+    expect(l05aMember).toBeDefined()
+    expect(boot2.ctx.agentTeam.memberModelTarget({ memberId: l05aMember!.member.memberId, workspaceId: boot2.workspaceId }).application.kind).toBe('paused')
     // Recovery really appended: the resumed log is longer than the old prefix.
     const resumedEvents = resumed.session.ownEvents() as unknown as Array<{ type: string; data: Record<string, unknown> }>
     expect(resumedEvents.length).toBeGreaterThan(preResumeEvents)
@@ -448,9 +458,13 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
     const recovery = classify(resumedEvents.slice(preResumeEvents))
     expect(recovery.spliced).not.toContain(oldId)
     expect(recovery.admitted.includes(oldId)).toBe(false)
-    // What recovery DOES add is a genuinely NEW notice bound to the same ledger fact.
-    const newAdmitted = recovery.admitted.filter(id => id !== oldId)
-    expect(newAdmitted.length).toBeGreaterThanOrEqual(1)
+    // What recovery DOES add is a genuinely NEW notice bound to the same ledger
+    // fact: the debt is re-derived as queued input under a new identity, and it
+    // stays queued — the route admission stops before any model call, so nothing
+    // is admitted on the strength of an unprovable cancelled request.
+    const newSpliced = recovery.spliced.filter(id => id !== oldId)
+    expect(newSpliced.length).toBeGreaterThanOrEqual(1)
+    expect(recovery.admitted).toHaveLength(0)
   })
 
   it('a notice the old process actually admitted is recovered as an admitted user message (not re-listed pending) and carried forward on resume', async () => {

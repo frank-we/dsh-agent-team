@@ -55,6 +55,10 @@ describe('recovery notifications retain unread work within the whole-output budg
         body: `@builder Check ${index}: ${'signed package '.repeat(repeats)} END-${index}` })
       if (result.kind !== 'committed') throw new Error('setup post failed')
     }
+    // The pending notices drive the turn's next step, which is a real ordinary
+    // request too: answer it before releasing the gate, because a dry queue is a
+    // real provider failure and §17.3 stops the Session over one.
+    adapter.enqueue(textResponse('Noted the pending packages.'))
     adapter.release.resolve()
     await agent.whenIdle()
     expect(ctx.agentTeam.mainStreamHistoryForAgent(agent, { workspaceId, projectRef }).standing)

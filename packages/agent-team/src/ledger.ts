@@ -113,6 +113,17 @@ import type {
   AgentTeamRequestId,
   AgentTeamReminderMarker,
   AgentTeamReminderRaisedOperation,
+  AgentTeamRouteAttempt,
+  AgentTeamRouteAdmissionPreparedOperation,
+  AgentTeamRouteAdmissionStoppedOperation,
+  AgentTeamRouteMigrationCommittedOperation,
+  AgentTeamRouteRequestAssociatedOperation,
+  AgentTeamRouteAdmissionPausedOperation,
+  AgentTeamHostRouteAttemptRequest,
+  AgentTeamHostRouteStopRequest,
+  AgentTeamHostRouteCommitRequest,
+  AgentTeamHostRouteAssociationRequest,
+  AgentTeamHostRoutePauseRequest,
   AgentTeamResolvedMessageRef,
   AgentTeamReadMessageRequest,
   AgentTeamReadMessageResult,
@@ -520,6 +531,35 @@ interface Projection {
   readonly modelTargetVersions: Map<AgentTeamMemberId, number>
   /** Receipt ref of the operation that produced each Member's current model target; absent before the first acceptance. */
   readonly modelTargetReceipts: Map<AgentTeamMemberId, AgentTeamReceiptRef>
+  /**
+   * Route admission attempts folded from the ledger's own operations, keyed by
+   * attempt identity. Derived cache only: every fact re-derives on replay, and
+   * nothing here is a second authority — the operations are the record.
+   */
+  readonly routeAttempts: Map<string, RouteAttemptFoldState>
+}
+
+/** One route admission attempt as the fold currently derives it from the operations seen. */
+interface RouteAttemptFoldState {
+  readonly attempt: AgentTeamRouteAttempt
+  readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
+  readonly sessionCutoffSeq: number
+  readonly turn: number
+  readonly step: number
+  /** The safe range this attempt selected before its effect ran, when one did. */
+  readonly range?: { readonly startSeq: number; readonly endSeq: number }
+  readonly pendingMessageIds: readonly string[]
+  /** How far the attempt has durably progressed; terminal states stop further progress. */
+  readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused'
+  readonly compactionId?: string
+  readonly startSeq?: number
+  readonly endSeq?: number
+  readonly flushParticipated?: boolean
+  readonly headerSeq?: number
+  readonly stage?: string
+  readonly detail?: string
+  readonly settlementType?: 'assistant/message' | 'assistant/attempt'
+  readonly settlementSeq?: number
 }
 
 /** Kinds a rules-version-1 segment rejects (owner operations carry their own check), and the one kind version 2 stops writing. */
@@ -577,7 +617,7 @@ function emptyProjection(): Projection {
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
     mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
     controlFacts: new Map(), controlFactsByMember: new Map(),
-    modelTargetVersions: new Map(), modelTargetReceipts: new Map() }
+    modelTargetVersions: new Map(), modelTargetReceipts: new Map(), routeAttempts: new Map() }
 }
 
 /** Exhaustiveness guard for the closed operation union: adding a kind must update every dispatch. */
@@ -1214,6 +1254,305 @@ export class AgentTeamLedger {
 
   getMember(memberId: AgentTeamMemberId): AgentTeamAgentMember | undefined {
     return this.state.members.get(memberId)
+  }
+
+  /**
+   * Record one prepared route admission attempt before any external effect
+   * runs. The attempt identity anchors the write: a retry replays the same
+   * receipt instead of appending a second prepared record, and a different
+   * payload under the same identity is refused rather than silently adopted.
+   * The idempotent branch answers before any authorization, exactly as every
+   * other kind's request path does, so a retried identity is never re-admitted
+   * against later state.
+   */
+  recordRouteAdmissionPrepared(request: AgentTeamHostRouteAttemptRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:route-prepared:${request.attempt.attemptId}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/route-admission-prepared'
+          || !isDeepStrictEqual(existing.data.attempt, request.attempt)
+          || existing.data.phase !== request.phase
+          || existing.data.workspaceId !== request.workspaceId
+          || existing.data.sessionCutoffSeq !== request.sessionCutoffSeq
+          || existing.data.turn !== request.turn || existing.data.step !== request.step
+          || (existing.data.range?.startSeq ?? null) !== (request.range?.startSeq ?? null)
+          || (existing.data.range?.endSeq ?? null) !== (request.range?.endSeq ?? null)
+          || !isDeepStrictEqual(existing.data.pendingMessageIds, [...request.pendingMessageIds])) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      this.assertRouteAttemptMember(request.attempt)
+      // Both endpoints of a migration's range are history the Session already
+      // held, and both lie strictly before the cut this attempt opened at: the
+      // cut is the gap offset, not part of that history, and the compaction
+      // markers land after it. Its ordering is the surface's — the compaction
+      // engine compacts a positional span, whose sequence numbers a replacement
+      // node may leave non-monotonic — so the gate proves the span's positions
+      // and tool pairing before it writes, and this ledger refuses a range whose
+      // either endpoint is not history before the cut.
+      if (request.range !== undefined
+        && (!Number.isSafeInteger(request.range.startSeq) || request.range.startSeq < 0
+          || !Number.isSafeInteger(request.range.endSeq) || request.range.endSeq < 0
+          || request.range.startSeq >= request.sessionCutoffSeq
+          || request.range.endSeq >= request.sessionCutoffSeq)) {
+        throw new Error('a migration range must be history whose both endpoints lie before the attempt cut')
+      }
+      const operation: AgentTeamRouteAdmissionPreparedOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
+        kind: 'team/route-admission-prepared',
+        data: Object.freeze({
+          attempt: request.attempt,
+          workspaceId: request.workspaceId,
+          phase: request.phase,
+          sessionCutoffSeq: request.sessionCutoffSeq,
+          turn: request.turn,
+          step: request.step,
+          ...(request.range === undefined ? {} : { range: Object.freeze({ startSeq: request.range.startSeq, endSeq: request.range.endSeq }) }),
+          pendingMessageIds: Object.freeze([...request.pendingMessageIds]),
+        }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
+    })
+  }
+
+  /** Record one attempt that ended before any external effect ran; no effect record may follow it. */
+  recordRouteAdmissionStopped(request: AgentTeamHostRouteStopRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:route-stopped:${request.attemptId}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/route-admission-stopped' || existing.data.detail !== request.detail) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      if (request.detail.trim() === '') throw new Error('a stopped route attempt needs its diagnostic detail')
+      const attempt = this.routeAttemptForWrite(request.attemptId, 'prepared')
+      this.assertRouteAttemptMember(attempt)
+      const operation: AgentTeamRouteAdmissionStoppedOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
+        kind: 'team/route-admission-stopped',
+        data: Object.freeze({ attempt, detail: request.detail }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
+    })
+  }
+
+  /**
+   * Record one migration summary's durable association with its attempt. The
+   * association names the exact compaction transaction and whether a real
+   * persistence listener joined the barrier that preceded this record; it
+   * never asserts the summary content itself.
+   */
+  recordRouteMigrationCommitted(request: AgentTeamHostRouteCommitRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:route-committed:${request.attemptId}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/route-migration-committed'
+          || existing.data.compactionId !== request.compactionId
+          || existing.data.startSeq !== request.startSeq || existing.data.endSeq !== request.endSeq
+          || existing.data.flushParticipated !== request.flushParticipated) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      // A completion is durable only when a real persistence listener joined
+      // the barrier that preceded it: `false` is refused here, never folded as
+      // a committed migration.
+      if (request.flushParticipated !== true) throw new Error('a migration commit requires a barrier a persistence listener joined')
+      // The completion is the transition itself: the attempt must still be the
+      // prepared migration this ledger holds, and only a migration phase closes
+      // this way.
+      const attempt = this.routeAttemptForWrite(request.attemptId, 'prepared')
+      const live = this.state.routeAttempts.get(request.attemptId)!
+      if (live.phase !== 'migration') throw new Error(`the route attempt '${request.attemptId}' is not a prepared migration`)
+      this.assertRouteAttemptMember(attempt)
+      if (request.compactionId.trim() === '' || !Number.isSafeInteger(request.startSeq) || !Number.isSafeInteger(request.endSeq)
+        || request.startSeq >= request.endSeq || request.startSeq < live.sessionCutoffSeq) {
+        throw new Error('the migration completion names an unusable compaction transaction')
+      }
+      const operation: AgentTeamRouteMigrationCommittedOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
+        kind: 'team/route-migration-committed',
+        data: Object.freeze({
+          attempt,
+          compactionId: request.compactionId,
+          startSeq: request.startSeq,
+          endSeq: request.endSeq,
+          flushParticipated: request.flushParticipated,
+        }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
+    })
+  }
+
+  /** Record that one real ordinary request went out under its attempt, by the header position it logged. */
+  recordRouteRequestAssociated(request: AgentTeamHostRouteAssociationRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:route-associated:${request.attemptId}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        // §17.3: the retry compares the whole frozen association payload — a
+        // field that may be undefined on both sides proves nothing.
+        if (existing.kind !== 'team/route-request-associated'
+          || existing.data.settlementType !== request.settlementType
+          || existing.data.settlementSeq !== request.settlementSeq
+          || existing.data.turn !== request.turn || existing.data.step !== request.step
+          || (existing.data.headerSeq ?? null) !== (request.headerSeq ?? null)) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      const attempt = this.routeAttemptForAssociation(request.attemptId)
+      this.assertRouteAttemptMember(attempt)
+      const live = this.state.routeAttempts.get(request.attemptId)!
+      // §15: the settlement identity must be this attempt's own call — its turn
+      // and step, and a position at or after the cut the record opened with.
+      // The header in force then is the route evidence the settlement cannot
+      // carry (a model source names provider and model, never the effort), so it
+      // is part of the association identity, not an optional annotation.
+      if (!Number.isSafeInteger(request.settlementSeq) || request.settlementSeq < live.sessionCutoffSeq
+        || !Number.isSafeInteger(request.headerSeq) || request.headerSeq < 0
+        || request.turn !== live.turn || request.step !== live.step) {
+        throw new Error('the request association names an unusable settlement identity')
+      }
+      const operation: AgentTeamRouteRequestAssociatedOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
+        kind: 'team/route-request-associated',
+        data: Object.freeze({
+          attempt,
+          settlementType: request.settlementType,
+          settlementSeq: request.settlementSeq,
+          headerSeq: request.headerSeq,
+          turn: request.turn,
+          step: request.step,
+        }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
+    })
+  }
+
+  /** Record one admission failure as a durable pause of the Member's new normal. */
+  recordRouteAdmissionPaused(request: AgentTeamHostRoutePauseRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:route-paused:${request.attemptId}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/route-admission-paused'
+          || existing.data.stage !== request.stage || existing.data.detail !== request.detail) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      if (request.detail.trim() === '') throw new Error('a paused route attempt needs its diagnostic detail')
+      const attempt = this.routeAttemptForWrite(request.attemptId, 'prepared')
+      const operation: AgentTeamRouteAdmissionPausedOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
+        kind: 'team/route-admission-paused',
+        data: Object.freeze({ attempt, stage: request.stage, detail: request.detail }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
+    })
+  }
+
+  /** Every route admission attempt the ledger fold currently derives, for the Host's cold reconciliation and projection. */
+  routeAttemptStates(): ReadonlyMap<string, RouteAttemptFoldState> {
+    return this.state.routeAttempts
+  }
+
+  private requireHostActor(actor: AgentTeamActor): void {
+    if (actor.kind !== 'host') throw new Error('route admission records require Host authority')
+  }
+
+  /**
+   * The attempt a later route record belongs to, as this ledger's own prepared
+   * record holds it. A record naming an attempt the fold does not hold in the
+   * state its kind requires is refused, and the stored record carries the
+   * prepared identity — never a caller's restatement of it.
+   */
+  private routeAttemptForWrite(attemptId: string, expected: 'prepared' | 'committed'): AgentTeamRouteAttempt {
+    const live = this.state.routeAttempts.get(attemptId)
+    if (live === undefined) throw new Error(`the route attempt '${attemptId}' is unknown to this ledger`)
+    if (expected === 'prepared' && live.status !== 'prepared') throw new Error(`the route attempt '${attemptId}' is not prepared`)
+    if (expected === 'committed' && (live.status !== 'committed' || live.phase !== 'migration')) {
+      throw new Error(`the route attempt '${attemptId}' has no committed migration`)
+    }
+    return live.attempt
+  }
+
+  /**
+   * The attempt a request association belongs to: a migration's real request
+   * closes only after its migration committed, while a first, same, or
+   * effort-only admission closes straight from its prepared attempt — those
+   * phases run no compaction, so demanding a commit would leave them open
+   * forever.
+   */
+  private routeAttemptForAssociation(attemptId: string): AgentTeamRouteAttempt {
+    const live = this.state.routeAttempts.get(attemptId)
+    if (live === undefined) throw new Error(`the route attempt '${attemptId}' is unknown to this ledger`)
+    if (live.phase === 'migration') {
+      if (live.status !== 'committed') throw new Error(`the route attempt '${attemptId}' has no committed migration to associate a request with`)
+      return live.attempt
+    }
+    if (live.status !== 'prepared' && live.status !== 'associated') throw new Error(`the route attempt '${attemptId}' is not an open admission`)
+    return live.attempt
+  }
+
+  /**
+   * The live attempt one later route record belongs to, as the fold derives it
+   * from the records before it. The validator refuses a log whose record
+   * arrives without the attempt it names, so a missing or terminal attempt
+   * here means this fold was driven outside that validation and no substitute
+   * state is invented for it.
+   */
+  private routeAttemptAt(target: Projection, attemptId: string, liveStatus: 'prepare' | 'commit'): RouteAttemptFoldState {
+    const prior = target.routeAttempts.get(attemptId)
+    if (prior === undefined || (liveStatus === 'prepare' && prior.status !== 'prepared') || (liveStatus === 'commit' && prior.status !== 'committed')) {
+      throw new Error(`the route record for attempt '${attemptId}' names an attempt the ledger does not hold as ${liveStatus}d`)
+    }
+    return prior
+  }
+
+  /**
+   * The attempt one request association closes: a migration's request after its
+   * migration committed, any other phase's request straight from its prepared
+   * attempt. Mirrors the validator so a validated log never folds differently.
+   */
+  private routeAttemptForAssociationFold(target: Projection, attemptId: string): RouteAttemptFoldState {
+    const prior = target.routeAttempts.get(attemptId)
+    if (prior === undefined || (prior.phase === 'migration' ? prior.status !== 'committed' : prior.status !== 'prepared')) {
+      throw new Error(`the request association for attempt '${attemptId}' names an attempt this ledger does not hold open for it`)
+    }
+    return prior
+  }
+
+  private assertRouteAttemptMember(attempt: AgentTeamRouteAttempt): void {
+    const member = this.state.members.get(attempt.memberId)
+    if (member === undefined || member.state !== 'enabled') throw new Error(`Agent Member '${attempt.memberId}' is unavailable for a route admission record`)
+    if (attempt.sessionId.trim() === '') throw new Error('a route attempt names no Session')
+    const version = attempt.targetVersion
+    if (!Number.isSafeInteger(version) || version < 0) throw new Error('a route attempt names an invalid target version')
+    if (version > 0 && attempt.receiptRef === undefined) throw new Error('a target-versioned route attempt names no acceptance receipt')
+    if (version === 0 && attempt.receiptRef !== undefined) throw new Error('a version-zero route attempt names no acceptance receipt')
+    if (version > (this.state.modelTargetVersions.get(attempt.memberId) ?? 0)) throw new Error('a route attempt froze a target version this ledger has not accepted')
   }
 
   /** The durable model target facts of one Member: the accepted intent, its monotonic version, and the receipt of the operation that accepted it. */
@@ -3243,6 +3582,15 @@ export class AgentTeamLedger {
       case 'team/rules-version-adopted':
         // Later records validate differently; no projection anybody reads changes.
         return []
+      case 'team/route-admission-prepared':
+      case 'team/route-admission-stopped':
+      case 'team/route-migration-committed':
+      case 'team/route-request-associated':
+      case 'team/route-admission-paused':
+        // A route fact moves one Member's admission projection and nothing
+        // shared: no Message, Activity, Inbox marker or Attention is produced,
+        // so the narrow scope is exactly that Member's workspace participation.
+        return this.memberWorkspaceScopes(operation.data.attempt.memberId)
       case 'team/project-owner-added':
         // Ownership shows on the Project rows and widens who sees the Project.
         return [{ kind: 'workspace', workspaceId: operation.data.workspaceId }, { kind: 'project', projectRef: operation.data.projectRef }]
@@ -3347,6 +3695,11 @@ export class AgentTeamLedger {
       case 'team/main-stream-read':
       case 'team/dm-sent':
       case 'team/rules-version-adopted':
+      case 'team/route-admission-prepared':
+      case 'team/route-admission-stopped':
+      case 'team/route-migration-committed':
+      case 'team/route-request-associated':
+      case 'team/route-admission-paused':
       case 'team/project-owner-added':
       case 'team/project-owner-removed':
         return []
@@ -4047,6 +4400,77 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/route-admission-prepared') {
+      const member = projection.members.get(operation.data.attempt.memberId)
+      if (member === undefined || member.state !== 'enabled'
+        || !this.participatesInFrom(projection, member.memberId, operation.data.workspaceId)
+        || operation.data.attempt.attemptId.trim() === ''
+        || operation.data.attempt.sessionId.trim() === ''
+        || !Number.isSafeInteger(operation.data.sessionCutoffSeq) || operation.data.sessionCutoffSeq < 0
+        || !Number.isSafeInteger(operation.data.turn) || !Number.isSafeInteger(operation.data.step)
+        || !Number.isSafeInteger(operation.data.attempt.targetVersion) || operation.data.attempt.targetVersion < 0
+        || (operation.data.attempt.targetVersion === 0 && operation.data.attempt.receiptRef !== undefined)
+        || (operation.data.attempt.targetVersion > 0 && operation.data.attempt.receiptRef === undefined)
+        || (operation.data.attempt.targetVersion > 0
+          && operation.data.attempt.targetVersion > (projection.modelTargetVersions.get(member.memberId) ?? 0) + 1)
+        // Every phase may name the durable actual it starts from — the actual
+        // exists with or without an accepted target, so its presence is not the
+        // phase's tell. A named range is the safe history this attempt selected
+        // before its effect ran: a positional span of the original Session's
+        // surface, all of it before the cut — the cut is the gap the attempt
+        // opened at, not part of that history, while the compaction markers land
+        // after it. Its ordering is the surface's own, so replay checks that the
+        // span is history before the cut and leaves the positions to the gate.
+        || (operation.data.range !== undefined
+          && (!Number.isSafeInteger(operation.data.range.startSeq) || operation.data.range.startSeq < 0
+            || !Number.isSafeInteger(operation.data.range.endSeq) || operation.data.range.endSeq < 0
+            || operation.data.range.startSeq >= operation.data.sessionCutoffSeq
+            || operation.data.range.endSeq >= operation.data.sessionCutoffSeq))
+        ) {
+        throw new Error('invalid route admission prepared operation')
+      }
+      return
+    }
+    if (operation.kind === 'team/route-admission-stopped') {
+      const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined || prior.status !== 'prepared' || operation.data.detail.trim() === '') {
+        throw new Error('invalid route admission stopped operation')
+      }
+      return
+    }
+    if (operation.kind === 'team/route-migration-committed') {
+      const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined || prior.status !== 'prepared' || prior.phase !== 'migration'
+        || !Number.isSafeInteger(operation.data.startSeq) || !Number.isSafeInteger(operation.data.endSeq)
+        || operation.data.startSeq >= operation.data.endSeq
+        || operation.data.startSeq < prior.sessionCutoffSeq
+        || operation.data.compactionId.trim() === ''
+        || operation.data.flushParticipated !== true) {
+        throw new Error('invalid route migration committed operation')
+      }
+      return
+    }
+    if (operation.kind === 'team/route-request-associated') {
+      // A migration's request closes only after its migration committed; a
+      // first, same, or effort-only admission closes straight from its prepared
+      // attempt, and one association is all an attempt ever carries.
+      const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined
+        || (prior.phase === 'migration' ? prior.status !== 'committed' : prior.status !== 'prepared' && prior.status !== 'associated')
+        || !Number.isSafeInteger(operation.data.settlementSeq) || operation.data.settlementSeq < prior.sessionCutoffSeq
+        || operation.data.turn !== prior.turn || operation.data.step !== prior.step
+        || !Number.isSafeInteger(operation.data.headerSeq) || operation.data.headerSeq < 0) {
+        throw new Error('invalid route request associated operation')
+      }
+      return
+    }
+    if (operation.kind === 'team/route-admission-paused') {
+      const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined || prior.status !== 'prepared' || operation.data.detail.trim() === '') {
+        throw new Error('invalid route admission paused operation')
+      }
+      return
+    }
     assertUnhandledKind(operation)
   }
 
@@ -4466,6 +4890,62 @@ export class AgentTeamLedger {
       target.members.set(operation.data.member.memberId, operation.data.member)
       target.modelTargetVersions.set(operation.data.member.memberId, operation.data.targetVersion)
       target.modelTargetReceipts.set(operation.data.member.memberId, operation.data.receipt)
+      return
+    }
+    if (operation.kind === 'team/route-admission-prepared') {
+      // One durable attempt identity opens (or is unchanged on replay): the
+      // attempt's phase, cutoff, and pending input identities ride along.
+      target.routeAttempts.set(operation.data.attempt.attemptId, {
+        attempt: operation.data.attempt,
+        phase: operation.data.phase,
+        sessionCutoffSeq: operation.data.sessionCutoffSeq,
+        turn: operation.data.turn,
+        step: operation.data.step,
+        ...(operation.data.range === undefined ? {} : { range: operation.data.range }),
+        pendingMessageIds: operation.data.pendingMessageIds,
+        status: 'prepared',
+      })
+      return
+    }
+    if (operation.kind === 'team/route-admission-stopped') {
+      // A stopped-before-effect attempt is terminal and preempts any later
+      // effect record for the same identity.
+      const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'prepare')
+      target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'stopped', detail: operation.data.detail })
+      return
+    }
+    if (operation.kind === 'team/route-migration-committed') {
+      // The real compaction is associated with its attempt: only the exact
+      // transaction the operation names counts, and the association never
+      // asserts the summary content itself.
+      const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'prepare')
+      target.routeAttempts.set(prior.attempt.attemptId, {
+        ...prior,
+        status: 'committed',
+        compactionId: operation.data.compactionId,
+        startSeq: operation.data.startSeq,
+        endSeq: operation.data.endSeq,
+        flushParticipated: operation.data.flushParticipated,
+      })
+      return
+    }
+    if (operation.kind === 'team/route-request-associated') {
+      // A real ordinary request associates with its attempt by the settlement
+      // that proves the call, plus the header in force at that moment.
+      const prior = this.routeAttemptForAssociationFold(target, operation.data.attempt.attemptId)
+      target.routeAttempts.set(prior.attempt.attemptId, {
+        ...prior,
+        status: 'associated',
+        settlementType: operation.data.settlementType,
+        settlementSeq: operation.data.settlementSeq,
+        headerSeq: operation.data.headerSeq,
+      })
+      return
+    }
+    if (operation.kind === 'team/route-admission-paused') {
+      // A pause is a durable terminal state of one attempt, with its structured stage.
+      const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'prepare')
+      target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'paused', stage: operation.data.stage, detail: operation.data.detail })
       return
     }
     if (operation.kind === 'team/project-member-added') {

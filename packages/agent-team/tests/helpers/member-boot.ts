@@ -36,6 +36,7 @@ import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../../src/index.ts'
 import { SqliteStorageBackend } from '../../src/vendor/storage-sqlite/index.ts'
@@ -188,6 +189,8 @@ export interface MemberBootResult {
   readonly pressureState: { usageTokens: number; bySession: Map<string, number>; failFor: Set<string>; realNodes: Set<string> }
   /** Writable fake owned-jobs list; tests drive the rollover guard through it. */
   readonly jobsState: { jobs: Array<{ id: string; label: string; status: string; reported: boolean }> }
+  /** Writable Host default route a `null` target inherits; tests move it mid-journey. */
+  readonly hostDefaultState: { current: { readonly provider: string; readonly model: string } }
   /** The Team storage domain the composition consumes; a durable SQLite one when `storageBackend === 'sqlite'`. */
   readonly storageDomain: DomainFacility
   /** Absolute path of the SQLite ledger artifact when `storageBackend === 'sqlite'`, else `undefined`. */
@@ -215,8 +218,12 @@ export async function bootMemberHarness(
   options?: {
     readonly checkpointPolicy?: boolean
     readonly seamPersistence?: boolean
+    /** The real token meter instead of the writable fake: the real compaction engine re-measures the surface and validates its range against that measurement, which the fake cannot drive. */
+    readonly realMeter?: boolean
     /** Ordinary-lane clock override: a spec that tests delivery mechanics, not the shipped 5s/60s windows, collapses both to zero. */
     readonly ordinaryDelivery?: { readonly windowMs: number; readonly cooldownMs: number }
+    /** Host default route a `null` target inherits; the harness default stays `mock/mock`. */
+    readonly hostDefaultSelection?: { readonly provider: string; readonly model: string }
   },
 ): Promise<MemberBootResult> {
   const root = reopen?.root ?? await mkdtemp(join(tmpdir(), 'dsh-agent-team-member-'))
@@ -263,38 +270,46 @@ export async function bootMemberHarness(
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
-  ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
+  const hostDefaultState = { current: options?.hostDefaultSelection ?? { provider: 'mock', model: 'mock' } }
+  ctx.provide('agentDefaultModel', { currentSelection: () => ({ ...hostDefaultState.current }) })
   const pressureState = { usageTokens: 0, bySession: new Map<string, number>(), failFor: new Set<string>(), realNodes: new Set<string>() }
-  ctx.provide('tokenMeter', { estimateMessage: () => 0, measure: (session: { id: string }): {
-    totalTokens: number
-    surfaceTokens: number
-    logRevision: number
-    baseline: { kind: 'estimated'; tokens: number }
-    surfaceDeltaTokens: number
-    nodes: { seq: number; tokens: number; heuristicTokens: number }[]
-  } => {
-    if (pressureState.failFor.has(session.id)) throw new Error('meter unavailable for this session')
-    // One node at the head of the surface, so any retained prefix through an
-    // anchor prices at the whole source's measured size - the shape the real
-    // meter reports, and what the engine prices a return off. A Session opted
-    // into `realNodes` prices every surface node instead: the real compaction
-    // engine's range selection compares its priced surface against the
-    // session's own, so it needs the aligned shape.
-    const totalTokens = pressureState.bySession.get(session.id) ?? pressureState.usageTokens
-    if (pressureState.realNodes.has(session.id)) {
-      const surface = (session as unknown as { surface: { nodes: ReadonlyArray<number> } }).surface.nodes
-      const perNode = surface.length === 0 ? 0 : Math.max(1, Math.floor(totalTokens / surface.length))
+  if (options?.realMeter === true) {
+    // The real meter: `compactRegion` re-measures the surface itself and
+    // validates its range against that measurement, so the one-node fake
+    // cannot drive a migration.
+    await ctx.plugin(TokenMeter)
+  } else {
+    ctx.provide('tokenMeter', { estimateMessage: () => 0, measure: (session: { id: string }): {
+      totalTokens: number
+      surfaceTokens: number
+      logRevision: number
+      baseline: { kind: 'estimated'; tokens: number }
+      surfaceDeltaTokens: number
+      nodes: { seq: number; tokens: number; heuristicTokens: number }[]
+    } => {
+      if (pressureState.failFor.has(session.id)) throw new Error('meter unavailable for this session')
+      // One node at the head of the surface, so any retained prefix through an
+      // anchor prices at the whole source's measured size - the shape the real
+      // meter reports, and what the engine prices a return off. A Session opted
+      // into `realNodes` prices every surface node instead: the real compaction
+      // engine's range selection compares its priced surface against the
+      // session's own, so it needs the aligned shape.
+      const totalTokens = pressureState.bySession.get(session.id) ?? pressureState.usageTokens
+      if (pressureState.realNodes.has(session.id)) {
+        const surface = (session as unknown as { surface: { nodes: ReadonlyArray<number> } }).surface.nodes
+        const perNode = surface.length === 0 ? 0 : Math.max(1, Math.floor(totalTokens / surface.length))
+        return {
+          logRevision: 0, baseline: { kind: 'estimated', tokens: totalTokens }, surfaceDeltaTokens: 0,
+          totalTokens, surfaceTokens: perNode * surface.length,
+          nodes: surface.map(seq => ({ seq, tokens: perNode, heuristicTokens: perNode })),
+        }
+      }
       return {
         logRevision: 0, baseline: { kind: 'estimated', tokens: totalTokens }, surfaceDeltaTokens: 0,
-        totalTokens, surfaceTokens: perNode * surface.length,
-        nodes: surface.map(seq => ({ seq, tokens: perNode, heuristicTokens: perNode })),
+        totalTokens, surfaceTokens: totalTokens, nodes: [{ seq: 0, tokens: totalTokens, heuristicTokens: totalTokens }],
       }
-    }
-    return {
-      logRevision: 0, baseline: { kind: 'estimated', tokens: totalTokens }, surfaceDeltaTokens: 0,
-      totalTokens, surfaceTokens: totalTokens, nodes: [{ seq: 0, tokens: totalTokens, heuristicTokens: totalTokens }],
-    }
-  } })
+    } })
+  }
   // The generation swap's job guard reads the member-scoped jobs registry; a
   // writable fake keeps the service present.
   const jobsState: { jobs: Array<{ id: string; label: string; status: string; reported: boolean }> } = { jobs: [] }
@@ -371,7 +386,7 @@ export async function bootMemberHarness(
     await facility.closeAll()
     await rm(root, { recursive: true, force: true })
   }
-  return { ctx, workspaceId, root, checkout, workspaces, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, storageDomain: facility, ledgerSqlitePath, seam, seamBackend, dispose }
+  return { ctx, workspaceId, root, checkout, workspaces, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, hostDefaultState, storageDomain: facility, ledgerSqlitePath, seam, seamBackend, dispose }
 }
 
 export async function waitFor<T>(probe: () => T | undefined, timeoutMs = 60_000): Promise<T> {
