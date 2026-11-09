@@ -167,6 +167,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // flag stands for — the prepared write, the recheck that follows it, and the
 // migration machinery — and why a stop raised between the set and the machinery
 // is an ended preparation rather than an in-flight one.
+// 2026-11-10 (M05-R5 spend identity): agent-team 5288→5297 measured, audited
+// comment increment +9 lines in `index.ts`: the spent-boundary record now
+// accumulates one slot per verification identity instead of one per domain, and
+// the comment states why — a later review covers the verifications its own
+// boundary names and retracts nothing an earlier review spent for a different
+// identity — plus why the spend compares the whole identity rather than the
+// sequence alone.
 // 2026-11-10 (M05-R5 spend-overlap cleanup): agent-team 5282→5288 measured, audited
 // comment increment +6 lines in `index.ts`: the covered loop of `clearStopStage`
 // states why a boundary entry whose identity is not the domain's current unit
@@ -252,7 +259,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5288,
+  'packages/agent-team/src': 5297,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

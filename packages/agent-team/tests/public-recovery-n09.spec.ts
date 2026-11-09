@@ -1529,7 +1529,65 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     }
   }, 60_000)
 })
+  it('a spend an earlier review made is not retracted by a later review covering a different verification', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'arm6-spend-not-overwritten')
+    const member = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.member
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const team = test.ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      notificationStops: Map<string, unknown>
+    }
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    const realFlush = store.flush.bind(store)
+    const firstVerify = Promise.withResolvers<boolean>()
+    const firstReview = Promise.withResolvers<boolean>()
+    const secondVerify = Promise.withResolvers<boolean>()
+    const secondReview = Promise.withResolvers<boolean>()
+    let calls = 0
+    store.flush = () => {
+      calls += 1
+      if (calls === 1) return firstVerify.promise
+      if (calls === 2) return firstReview.promise
+      if (calls === 3) return secondVerify.promise
+      return secondReview.promise
+    }
+    try {
+      // 1. V3 is in flight when the FIRST review succeeds: its boundary names
+      // V3, so V3's late result is spent.
+      const v3 = team.verifyRecoveryDurability(member, agent, { scope: 'arm6-v3', causeText: 'first verification', lane: 'timely' })
+      const r1 = team.verifyRecoveryDurability(member, agent, { scope: 'arm6-review-1', causeText: 'first whole-stage review' })
+      firstReview.resolve(true)
+      expect(await r1).toBe('applied')
 
+      // 2. A NEWER verification begins in the same domain and is in flight when
+      // the SECOND review succeeds: its boundary names the newer one only.
+      const v5 = team.verifyRecoveryDurability(member, agent, { scope: 'arm6-v5', causeText: 'second verification', lane: 'timely' })
+      const r2 = team.verifyRecoveryDurability(member, agent, { scope: 'arm6-review-2', causeText: 'second whole-stage review' })
+      secondReview.resolve(true)
+      expect(await r2).toBe('applied')
+
+      // 3. V3 answers with a failure LATER than both reviews: the spend the
+      // first review made is still in force, so nothing is rebuilt.
+      firstVerify.resolve(false)
+      await v3
+      // 4. V5 answers with a failure too: a spend of its own, also honoured.
+      secondVerify.resolve(false)
+      await v5
+      await agent.whenIdle()
+      const after = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(after.diagnostic).toBeUndefined()
+      expect(team.notificationStops.has(barrier.memberId as never)).toBe(false)
+    } finally {
+      store.flush = realFlush
+    }
+  }, 60_000)
 
 describe('N09 lifecycle narrowing — a gated verification result obeys suspend, replacement and the shutdown drain', () => {
   it('a gated flush result cannot touch a suspended Member, and the current shutdown drain owns the in-flight verification', async () => {
