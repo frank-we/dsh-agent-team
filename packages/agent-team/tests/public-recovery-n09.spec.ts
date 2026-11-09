@@ -1361,10 +1361,15 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
     const originalRead = prototype.read
     let readsSeen = 0
     const releaseReads: Array<() => void> = []
+    // The gate arms when the operator recovery starts, not at a read count: the
+    // boot's own activation reads — the route admission's cold reconciliation
+    // among them — are its own and pass through, and the recovery's evidence
+    // read is the chain stage that hangs. Counting them would pin the gate to
+    // one product generation's read total.
+    let armed = false
     prototype.read = async function (id: SessionId) {
-      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      if (id !== barrier.sessionId || !armed) return originalRead.call(this, id)
       readsSeen += 1
-      if (readsSeen <= 2) return originalRead.call(this, id)
       return new Promise(resolve => { releaseReads.push(() => { void originalRead.call(this, id).then(resolve) }) })
     }
     try {
@@ -1373,6 +1378,7 @@ describe('N09 lifecycle narrowing — a gated verification result obeys suspend,
       const team = test.ctx.agentTeam
       // The boot's own activation completed its reads; the operator recovery
       // hangs on the gated third read, inside the Member's lifecycle chain.
+      armed = true
       const recovery = team.recoverMember({ requestId: requestId('n09-readgate-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
       await vi.waitFor(() => {
         if (releaseReads.length === 0) throw new Error(`the re-verification has not reached the gated read yet (reads=${String(readsSeen)})`)

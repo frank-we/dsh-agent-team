@@ -70,5 +70,5 @@ export async function realHarnessFastRelease(
   storageBackend: 'memory' | 'sqlite' = 'memory',
 ): Promise<MemberBootResult> {
   return realHarness(adapter, persistenceBackend, reopen, realCompaction, storageBackend,
-    { ordinaryDelivery: { windowMs: 0, cooldownMs: 0 } })
+    { ordinaryDelivery: { windowMs: 0, cooldownMs: 0 }, ...(realCompaction ? { realMeter: true as const } : {}) })
 }

@@ -161,6 +161,18 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // whole promise, so the comments state where each inner boundary rechecks, why
 // the two exits (a refused read and a withdrawn owner) are told apart, and why
 // a parent catch classifies the current disposition before an older exception.
+// 2026-11-09 (convergence): agent-team 4777→5240, audited increment +463 lines.
+// The merge of the accepted M05 object `de3c61a` (4777) into master carried the
+// two other lines' service trees with it: `notification-recovery.ts` (+338, the
+// cross-process recovery stages and their guards), `project-latest-threads.ts`
+// (+259, the tab query and its ordering keys), and the ledger's recovery rows
+// (+84) — 5169 lines before any convergence repair. The convergence repair then
+// adds 46: the notification stop bookkeeping states per-domain eligibility
+// (which verification may write or cover a unit, and why a covered unit is
+// frozen) beside the recompute and boundary helpers that implement it. The row
+// is raised by the audited increment plus 25 lines of the same headroom the
+// scopes above it carry, so one ordinary comment commit still lands without
+// tripping the ratchet.
 // 2026-11-09 (round 10): agent-team 4680→4777, audited increment +97 lines
 // against `fc51345` (4680); the 4780 row carries the same three lines of
 // headroom the scopes above it do, so one ordinary comment commit still lands
@@ -200,7 +212,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 4780,
+  'packages/agent-team/src': 5240,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

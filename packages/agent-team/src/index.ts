@@ -348,6 +348,50 @@ interface NotificationStop {
   readonly stages: Readonly<Record<NotificationStopStage, NotificationStopStageDetail | undefined>>
 }
 
+/**
+ * One stage failure as an isolated unit: the stage it names, the lane whose
+ * attempt produced it (absent for an explicit whole-stage re-verification),
+ * the Session it was proven against, and the verification that recorded it.
+ * A successful explicit whole-stage recovery covers a unit: a covered unit is
+ * frozen, so neither its own late success nor its late failure may change the
+ * Member's stop state again.
+ */
+interface NotificationFailureUnit {
+  readonly domain: string
+  readonly stage: NotificationStopStage
+  readonly detail: string
+  readonly lane: NotificationLane | undefined
+  readonly occurredAt: string
+  readonly sessionId: SessionId
+  readonly origin: number
+  coveredByRecovery: boolean
+}
+
+/** One in-flight stage verification: the domain it owns and the Session it reads. */
+interface NotificationVerificationInFlight {
+  readonly domain: string
+  readonly sessionId: SessionId
+}
+
+/** Which verification writes a stop unit: a lane's own failure, or an explicit whole-stage one. */
+interface NotificationStopWrite {
+  /** The lane that attempted the stage; absent for an explicit whole-stage re-verification. */
+  readonly lane: NotificationLane | undefined
+  /** The verification token that must still be the current one for its domain to write. */
+  readonly token?: number
+  /** The Session this outcome was proven on; a review only covers failures proven on the same one. */
+  readonly sessionId: SessionId
+}
+
+/** Which verification clears a stop unit: a lane's own success, or an explicit whole-stage review's captured boundary. */
+interface NotificationStopClear {
+  readonly lane: NotificationLane | undefined
+  readonly token?: number
+  readonly sessionId?: SessionId
+  /** The captured boundary, by domain: only these units are covered and frozen. */
+  readonly covered?: readonly string[]
+}
+
 /** One stage's unresolved reason, preserving every other stage's entry. */
 
 function sameChangeScope(left: AgentTeamChangeScope, right: AgentTeamChangeScope): boolean {
@@ -559,6 +603,10 @@ export default class AgentTeam extends TypertRemoteService {
    * diagnostic is kept; explicit recovery (activation, session transition, new generation) is the way back in.
    */
   private readonly notificationStops = new Map<AgentTeamMemberId, NotificationStop>()
+  /** Isolated stage failures, keyed `${memberId}:${stage}:${lane ?? 'explicit'}`, so one lane's result never washes another's out. */
+  private readonly notificationFailureUnits = new Map<AgentTeamMemberId, Map<string, NotificationFailureUnit>>()
+  /** In-flight stage verifications, keyed `${memberId}:${stage}:${lane ?? 'explicit'}`: the boundary an explicit whole-stage recovery captures. */
+  private readonly notificationVerifications = new Map<string, NotificationVerificationInFlight>()
   /**
    * The ordinary lane's delivery clock: per-Member armed batch, first-fact
    * window, cooldown anchor and the one owned deadline timer. Delivery-period
@@ -1620,6 +1668,8 @@ export default class AgentTeam extends TypertRemoteService {
     readonly lane?: NotificationLane
     readonly facts?: string
   }): Promise<'applied' | 'superseded'> {
+    // An explicit whole-stage review (no lane) re-runs the shared stage itself,
+    // so it is the only verification that may cover another lane's failure.
     // Each verification supersedes the previous one for this Member: a late
     // result of an older attempt must never rewrite what a newer attempt —
     // for example a successful explicit recovery — already settled. Every
@@ -1628,6 +1678,10 @@ export default class AgentTeam extends TypertRemoteService {
     // retirement in flight.
     const lane = context.lane ?? 'recovery'
     const token = this.beginRecoveryVerification(member.memberId, lane)
+    this.beginNotificationVerification(member.memberId, 'flush', context.lane, agent.session.id)
+    // The boundary this review covers, captured by domain before anything is
+    // awaited: a failure raised after it stands on its own.
+    const covered = context.lane === undefined ? this.captureRecoveryBoundary(member.memberId, 'flush') : undefined
     const superseded = (): boolean => {
       if (this.currentRecoveryVerificationToken(member.memberId, lane) !== token) return true
       const live = this.handles.get(member.memberId)?.agent
@@ -1640,23 +1694,33 @@ export default class AgentTeam extends TypertRemoteService {
       return false
     }
     const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
-    if (sessions === undefined) {
-      if (superseded()) return 'superseded'
-      this.setStopStage(member.memberId, 'flush', {
-        detail: 'no durability capability is composed to confirm queued notices against',
-        ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
-      return 'applied'
-    }
     try {
+      if (sessions === undefined) {
+        if (superseded()) return 'superseded'
+        // The composed absence is this review's own failure: it keeps every
+        // failure its boundary named, and records its own reason beside them.
+        this.setStopStage(member.memberId, 'flush', {
+          detail: 'no durability capability is composed to confirm queued notices against',
+          ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() },
+        { lane: context.lane, token, sessionId: agent.session.id })
+        this.emitMemberPresenceChanged(member)
+        return 'applied'
+      }
       const participated = await sessions.flush(agent.session)
       if (superseded()) return 'superseded'
       if (participated) {
-        this.clearStopStage(member.memberId, 'flush')
+        // A lane's own success clears only its own domain. An explicit
+        // whole-stage review that really flushed covers its captured boundary
+        // and freezes those units, so their late results write nothing more.
+        this.clearStopStage(member.memberId, 'flush', covered === undefined
+          ? { lane: context.lane, token, sessionId: agent.session.id }
+          : { lane: context.lane, token, sessionId: agent.session.id, covered })
         return 'applied'
       }
       this.setStopStage(member.memberId, 'flush', {
         detail: 'flush confirmed no durability listener: queued notices are not durable',
-        ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
+        ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() },
+      { lane: context.lane, token, sessionId: agent.session.id })
       this.ctx.logger.warn(`agent-team: Team Inbox notice flush found no durability listener for ${context.scope} cause ${context.causeText} stage 'flush'${context.facts === undefined ? '' : ` (${context.facts})`}: the queued notice is not durable, the durable unread facts and control markers stand, and the automatic notification retry is stopped until explicit recovery`)
       this.emitMemberPresenceChanged(member)
       return 'applied'
@@ -1664,10 +1728,13 @@ export default class AgentTeam extends TypertRemoteService {
       if (superseded()) return 'superseded'
       this.setStopStage(member.memberId, 'flush', {
         detail: `flush rejected: ${failureDetail(error)}`,
-        ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() })
+        ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() },
+      { lane: context.lane, token, sessionId: agent.session.id })
       this.ctx.logger.warn(`agent-team: Team Inbox notice flush failed for ${context.scope} cause ${context.causeText} stage 'flush'${context.facts === undefined ? '' : ` (${context.facts})`}: ${failureDetail(error)}; the queued notice stays for this generation, the durable unread facts and control markers stand, the automatic notification retry is stopped until explicit recovery`)
       this.emitMemberPresenceChanged(member)
       return 'applied'
+    } finally {
+      this.endNotificationVerification(member.memberId, 'flush', context.lane)
     }
   }
 
@@ -3006,9 +3073,11 @@ export default class AgentTeam extends TypertRemoteService {
       // old blind delivery. The stop names the read stage, the generic
       // activation never clears it, and the next successful read — from an
       // explicit recovery re-verification or a repaired store — releases it.
+      this.beginNotificationVerification(member.memberId, 'recovery-read', undefined, agent.session.id)
       this.setStopStage(member.memberId, 'recovery-read', {
         detail: `the stored Session could not be read (${read.failure.kind}): ${read.failure.detail}`,
-        occurredAt: new Date().toISOString() })
+        occurredAt: new Date().toISOString() },
+      { lane: undefined, token: epoch, sessionId: agent.session.id })
       this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
       return 'applied'
     }
@@ -3016,7 +3085,8 @@ export default class AgentTeam extends TypertRemoteService {
     // A readable prefix re-arms the recovery path — and only that path: a
     // delivery or flush stop from a failed attempt stands until its own
     // re-verification.
-    this.clearStopStage(member.memberId, 'recovery-read')
+    this.clearStopStage(member.memberId, 'recovery-read', { lane: undefined, token: epoch, sessionId: agent.session.id, covered: this.captureRecoveryBoundary(member.memberId, 'recovery-read') })
+    this.endNotificationVerification(member.memberId, 'recovery-read', undefined)
     const fold = foldNotificationRecovery(read.inspection.events as never)
     const batches: { timely?: string; ordinary?: string } = {}
     const sources: { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding } = {}
@@ -4368,7 +4438,7 @@ export default class AgentTeam extends TypertRemoteService {
     // The queue write is this attempt's stage to spend: a new delivery
     // supersedes the previous failure, and a new failure re-establishes it
     // with its own reason.
-    this.clearStopStage(member.memberId, 'delivery')
+    this.clearStopStage(member.memberId, 'delivery', { lane, sessionId: agent.session.id })
     const attempt = this.beginLaneDelivery(member.memberId, lane, plan, notice.undelivered)
     try {
       // Steer normally claims the nearest step boundary — which would
@@ -4384,7 +4454,8 @@ export default class AgentTeam extends TypertRemoteService {
       // the facts stay owed, the diagnostic stands, and only an explicit
       // recovery — activation, a session transition, or a new generation —
       // re-arms the notice path.
-      this.setStopStage(member.memberId, 'delivery', { detail: failureDetail(error), lane, occurredAt: new Date().toISOString() })
+      this.setStopStage(member.memberId, 'delivery', { detail: failureDetail(error), lane, occurredAt: new Date().toISOString() },
+        { lane, sessionId: agent.session.id })
       if (error instanceof AgentTeamInvariantError) throw error
       this.ctx.logger.warn(`agent-team: Team Inbox notice delivery failed for ${scope} cause ${causeText} attempt ${attempt} lane '${lane}' (${facts}): ${failureDetail(error)}; the operation is committed and stands, the failed delivery is not retried automatically, and the durable unread facts stay owed for explicit recovery`)
       return
@@ -4801,35 +4872,131 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Forget a Member's notice delivery entirely: a new generation starts over. */
   /** One stage's unresolved reason, preserving every other stage's entry. */
-  private setStopStage(memberId: AgentTeamMemberId, stage: NotificationStopStage, detail: NotificationStopStageDetail): void {
-    const current = this.notificationStops.get(memberId)
+  /** The domain key one stage failure lives under: the stage, then the lane that attempted it. */
+  private notificationFailureDomain(stage: NotificationStopStage, lane: NotificationLane | undefined): string {
+    return `${stage}:${lane ?? 'explicit'}`
+  }
+
+  /**
+   * Record one stage failure in its own domain. A unit a successful explicit
+   * whole-stage recovery already covered is frozen, and a verification a newer
+   * one superseded writes nothing: neither may change the Member's stop state.
+   */
+  private setStopStage(memberId: AgentTeamMemberId, stage: NotificationStopStage, detail: NotificationStopStageDetail, source: NotificationStopWrite): void {
+    const domain = this.notificationFailureDomain(stage, source.lane)
+    const units = this.notificationFailureUnits.get(memberId) ?? new Map<string, NotificationFailureUnit>()
+    const existing = units.get(domain)
+    if (existing?.coveredByRecovery === true) return
+    if (source.token !== undefined && source.lane !== undefined
+      && this.currentRecoveryVerificationToken(memberId, source.lane) !== source.token) return
+    units.set(domain, {
+      domain, stage, detail: detail.detail, lane: source.lane, occurredAt: detail.occurredAt,
+      sessionId: source.sessionId, origin: source.token ?? 0, coveredByRecovery: false,
+    })
+    this.notificationFailureUnits.set(memberId, units)
+    this.recomputeNotificationStop(memberId)
+  }
+
+  /**
+   * Clear one stage failure. A lane's own success clears only the unit its own
+   * domain holds; an explicit whole-stage recovery that actually re-ran the
+   * stage clears exactly the units its captured boundary named, and freezes
+   * them so their late results — success or failure — write nothing more.
+   */
+  private clearStopStage(memberId: AgentTeamMemberId, stage: NotificationStopStage, source: NotificationStopClear): void {
+    const units = this.notificationFailureUnits.get(memberId)
+    if (units !== undefined) {
+      if (source.covered !== undefined) {
+        for (const domain of source.covered) {
+          const unit = units.get(domain)
+          if (unit === undefined || unit.coveredByRecovery) continue
+          if (unit.stage !== stage) continue
+          if (source.sessionId !== undefined && unit.sessionId !== source.sessionId) continue
+          unit.coveredByRecovery = true
+          this.notificationVerifications.delete(`${memberId}:${domain}`)
+        }
+      } else {
+        const domain = this.notificationFailureDomain(stage, source.lane)
+        const unit = units.get(domain)
+        if (unit !== undefined && !unit.coveredByRecovery) {
+          if (source.token === undefined || source.lane === undefined
+            || this.currentRecoveryVerificationToken(memberId, source.lane) === source.token) units.delete(domain)
+        }
+      }
+      if (units.size === 0) this.notificationFailureUnits.delete(memberId)
+      else this.notificationFailureUnits.set(memberId, units)
+    }
+    if (source.covered !== undefined) for (const domain of source.covered) this.notificationVerifications.delete(`${memberId}:${domain}`)
+    this.recomputeNotificationStop(memberId)
+  }
+
+  /** Rederive the aggregate a Member projects from its isolated units: one representative per stage, every other detail kept in the unit set. */
+  private recomputeNotificationStop(memberId: AgentTeamMemberId): void {
+    const units = this.notificationFailureUnits.get(memberId)
     const stages: Record<NotificationStopStage, NotificationStopStageDetail | undefined> = {
-      delivery: current?.stages.delivery,
-      flush: current?.stages.flush,
-      'recovery-read': current?.stages['recovery-read'],
-      [stage]: detail,
+      delivery: undefined, flush: undefined, 'recovery-read': undefined,
+    }
+    if (units !== undefined) {
+      for (const unit of units.values()) {
+        if (unit.coveredByRecovery) continue
+        if (stages[unit.stage] !== undefined) continue
+        stages[unit.stage] = Object.freeze({
+          detail: unit.detail,
+          ...(unit.lane === undefined ? {} : { lane: unit.lane }),
+          occurredAt: unit.occurredAt,
+        })
+      }
+    }
+    if (stages.delivery === undefined && stages.flush === undefined && stages['recovery-read'] === undefined) {
+      this.notificationStops.delete(memberId)
+      return
     }
     this.notificationStops.set(memberId, Object.freeze({ stages: Object.freeze(stages) }))
   }
 
-  /** One stage re-verified successfully: its entry clears, the others stand. */
-  private clearStopStage(memberId: AgentTeamMemberId, stage: NotificationStopStage): void {
-    const current = this.notificationStops.get(memberId)
-    if (current === undefined || current.stages[stage] === undefined) return
-    const stages: Record<NotificationStopStage, NotificationStopStageDetail | undefined> = {
-      delivery: current.stages.delivery,
-      flush: current.stages.flush,
-      'recovery-read': current.stages['recovery-read'],
-      [stage]: undefined,
+  /**
+   * The boundary an explicit whole-stage re-verification covers: every unit of
+   * that stage that already stands, and every in-flight verification of it,
+   * whatever lane they belong to. Captured by domain at the review's start, so
+   * a failure raised after it stands on its own and a covered late result
+   * writes nothing.
+   */
+  private captureRecoveryBoundary(memberId: AgentTeamMemberId, stage: NotificationStopStage): readonly string[] {
+    const domains: string[] = []
+    const units = this.notificationFailureUnits.get(memberId)
+    if (units !== undefined) {
+      for (const unit of units.values()) {
+        if (unit.coveredByRecovery || unit.stage !== stage) continue
+        domains.push(unit.domain)
+      }
     }
-    if (stages.delivery === undefined && stages.flush === undefined && stages['recovery-read'] === undefined) this.notificationStops.delete(memberId)
-    else this.notificationStops.set(memberId, Object.freeze({ stages: Object.freeze(stages) }))
+    const prefix = `${memberId}:${stage}:`
+    for (const [key, verification] of this.notificationVerifications) {
+      if (!key.startsWith(prefix)) continue
+      if (verification.domain === '') continue
+      if (!domains.includes(verification.domain)) domains.push(verification.domain)
+    }
+    return domains
+  }
+
+  /** Mark one verification in flight for the boundary a newer review captures. */
+  private beginNotificationVerification(memberId: AgentTeamMemberId, stage: NotificationStopStage, lane: NotificationLane | undefined, sessionId: SessionId): void {
+    const domain = this.notificationFailureDomain(stage, lane)
+    this.notificationVerifications.set(`${memberId}:${domain}`, { domain, sessionId })
+  }
+
+  private endNotificationVerification(memberId: AgentTeamMemberId, stage: NotificationStopStage, lane: NotificationLane | undefined): void {
+    this.notificationVerifications.delete(`${memberId}:${this.notificationFailureDomain(stage, lane)}`)
   }
 
   private clearMemberNotificationState(memberId: AgentTeamMemberId): void {
     this.inboxNoticeDeliveries.delete(memberId)
     this.recoveredNotificationBatches.delete(memberId)
     this.notificationStops.delete(memberId)
+    this.notificationFailureUnits.delete(memberId)
+    for (const key of [...this.notificationVerifications.keys()]) {
+      if (key.startsWith(`${memberId}:`)) this.notificationVerifications.delete(key)
+    }
     this.recoveryVerificationTokens.delete(memberId)
     this.ordinaryScheduler.forget(memberId)
   }
