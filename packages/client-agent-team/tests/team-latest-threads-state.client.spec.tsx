@@ -249,6 +249,25 @@ describe('Team Project latest threads paging and updates', () => {
     await b.runtime.dispose()
   })
 
+  it('rebuilds through retry after a refusal lands on a continuation or a re-check', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true })
+    b.seedLatestThreads(rowCount(45))
+    await openLatest(b)
+    await waitFor(() => expect(latestRows(b)).toHaveLength(20))
+    // The refusal arrives on the continuation path, where retry used to read a
+    // retired cursor and do nothing: the escape hatch must stay the rebuild.
+    b.rejectLatestThreads('team/latest-access-denied')
+    fireEvent.click(b.view.getByRole('button', { name: '加载更多' }))
+    await b.view.findByText('你已没有访问该项目的权限')
+    b.rejectLatestThreads(undefined)
+    const firstCalls = b.projectLatestThreads.mock.calls.length
+    fireEvent.click(b.view.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(b.projectLatestThreads.mock.calls.length).toBeGreaterThan(firstCalls))
+    expect(b.projectLatestThreads.mock.calls.at(-1)?.[0]).not.toHaveProperty('cursor')
+    await waitFor(() => expect(latestRows(b)).toHaveLength(20))
+    await b.runtime.dispose()
+  })
+
   it('answers a mid-check update with one trailing check, not a stale count', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true })
     b.seedLatestThreads(rowCount(3))
