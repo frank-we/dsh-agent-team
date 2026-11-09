@@ -3227,6 +3227,11 @@ export default class AgentTeam extends TypertRemoteService {
     }
     const timely = verify('timely', batches.timely, lanes.timely)
     const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)
+    // Neither lane verifies against this read's batches: the digest is stale or
+    // the material moved, so nothing here may be recorded — the standing
+    // coverage stays exactly as it was. Returning an empty record instead would
+    // read as "this read answered nothing" and drop coverage that still stands.
+    if (timely === undefined && ordinary === undefined) return undefined
 
     // The verified coverage becomes the Member's standing runtime bookkeeping:
     // without this write the next ordinary commit or input edge would plan
