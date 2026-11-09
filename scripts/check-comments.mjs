@@ -167,6 +167,11 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // flag stands for — the prepared write, the recheck that follows it, and the
 // migration machinery — and why a stop raised between the set and the machinery
 // is an ended preparation rather than an in-flight one.
+// 2026-11-10 (M05-P2 coverage guard): agent-team 5320→5324 measured, audited
+// comment increment +4 lines in `index.ts`: the consumer states why neither
+// lane verifying against the read's batches records nothing — an empty record
+// would read as "this read answered nothing" and drop coverage that still
+// stands, which is the standing-coverage guard the three-state work must keep.
 // 2026-11-10 (M05-P2 Main omission parity): agent-team 5297→5320 measured, audited
 // comment increment +23 lines across `inbox-delivery.ts`, `notification-lanes.ts`
 // and `index.ts`: the Main stream entry now carries the same debt contract a
@@ -266,7 +271,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5320,
+  'packages/agent-team/src': 5324,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
