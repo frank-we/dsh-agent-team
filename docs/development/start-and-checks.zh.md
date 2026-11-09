@@ -46,7 +46,7 @@ git diff --check HEAD
 这些命令的职责如下：
 
 - `npm run generate:typert`：从 `packages/agent-team/src/` 的 Host face 生成 Typert Host/Remote artifacts。
-- `npm run typecheck`：先生成 Typert，再检查 Host、tools、Client 及 `tsconfig.scripts.json` 列出的 Node 脚本，包括 Session trace 和 Team 性能入口。
+- `npm run typecheck`：先生成 Typert，再检查 Host、tools、Client 及 `tsconfig.scripts.json` 列出的 Node 脚本，包括 Session trace 和 Team 性能入口。`generate:typert` 步骤失败时以它自己的消息中止——形如 `TypertAnalysisError: typert(host): …`，其中嵌着真正的 `TS…` 代码——所以只扫 `error TS` 会把真实失败读成绿。以退出码为准；grep 只用来找你已经知道存在的那处失败。
 - `npm run check:docs`：把 [`AGENTS.md`](../AGENTS.md) 的规则变成机械检查。检查六件事。第一，每份维护文档都有双语配对，切换器双向指对。第二，每对文档共享同一标题大纲：标题数量与层级一致。第三，所有相对链接可解析。第四，每个 `#fragment` 都指向目标文档真实存在的标题。第五，没有渲染块超出脚本中记录的单文件上限。第六，两个索引与现存文档集完全一致。同时覆盖四组 README 配对与仓库根的贡献指南配对。仓库根与每个 package 各一份 README，各自使用自己的切换器写法。只改文档时单独跑它即可。`node scripts/check-docs.mjs --budgets` 只打印单文件最长块表，不做判定。
 - `npm run check:core-skills`：把随包 skill 的出厂契约变成机械检查。检查五件事。front matter 的 `name` 与目录同名。`description` 说明真实触发场景。整个 skill 不超过 `scripts/check-core-skills.mjs` 中的审定字符预算。所有相对链接都不越出 skill 目录，安装器只复制该目录。`references/` 下的每个文件都被 `SKILL.md` 链接。
 - `npm run check:boundaries`：把下文的 package 接缝变成机械检查。`packages/*/src/` 下的文件不得用相对 specifier 跨越自己所在的 package 目录，去引用另一个 package。`import type` 豁免。运行时已被擦除。测试文件不在范围内：它们本就要把目录接起来。跨接缝的正确方式是用声明的 subpath，例如 `@contexera/dsh-agent-team/remote`。
@@ -56,6 +56,8 @@ git diff --check HEAD
 - `npm test`：先生成 Typert、跑 `check:facades`、`check:docs`、`check:core-skills`、`check:boundaries`、`check:versions` 与 `check:comments`。再运行 Vitest。
 - Client 测试台（`packages/client-agent-team/tests/harness.tsx`）会让「渲染中的 shipped slot entry 崩过」的 spec 直接失败。shipped error boundary 会把异常吞掉、只经 `console.error` 报告，没有这道护栏时页面已经消失而套件仍然全绿。该测试台同时补齐 jsdom 缺的浏览器 API（`ResizeObserver`、`document.fonts`）与完整的 `conversation` service 面。缺一个 observable 成员不是「少一个方法」，而是 renderer hook cache 里的 `WeakMap.set(undefined)` 抛错。
 - Vitest 通过 `scripts/isolate-dsh-home.setup.ts` 给每个测试文件一次性 `DSH_HOME`。隔离的是各 Member activation 的 `$DSH_HOME/agent-team/members/member:*` 私有 memory。需要特定 home 的测试自行保存/恢复该变量（见 `member-lifecycle.spec.ts`）。启动不会自动清理账本不认识的 Member 目录。显式 Member remove 才删除该 Member 的私有 memory。介质重置后的旧目录须由操作者手动删除 `member:` 目录。
+- 陈旧的编译产物本身就是一种失败。`npm test` 只刷新 Typert artifacts；各 package 的 `lib/` 下的编译产物——cold-read 或 preset-row 的 spec 经声明 subpath 读到的 schema 与实现——只由 `npm run build` 重建。改动过存储记录形状后，先跑 `npm run build` 再相信 cold-read 或 preset-row 的 spec——读 `lib/` 的是进程外冷读器与 preset row，不是在 Vitest 进程内运行的 spec；跳过它的症状是存储形态的 `DomainError`，那是要靠重建消除的环境状态，不是要追的产品缺陷。
+- 恢复路径上的用例可能单文件跑绿、全量并行跑红。这种分歧先点名测试窗口，而不是产品：先把该文件单独跑一遍；两种跑法下都站得住，才把红读成产品缺陷。
 - 测试套件钉死一个时区（`Asia/Shanghai`，在 `vitest.config.ts` 里），因为时间渲染按契约就是**依赖时区**的。座位陈述的是读者自己的钟，同一条期望否则会在不同 runner 上读成不同的钟点——CI 是 UTC，维护它的机器是 UTC+8。钉的时区**刻意不是 UTC**，这正是断言保持锋利的原因：一个伸手去拿 `getUTCHours` 的 formatter 会渲染出不是读者钟点的时刻，就在这里红。因此涉及时日的测试可以直接断言字面钟点，而**不必**去读 runner 的时区来凑自己的期望值。
 - `npm run build`：先由受限 Node cleaner 清空 Host、tools 与 Client 三个 package 的 `lib/`。再生成 Typert、构建三个源码目录，并用 Harness 的 `tsdown` 构建 Client bundle。这样删除源码后遗留的旧产物不会进入 pack。最终发布物仍是一个根 npm 包。
 - `npm run lint`：运行 oxlint。

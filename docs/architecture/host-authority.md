@@ -97,6 +97,16 @@ A migration follows the same rule at its own granularity: the compaction's marke
 - A page read walks the fact ledger until one match past its limit; a catalog read adds one directory filter over the Threads in scope plus one live-Claim lookup per Task row. Those are the components to report separately, never as one total: a returned row count alone does not show what a read walked.
 - Claims are bucketed per Task by a replay-derived index, so a per-Task read — a Claim list, a Thread picture, an Inbox row, the Task board — never walks the ledger's whole Claim set. Every index here is rebuilt by replay, never a second durable authority.
 
+- `projectLatestThreads` and `projectLatestThreadsState` are read-only queries over the full set of currently visible Threads of one Project. They are projections, not a second ledger or a second visibility store: every answer is re-derived from the ledger through the narrow read surface in `project-latest-threads.ts`, the module stores nothing durable, and issuing a signed snapshot token is not a ledger operation.
+
+  Each Thread's last committed Message (anchor or reply) is the ordering key — not its last Activity, not wall-clock time, and not a Thread's creation sequence. A Thread whose last Message is later than another's sits higher regardless of when either was created. Ties at the same Message time are broken by Message sequence descending, then `threadRef` as a stable secondary key.
+
+  The Host evaluates both queries through the same ledger boundary; the first call without a cursor opens a new snapshot at the current ledger head and returns its first page. A cursor is opaque, bound to that snapshot and one scan position, and is refused rather than silently reopened when stale.
+
+  `projectLatestThreadsState` re-checks an existing snapshot: which `knownThreadRefs` the caller already shows are still visible now, and how many distinct visible Threads committed a new Message after the snapshot's `evaluatedThroughSequence`. That count — one per Thread, not one per Message — is the update hint on the Latest tab.
+
+  Neither query confirms Main or Thread unread, writes no `team/thread-read` receipt, and advances no projection version, so neither wakes `changes()` subscribers. Opening the Latest tab is not a Thread read; clicking a card enters the original routing path.
+
 ## Session persistence and replay
 - The bundle targets DSH `0.2.1-rc.2` and uses the current DSH Session persistence: the shipped JSONL backend migrates released historical formats itself (v0/v1/v2 → V3 → V4), and old-format Session data needs no manual disposal. Team nevertheless retains a narrow replay normalization for old pre-Message `occurredAt` records, and exactly one record shape still reaches it: the pre-receipt `team/thread-read` snapshot, which froze Message anchors and Thread facts beside the Inbox delta it consumed.
 

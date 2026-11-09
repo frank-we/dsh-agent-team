@@ -27,6 +27,7 @@ Client remote service
 - 业务拒绝（`unread_required`、`stale_revision`）保持 result union。它们是 Client 已经建模的正常控制流，不是 Remote error。它们也是版本 2 写入的全部拒绝词表：mention 与回复都直接送达，没有任何写入要求调用方再发一次。
 - 模型目标提交沿用同一拆分，并自带封闭词表：`submitMemberModelTarget` 把所有业务拒绝（`unauthorized`、`binding-unresolved`、`host-not-ready`、`member-not-enabled`、`invalid-request`）放进自己的 `rejected` 结果变体，抛出的 branded error 只代表传输级失败——Client 用 code 渲染拒绝文案，绝不依赖 message。
 - 需要 Client 独立分支的预期跨 Remote 失败以 `RemoteError` 抛出。owner 通过向 `RemoteErrorDetailsMap` merge 声明自己的 code。Team 把 codes merge 进两个 face 共同编译的公开 types 入口。Team 的第一个 code 是 `team/attachment-not-found`。attachment read 把已消失的 cache entry 与其他一切失败分开。
+- Latest Threads 查询自带三个 code：`team/latest-snapshot-invalid`（外来的、过期的或损坏的 snapshot／cursor）、`team/latest-access-denied`（调用方已无访问资格）、`team/latest-project-unavailable`（Project 已归档或不再可读）。每个只携带被询问的 Project，Client 对各自给出独立的重载状态，而不是回落到 Main stream。
 - Client 按 `code` 分支，绝不解析 message 文本。message 只是人类诊断，不是契约。未知 code 与未分类的 Host 异常以 `gateway/internal` 到达，因此每个分支都保留通用 fallback。attachment preview 把 not-found 结算为过期 chip。其它失败一律不缓存，下一次渲染重试 Host。
 
 ## Client plugin 和 slot composition
@@ -67,6 +68,10 @@ UI work 的边界如下：
   Human Client 消费 Host 的 Inbox 投影，但绝不维护并行 Inbox authority。投影有两片。第一片是「收件箱 / Inbox」队列：合并各 Workspace 的徽标与页，覆盖读者的整片未读。mention 只在其中计数，绝不是准入条件。第二片是该读者写过 Message 的「最近活跃」段。回复过的 Thread 无论是否 follow 都算他的。按最新活跃降序，Host 侧每个 Workspace 上限 10，合并到页面上最多 5 条。第二片永不进入 agent 的 Inbox。打开页不确认任何内容。
 
   Thread reads 使用 Host projections（`readThread`、`threadHistory`）和 Host mutations（replies、promotion、Task actions）。 当前 Thread UI 不提供 Attention controls 或 observations。这些 controls 的 Host Remote methods 留给后续自有 UI。 Browser 会持久化四样东西。Team navigation mode、Workspace selection、最近选中的 Project 或 Thread，还有 Inbox 页位置。回到 Team 时恢复位置。unread 或 Attention 不持久化。
+
+  Latest Threads tab 经生成的 Remote 合同消费两个只读查询（`projectLatestThreads`、`projectLatestThreadsState`），只保留 presentation state：每个 snapshot 一个查询代际，每次分页与 state 复核各一个 request epoch，行、token、排序在任何地方都不留 durable 副本。token 与 cursor 只按签发原样回传——不解析、不持久化、不带进 reply 或 claim。
+
+  刷新成功整体换掉 snapshot 并回首屏；被取代代际的迟到响应丢弃而不合并，一般的 Project invalidation 只触发一次 state 复核（提示计数与卡片 metadata 更新，列表与滚动不动），Host 报告已不可见的内容只凭 Host 的结论移除。
 
   Agent Inbox 仍由 Host 持有，并通过 `team_inbox` 提供。
 - Sidebar row order（Projects/Agents）是每个 browser 的 Human presentation preference，保存在 `localStorage`。加载时折叠到 Remote default order 上。保留的 refs 保持顺序，移除的 refs 丢弃，新的 refs 追加。它从不成为 ledger fact。Whole-row native drag 复用 Harness list interaction model。它是 Team-owned rows 唯一的重排控件。

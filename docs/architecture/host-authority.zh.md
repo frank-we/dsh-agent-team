@@ -88,6 +88,16 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 一页读取沿 fact ledger 走到超出 limit 的第一个匹配为止。catalog 读取再多一次对 scope 内 Thread 的目录过滤，以及每个 Task 行一次活 Claim 查询。这些分量必须分开报告，不合并成一个总数：只报返回行数看不出这次读取走过了什么。
 - Claim 按 Task 分桶，由重放派生的索引支撑，所以按 Task 的读取（Claim 列表、Thread 画面、Inbox 行、Task board）绝不走账本的全部 Claim。这里每个索引都由重放重建，绝不是第二份 durable 权威。
 
+- `projectLatestThreads` 与 `projectLatestThreadsState` 是覆盖单个 Project 当前可见 Threads 全集的只读查询。它们是投影，不是第二份账本或第二份可见性存储：每个答案都经 `project-latest-threads.ts` 的窄读取面从账本重导，该模块不存任何 durable 数据，签发签名快照 token 也不是 ledger operation。
+
+  每个 Thread 最后提交的一条 Message（anchor 或回复）是排序键——不是最后一条 Activity，不是墙钟时间，也不是 Thread 的创建 sequence。最后 Message 更晚的 Thread 排得更前，与两者各自何时创建无关。同一 Message 时间的并列按 Message sequence 倒序，再以 `threadRef` 作稳定次级键。
+
+  Host 对两个查询都用同一账本边界求值；不带 cursor 的首查在当前账本 head 开一个新快照并返回其首页。cursor 是不透明的、绑定到该快照与一个扫描位置，过期时被拒绝而不是被静默重开。
+
+  `projectLatestThreadsState` 对既有快照复核：调用方已展示的 `knownThreadRefs` 中哪些现在仍可见，以及快照的 `evaluatedThroughSequence` 之后有多少个不同的可见 Thread 提交了新 Message。这个计数——每个 Thread 一次，不是每条 Message 一次——就是最新 tab 上的更新提示。
+
+  两个查询都不确认 Main 或 Thread 未读、不写 `team/thread-read` receipt、不推进任何投影版本，所以都不会唤醒 `changes()` 订阅者。打开最新 tab 不是 Thread read；点击卡片进入的是原有路由路径。
+
 ## Session 持久化与重放
 - Bundle 目标为 DSH `0.2.1-rc.2`。Bundle 的 Session persistence 使用当前 DSH schema。随附的 JSONL backend 会自行迁移已发布的旧格式（v0/v1/v2 → V3 → V4），旧格式 Session 数据无需手动处置。这个 DSH Session-schema 策略不会抹掉 Team operation history。Team 有意保留针对旧版、Message-level `occurredAt` 之前 records 的窄 replay normalization。
 - 普通存储的 Message operations 在加载时使用包裹 operation 的 instant。旧 `team/thread-read` snapshot anchors 与 Message facts 从来源 Message operation 解析 instant。只在必要时回退到 read operation。而 snapshot 正是唯一仍会走到这条 normalization 的记录形态。snapshot 把 Message anchors 与 Thread facts 连同消费掉的 Inbox delta 一起冻结在记录里。
