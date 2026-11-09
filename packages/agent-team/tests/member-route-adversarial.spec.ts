@@ -223,7 +223,7 @@ const coldBoot = async (root: string, hostDefault?: { readonly provider: string;
   const adapter = new AdversaryAdapter()
   adapter.windows.set('mock', 320_000).set('pinned', 320_000)
   const harness = await bootMemberHarness(adapter, 'jsonl', { root }, true, 'sqlite',
-    hostDefault === undefined ? undefined : { hostDefaultSelection: hostDefault })
+    hostDefault === undefined ? { realMeter: true } : { realMeter: true, hostDefaultSelection: hostDefault })
   harnesses.push(harness)
   const status = harness.ctx.agentTeam.members()[0]!
   const agent = harness.ctx.agents.get(status.member.sessionId)!

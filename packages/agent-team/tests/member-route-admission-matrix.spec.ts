@@ -99,7 +99,7 @@ interface Boot {
 const boot = async (adapter: MatrixAdapter, backend: 'memory' | 'sqlite' = 'memory',
   hostDefaultSelection?: { readonly provider: string; readonly model: string }): Promise<Boot> => {
   const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, backend,
-    hostDefaultSelection === undefined ? undefined : { hostDefaultSelection })
+    hostDefaultSelection === undefined ? { realMeter: true } : { realMeter: true, hostDefaultSelection })
   harnesses.push(harness)
   return { harness, adapter, team: harness.ctx.agentTeam }
 }
@@ -666,7 +666,7 @@ describe('M05 route admission matrix', () => {
     // summary checkpoint is still the surface the new route resumes on.
     const reopened = new MatrixAdapter()
     reopened.windows.set('mock', 320_000).set('pinned', 320_000)
-    const boot1 = await bootMemberHarness(reopened, 'jsonl', { root }, true, 'sqlite')
+    const boot1 = await bootMemberHarness(reopened, 'jsonl', { root }, true, 'sqlite', { realMeter: true })
     harnesses.push(boot1)
     const status = boot1.ctx.agentTeam.members().find(item => item.member.memberId === memberId)!
     expect(status.member.model).toEqual({ provider: 'mock', model: 'pinned' })

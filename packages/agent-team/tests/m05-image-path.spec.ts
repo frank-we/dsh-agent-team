@@ -36,7 +36,7 @@ async function admittedImage(home: string): Promise<ImageBlock> {
 
 async function setup(imageCapable = true, realCompaction = false) {
   const adapter = new ImageAdapter(imageCapable)
-  const boot = await bootMemberHarness(adapter, 'jsonl', undefined, realCompaction, 'sqlite')
+  const boot = await bootMemberHarness(adapter, 'jsonl', undefined, realCompaction, 'sqlite', realCompaction ? { realMeter: true } : undefined)
   boots.push(boot)
   const added = await boot.ctx.agentTeam.addMember({ requestId: requestId('image-member'), workspaceId: boot.workspaceId, handle: 'image-probe', description: 'Image path evidence', presetId: 'team-member', projectRefs: [] })
   const agent = boot.ctx.agents.get(added.status.member.sessionId)

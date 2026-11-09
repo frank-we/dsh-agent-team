@@ -104,7 +104,7 @@ interface Journey {
 
 const setup = async (tag: string): Promise<Journey> => {
   const adapter = new ProofAdapter()
-  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
+  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite', { realMeter: true })
   harnesses.push(harness)
   const added = await harness.ctx.agentTeam.addMember({
     requestId: requestId(tag), workspaceId: harness.workspaceId,
@@ -172,7 +172,7 @@ const tearDown = async (journey: Journey): Promise<string> => {
 const coldBoot = async (root: string, hostDefault?: { readonly provider: string; readonly model: string }): Promise<Journey> => {
   const adapter = new ProofAdapter()
   const harness = await bootMemberHarness(adapter, 'jsonl', { root }, true, 'sqlite',
-    hostDefault === undefined ? undefined : { hostDefaultSelection: hostDefault })
+    hostDefault === undefined ? { realMeter: true } : { realMeter: true, hostDefaultSelection: hostDefault })
   harnesses.push(harness)
   const status = harness.ctx.agentTeam.members()[0]!
   const agent = harness.ctx.agents.get(status.member.sessionId)!
@@ -1543,7 +1543,7 @@ describe('M05 rework: the continuation chain rechecks its owner after every star
 
   it('S5: a Member suspended while its activation attached publishes no handle', async () => {
     const adapter = new ProofAdapter()
-    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite', { realMeter: true })
     harnesses.push(harness)
     const registry = harness.ctx.workspaceRegistry as unknown as {
       get: (id: never) => { attachSession: (id: never) => Promise<void> } | undefined
@@ -2116,7 +2116,7 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
 
   it('C2: a lease revoked inside setup publishes no Agent for a Member that no longer runs it', async () => {
     const adapter = new ProofAdapter()
-    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite', { realMeter: true })
     harnesses.push(harness)
     const presets = harness.ctx.agentPresets as unknown as {
       mount: (ctx: never, presetId: string) => Promise<void>
@@ -2163,7 +2163,7 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
 
   it('C3: an activation that failed under a withdrawn lease writes no stale diagnostic', async () => {
     const adapter = new ProofAdapter()
-    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite', { realMeter: true })
     harnesses.push(harness)
     const presets = harness.ctx.agentPresets as unknown as {
       mount: (ctx: never, presetId: string) => Promise<void>

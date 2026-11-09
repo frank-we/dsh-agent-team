@@ -95,7 +95,7 @@ const boot = async (backend: 'memory' | 'sqlite' = 'memory'): Promise<Boot> => {
   const adapter = new RegressionAdapter()
   adapter.windows.set('mock', 320_000).set('pinned', 320_000).set('other', 320_000)
     .set('legacy-a', 320_000).set('legacy-b', 320_000).set('config-route', 320_000)
-  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, backend)
+  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, backend, { realMeter: true })
   harnesses.push(harness)
   return { harness, adapter, team: harness.ctx.agentTeam }
 }
@@ -362,7 +362,7 @@ describe('S17 — the M04 rows R1–R4 hold with the route admission live', () =
 
     const reopenedAdapter = new RegressionAdapter()
     reopenedAdapter.windows.set('mock', 320_000).set('pinned', 320_000)
-    const reopened = await bootMemberHarness(reopenedAdapter, 'jsonl', { root }, true, 'sqlite')
+    const reopened = await bootMemberHarness(reopenedAdapter, 'jsonl', { root }, true, 'sqlite', { realMeter: true })
     harnesses.push(reopened)
     const reloaded = reopened.ctx.agentTeam.memberModelTarget({ memberId, workspaceId: reopened.workspaceId })
     expect(reloaded.target).toEqual({ provider: 'mock', model: 'pinned' })
