@@ -185,6 +185,29 @@ describe('Host Latest Threads query boundary', () => {
     expect(items).not.toContain(sourced.thread.threadRef)
   })
 
+  it('advances the scan past an invisible sourced row without eating a page slot', async () => {
+    const test = await bootTeam()
+    const projectRef = await seedProject(test)
+    const early = committed(await startAsHuman(test, projectRef, 'discussion', 'started first'))
+    // The sourced Task Thread between them is the invisible row: its own anchor
+    // carries the newest Message at start time, but its card never shows.
+    await startAsHuman(test, projectRef, 'task', 'sourced between', [early.thread.threadRef])
+    const late = withTask(committed(await startAsHuman(test, projectRef, 'task', 'started last')))
+    // Newest first, the hidden sourced row sits between two visible ones: the
+    // scan must step over it and still fill the page from real positions.
+    const page = test.ctx.agentTeam.projectLatestThreads({ workspaceId: alpha, projectRef, limit: 2 })
+    expect(page.items.map(item => item.card.threadRef)).toEqual([late.thread.threadRef, early.thread.threadRef])
+    expect(page.hasMore).toBe(false)
+    expect(page.nextCursor).toBeNull()
+    const walked = test.ctx.agentTeam.projectLatestThreads({ workspaceId: alpha, projectRef, limit: 1 })
+    expect(walked.items.map(item => item.card.threadRef)).toEqual([late.thread.threadRef])
+    expect(walked.hasMore).toBe(true)
+    const second = test.ctx.agentTeam.projectLatestThreads({ workspaceId: alpha, projectRef, limit: 1, cursor: walked.nextCursor! })
+    expect(second.items.map(item => item.card.threadRef)).toEqual([early.thread.threadRef])
+    expect(second.hasMore).toBe(false)
+    expect(second.nextCursor).toBeNull()
+  })
+
   it('writes nothing and moves no read standing while opening pages and re-checking a snapshot', async () => {
     const test = await bootTeam()
     const projectRef = await seedProject(test)
@@ -277,6 +300,28 @@ describe('Latest Threads ordering against a controlled clock', () => {
     await claimOn(ledger, agent, task.task.taskRef, task.thread.revision)
     const refs = ledger.latestThreadsWithNewMessages(human, { workspaceId: alpha, projectRef, afterSequence: boundary })
     expect([...refs].sort()).toEqual([first.thread.threadRef, second.thread.threadRef, anchor.thread.threadRef].sort())
+  })
+
+  it('keeps a closed Task Thread listed and reads the same set for a Member who never read or followed anything', async () => {
+    const { ledger, projectRef, agent, latest } = await seedClockLedger(new MemoryMediaPool(), () => clock)
+    const plain = (await startThread(ledger, 'discussion', 'a plain discussion', projectRef)).value
+    const work = withTask((await startThread(ledger, 'task', 'a task to finish', projectRef)).value)
+    const closed = committed((await ledger.changeTask({ requestId: requestId('close'), actor: human, workspaceId: alpha,
+      taskRef: work.task.taskRef, action: 'close', baseRevision: work.thread.revision })).value)
+    expect(closed.task).toMatchObject({ status: 'closed' })
+    const expected = [work.thread.threadRef, plain.thread.threadRef]
+    const forHuman = latest.page(human, { workspaceId: alpha, projectRef })
+    expect(forHuman.items.map(item => item.card.threadRef)).toEqual(expected)
+    expect(forHuman.items[0]!.card.task!.status).toBe('closed')
+    // The Member has issued no read and no follow: candidacy is visibility, not
+    // the reader's private state. The Remote face is Human-only by contract, so
+    // the equal-set check runs at the ledger authority seam it derives from;
+    // the material lists sources in ledger order, so align rows by threadRef.
+    const forAgent = new Map(ledger.latestThreadMaterial(agent, { workspaceId: alpha, projectRef, throughSequence: ledger.headSequence() })
+      .map(row => [row.threadRef, row]))
+    expect([...forAgent.keys()].sort()).toEqual([...expected].sort())
+    expect(forHuman.items.map(item => [item.card.threadRef, item.latestMessage.occurredAt] as const))
+      .toEqual(expected.map(threadRef => [threadRef, forAgent.get(threadRef)!.latestMessage!.occurredAt] as const))
   })
 
   it('replays the same order and the same latest Message after a cold rebuild of the same ledger', async () => {
