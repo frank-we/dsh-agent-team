@@ -318,6 +318,13 @@ interface LaneDeliveryState {
    * them as delivered by a notice that never named them.
    */
   readonly undelivered: readonly AgentTeamThreadRef[]
+  /**
+   * Main stream entries the last notice could not render — the section cap or
+   * the character budget dropped them. They keep their facts out of the next
+   * signature exactly like an unrendered Thread, so the notice that never
+   * named them is never what `covered` records.
+   */
+  readonly undeliveredMain?: readonly { readonly projectRef: AgentTeamProjectRef; readonly sequences: readonly number[] }[]
 }
 
 /** One Member's delivery state per lane: each lane keeps its own coverage, attempts and undelivered bookkeeping. */
@@ -390,6 +397,10 @@ interface NotificationVerificationInFlight {
 }
 
 /** Which verification writes a stop unit: a lane's own failure, or an explicit whole-stage one. */
+/** The fact identity one Main stream entry presents, or undefined for an entry that carries none (a card). */
+const mainEntryRef = (entry: AgentTeamMainTimelineEntry): string | undefined =>
+  entry.kind === 'message' ? entry.message.messageRef : entry.kind === 'activity' ? entry.activity.activityRef : undefined
+
 interface NotificationStopWrite {
   /** The lane that attempted the stage; absent for an explicit whole-stage re-verification. */
   readonly lane: NotificationLane | undefined
@@ -3180,13 +3191,39 @@ export default class AgentTeam extends TypertRemoteService {
       }
       return owed
     }
+    // The same rule over Main stream entries (M05-P2): a Main entry the source
+    // never rendered is debt, exactly like an unrendered Thread. Walking only
+    // `material.threads` here let a Main entry the notice never named be
+    // counted as delivered, and the debt it stood for was swallowed by the
+    // batch's full signature — the notice then stood down and the Main facts
+    // stayed owed with nothing retrying them.
+    const unpaidMain = (lane: 'timely' | 'ordinary', source: NoticeSourceBinding | undefined, material: LaneMaterial): readonly { readonly projectRef: AgentTeamProjectRef; readonly sequences: readonly number[] }[] => {
+      if (source === undefined) return []
+      const rendered = new Set(source.factRefs)
+      const owed = new Map<string, { readonly projectRef: AgentTeamProjectRef; readonly sequences: number[] }>()
+      for (const { project, entries } of material.main) {
+        const unpaid: number[] = []
+        for (const entry of entries) {
+          const ref = mainEntryRef(entry)
+          if (ref === undefined) continue
+          const delivered = lane === 'timely' ? rendered.has(ref) : !source.omissions.includes(ref)
+          if (!delivered) unpaid.push(entry.sequence)
+        }
+        if (unpaid.length > 0) owed.set(project.projectRef, { projectRef: project.projectRef, sequences: unpaid })
+      }
+      return [...owed.values()].map(entry => ({ ...entry, sequences: Object.freeze([...entry.sequences]) }))
+    }
     const verify = (lane: 'timely' | 'ordinary', batch: string | undefined, material: LaneMaterial): LaneDeliveryState | undefined => {
       if (batch === undefined) return undefined
       const plan = this.inboxDeliveryPlan(material.threads, material.main)
       // The digest anchors the whole record the dead process planned, so a
       // changed material re-presents instead of trusting a stale record.
       if (plan.delivered === '' || deliveryBatchId(plan.delivered) !== batch) return undefined
-      return { covered: plan.delivered, attempt: previous?.[lane]?.attempt ?? 0, undelivered: [...unpaidThreads(lane, sources?.[lane], material)] }
+      return {
+        covered: plan.delivered, attempt: previous?.[lane]?.attempt ?? 0,
+        undelivered: [...unpaidThreads(lane, sources?.[lane], material)],
+        undeliveredMain: [...unpaidMain(lane, sources?.[lane], material)],
+      }
     }
     const timely = verify('timely', batches.timely, lanes.timely)
     const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)
@@ -4203,9 +4240,9 @@ export default class AgentTeam extends TypertRemoteService {
 
   private inboxDeliveryPlan(notifications: readonly LaneThreadMaterial[],
     main: ReturnType<AgentTeamLedger['mainNotificationFacts']>,
-    coverage?: { readonly covered?: string | undefined; readonly undelivered?: readonly AgentTeamThreadRef[] | undefined }): InboxDeliveryPlan {
+    coverage?: { readonly covered?: string | undefined; readonly undelivered?: readonly AgentTeamThreadRef[] | undefined; readonly undeliveredMain?: readonly { readonly projectRef: AgentTeamProjectRef; readonly sequences: readonly number[] }[] | undefined }): InboxDeliveryPlan {
     return planInboxDelivery({ threads: notifications, main: main.map(({ project, entries }) => ({ projectRef: project.projectRef, entries })),
-      covered: coverage?.covered, undelivered: coverage?.undelivered })
+      covered: coverage?.covered, undelivered: coverage?.undelivered, undeliveredMain: coverage?.undeliveredMain })
   }
 
   private notificationIdentity(notifications: readonly LaneThreadMaterial[], main: ReturnType<AgentTeamLedger['mainNotificationFacts']> = []): string {
@@ -4329,6 +4366,7 @@ export default class AgentTeam extends TypertRemoteService {
       timely: lanes.timely, ordinary: lanes.ordinary,
       covered: { timely: previous?.timely?.covered, ordinary: previous?.ordinary?.covered },
       undelivered: { timely: previous?.timely?.undelivered, ordinary: previous?.ordinary?.undelivered },
+      undeliveredMain: { timely: previous?.timely?.undeliveredMain, ordinary: previous?.ordinary?.undeliveredMain },
     })
     // A recovery cause is bounded to ONE notice per activation: the uncertain
     // window's hint is the timely lane's own summons, and an ordinary backlog
@@ -4356,6 +4394,7 @@ export default class AgentTeam extends TypertRemoteService {
       ordinaryPlan = this.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main, {
         covered: after?.ordinary?.covered,
         undelivered: after?.ordinary?.undelivered,
+        undeliveredMain: after?.ordinary?.undeliveredMain,
       })
     }
     if (ordinaryPlan.trigger === undefined) {

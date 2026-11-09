@@ -24,7 +24,7 @@
 
 import { createHash } from 'node:crypto'
 import type { AgentTeamInboxItem, AgentTeamInboxReminder } from './types/requests-results.ts'
-import type { AgentTeamActivityRef, AgentTeamProject, AgentTeamThreadReadFact, AgentTeamThreadRef } from './types/entities.ts'
+import type { AgentTeamActivityRef, AgentTeamProject, AgentTeamProjectRef, AgentTeamThreadReadFact, AgentTeamThreadRef } from './types/entities.ts'
 import type { AgentTeamMainTimelineEntry } from './types/requests-results.ts'
 import { planInboxDelivery, type InboxDeliveryPlan, type InboxMainUnread } from './inbox-delivery.ts'
 
@@ -124,13 +124,18 @@ export function planTwoLaneInboxDelivery(input: {
   readonly ordinary: LaneMaterial
   readonly covered?: { readonly timely?: string | undefined; readonly ordinary?: string | undefined }
   readonly undelivered?: { readonly timely?: readonly AgentTeamThreadRef[] | undefined; readonly ordinary?: readonly AgentTeamThreadRef[] | undefined }
+  /** Main stream entries each lane's last notice could not render, by Project and sequence. */
+  readonly undeliveredMain?: {
+    readonly timely?: readonly { readonly projectRef: AgentTeamProjectRef; readonly sequences: readonly number[] }[] | undefined
+    readonly ordinary?: readonly { readonly projectRef: AgentTeamProjectRef; readonly sequences: readonly number[] }[] | undefined
+  }
 }): TwoLaneInboxDeliveryPlan {
   const toPlan = (material: LaneMaterial): InboxMainUnread[] =>
     material.main.map(({ project, entries }) => ({ projectRef: project.projectRef, entries }))
   return Object.freeze({
     timely: planInboxDelivery({ threads: input.timely.threads, main: toPlan(input.timely),
-      covered: input.covered?.timely, undelivered: input.undelivered?.timely }),
+      covered: input.covered?.timely, undelivered: input.undelivered?.timely, undeliveredMain: input.undeliveredMain?.timely }),
     ordinary: planInboxDelivery({ threads: input.ordinary.threads, main: toPlan(input.ordinary),
-      covered: input.covered?.ordinary, undelivered: input.undelivered?.ordinary }),
+      covered: input.covered?.ordinary, undelivered: input.undelivered?.ordinary, undeliveredMain: input.undeliveredMain?.ordinary }),
   })
 }

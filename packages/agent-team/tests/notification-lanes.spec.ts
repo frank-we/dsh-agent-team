@@ -163,3 +163,39 @@ describe('the notice source binds the delivery contract onto its own surface', (
     expect(visibleTeamSurface(noticeSession({ ...teamMessageSurface(text, [], [], binding), lane: 'urgent' }) as never)).toEqual([])
   })
 })
+
+describe('a Main entry the last notice could not render is debt, not coverage', () => {
+  const mainEntry = (sequence: number, direct: boolean): AgentTeamMainTimelineEntry => ({
+    kind: 'message', sequence, occurredAt: '', unread: true, direct,
+    message: { projectRef: project, messageRef: `message:main-${sequence}` as AgentTeamMessageRef, body: 'body', sequence, occurredAt: '' },
+    mentions: [],
+  }) as unknown as AgentTeamMainTimelineEntry
+
+  it('keeps an unrendered Main entry out of the covered signature, so an unchanged rederivation re-presents it (P2)', () => {
+    const threads = [laneMaterial([messageFact(1, false)])]
+    const asProject = { project: { projectRef: project } as AgentTeamProject, entries: [mainEntry(7, true), mainEntry(8, false)] }
+    const main = [asProject]
+    const first = planTwoLaneInboxDelivery({ timely: { threads: [], main }, ordinary: { threads, main } })
+    expect(first.ordinary.delivered).not.toBe('')
+    // With no debt recorded, an unchanged plan stands down.
+    const answered = planTwoLaneInboxDelivery({
+      timely: { threads: [], main }, ordinary: { threads, main },
+      covered: { ordinary: first.ordinary.delivered },
+    })
+    expect(answered.ordinary.trigger).toBeUndefined()
+
+    // The notice never rendered the timely Main entry: that entry is debt, so
+    // the covered signature no longer names it and the same material
+    // re-presents instead of standing down.
+    const owed = planTwoLaneInboxDelivery({
+      timely: { threads: [], main }, ordinary: { threads, main },
+      covered: { ordinary: first.ordinary.delivered },
+      undeliveredMain: { ordinary: [{ projectRef: project, sequences: [7] }] },
+    })
+    expect(owed.ordinary.delivered).not.toBe(first.ordinary.delivered)
+    expect(owed.ordinary.trigger).toBe('immediate')
+    // The entry keeps its place in the signature: the owed facts still enter
+    // it, exactly like an unrendered Thread's facts do.
+    expect(owed.ordinary.signature).toBe(first.ordinary.signature)
+  })
+})

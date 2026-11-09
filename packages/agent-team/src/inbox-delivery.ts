@@ -37,6 +37,14 @@ export interface InboxDeliveryInput {
    * last attempt actually answered are the ones `covered` may match.
    */
   readonly undelivered?: readonly AgentTeamThreadRef[] | undefined
+  /**
+   * Main stream entries the last notice could not render, by Project and
+   * sequence. A Main entry the notice never presented is debt exactly like an
+   * unrendered Thread: it keeps its facts out of the next signature, so an
+   * unchanged rederivation re-attempts it instead of treating the notice that
+   * never named it as having answered it.
+   */
+  readonly undeliveredMain?: readonly { readonly projectRef: AgentTeamProjectRef; readonly sequences: readonly number[] }[] | undefined
 }
 
 export interface InboxThreadPlan {
@@ -75,8 +83,14 @@ export function planInboxDelivery(input: InboxDeliveryInput): InboxDeliveryPlan 
     if (now.length > 0 && !undelivered.has(threadRef)) delivered.push([threadRef, ...now])
     threads.push(Object.freeze({ threadRef, role: item.attention === undefined ? 'member' : 'follower' }))
   }
+  const undeliveredMain = new Set((input.undeliveredMain ?? []).flatMap(entry => entry.sequences.map(sequence => `${entry.projectRef}:${sequence}`)))
   for (const { projectRef, entries } of input.main) {
-    if (entries.length > 0) { immediate.push([projectRef, ...entries.map(entry => entry.sequence)]); delivered.push([projectRef, ...entries.map(entry => entry.sequence)]) }
+    if (entries.length === 0) continue
+    immediate.push([projectRef, ...entries.map(entry => entry.sequence)])
+    // The same filter the Thread side applies: an entry the notice could not
+    // render is not what `covered` records.
+    const rendered = entries.filter(entry => !undeliveredMain.has(`${projectRef}:${entry.sequence}`))
+    if (rendered.length > 0) delivered.push([projectRef, ...rendered.map(entry => entry.sequence)])
   }
   const signature = immediate.length === 0 ? '' : JSON.stringify(immediate)
   const covered = delivered.length === 0 ? '' : JSON.stringify(delivered)
