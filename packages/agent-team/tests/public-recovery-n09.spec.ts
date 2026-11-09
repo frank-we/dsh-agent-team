@@ -1529,7 +1529,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     }
   }, 60_000)
 })
-  it('a spend an earlier review made is not retracted by a later review covering a different verification', async () => {
+  it('a superseded verification never reaches the spend check, so a later review cannot hand its late failure back the stop', async () => {
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('Acknowledged.'))
     adapter.enqueue(textResponse('Acknowledged.'))
@@ -1573,11 +1573,14 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
       secondReview.resolve(true)
       expect(await r2).toBe('applied')
 
-      // 3. V3 answers with a failure LATER than both reviews: the spend the
-      // first review made is still in force, so nothing is rebuilt.
+      // 3. V3 answers with a failure LATER than both reviews. The same-lane
+      // token has already moved on to V5, so V3's result is refused before it
+      // can reach the spend check or write a unit — this journey proves that
+      // call-chain protection, not that the spend record must accumulate.
       firstVerify.resolve(false)
       await v3
-      // 4. V5 answers with a failure too: a spend of its own, also honoured.
+      // 4. V5 answers with a failure too: it holds the current token, so its own
+      // result is classified on its merits and the same spend record covers it.
       secondVerify.resolve(false)
       await v5
       await agent.whenIdle()
