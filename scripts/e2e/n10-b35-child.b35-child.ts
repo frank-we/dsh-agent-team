@@ -28,19 +28,21 @@
  */
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, stat, chmod } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { zstdDecompressSync } from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
-// The rendered child sits in the Harness checkout's apps/web/tests, so the
-// shipped Session-format decoder is resolved by relative path: this package
-// is a workspace source, not a linked bare dependency of that checkout.
-import { scanLog } from '../../../packages/session/session-persistence-jsonl/src/format.ts'
+import { Context } from '@deepseek-ai/cordis'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+// The shipped Session-format zstd frame scanner is resolved by relative path:
+// this package is a workspace source of the Harness checkout the rendered
+// child sits in. The logical prefix itself comes from the shipped public
+// reader (`@deepseek-ai/dsh-session-persistence-jsonl`).
 import { scanZstdFrames } from '../../../packages/session/session-persistence-jsonl/src/zstd.ts'
 
 const role = process.env.N10_B35_ROLE ?? 'smoke'
@@ -117,6 +119,126 @@ function stage(label: string): void {
   process.stderr.write(`b35 stage: ${label}\n`)
 }
 
+/**
+ * Deterministic lossless canonical JSON for event digests (n10 digest v1):
+ * object keys sorted recursively, arrays in order, `undefined` fields
+ * dropped. sha256 over this form is the per-event identity digest; both the
+ * producer's live freeze and the observer's durable read use the same
+ * function, so a digest equality proves the COMPLETE payload matched.
+ */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null)
+  if (Array.isArray(value)) return `[${value.map(entry => stableStringify(entry)).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableStringify(entry)}`).join(',')}}`
+}
+
+/** sha256 over the event's complete envelope + payload in the n10 digest v1 form. */
+function eventDigest(event: { type: string; seq?: number; time?: number; data?: unknown }): string {
+  return createHash('sha256')
+    .update(stableStringify({ type: event.type, seq: event.seq, time: event.time, data: event.data }))
+    .digest('hex')
+}
+
+/** One frozen event identity: seq/type/time plus the complete-payload digest. */
+interface FrozenEvent {
+  readonly seq: number | undefined
+  readonly type: string
+  readonly time: number | undefined
+  readonly digest: string
+}
+
+function freezeEvent(event: { type: string; seq?: number; time?: number; data?: unknown }): FrozenEvent {
+  return { seq: event.seq, type: event.type, time: event.time, digest: eventDigest(event) }
+}
+
+interface SessionEventLike {
+  readonly type: string
+  readonly seq?: number
+  readonly time?: number
+  readonly data?: unknown
+}
+
+/** The physical frame facts of one session's current-generation log file. */
+async function physicalFacts(sessionId: string): Promise<{ path: string | undefined; files: Array<{ file: string; size: number; sha256: string; frames: number; tornStart: number | undefined }> }> {
+  const files: Array<{ file: string; size: number; sha256: string; frames: number; tornStart: number | undefined }> = []
+  for (const file of await walk(world.sessions)) {
+    if (!file.endsWith('.zstd')) continue
+    const identity = await fileIdentity(file)
+    if (identity === undefined) continue
+    let frames = -1
+    let tornStart: number | undefined
+    try {
+      const raw = await readFile(file)
+      const scan = scanZstdFrames(raw)
+      frames = scan.frames.length
+      tornStart = scan.tornStart
+    } catch (error) {
+      tornStart = -1
+      stage(`physical scan failed for ${file}: ${String(error)}`)
+    }
+    files.push({ file, ...identity, frames, tornStart })
+  }
+  const own = files.filter(file => file.file.includes(sessionId))
+  return { path: own[0]?.file, files: own.length > 0 ? own : files }
+}
+
+/**
+ * Read ONE stored Session's logical prefix through the SHIPPED public reader
+ * (`@deepseek-ai/dsh-session-persistence-jsonl` open(read)+read), which
+ * decodes complete frames AND recovers complete JSONL records from a torn
+ * final frame — exactly the certified reader's semantics. Physical frame
+ * facts are recorded separately. Read-only: no Host, no activation, no
+ * logical writes; the reader's own physical actions stay single-file.
+ */
+async function readOriginalSession(sessionId: string, targetMarker: string | undefined): Promise<Record<string, unknown>> {
+  const readerCtx = new Context()
+  await readerCtx.plugin(JsonlPersistence, { root: world.sessions })
+  // The reader's own physical actions (root encoding check, directory scans)
+  // are the certified reader's normal behaviour, recorded separately below.
+  const persistence = (readerCtx as unknown as {
+    sessionPersistence: {
+      open(id: unknown, access: 'read'): Promise<{ read(offset?: number): Promise<{ events: ReadonlyArray<SessionEventLike> }>; close(): Promise<void> }>
+    }
+  }).sessionPersistence
+  let events: Array<FrozenEvent & { targetMarker: boolean }> = []
+  let reason: string | undefined
+  try {
+    const handle = await persistence.open(SessionId(sessionId), 'read')
+    const read = await handle.read(0)
+    events = (read.events as ReadonlyArray<SessionEventLike>).map(event => ({
+      ...freezeEvent(event),
+      targetMarker: targetMarker !== undefined && JSON.stringify(event.data ?? {}).includes(targetMarker),
+    }))
+    await handle.close()
+  } catch (error) {
+    reason = String(error)
+  }
+  const physical = await physicalFacts(sessionId)
+  try {
+    await (readerCtx as unknown as { fiber: { dispose(): Promise<void> } }).fiber.dispose()
+  } catch (error) {
+    stage(`reader context dispose failed: ${String(error)}`)
+  }
+  return {
+    ok: reason === undefined, reason,
+    sessionId, path: physical.path,
+    reader: '@deepseek-ai/dsh-session-persistence-jsonl open(read)+read(0) — shipped certified reader',
+    digestSpec: 'sha256 over stable-json-v1 of {type,seq,time,data} (lossless, key-sorted)',
+    // The target identity is the notice's OWN `user/message` event: the
+    // rendered context projection can also carry the same Thread text, so a
+    // raw marker count is reported for transparency while the notice-count is
+    // the event the windows' assertions pin on.
+    targetMarkerHits: events.filter(event => event.targetMarker).length,
+    targetMarkerTypes: events.filter(event => event.targetMarker).map(event => event.type),
+    targetNoticeHits: events.filter(event => event.targetMarker && event.type === 'user/message').length,
+    logicalEvents: events,
+    physical,
+  }
+}
+
 /** Wait for a condition with a bounded deadline; never guess a fixed delay. */
 async function waitFor(what: string, holds: () => boolean, deadlineMs = 30_000): Promise<void> {
   const deadline = Date.now() + deadlineMs
@@ -147,6 +269,32 @@ async function teamScope(ctx: Awaited<ReturnType<typeof runProfile>>['ctx']): Pr
   })
 }
 
+/** Locate ONE stored Session's current-generation log file under the lane root. */
+async function locateSessionLog(sessionId: string): Promise<string> {
+  for (const file of await walk(world.sessions)) {
+    if (file.endsWith('.zstd') && file.includes(sessionId)) return file
+  }
+  throw new Error(`the member Session log is not found under the lane root: ${world.sessions}`)
+}
+
+/** Freeze the target notice's `user/message` LIVE position and its notice identity. */
+function captureTargetLiveIndex(events: readonly { readonly type: string; readonly seq?: number; readonly data?: unknown }[]): Record<string, unknown> {
+  const marker = process.env.N10_B35_TARGET_MARKER
+  if (marker === undefined) return { marker: false }
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!
+    // The target input is the notice's OWN user/message (the admitted notice);
+    // the same text also rides the inbox splice and the rendered context, so
+    // the position freeze pins the notice event itself.
+    if (event.type !== 'user/message') continue
+    if (JSON.stringify(event.data ?? {}).includes(marker)) {
+      return { marker: true, index, type: event.type, seq: event.seq,
+        binding: (event.data as { source?: unknown } | undefined)?.source ?? null }
+    }
+  }
+  return { marker: true, index: -1 }
+}
+
 /** Read the original two stores without booting a Host. */
 async function observe(): Promise<Record<string, unknown>> {
   const ledger = world.ledger
@@ -155,27 +303,20 @@ async function observe(): Promise<Record<string, unknown>> {
   const walIdentity = await fileIdentity(`${ledger}-wal`)
   const sessionFiles = await walk(world.sessions)
   if (sessionFiles.length === 0) return { ok: false, reason: `missing original Session store: ${world.sessions}` }
-  const records: Array<{ file: string; size: number; sha256: string; eventTypes: string[] }> = []
+  const records: Array<{ file: string; size: number; sha256: string }> = []
   for (const file of sessionFiles) {
     const identity = await fileIdentity(file)
     if (identity === undefined) continue
-    let eventTypes: string[] = []
-    if (file.endsWith('.zstd')) {
-      // The shipped Session-format decoder, not a hand-rolled line split: it
-      // understands the catalog encoding and a torn (SIGKILL) tail.
-      const raw = await readFile(file)
-      // A Session log is a sequence of independently compressed frames; one
-      // zstdDecompressSync call would only read the header frame.
-      try {
-        const frames = scanZstdFrames(raw).frames
-        const decoded = Buffer.concat(frames.map(({ start, end }) => zstdDecompressSync(raw.subarray(start, end))))
-        eventTypes = scanLog(decoded).events.map(event => event.type)
-      } catch (error) {
-        eventTypes = [`scanLog: ${String(error)}`]
-      }
-    }
-    records.push({ file, ...identity, eventTypes })
+    records.push({ file, ...identity })
   }
+  // The member Session's logical prefix comes from the SHIPPED public reader
+  // (complete frames plus any recoverable tail records of a torn final
+  // frame); physical frame facts are recorded per file, separately.
+  const memberSession = process.env.N10_B35_MEMBER_SESSION ?? ''
+  const targetMarker = process.env.N10_B35_TARGET_MARKER
+  const logical = memberSession === ''
+    ? { ok: false, reason: 'no member session id was provided for the shipped-reader read' }
+    : await readOriginalSession(memberSession, targetMarker)
   // The ledger's tables are read-only here: a fresh observer must not write
   // or activate anything. WAL is read from its own file identity.
   let tables: Record<string, number> = {}
@@ -195,8 +336,7 @@ async function observe(): Promise<Record<string, unknown>> {
   return {
     ok: true, role, sqliteRead,
     ledger: { path: ledger, ...ledgerIdentity, wal: walIdentity ?? null, tables },
-    sessionStore: { root: world.sessions, files: records },
-    durableEventTypes: [...new Set(records.flatMap(record => record.eventTypes))],
+    sessionStore: { root: world.sessions, files: records, logical },
   }
 }
 
@@ -373,34 +513,92 @@ async function main(): Promise<void> {
     report.phase = 'claimed-before-admission'
     // The gate is never released: the fault boundary is a real held step.
   } else if (mode === 'append-cold') {
-    // "the original store holds the input but the adapter has not started" —
-    // the SECOND persistent-outcome contrast of §6 line 186, separate from the
-    // held-request window. The gate is the shipped request-preparation seam:
-    // hold `agent/request` before the loop prepares any call, so the durable
-    // store carries the appended input while NO request exists. The gate is
-    // armed before the mention so the hold is real, not a lucky race.
+    // I05 1a: the ORIGINAL store carries the same target `user/message` while
+    // the adapter never received that target request. The pin is the
+    // `llm/stream` waterfall registered here — later registration is INNER in
+    // cordis (first registered is outermost), so by the time this listener
+    // runs, the shipped checkpoint policy's own `ctx.sessions.flush(...)` has
+    // settled and the intake is durable on the ORIGINAL medium; holding
+    // without calling `next()` keeps the adapter dispatch from ever starting.
+    // The barrier self-guard then re-reads the original Session log through
+    // the shipped public reader and requires the target user/message there.
+    // No manual flush anywhere: the durability is the shipped checkpoint's.
     let claimedCold = 0
     scope.on('agent/inbox/claimed', ({ agent: subject }: { agent: unknown }) => {
       if (subject === agent) claimedCold += 1
     })
-    scope.on('agent/pre-step', async ({ agent: subject }: { agent: unknown }, next: () => unknown) => {
-      if (subject !== agent) return next()
-      // Stop before request preparation: the claim happened, the input is
-      // durable, and the adapter stays cold until the kill.
-      return { kind: 'reject' as const }
+    let checkpointHoldEntered = false
+    const hold = Promise.withResolvers<void>()
+    ctx.on('llm/stream', (options: unknown, next: () => AsyncIterable<unknown>) => {
+      if (String((options as { sessionId?: string }).sessionId) !== String(sessionId)) return next()
+      checkpointHoldEntered = true
+      return (async function* (): AsyncGenerator<unknown> {
+        await hold.promise
+        yield* (next() as AsyncIterable<unknown>)
+      })()
+    })
+    let checkpointFlushCompletions = 0
+    let checkpointFlushFailures = 0
+    ctx.on('session/flush', () => {
+      checkpointFlushCompletions += 1
+      return undefined
     })
     await scope.agentTeam.startThread({
       requestId: 'b35-append-cold-thread' as never, workspaceId: workspaceId as never,
-      projectRef, kind: 'discussion', body: '@b35-worker the append-cold window body',
+      projectRef, kind: 'discussion', body: `@b35-worker the append-cold window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
-    // The pre-step reject means the notice never reaches request input, so
-    // wait for the durable claim state instead of an admission that never
-    // comes: the claimed event plus the adapter still cold is the barrier.
-    await waitFor('the claimed notice with no request prepared', () => claimedCold > 0 && adapter.requests === 0)
+    await waitFor('the checkpoint hold to be entered after the intake append', () => checkpointHoldEntered)
     report.adapterRequests = adapter.requests
     report.claimed = claimedCold
     report.noticeAdmissions = noticeAdmissions()
-    report.phase = 'append-no-adapter-start'
+    report.checkpointHoldEntered = checkpointHoldEntered
+    report.checkpointFlushCompletions = checkpointFlushCompletions
+    report.checkpointFlushFailures = checkpointFlushFailures
+    report.targetLiveIndex = captureTargetLiveIndex(events())
+    report.phase = 'append-durable-adapter-cold'
+    // Self-guard (dated ruling 4871): the ORIGINAL medium must already carry
+    // the same target user/message before the barrier is reported.
+    report.originalSession = await readOriginalSession(String(sessionId), process.env.N10_B35_TARGET_MARKER)
+  } else if (mode === 'append-unflushed') {
+    // I05 1b: the target input is appended live but never reaches the original
+    // medium before the kill. The shipped checkpoint/writer stay intact; the
+    // EXTERNAL fault is the member Session's own log turning read-only at a
+    // disclosed moment, so the writer's next durable append fails with a real
+    // EACCES and its designed drain-pause path retains the batch in memory,
+    // while the fail-closed checkpoint keeps the adapter cold. The fault is
+    // armed inside this listener — a later registration, so it runs after the
+    // shipped policy's own pre-step flush, leaving that flush to persist the
+    // turn boundary durably. The barrier self-guard re-reads the ORIGINAL
+    // medium (read-only) and requires the target user/message ABSENT.
+    let claimedCold = 0
+    scope.on('agent/inbox/claimed', ({ agent: subject }: { agent: unknown }) => {
+      if (subject === agent) claimedCold += 1
+    })
+    let checkpointFlushCompletions = 0
+    ctx.on('session/flush', () => { checkpointFlushCompletions += 1; return undefined })
+    scope.on('agent/pre-step', async ({ agent: subject }: { agent: unknown }, next: () => unknown) => {
+      if (subject !== agent) return next()
+      const log = await locateSessionLog(String(sessionId))
+      await chmod(log, 0o444)
+      report.fault = { kind: 'session-log-read-only', path: log, mode: '0o444',
+        reason: 'external fault injection, disclosed: the shipped writer\'s next durable append fails with EACCES' }
+      return next()
+    })
+    await scope.agentTeam.startThread({
+      requestId: 'b35-append-unflushed-thread' as never, workspaceId: workspaceId as never,
+      projectRef, kind: 'discussion', body: `@b35-worker the append-unflushed window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
+    })
+    await waitFor('the target input appended live with the checkpoint flush failed', () =>
+      claimedCold > 0 && noticeAdmissions() > 0 && adapter.requests === 0)
+    report.adapterRequests = adapter.requests
+    report.claimed = claimedCold
+    report.noticeAdmissions = noticeAdmissions()
+    report.checkpointFlushCompletions = checkpointFlushCompletions
+    report.targetLiveIndex = captureTargetLiveIndex(events())
+    report.phase = 'append-live-unpersisted'
+    // Self-guard: the ORIGINAL readable prefix must NOT carry the target
+    // user/message at the barrier.
+    report.originalSession = await readOriginalSession(String(sessionId), process.env.N10_B35_TARGET_MARKER)
   } else if (mode === 'append') {
     // user append with no request / not persisted: the notice is appended as a
     // user message, the adapter's stream is held in flight, so no completed
@@ -437,10 +635,11 @@ async function main(): Promise<void> {
 
   report.ledgerSizeAfter = await size(world.ledger)
   report.sessionStoreFiles = (await walk(world.sessions)).length
-  // The live suffix the process still holds, itemised for the parent's
-  // exact prefix comparison: the parent checks the original durable log
-  // against the SAME session's live prefix, event by event.
-  report.liveEvents = events().map(event => ({ type: event.type, seq: (event as { seq?: number }).seq }))
+  // The live suffix the process still holds, itemised for the parent's exact
+  // identity reconciliation: every live event frozen as (seq, type, time,
+  // complete-payload digest) under the n10 digest v1 spec, so the observer's
+  // durable decode can be reconciled item by item against the same triple.
+  report.liveEvents = events().map(event => freezeEvent(event))
   process.stdout.write(`${JSON.stringify(report)}\n`)
   // The barrier is printed: nothing below may write, flush, or dispose.
   await new Promise<void>(() => {})
