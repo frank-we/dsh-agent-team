@@ -1306,14 +1306,16 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     adapter.enqueue(textResponse('Acknowledged.'))
     const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     const barrier = await driveClaimRejectBarrier(test, 'arm2-inflight-cover')
-    const team = test.ctx.agentTeam as unknown as {
-      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
-    }
     const member = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.member
     await test.teamFiber.dispose()
     await test.ctx.plugin(AgentTeam)
     const agent = test.ctx.agents.get(barrier.sessionId as never)!
     await agent.whenIdle()
+    // The journey drives the LIVE instance: an unloaded Host refuses every
+    // result as superseded, and a green read on its corpse proves nothing.
+    const team = test.ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+    }
     // The OLD timely flush hangs in flight with no failure unit written yet,
     // and the explicit whole-stage review's own flush really returns true: the
     // review succeeds, so the Member is not stopped. The old flush then
@@ -1329,8 +1331,11 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     }
     try {
       const pending = team.verifyRecoveryDurability(member, agent, { scope: 'arm2-old', causeText: 'old timely', lane: 'timely' })
+      // The held flush really entered, and the review really applied: without
+      // both, a green read could be the superseded exit wearing the same clothes.
       expect(calls).toBe(1)
-      await team.verifyRecoveryDurability(member, agent, { scope: 'arm2-heal', causeText: 'explicit whole-stage review' })
+      const healed = await team.verifyRecoveryDurability(member, agent, { scope: 'arm2-heal', causeText: 'explicit whole-stage review' })
+      expect(healed).toBe('applied')
       expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
       old.resolve(false)
       await pending
@@ -1349,15 +1354,18 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     adapter.enqueue(textResponse('Acknowledged.'))
     const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     const barrier = await driveClaimRejectBarrier(test, 'arm4-finally-identity')
-    const team = test.ctx.agentTeam as unknown as {
-      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
-      notificationVerifications: Map<string, { domain: string; sessionId: string; sequence: number }>
-    }
     const member = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.member
     await test.teamFiber.dispose()
     await test.ctx.plugin(AgentTeam)
     const agent = test.ctx.agents.get(barrier.sessionId as never)!
     await agent.whenIdle()
+    // The journey drives the LIVE instance: an unloaded Host refuses every
+    // result as superseded, and the registrations this arm asserts on live in
+    // the instance that is actually running.
+    const team = test.ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      notificationVerifications: Map<string, { domain: string; sessionId: string; sequence: number }>
+    }
     const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
     const realFlush = store.flush.bind(store)
     const first = Promise.withResolvers<boolean>()
@@ -1410,9 +1418,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
       const stopped = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
       expect(stopped.diagnostic?.class).toBe('notification-stopped')
       expect(stopped.diagnostic!.detail).toContain('flush rejected')
-      // A NEW failure in the same domain raised while the next review runs:
-      // the review's success covers only what its boundary named, so this
-      // failure keeps its own stop.
+      // A stopped Session admits no new normal: the mention spends no request.
       const afterStop = adapter.requests.length
       await test.ctx.agentTeam.startThread({
         requestId: requestId('arm3-mention'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
@@ -1422,6 +1428,45 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
       expect(adapter.requests.length).toBe(afterStop)
     } finally {
       offBrokenFlush()
+    }
+
+    // The narrow interleaving this arm owes: a review whose boundary was
+    // captured BEFORE a newer failure in the same domain, with the newer
+    // failure raised while the review's own flush is still in flight. The
+    // review's success answers only what its boundary named, so the failure
+    // raised after it keeps its own stop.
+    const team = test.ctx.agentTeam as unknown as {
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      notificationStops: Map<string, unknown>
+    }
+    const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
+    const realFlush = store.flush.bind(store)
+    const reviewFlush = Promise.withResolvers<boolean>()
+    const newerFlush = Promise.withResolvers<boolean>()
+    let calls = 0
+    store.flush = () => {
+      calls += 1
+      return calls === 1 ? reviewFlush.promise : newerFlush.promise
+    }
+    try {
+      // The review starts first: its boundary names the failure that already
+      // stands, and its own flush is held open.
+      const review = team.verifyRecoveryDurability(member, agent, { scope: 'arm3-review', causeText: 'explicit whole-stage review' })
+      // The newer failure in the same domain is raised while the review waits.
+      const newer = team.verifyRecoveryDurability(member, agent, { scope: 'arm3-newer', causeText: 'newer failure after the boundary', lane: 'timely' })
+      reviewFlush.resolve(true)
+      const outcome = await review
+      expect(outcome).toBe('applied')
+      newerFlush.resolve(false)
+      await newer
+      await agent.whenIdle()
+      // The review cleared only what its boundary named; the failure raised
+      // after that boundary kept its own stop.
+      const afterReview = test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!
+      expect(afterReview.diagnostic?.class).toBe('notification-stopped')
+      expect(team.notificationStops.has(barrier.memberId as never)).toBe(true)
+    } finally {
+      store.flush = realFlush
     }
   }, 60_000)
 
