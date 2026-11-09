@@ -157,6 +157,7 @@ import type {
   AgentTeamMainAttentionStatus,
   AgentTeamThreadAttentionStatus,
   AgentTeamThreadFact,
+  AgentTeamLatestThreadMaterial,
   AgentTeamThreadHistory,
   AgentTeamThreadTaskCard,
   AgentTeamThreadHistoryRequest,
@@ -1977,6 +1978,79 @@ export class AgentTeamLedger {
       standing: this.mainStandingFrom(this.state, authorized.memberId, project.projectRef) })
   }
 
+  /**
+   * Read-only Latest Threads material: every Project Thread that is a Main source at `throughSequence`, each with its
+   * last committed Message at or before that boundary and — while it is still visible — its current card. With
+   * `threadRefs`, only those refs are considered; the caller learns the absent ones by set difference.
+   */
+  latestThreadMaterial(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: {
+    readonly workspaceId: WorkspaceId
+    readonly projectRef: AgentTeamProjectRef
+    readonly throughSequence: number
+    readonly threadRefs?: readonly AgentTeamThreadRef[]
+  }): readonly AgentTeamLatestThreadMaterial[] {
+    const authorized = this.assertActorForWorkspace(actor, request.workspaceId)
+    const project = this.requireActiveProject(request.workspaceId, request.projectRef)
+    this.requireProjectMemberActor(authorized, project.projectRef)
+    const wanted = request.threadRefs === undefined ? undefined : new Set(request.threadRefs)
+    const material: AgentTeamLatestThreadMaterial[] = []
+    for (const source of this.mainSourcesFrom(this.state, project.projectRef)) {
+      if (source.kind !== 'thread' || source.sequence > request.throughSequence) continue
+      if (wanted !== undefined && !wanted.has(source.threadRef)) continue
+      const visible = source.hidden !== true
+      const latest = this.latestMessageFactFrom(source.threadRef, request.throughSequence)
+      if (latest === undefined) continue
+      material.push(Object.freeze({
+        threadRef: source.threadRef,
+        anchorSequence: source.sequence,
+        latestMessage: Object.freeze({ messageRef: latest.message.messageRef, sequence: latest.sequence, occurredAt: latest.occurredAt }),
+        ...(visible ? { card: this.mainThreadCard(source.threadRef) } : {}),
+        visible,
+      }))
+    }
+    return Object.freeze(material)
+  }
+
+  /** Read-only update detection: Project Threads visible now that committed a Message after `afterSequence`, one ref each, newest first. */
+  latestThreadsWithNewMessages(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: {
+    readonly workspaceId: WorkspaceId
+    readonly projectRef: AgentTeamProjectRef
+    readonly afterSequence: number
+  }): readonly AgentTeamThreadRef[] {
+    const authorized = this.assertActorForWorkspace(actor, request.workspaceId)
+    const project = this.requireActiveProject(request.workspaceId, request.projectRef)
+    this.requireProjectMemberActor(authorized, project.projectRef)
+    const eligible = new Set(this.latestCandidateThreadRefsFrom(project.projectRef, Number.MAX_SAFE_INTEGER))
+    const found: AgentTeamThreadRef[] = []
+    for (let index = this.state.orderedFacts.length - 1; index >= 0; index -= 1) {
+      const fact = this.state.orderedFacts[index]!
+      if (fact.sequence <= request.afterSequence) break
+      if (fact.kind !== 'message' || fact.message.projectRef !== project.projectRef || !eligible.has(fact.message.threadRef)) continue
+      if (!found.includes(fact.message.threadRef)) found.push(fact.message.threadRef)
+    }
+    return Object.freeze(found)
+  }
+
+  /** Threads that are visible Main sources of one Project at or before `throughSequence`. */
+  private latestCandidateThreadRefsFrom(projectRef: AgentTeamProjectRef, throughSequence: number): readonly AgentTeamThreadRef[] {
+    const refs: AgentTeamThreadRef[] = []
+    for (const source of this.mainSourcesFrom(this.state, projectRef)) {
+      if (source.kind === 'thread' && source.hidden !== true && source.sequence <= throughSequence) refs.push(source.threadRef)
+    }
+    return refs
+  }
+
+  /** The Thread's last committed Message fact at or before `throughSequence`; facts are sequence-ordered, so the scan runs from the end and skips Activities. */
+  private latestMessageFactFrom(threadRef: AgentTeamThreadRef, throughSequence: number): Extract<AgentTeamThreadFact, { kind: 'message' }> | undefined {
+    const facts = this.threadFactsFrom(this.state, threadRef)
+    for (let index = facts.length - 1; index >= 0; index -= 1) {
+      const fact = facts[index]!
+      if (fact.sequence > throughSequence) continue
+      if (fact.kind === 'message') return fact
+    }
+    return undefined
+  }
+
   /** One Member's unread Main stream entries, per Project, for the Host's wake: an owner's ordinary unread and every reader's markers. */
   mainNotificationFacts(memberId: AgentTeamMemberId): readonly { readonly project: AgentTeamProject; readonly entries: readonly AgentTeamMainTimelineEntry[] }[] {
     const result: { project: AgentTeamProject; entries: readonly AgentTeamMainTimelineEntry[] }[] = []
@@ -3417,6 +3491,16 @@ export class AgentTeamLedger {
 
   getProject(projectRef: AgentTeamProjectRef): AgentTeamProject | undefined {
     return this.state.projects.get(projectRef)
+  }
+
+  /** Stable identity of this durable ledger: the first record's operation id, replayed from facts like every other index. */
+  instanceOperationId(): AgentTeamOperationId | null {
+    return this.state.ordered.at(0)?.operationId ?? null
+  }
+
+  /** Sequence of the newest durable record (0 when empty): the boundary an as-of read is evaluated through. */
+  headSequence(): number {
+    return this.state.ordered.at(-1)?.sequence ?? 0
   }
 
   /** Agent owners of one Project, sorted. The Human owns every Project and is not listed. */

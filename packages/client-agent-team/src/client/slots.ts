@@ -68,6 +68,10 @@ import type {
   AgentTeamUpdateMemberRequest,
   AgentTeamView,
   AgentTeamViewRequest,
+  AgentTeamProjectLatestThreadsRequest,
+  AgentTeamProjectLatestThreadsResult,
+  AgentTeamProjectLatestThreadsStateRequest,
+  AgentTeamProjectLatestThreadsStateResult,
 } from '@contexera/dsh-agent-team/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { TeamNavigationActions, TeamNavigationSnapshot } from './navigation.ts'
@@ -177,6 +181,10 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   loadTaskBoard: (request: AgentTeamTaskBoardRequest) => Promise<RemoteResult<AgentTeamTaskBoard>>
   /** Human-only Thread Attention observations; the Thread composer ranks the returned followers first. */
   threadObservations: (request: AgentTeamThreadObservationsRequest) => Promise<RemoteResult<AgentTeamThreadObservations>>
+  /** Latest Threads navigation: one fixed-order snapshot page per call; without a cursor the Host opens a new snapshot. */
+  projectLatestThreads: (request: AgentTeamProjectLatestThreadsRequest) => Promise<RemoteResult<AgentTeamProjectLatestThreadsResult>>
+  /** Latest Threads re-check: which known Threads still belong to a snapshot, and how many distinct visible ones gained Messages. */
+  projectLatestThreadsState: (request: AgentTeamProjectLatestThreadsStateRequest) => Promise<RemoteResult<AgentTeamProjectLatestThreadsStateResult>>
   /** Agent-card session jump, shared by every slot; message member chips reuse it. */
   openMemberSession: (sessionId: AgentTeamClientMemberStatus['member']['sessionId'], reportFailure?: (message: string) => void) => void
 }

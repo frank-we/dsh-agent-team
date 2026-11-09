@@ -37,6 +37,8 @@ import type {
   AgentTeamUpdateProjectRequest,
   AgentTeamUpdateMemberRequest,
   AgentTeamViewRequest,
+  AgentTeamProjectLatestThreadsRequest,
+  AgentTeamProjectLatestThreadsStateRequest,
 } from '@contexera/dsh-agent-team/types'
 import agentTeamRemote from '@contexera/dsh-agent-team/remote'
 import { HUMAN_PROFILE_SETTINGS_NAMESPACE } from '@contexera/dsh-agent-team/human-settings'
@@ -277,6 +279,8 @@ function teamSeatInject(
       resolveTaskRefs: (request: AgentTeamResolveTaskRefsRequest) => ctx.remote.agentTeam.resolveTaskRefs(request),
       resolveThreadRefs: (request: AgentTeamResolveThreadRefsRequest) => ctx.remote.agentTeam.resolveThreadRefs(request),
       resolveMessageRefs: (request: AgentTeamResolveMessageRefsRequest) => ctx.remote.agentTeam.resolveMessageRefs(request),
+      projectLatestThreads: (request: AgentTeamProjectLatestThreadsRequest) => ctx.remote.agentTeam.projectLatestThreads(request),
+      projectLatestThreadsState: (request: AgentTeamProjectLatestThreadsStateRequest) => ctx.remote.agentTeam.projectLatestThreadsState(request),
     } : {}),
     ...(name === 'sidebar.workspaces' ? {
       addMember: (request: AgentTeamAddMemberRequest) => ctx.remote.agentTeam.addMember(request),

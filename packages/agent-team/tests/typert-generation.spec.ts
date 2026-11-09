@@ -34,6 +34,8 @@ const EXPECTED_REMOTE_METHODS = [
   'memberModelTarget',
   'members',
   'postMainMessage',
+  'projectLatestThreads',
+  'projectLatestThreadsState',
   'promoteThread',
   'putAttachment',
   'putHumanAvatar',
