@@ -2108,6 +2108,9 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const liveNotices = (): number => [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice).length
     expect(liveNotices()).toBeLessThanOrEqual(1)
     const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
+    // The held notice's own identity, so "not stacked" is checked against a
+    // real pending notice rather than against an empty count.
+    const held = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice).map(message => message.id)
 
     // The operator recovery over the same pending notice: it re-presents the
     // still-owed facts at most once — the held notice is the one that rides,
@@ -2117,7 +2120,12 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       requestId: requestId('p2-pending-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
     })
     await agent.whenIdle()
-    expect(liveNotices()).toBeLessThanOrEqual(1)
+    const after = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice).map(message => message.id)
+    // At most one live notice rides, and it is either the held one or nothing
+    // at all: a second identity beside the held one would be the stacking this
+    // case exists to rule out.
+    expect(after.length).toBeLessThanOrEqual(1)
+    expect(after.filter(id => held.includes(id)).length).toBe(after.length)
     expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
     // The pending fact stays owed in the ledger: no coverage was invented for
     // it by this recovery.

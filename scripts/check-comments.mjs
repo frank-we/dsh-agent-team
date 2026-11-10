@@ -178,6 +178,17 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // stop gate a failed flush just proved. `consumeRecoveredCoverage` documents
 // that its `replace` caller read the prefix itself and confirmed the medium,
 // so its result is this round's whole two-lane evidence.
+// 2026-11-10 (M05-P2 operator chain, second rework after the 6154 ruling):
+// agent-team 5426→5435 measured, audited comment increment +9 lines in
+// `index.ts`: the flush review's no-participant exit returns `stopped` like
+// every other path it failed on, so a caller never treats a failed review as a
+// confirmed one; and the application point takes a FRESH snapshot through the
+// same public reader after the flush barrier, under the same guards, using the
+// Session id and inherited cut to recognize the same lineage — the evidence
+// that may replace standing coverage is the medium as this round last left it,
+// not the pre-flush read. The unanswered-delta check states why a digest that
+// no longer matches proves nothing on its own: the delta against the current
+// surface is what decides re-presentation, not the hash comparison.
 // 2026-11-10 (M05-P2 operator chain, rework after the 6132 ruling): agent-team
 // 5373→5426 measured, audited comment increment +53 lines in `index.ts`: the
 // recovery read names its own audience — a startup rederivation stages its
@@ -294,7 +305,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5426,
+  'packages/agent-team/src': 5435,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
