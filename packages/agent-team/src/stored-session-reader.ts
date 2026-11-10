@@ -41,8 +41,8 @@ export interface StoredSessionInspection {
 
 /** The result of one read: the inspection, or its normalized failure. */
 export type StoredSessionReadResult =
-  | { readonly ok: true; readonly inspection: StoredSessionInspection }
-  | { readonly ok: false; readonly failure: StoredSessionFailure }
+  | { readonly ok: true; readonly persistedOn: symbol; readonly inspection: StoredSessionInspection }
+  | { readonly ok: false; readonly persistedOn: symbol; readonly failure: StoredSessionFailure }
 
 /** A call site's session-read failure, carrying the typed classification so activation can route the diagnostic without re-matching error text. */
 export class StoredSessionReadError extends Error {
@@ -114,16 +114,21 @@ export class StoredSessionReader {
 
   /** Reads one stored Session completely; the handle is closed on every path and failures are returned as a category, never thrown. */
   async read(sessionId: SessionId): Promise<StoredSessionReadResult> {
+    // The persistence instance this read actually went through: its identity is
+    // process-local and stable through Context proxies, and distinct after a
+    // service replacement, so a caller can tell a read of the same backend from
+    // one that resolved a replaced service — without a new identity store.
+    const persistence = this.ctx.sessionPersistence
     try {
-      const handle = await this.ctx.sessionPersistence.open(sessionId, 'read')
+      const handle = await persistence.open(sessionId, 'read')
       try {
         const { events } = await handle.read()
-        return { ok: true, inspection: { header: handle.header, inheritedEventCount: handle.inheritedEventCount, events } }
+        return { ok: true, persistedOn: persistence.identity, inspection: { header: handle.header, inheritedEventCount: handle.inheritedEventCount, events } }
       } finally {
         await handle.close()
       }
     } catch (error) {
-      return { ok: false, failure: classifyStoredSessionFailure(error, sessionId) }
+      return { ok: false, persistedOn: persistence.identity, failure: classifyStoredSessionFailure(error, sessionId) }
     }
   }
 

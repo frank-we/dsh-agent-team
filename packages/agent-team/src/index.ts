@@ -368,6 +368,11 @@ interface NotificationRecoveryRead {
   readonly prefixEventCount: number
   /** The inherited prefix length the read reported, so a later snapshot is recognizable as the same lineage. */
   readonly inheritedEventCount: number
+  /** The stored header's Session identity and parent, as the reader itself read them — never the caller's assumption. */
+  readonly storedSessionId: string
+  readonly storedParentSession: string | undefined
+  /** The persistence backend this read went through, resolved by the reader itself. */
+  readonly persistedOn: symbol
   readonly batches: { readonly timely?: string; readonly ordinary?: string }
   readonly sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding }
 }
@@ -1705,15 +1710,23 @@ export default class AgentTeam extends TypertRemoteService {
       steered = true
     }
     // The one unified eligibility every await returns through: the exact Agent
-    // is live, the ledger still binds this Session, the Member is enabled, the
-    // Host still accepts, and nothing is retiring. Both instructions and any
-    // application pass it AFTER the await that precedes them, never before.
+    // is live and its scope still runs, the ledger still binds this Session, the
+    // Member is enabled, the Host still accepts, and nothing is retiring. Both
+    // instructions and any application pass it AFTER the await that precedes
+    // them, never before — a revoked scope must not gain a new effect.
     const eligible = (): Agent | undefined => {
       const live = this.handles.get(request.memberId)
       const bound = live === undefined ? undefined : this.requireLedger().getMember(request.memberId)
       if (live === undefined || live.agent !== handle.agent || bound === undefined
         || bound.sessionId !== live.agent.id || bound.state !== 'enabled'
         || !this.accepting || this.retiringAgents.has(live.agent)) return undefined
+      // A disposed fiber has its uid cleared and rejects every effect: reading
+      // it is the liveness question, and a throw means the scope is dead.
+      try {
+        live.agent.ctx.fiber.assertActive()
+      } catch {
+        return undefined
+      }
       return live.agent
     }
     await this.enqueueLifecycle(request.memberId, async () => {
@@ -1725,6 +1738,17 @@ export default class AgentTeam extends TypertRemoteService {
       if (read === 'superseded') return
       const afterRead = this.requireLedger().getMember(request.memberId)
       if (afterRead === undefined || afterRead.sessionId !== handle.agent.id || afterRead.state !== 'enabled') return
+      // The coordinates captured BEFORE the flush barrier: the exact Agent and
+      // its Session, the live next-sequence, the live header's inherited cut,
+      // and the persistence backend the medium capability resolves to. Anything
+      // appended after the barrier is not what this recovery proves, and a
+      // capability or Session that moved on is a different lineage.
+      const barrierAgent = eligible()
+      if (barrierAgent === undefined) return
+      const liveSeq = barrierAgent.session.seq
+      const liveInherited = barrierAgent.session.inheritedEventCount
+      const liveHeader = barrierAgent.session.header
+      const persistence = this.ctx.sessionPersistence
       const flush = await this.verifyRecoveryDurability(member, handle.agent, { scope: this.memberScope(request.memberId, handle.agent.id), causeText: 'operator recovery' })
       if (flush === 'superseded') return
       // The read and the flush each have to have CONFIRMED, and a stop still
@@ -1753,7 +1777,6 @@ export default class AgentTeam extends TypertRemoteService {
       // the medium as this round last left it, not the pre-flush one. Its
       // lineage has to be this Session's — the same Session identity and the
       // same inherited cut — and a newer read must not have superseded it.
-      const liveSeq = agent.session.seq
       const confirmed = await this.recoverNotificationBookkeeping(member, agent, 'operator')
       // This new await has its own exit: the unified eligibility runs again,
       // and a superseded read ends the recovery here without any continuation.
@@ -1761,13 +1784,20 @@ export default class AgentTeam extends TypertRemoteService {
       if (current === undefined) return
       if (confirmed === 'superseded') return
       if (this.recoveryReadEpochs.get(request.memberId) !== confirmed.epoch) return
+      // This read is this round's evidence only when it names the same lineage
+      // the barrier was taken on: the stored header's Session identity and
+      // parent, its inherited cut, and the persistence backend it went through
+      // all have to be the live ones. A read of another Session, another
+      // lineage, or a backend the live capability does not resolve to is not
+      // this round's answer at all.
+      const sameLineage = confirmed.storedSessionId === String(current.id)
+        && confirmed.storedParentSession === liveHeader.parentSession
+        && confirmed.inheritedEventCount === liveInherited
+        && confirmed.persistedOn === persistence.identity
       // An empty answer is trusted only when the prefix this read returned
-      // reaches the live Session's next-sequence captured before it started:
+      // reaches the live Session's next-sequence captured BEFORE the barrier:
       // a durable tail behind that says the newest notices have not reached the
-      // medium, which is no evidence at all about what rode. A read that could
-      // not see the Session, or one on another lineage, is never trusted.
-      const sameLineage = confirmed.sessionId === current.id
-        && confirmed.inheritedEventCount === read.inheritedEventCount
+      // medium, which is no evidence at all about what rode.
       const trustedEmpty = sameLineage && confirmed.prefixEventCount >= liveSeq
       if (confirmed.kind === 'blocked') {
         // The fresh read failed while the recovery was still eligible: the
@@ -3238,7 +3268,7 @@ export default class AgentTeam extends TypertRemoteService {
         occurredAt: new Date().toISOString() },
       { lane: undefined, token: epoch, sessionId: agent.session.id })
       this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
-      return { kind: 'blocked', epoch, sessionId: agent.session.id, prefixEventCount: 0, inheritedEventCount: 0, batches: {}, sources: {} }
+      return { kind: 'blocked', epoch, sessionId: agent.session.id, prefixEventCount: 0, inheritedEventCount: 0, storedSessionId: '', storedParentSession: undefined, persistedOn: read.persistedOn, batches: {}, sources: {} }
     }
     if (superseded() || this.recoveryReadEpochs.get(member.memberId) !== epoch) return 'superseded'
     // A readable prefix re-arms the recovery path — and only that path: a
@@ -3275,7 +3305,10 @@ export default class AgentTeam extends TypertRemoteService {
     if (admitted > 0 || fold.ordinary.lastWakeMs !== undefined) {
       this.ctx.logger.info(`agent-team: notification recovery rederived ${admitted} admitted notice(s) from the trusted Session prefix for member '${this.memberLabel(member.memberId)}' (timely ${fold.timely.admitted.length}, ordinary ${fold.ordinary.admitted.length}${fold.ordinary.lastWakeMs === undefined ? '' : `, wake anchored ${new Date(fold.ordinary.lastWakeMs).toISOString()}`}); admitted-unread facts inside their batch keep their covered standing and do not re-present`)
     }
-    return { kind: 'confirmed', epoch, sessionId: agent.session.id, prefixEventCount: read.inspection.events.length, inheritedEventCount: read.inspection.inheritedEventCount, batches, sources }
+    const header = read.inspection.header
+    return { kind: 'confirmed', epoch, sessionId: agent.session.id, prefixEventCount: read.inspection.events.length,
+      inheritedEventCount: read.inspection.inheritedEventCount, storedSessionId: header.id,
+      storedParentSession: header.parentSession, persistedOn: read.persistedOn, batches, sources }
   }
 
   /**
@@ -3399,13 +3432,15 @@ export default class AgentTeam extends TypertRemoteService {
 
   /**
    * Apply the operator recovery's OWN read, once, replacing the standing
-   * coverage with what this round proved: a lane whose digest verifies keeps
-   * the covered record this read established, and a lane the read verified
-   * nothing for loses the coverage it held — a trusted empty or the unknown
-   * window must never borrow the old standing. Both lanes unverified is this
-   * read's complete answer, so the record goes rather than surviving as if the
-   * read had answered it; a caller that made no read never comes here, because
-   * only a recovery whose read and flush both confirmed does.
+   * coverage with what this round proved — judged against the CURRENT surface
+   * for every verdict, because a record or a digest is never evidence about
+   * the context. A lane whose digest verifies keeps the covered record this
+   * read established while the surface still answers it, and loses it once the
+   * body it stands for is gone; a lane the read verified nothing for loses the
+   * coverage it held when the empty answer is trusted. A read that cannot be
+   * trusted (another lineage, another backend, a durable tail behind the live
+   * next-sequence) changes nothing. A caller that made no read never comes
+   * here, because only a recovery whose read and flush both confirmed does.
    */
   private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean, agent: Agent): InboxNoticeDelivery | undefined {
     const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)
@@ -3421,16 +3456,35 @@ export default class AgentTeam extends TypertRemoteService {
     // a fact still on the surface keeps its precise range, and a live pending
     // notice is never stacked on top of.
     const surface = visibleTeamSurface(agent)
-    const answers = (material: LaneMaterial): boolean => material.threads.every(({ item, facts }) => facts.every(fact => isFactOnSurface(surface, fact, item.thread.threadRef)))
+    // Whether the CURRENT surface still carries what this lane's own contract
+    // says a presented notice must carry. The timely lane presents fact-level
+    // detail, so a direct fact whose body is no longer in the context stays
+    // owed — cropped away or never rendered — and this recovery's bounded
+    // notice may re-present it. The ordinary lane presents whole-Thread route
+    // counts, not bodies, so it is judged on its own terms: the owed Threads
+    // are answered when the routes the notice rendered are still in context,
+    // which the surface's route-level entries state. Neither lane is judged by
+    // the other's contract.
+    const timelyOnSurface = (material: LaneMaterial): boolean =>
+      material.threads.every(({ item, facts }) => facts.every(fact => isFactOnSurface(surface, fact, item.thread.threadRef)))
       && material.main.every(({ project, entries }) => entries.every(entry => isMainEntryOnSurface(surface, entry, project.projectRef)))
-    // A lane this read proved nothing settled for loses the coverage it held
-    // only when the empty answer is TRUSTED: the durable tail reaches the live
-    // Session's next-sequence, so nothing rode past this read. A prefix behind
-    // that proves nothing about what rode, and the standing survives it.
+    const ordinaryOnSurface = (material: LaneMaterial): boolean => material.threads.every(({ item }) =>
+      surface.some(entry => entry.messages.some(message => message.threadRef === item.thread.threadRef)
+        || entry.activities.some(activity => activity.scope === 'thread' && activity.threadRef === item.thread.threadRef)))
+    const answeredOnSurface = (name: 'timely' | 'ordinary', material: LaneMaterial): boolean =>
+      name === 'timely' ? timelyOnSurface(material) : ordinaryOnSurface(material)
+    // Every verdict is judged against the current surface, not only `stale`: a
+    // digest that verifies can still name a body this generation cropped away,
+    // so `verified` keeps its record only while the surface still answers the
+    // lane. A lane this read proved nothing for loses the coverage it held only
+    // when the empty answer is TRUSTED: the durable tail reached the live
+    // next-sequence captured before the barrier, so nothing rode past this
+    // read. A prefix behind that proves nothing about what rode, and the
+    // standing survives it — never converted into a trusted empty.
     const lane = (name: 'timely' | 'ordinary', verdict: RecoveredLaneVerdict): LaneDeliveryState | undefined => {
-      if (verdict.kind === 'verified') return verdict.state
       const material = name === 'timely' ? lanes.timely : lanes.ordinary
-      if (verdict.kind === 'stale') return answers(material) ? standing?.[name] : undefined
+      if (verdict.kind === 'verified') return answeredOnSurface(name, material) ? verdict.state : undefined
+      if (verdict.kind === 'stale') return answeredOnSurface(name, material) ? standing?.[name] : undefined
       return trustedEmpty ? undefined : standing?.[name]
     }
     const replaced: InboxNoticeDelivery = {

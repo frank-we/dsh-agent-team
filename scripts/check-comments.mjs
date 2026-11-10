@@ -178,6 +178,18 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // stop gate a failed flush just proved. `consumeRecoveredCoverage` documents
 // that its `replace` caller read the prefix itself and confirmed the medium,
 // so its result is this round's whole two-lane evidence.
+// 2026-11-10 (M05-P2 operator chain, fourth rework after the 6210 ruling and
+// the mi 6221 ledger confirmation): agent-team 5446→5480 measured, audited
+// comment increment +34 lines across `index.ts` and `stored-session-reader.ts`:
+// the read carries the stored header's own Session identity and parent plus the
+// persistence backend it went through, so lineage is read rather than assumed;
+// the coordinates the barrier captures — the exact Agent, its next-sequence,
+// its inherited cut and its header — are taken BEFORE the flush, not after; the
+// eligibility every await returns through also asks whether the Member's scope
+// still runs, because a disposed fiber must not gain a new effect; and the
+// surface judgement is stated per lane, since the timely lane is answered by
+// bodies and the ordinary lane by routes, and no digest stands a cropped body
+// down.
 // 2026-11-10 (M05-P2 operator chain, third rework after the 6167 ruling):
 // agent-team 5435→5446 measured, audited comment increment +11 lines in
 // `index.ts`: the eligibility every await returns through is named once and
@@ -316,7 +328,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5446,
+  'packages/agent-team/src': 5480,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
