@@ -3,7 +3,9 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
+import { ordinaryNoticeSummary } from '../src/index.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
+import type { AgentTeamProjectRef, AgentTeamTaskRef, AgentTeamThreadRef } from '../src/types.ts'
 import { realHarnessFastRelease, cleanups, realHarness, requestId, ScriptedAdapter, textResponse, toolCallResponse, waitFor } from './helpers/member-harness.ts'
 
 afterEach(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
@@ -220,4 +222,26 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
     expect(ctx.agentTeam.mainStreamHistoryForAgent(agent, { workspaceId, projectRef }).standing)
       .toMatchObject({ unreadCount: 2, directCount: 2 })
   })
+  it('writes every ordinary count line through the one summary formatter', async () => {
+    // The Thread/Task route line, the Main stream line, singular and plural, all
+    // come from this one method — and the expectations are the exact strings the
+    // product has always written, never produced by calling the formatter.
+    const thread = 'thread:alpha' as AgentTeamThreadRef
+    const task = 'task:alpha' as AgentTeamTaskRef
+    const project = 'project:alpha' as AgentTeamProjectRef
+    const at = '2026-11-10T08:00:00.000+08:00'
+    expect(ordinaryNoticeSummary({ kind: 'thread' }, 1, at, { threadRef: thread }))
+      .toBe(`Thread ${thread}: 1 unread update · newest at ${at}.`)
+    expect(ordinaryNoticeSummary({ kind: 'thread' }, 3, at, { threadRef: thread }))
+      .toBe(`Thread ${thread}: 3 unread updates · newest at ${at}.`)
+    expect(ordinaryNoticeSummary({ kind: 'task' }, 1, at, { taskRef: task }))
+      .toBe(`Task ${task}: 1 unread update · newest at ${at}.`)
+    expect(ordinaryNoticeSummary({ kind: 'task' }, 2, at, { taskRef: task }))
+      .toBe(`Task ${task}: 2 unread updates · newest at ${at}.`)
+    expect(ordinaryNoticeSummary({ kind: 'main' }, 1, at, { projectRef: project }))
+      .toBe(`Main stream: 1 unread update · Project ${project} · newest at ${at}.`)
+    expect(ordinaryNoticeSummary({ kind: 'main' }, 2, at, { projectRef: project }))
+      .toBe(`Main stream: 2 unread updates · Project ${project} · newest at ${at}.`)
+  })
+
 })

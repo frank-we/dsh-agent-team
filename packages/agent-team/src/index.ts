@@ -458,6 +458,25 @@ interface NotificationVerificationInFlight {
   readonly sequence: number
 }
 
+/**
+ * The one place a普通 (non-direct) count line is written. Both the Thread/Task
+ * route line and the Main stream line come from here, so a later recovery
+ * comparison reuses this same method instead of a second hand-written rule, and
+ * the wording can never drift between the two. Pure: it reads no ledger, checks
+ * no permission and produces no read or delivery fact — the caller has already
+ * decided the count, the address and which fact is newest.
+ */
+export function ordinaryNoticeSummary(route: { readonly kind: 'thread' } | { readonly kind: 'task' } | { readonly kind: 'main' },
+  count: number, newestAt: string, address: { readonly threadRef?: AgentTeamThreadRef; readonly taskRef?: AgentTeamTaskRef; readonly projectRef?: AgentTeamProjectRef }): string {
+  const label = route.kind === 'main'
+    ? 'Main stream'
+    : route.kind === 'task'
+      ? `Task ${address.taskRef}`
+      : `Thread ${address.threadRef}`
+  const project = route.kind === 'main' ? ` · Project ${address.projectRef}` : ''
+  return `${label}: ${count} unread update${count === 1 ? '' : 's'}${project} · newest at ${newestAt}.`
+}
+
 /** Whether two delivery contracts are the same one: every field equal, arrays equal in order. */
 function sameNoticeBinding(left: NoticeSourceBinding, right: NoticeSourceBinding): boolean {
   return left.lane === right.lane
@@ -5266,11 +5285,14 @@ export default class AgentTeam extends TypertRemoteService {
       }
       const ordinary = facts.filter(entry => entry.fact.kind === 'message' && !entry.direct)
       if (ordinary.length > 0) {
-        const route = item.task === undefined ? `Thread ${item.thread.threadRef}` : `Task ${item.task.taskRef}`
         const count = ordinary.length
         const newestAt = formatTeamTimestamp(ordinary.at(-1)!.fact.occurredAt)
+        const route = item.task === undefined
+          ? { kind: 'thread' as const, threadRef: item.thread.threadRef }
+          : { kind: 'task' as const, taskRef: item.task.taskRef }
+        const summary = ordinaryNoticeSummary(route, count, newestAt, route)
         candidates.push({ scope, priority: 3, order: order++, sequence: ordinary.at(-1)!.fact.sequence, detail: false, direct: false,
-          text: () => `${route}: ${count} unread update${count === 1 ? '' : 's'} · newest at ${newestAt}.` })
+          text: () => summary })
       }
     }
     for (const { project, entries } of main) {
@@ -5305,8 +5327,9 @@ export default class AgentTeam extends TypertRemoteService {
         const count = ordinary.length
         const newest = ordinary.at(-1)!
         const newestAt = formatTeamTimestamp(newest.occurredAt)
+        const summary = ordinaryNoticeSummary({ kind: 'main' }, count, newestAt, { projectRef: project.projectRef })
         candidates.push({ scope, priority: 3, order: order++, sequence: newest.sequence, detail: false, direct: false,
-          text: () => `Main stream: ${count} unread update${count === 1 ? '' : 's'} · Project ${project.projectRef} · newest at ${newestAt}.` })
+          text: () => summary })
       }
     }
     // Missing direct mentions, replies, and responsibility changes come first
