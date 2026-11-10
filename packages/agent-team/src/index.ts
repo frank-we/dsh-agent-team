@@ -3291,7 +3291,6 @@ export default class AgentTeam extends TypertRemoteService {
     // identity as a VALUE. The read's own controller is re-resolved after it,
     // because a capability that moved on — or a scope that no longer runs —
     // makes this read's result someone else's fact.
-    const persistedOnRead = this.currentPersistenceIdentity()
     const scopeOwns = (): boolean => {
       const live = this.handles.get(member.memberId)?.agent
       if (live !== agent) return false
@@ -3304,6 +3303,28 @@ export default class AgentTeam extends TypertRemoteService {
       }
       return true
     }
+    // The eligibility this read needs BEFORE it starts, judged here rather than
+    // assumed from the caller or from an Agent object in hand: the exact Agent
+    // is still the live handle, its scope still runs, the Host still accepts,
+    // the Member is enabled with its durable binding still on this Session,
+    // nothing is retiring, and the persistence capability still resolves to an
+    // identity. A read that cannot pass this is not this Member's read at all,
+    // so it is never started and the caller sees `superseded`.
+    const eligibleToRead = (): boolean => {
+      if (!scopeOwns()) return false
+      const liveMember = this.memberForAgent(agent)
+      if (liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return false
+      const bound = this.requireLedger().getMember(liveMember.memberId)
+      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return false
+      return this.currentPersistenceIdentity() !== undefined
+    }
+    // The check itself runs here, before the reader is called: nothing above
+    // substitutes for this call, and a failure returns without touching the
+    // storage interface at all — no open, no read, no close to drain.
+    if (!eligibleToRead()) return 'superseded'
+    // Only a read that starts qualified captures the identity its result will
+    // be checked against.
+    const persistedOnRead = this.currentPersistenceIdentity()
     const read = await this.sessionReader.read(agent.session.id)
     // The stored read is an await: everything applied below returns through
     // the lifecycle guards, so a generation that moved on during the read
