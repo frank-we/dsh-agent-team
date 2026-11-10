@@ -29,7 +29,7 @@ import { visibleTeamSurface } from '../src/surface-visibility.ts'
 import type { NoticeSourceBinding } from '../src/surface-visibility.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { createToolResultMessage, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamHumanActor } from '../src/ledger.ts'
 import { StoredSessionReader } from '../src/stored-session-reader.ts'
@@ -2581,6 +2581,59 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     expect(revoked?.timely?.covered ?? '').toBe('')
     // And the queue is not repopulated by any of this.
     expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+  }, 120_000)
+
+  it('does not stand a timely lane down on a body the current surface no longer carries', async () => {
+    // A digest that verifies proves which batch the notice answered. It says
+    // nothing about whether the body is still in the context, so a real surface
+    // replace that crops the notice away must lose the lane even though the
+    // ledger unread, the source and the batch are unchanged.
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    // An admitted journey: the notice's body really reached the request, so it is
+    // on the surface and the lane can stand down on this read's record.
+    const barrier = await driveAdmittedBarrier(test, adapter, 'm3d-crop', 'the admitted body the surface carries')
+    expect(barrier.liveAdmitted).toBe(true)
+    expect(barrier.completedTurnEnd).toBe(true)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+
+    const team = test.ctx.agentTeam as unknown as {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
+        { kind: 'confirmed'; fold: RecoveryFold } | { kind: 'blocked' } | 'superseded'
+      >
+      applyRecoveredCoverage: (memberId: string, read: unknown, lanes: unknown, trustedEmpty: boolean, agent: unknown) => { timely?: { covered: string } } | undefined
+      inboxNoticeDeliveries: Map<string, { timely?: { covered: string } }>
+      requireLedger: () => { notificationSnapshot: (memberId: string) => unknown }
+      members: () => readonly { member: { memberId: string } }[]
+    }
+    const memberId = barrier.memberId
+    const read = await team.recoverNotificationBookkeeping(team.members().find(entry => entry.member.memberId === memberId)!.member, agent, 'operator')
+    if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read)}`)
+    const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+    const covered = team.inboxNoticeDeliveries.get(memberId)?.timely?.covered ?? ''
+    expect(covered).not.toBe('')
+
+    // Before the crop, the body is on the surface, so the lane stands down on
+    // the record this read proved.
+    expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.timely?.covered).toBe(covered)
+
+    // A real Session surface replace crops the notice's own nodes away; the
+    // ledger unread, the source and the batch are untouched.
+    // The surface replace the NRC spec uses: every node after the system head is
+    // replaced, which is where a notice's body lives.
+    const nodes = agent.session.surface.nodes.slice(1)
+    expect(nodes.length).toBeGreaterThan(0)
+    agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Earlier context removed.' }], source: { kind: 'user' } }), {
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(Number(nodes[0])), endSeq: SessionSeq(Number(nodes.at(-1))) }, sourceEventSeqs: [...nodes],
+    })
+    const after = team.applyRecoveredCoverage(memberId, read, lanes, false, agent)
+    // The verified digest no longer keeps the lane: the body is gone.
+    expect(after?.timely?.covered ?? '').toBe('')
+    // And nothing was acknowledged: the debt stands exactly as it was.
+    expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
   }, 120_000)
 
 })

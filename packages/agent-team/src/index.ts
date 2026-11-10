@@ -56,7 +56,7 @@ import {
   type RouteMigrationEngine,
 } from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
-import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
+import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
 import { OrdinaryScheduler, type OrdinaryReleaseVia } from './ordinary-schedule.ts'
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
@@ -218,6 +218,7 @@ import type {
   AgentTeamTargetVersion,
   AgentTeamView,
   AgentTeamViewRequest,
+  AgentTeamInboxReminder,
 } from './types.ts'
 
 export { agentTeamDomainSpec, agentTeamOperationSchema } from './spec.ts'
@@ -3671,8 +3672,24 @@ export default class AgentTeam extends TypertRemoteService {
     // are answered when the routes the notice rendered are still in context,
     // which the surface's route-level entries state. Neither lane is judged by
     // the other's contract.
+    // A reminder is presented by the notice that carried it: the same identity
+    // the renderer binds (`reminder:<taskRef>:<kind>:<baselineSequence>`) must be
+    // in the CURRENT still-valid notice's rendered refs, out of its omissions,
+    // and covered by that notice's cutoff. A body-level check does not apply to
+    // a reminder, so its notice's own text digest and this precise range are
+    // what attest it — and an empty reminder list passes only because there is
+    // nothing to present, never by ignoring a non-empty one.
+    const reminderOnSurface = (reminder: AgentTeamInboxReminder): boolean => surface.some(entry => {
+      // Only a surface that carries a whole timely delivery record can attest a
+      // reminder: a half-copied source binds none, so it proves nothing.
+      const binding = noticeSourceOf(entry)
+      if (binding === undefined || binding.lane !== 'timely') return false
+      const ref = `reminder:${reminder.taskRef}:${reminder.kind}:${reminder.baselineSequence}`
+      return binding.hintCutoff >= reminder.sequence && binding.factRefs.includes(ref) && !binding.omissions.includes(ref)
+    })
     const timelyOnSurface = (material: LaneMaterial): boolean =>
-      material.threads.every(({ item, facts }) => facts.every(fact => isFactOnSurface(surface, fact, item.thread.threadRef)))
+      material.threads.every(({ item, facts, reminders }) => facts.every(fact => isFactOnSurface(surface, fact, item.thread.threadRef))
+        && reminders.every(reminderOnSurface))
       && material.main.every(({ project, entries }) => entries.every(entry => isMainEntryOnSurface(surface, entry, project.projectRef)))
     const ordinaryOnSurface = (material: LaneMaterial): boolean => material.threads.every(({ item }) =>
       surface.some(entry => entry.messages.some(message => message.threadRef === item.thread.threadRef)
