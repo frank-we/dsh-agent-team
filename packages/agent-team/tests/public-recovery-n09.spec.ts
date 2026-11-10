@@ -25,7 +25,7 @@ import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
 import type { RecoveryFold } from '../src/notification-recovery.ts'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
-import { visibleTeamSurface } from '../src/surface-visibility.ts'
+import { noticeSourceOf, teamMessageSurface, visibleTeamSurface } from '../src/surface-visibility.ts'
 import type { NoticeSourceBinding } from '../src/surface-visibility.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
@@ -2635,5 +2635,122 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     // And nothing was acknowledged: the debt stands exactly as it was.
     expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
   }, 120_000)
+
+  it('judges a real reminder by the notice that currently carries it, and refuses when that notice is gone or drops it', async () => {
+    // The construction is the reminder spec's own: a real Member, a real Task it
+    // is accountable for, a real Claim, and a real past-threshold Date. Only
+    // Date is faked; the scheduler, ledger and delivery are real.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-10-30T08:00:00Z'))
+      const adapter = new GatedAdapter()
+      const test = await realHarness(adapter)
+      const { ctx, workspaceId } = test
+      const project = await ctx.agentTeam.createProject({ requestId: requestId('m3d1-project'), workspaceId,
+        name: 'Reminder recovery', description: 'M-3d-1 reminder presentation' })
+      const projectRef = project.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3d1-member'), workspaceId,
+        handle: 'reminder-worker', description: 'holds the reminder', presetId: 'team-member', projectRefs: [projectRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Check pending work.' }], source: { kind: 'user' } }))
+      await adapter.started.promise
+      await ctx.agentTeam.addProjectOwner({ requestId: requestId('m3d1-owner'), workspaceId, projectRef, memberId: added.status.member.memberId })
+      const task = await ctx.agentTeam.startThread({ requestId: requestId('m3d1-task'), workspaceId, projectRef,
+        kind: 'task', accountable: added.status.member.memberId, body: 'Check the stalled package.' })
+      if (task.kind !== 'committed' || task.task === undefined) throw new Error('Task failed')
+      const threadRef = task.thread.threadRef
+      const initial = await ctx.agentTeam.readThreadForAgent(agent, { requestId: requestId('m3d1-read'), workspaceId, threadRef })
+      const claim = await ctx.agentTeam.changeClaimForAgent(agent, { requestId: requestId('m3d1-claim'), workspaceId,
+        taskRef: task.task.taskRef, action: 'claim', direction: 'Package checks', baseRevision: initial.thread.revision })
+      if (claim.kind !== 'committed') throw new Error('Claim failed')
+      await ctx.agentTeam.readMainStreamForAgent(agent, { requestId: requestId('m3d1-read-main'), workspaceId, projectRef })
+      vi.setSystemTime(new Date('2026-10-31T09:00:00Z'))
+      // The real ledger reminder: one, on this Thread.
+      await waitFor(() => ctx.agentTeam.inboxForAgent(agent, { workspaceId }).items
+        .find(item => item.thread.threadRef === threadRef)?.reminders.length === 1 ? true : undefined)
+      const reminder = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).items
+        .find(item => item.thread.threadRef === threadRef)!.reminders[0]!
+      expect(reminder.taskRef).toBe(task.task.taskRef)
+      const identity = `reminder:${reminder.taskRef}:${reminder.kind}:${reminder.baselineSequence}`
+
+      // The real timely notice the scheduler delivers for it, with deterministic
+      // responses for the turns it drives.
+      adapter.enqueue(textResponse('Reviewing the reminder.'))
+      adapter.release.resolve()
+      await agent.whenIdle()
+      const team = ctx.agentTeam as unknown as {
+        recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
+          { kind: 'confirmed'; fold: RecoveryFold } | { kind: 'blocked' } | 'superseded'
+        >
+        applyRecoveredCoverage: (memberId: string, read: unknown, lanes: unknown, trustedEmpty: boolean, agent: unknown) => { timely?: { covered: string } } | undefined
+        inboxNoticeDeliveries: Map<string, { timely?: { covered: string } }>
+        requireLedger: () => { notificationSnapshot: (memberId: string) => unknown }
+        members: () => readonly { member: { memberId: string } }[]
+      }
+      const memberId = String(added.status.member.memberId)
+      const member = team.members().find(entry => entry.member.memberId === memberId)!.member
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      // The reminder is really in this lane's material.
+      const reminderThreads = lanes.timely.threads.filter(({ reminders }) => reminders.some(entry => entry.taskRef === reminder.taskRef))
+      expect(reminderThreads.length).toBeGreaterThan(0)
+      // And the real notice on the surface really carries its identity inside its
+      // cutoff and out of its omissions — with a complete binding.
+      const carried = visibleTeamSurface(agent).some(entry => noticeSourceOf(entry)?.factRefs.includes(identity) === true
+        && noticeSourceOf(entry)!.omissions.includes(identity) === false
+        && noticeSourceOf(entry)!.hintCutoff >= reminder.sequence)
+      expect(carried).toBe(true)
+
+      // Flush the real writer and take a NEW read of that prefix.
+      expect(await ctx.sessions.flush(agent.session)).toBe(true)
+      const read = await team.recoverNotificationBookkeeping(member, agent, 'operator')
+      if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read)}`)
+      const covered = team.inboxNoticeDeliveries.get(memberId)?.timely?.covered ?? ''
+      // Positive: the reminder is carried by the current notice, so the lane the
+      // read proved keeps standing.
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.timely?.covered).toBe(covered)
+      expect(covered).not.toBe('')
+      // The reminder is still unread: nothing was acknowledged.
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).items
+        .find(item => item.thread.threadRef === threadRef)?.reminders).toHaveLength(1)
+
+      // The notice's own recorded source, captured before anything crops it.
+      const realSource = noticeSourceOf(visibleTeamSurface(agent).find(entry => noticeSourceOf(entry)?.factRefs.includes(identity) === true)!)!
+
+      // 1. The notice is cropped away by a real surface replace: the same read
+      // must not keep the reminder's lane on the strength of its facts alone.
+      const nodes = agent.session.surface.nodes.slice(1)
+      agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Earlier context removed.' }], source: { kind: 'user' } }), {
+        surfaceOp: { op: 'replace', startSeq: SessionSeq(Number(nodes[0])), endSeq: SessionSeq(Number(nodes.at(-1))) }, sourceEventSeqs: [...nodes],
+      })
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.timely?.covered ?? '').toBe('')
+
+      // 2. The notice still stands, but its own recorded source drops the
+      // reminder into the omissions: no valid presentation remains. The surface
+      // is re-bound with the notice's real text and the varied source, the way
+      // the product binds a notice it renders.
+      // The helper judges the LIVE surface, so the variant notice is bound onto
+      // this Session exactly the way the product renders one — a real session
+      // message carrying the varied source, not a locally constructed object.
+      const bindVariant = (text: string, source: NoticeSourceBinding): void => {
+        agent.session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text }],
+          source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY, teamFacts: teamMessageSurface(text, [], [], source) },
+        }), { surfaceOp: 'append' })
+      }
+      const appliedWith = (): string => (team.applyRecoveredCoverage(memberId, read, lanes, false, agent) as { timely?: { covered: string } } | undefined)?.timely?.covered ?? ''
+
+      // 2. The notice still stands, but its own recorded source drops the
+      // reminder into the omissions: no valid presentation remains.
+      bindVariant('the same notice, with the reminder omitted', { ...realSource, omissions: [...realSource.omissions, identity] })
+      expect(appliedWith()).toBe('')
+
+      // 3. The same notice with a cutoff behind the reminder's sequence: the
+      // reminder is outside what this hint answered.
+      bindVariant('the same notice, with an old cutoff', { ...realSource, hintCutoff: reminder.sequence - 1 })
+      expect(appliedWith()).toBe('')
+    } finally {
+      vi.useRealTimers()
+    }
+  }, 180_000)
 
 })
