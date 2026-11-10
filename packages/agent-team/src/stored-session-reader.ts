@@ -11,6 +11,7 @@ import {
   SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
   SessionPersistenceNotFoundError,
+  type SessionHandle,
   type SessionLocation,
 } from '@deepseek-ai/dsh-session-persistence'
 
@@ -39,10 +40,21 @@ export interface StoredSessionInspection {
   readonly events: readonly SessionEvent[]
 }
 
-/** The result of one read: the inspection, or its normalized failure. */
+/**
+ * The result of one read: the inspection, or its normalized failure.
+ *
+ * `persistedOn` is the identity of the persistence backend this read actually
+ * went through, captured BEFORE any await as a value. A successful read always
+ * carries a real one. A failure carries the identity when it was captured
+ * before the failing step — an I/O, read or close failure after the capability
+ * resolved — and `undefined` when the capability itself could not be resolved,
+ * because then this read holds no evidence of any backend at all. `undefined` is
+ * therefore not a trusted empty, not a proof that a previous capability is still
+ * valid, and not a success: it is the absence of identity evidence.
+ */
 export type StoredSessionReadResult =
   | { readonly ok: true; readonly persistedOn: symbol; readonly inspection: StoredSessionInspection }
-  | { readonly ok: false; readonly persistedOn: symbol; readonly failure: StoredSessionFailure }
+  | { readonly ok: false; readonly persistedOn: symbol | undefined; readonly failure: StoredSessionFailure }
 
 /** A call site's session-read failure, carrying the typed classification so activation can route the diagnostic without re-matching error text. */
 export class StoredSessionReadError extends Error {
@@ -114,21 +126,32 @@ export class StoredSessionReader {
 
   /** Reads one stored Session completely; the handle is closed on every path and failures are returned as a category, never thrown. */
   async read(sessionId: SessionId): Promise<StoredSessionReadResult> {
-    // The persistence instance this read actually went through: its identity is
-    // process-local and stable through Context proxies, and distinct after a
-    // service replacement, so a caller can tell a read of the same backend from
-    // one that resolved a replaced service — without a new identity store.
-    const persistence = this.ctx.sessionPersistence
+    // The identity this read will answer for, captured as a VALUE before any
+    // await: process-local, stable through Context proxies, and distinct after
+    // a service replacement, so a caller can tell a read of the same backend
+    // from one that resolved a replaced service — without a new identity store.
+    // It stays undefined when the capability cannot be resolved at all, and the
+    // catch below never resolves the service again: touching a capability that
+    // failed to resolve — or one that was replaced mid-read — would either throw
+    // a second, unclassified error or fabricate an identity this read never had.
+    let persistedOn: symbol | undefined
+    let handle: SessionHandle | undefined
     try {
-      const handle = await persistence.open(sessionId, 'read')
-      try {
-        const { events } = await handle.read()
-        return { ok: true, persistedOn: persistence.identity, inspection: { header: handle.header, inheritedEventCount: handle.inheritedEventCount, events } }
-      } finally {
-        await handle.close()
-      }
+      const persistence = this.ctx.sessionPersistence
+      // The one capture, before any await: every result this read returns names
+      // this value, so a success and a failure agree on which backend they came
+      // from, and the catch never has to resolve the service again.
+      const identity = persistence.identity
+      persistedOn = identity
+      handle = await persistence.open(sessionId, 'read')
+      const { events } = await handle.read()
+      return { ok: true, persistedOn: identity, inspection: { header: handle.header, inheritedEventCount: handle.inheritedEventCount, events } }
     } catch (error) {
-      return { ok: false, persistedOn: persistence.identity, failure: classifyStoredSessionFailure(error, sessionId) }
+      return { ok: false, persistedOn, failure: classifyStoredSessionFailure(error, sessionId) }
+    } finally {
+      // A handle that was obtained is always closed: the read's own owner drains
+      // its channel on every path, including the failure that ended it.
+      if (handle !== undefined) await handle.close()
     }
   }
 
