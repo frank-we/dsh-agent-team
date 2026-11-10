@@ -5215,8 +5215,8 @@ export default class AgentTeam extends TypertRemoteService {
       readonly sequence: number
       readonly detail: boolean
       readonly direct: boolean
-      /** The fact's own immutable identity, when the fact has one; aggregate counts and cards do not. */
-      readonly ref?: string
+      /** The immutable identities this candidate speaks for: one per fact, the whole counted set for an ordinary count line, none for a card. */
+      readonly refs: readonly string[]
       readonly text: () => string
       readonly message?: RenderedTeamMessage
       readonly activity?: ActivityFact
@@ -5240,7 +5240,7 @@ export default class AgentTeam extends TypertRemoteService {
           ? 'Team Task reminder\nThis Task has been waiting for acceptance for at least 30 minutes. Review the work and accept it, or record what still needs to change.'
           : 'Team Task reminder\nThis Task has stalled: its public Thread has had no progress for 24 hours, or an active Claim owner has been idle for more than 24 hours. Check the current state and move it forward.'
         candidates.push({ scope, priority: 2, order: order++, sequence: reminder.sequence, detail: true, direct: true,
-          ref: `reminder:${reminder.taskRef}:${reminder.kind}:${reminder.baselineSequence}`,
+          refs: [`reminder:${reminder.taskRef}:${reminder.kind}:${reminder.baselineSequence}`],
           text: () => `${detail}\nOccurred at: ${formatTeamTimestamp(reminder.occurredAt)}\nTask: ${reminder.taskRef}\nThread: ${item.thread.threadRef}` })
       }
       for (const entry of facts) {
@@ -5248,7 +5248,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (direct && fact.kind === 'message') {
           const onSurface = isFactOnSurface(surface, entry, item.thread.threadRef)
           candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: fact.sequence, detail: true, direct: true,
-            ref: fact.message.messageRef,
+            refs: [fact.message.messageRef],
             text: () => {
               const sender = fact.message.sender === AGENT_TEAM_HUMAN_MEMBER_ID
                 ? 'human' : this.requireLedger().getMember(fact.message.sender)?.handle ?? fact.message.sender
@@ -5271,7 +5271,7 @@ export default class AgentTeam extends TypertRemoteService {
           const activity = activityFact(fact.activity)
           const onSurface = isFactOnSurface(surface, entry, item.thread.threadRef)
           candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: fact.sequence, detail: true, direct: true,
-            ref: fact.activity.activityRef,
+            refs: [fact.activity.activityRef],
             text: () => {
               if (onSurface) {
                 return ['Team Task update', `${activity.activityRef} (Task ${activity.taskRef}, Thread ${activity.threadRef}) — already in current context; still unread`].join('\n')
@@ -5292,6 +5292,7 @@ export default class AgentTeam extends TypertRemoteService {
           : { kind: 'task' as const, taskRef: item.task.taskRef }
         const summary = ordinaryNoticeSummary(route, count, newestAt, route)
         candidates.push({ scope, priority: 3, order: order++, sequence: ordinary.at(-1)!.fact.sequence, detail: false, direct: false,
+          refs: ordinary.flatMap(entry => entry.fact.kind === 'message' ? [entry.fact.message.messageRef] : []),
           text: () => summary })
       }
     }
@@ -5305,17 +5306,18 @@ export default class AgentTeam extends TypertRemoteService {
         if (entry.kind === 'message' && entry.direct) {
           const onSurface = isMainEntryOnSurface(surface, entry, project.projectRef)
           candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: entry.sequence, detail: true, direct: true,
-            ref: entry.message.messageRef,
+            refs: [entry.message.messageRef],
             text: () => this.mainNotificationDetail(entry, project, onSurface),
             ...(onSurface || entry.message.body.length > NOTIFICATION_BODY_MAX_CHARACTERS ? {} : { message: {
               projectRef: project.projectRef, messageRef: entry.message.messageRef, body: entry.message.body } }) })
         } else if (entry.kind === 'activity' && entry.direct) {
           const onSurface = isMainEntryOnSurface(surface, entry, project.projectRef)
           candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: entry.sequence, detail: true, direct: true,
-            ref: entry.activity.activityRef,
+            refs: [entry.activity.activityRef],
             text: () => this.mainNotificationDetail(entry, project, onSurface), ...(onSurface ? {} : { activity: activityFact(entry.activity) }) })
         } else if (entry.kind === 'thread-card') {
           candidates.push({ scope, priority: 3, order: order++, sequence: entry.sequence, detail: true, direct: false,
+            refs: [],
             text: () => this.mainNotificationDetail(entry, project) })
         }
       }
@@ -5329,6 +5331,7 @@ export default class AgentTeam extends TypertRemoteService {
         const newestAt = formatTeamTimestamp(newest.occurredAt)
         const summary = ordinaryNoticeSummary({ kind: 'main' }, count, newestAt, { projectRef: project.projectRef })
         candidates.push({ scope, priority: 3, order: order++, sequence: newest.sequence, detail: false, direct: false,
+          refs: ordinary.map(entry => mainEntryRef(entry)).filter(ref => ref !== undefined),
           text: () => summary })
       }
     }
@@ -5345,7 +5348,7 @@ export default class AgentTeam extends TypertRemoteService {
       const scopeFull = candidate.scope.threadRef !== undefined && !rendered.has(candidate.scope.threadRef) && rendered.size >= 8
       if (scopeFull || (candidate.detail && detailedFactCount >= 20)) {
         omitted = true
-        if (candidate.ref !== undefined) omissions.push(candidate.ref)
+        for (const ref of candidate.refs) omissions.push(ref)
         if (candidate.direct) {
           omittedDirectCount += 1
           omittedDirectRoutes.add(scopeRoute(candidate.scope))
@@ -5354,7 +5357,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
       if (!emittedScopes.has(candidate.scope.key)) {
         if (!append(candidate.scope.header)) {
-          if (candidate.ref !== undefined) omissions.push(candidate.ref)
+          for (const ref of candidate.refs) omissions.push(ref)
           if (candidate.direct) {
             omittedDirectCount += 1
             omittedDirectRoutes.add(scopeRoute(candidate.scope))
@@ -5365,7 +5368,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (candidate.scope.threadRef !== undefined) rendered.add(candidate.scope.threadRef)
       }
       if (!append(candidate.text())) {
-        if (candidate.ref !== undefined) omissions.push(candidate.ref)
+        for (const ref of candidate.refs) omissions.push(ref)
         if (candidate.direct) {
           omittedDirectCount += 1
           omittedDirectRoutes.add(scopeRoute(candidate.scope))
@@ -5373,7 +5376,7 @@ export default class AgentTeam extends TypertRemoteService {
         continue
       }
       if (candidate.detail) detailedFactCount += 1
-      if (candidate.ref !== undefined) factRefs.push(candidate.ref)
+      for (const ref of candidate.refs) factRefs.push(ref)
       if (candidate.sequence > hintCutoff) hintCutoff = candidate.sequence
       if (candidate.message !== undefined) messages.push(candidate.message)
       if (candidate.activity !== undefined) activities.push(candidate.activity)
