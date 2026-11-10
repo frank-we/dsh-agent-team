@@ -3286,20 +3286,44 @@ export default class AgentTeam extends TypertRemoteService {
     // rebuild a stop that a newer success already cleared.
     const epoch = (this.recoveryReadEpochs.get(member.memberId) ?? 0) + 1
     this.recoveryReadEpochs.set(member.memberId, epoch)
+    // The coordinates this read is answerable against, captured before the
+    // await: the exact Agent, its Session, and the persistence capability's
+    // identity as a VALUE. The read's own controller is re-resolved after it,
+    // because a capability that moved on — or a scope that no longer runs —
+    // makes this read's result someone else's fact.
+    const persistedOnRead = this.currentPersistenceIdentity()
+    const scopeOwns = (): boolean => {
+      const live = this.handles.get(member.memberId)?.agent
+      if (live !== agent) return false
+      // A disposed fiber has its uid cleared and rejects every effect: reading
+      // it is the liveness question, so a throw means the scope is gone.
+      try {
+        agent.ctx.fiber.assertActive()
+      } catch {
+        return false
+      }
+      return true
+    }
     const read = await this.sessionReader.read(agent.session.id)
     // The stored read is an await: everything applied below returns through
     // the lifecycle guards, so a generation that moved on during the read
-    // inherits neither stops nor rederived coverage.
+    // inherits neither stops nor rederived coverage. The same judgment guards
+    // every result branch, so a read that lost its scope, its capability or
+    // its owner writes nothing at all — no stop, no re-arm, no staged batch,
+    // no cooldown — and the caller sees `superseded`, never a trusted empty.
     const superseded = (): boolean => {
-      const live = this.handles.get(member.memberId)?.agent
-      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
-      const bound = liveMember === undefined ? undefined : this.requireLedger().getMember(liveMember.memberId)
-      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
+      if (this.recoveryReadEpochs.get(member.memberId) !== epoch) return true
+      if (!scopeOwns()) return true
+      if (this.currentPersistenceIdentity() !== persistedOnRead) return true
+      if (read.persistedOn !== persistedOnRead) return true
+      const liveMember = this.memberForAgent(agent)
+      if (liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
+      const bound = this.requireLedger().getMember(liveMember.memberId)
       if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return true
       return false
     }
     if (!read.ok) {
-      if (superseded() || this.recoveryReadEpochs.get(member.memberId) !== epoch) return 'superseded'
+      if (superseded()) return 'superseded'
       // The trusted evidence rederivation is blocked: not a fallback to the
       // old blind delivery. The stop names the read stage, the generic
       // activation never clears it, and the next successful read — from an
@@ -3312,7 +3336,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
       return { kind: 'blocked', epoch, sessionId: agent.session.id, prefixEventCount: 0, inheritedEventCount: 0, storedSessionId: '', storedParentSession: undefined, persistedOn: read.persistedOn, batches: {}, sources: {} }
     }
-    if (superseded() || this.recoveryReadEpochs.get(member.memberId) !== epoch) return 'superseded'
+    if (superseded()) return 'superseded'
     // A readable prefix re-arms the recovery path — and only that path: a
     // delivery or flush stop from a failed attempt stands until its own
     // re-verification.
