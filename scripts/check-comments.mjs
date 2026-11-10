@@ -178,6 +178,17 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // stop gate a failed flush just proved. `consumeRecoveredCoverage` documents
 // that its `replace` caller read the prefix itself and confirmed the medium,
 // so its result is this round's whole two-lane evidence.
+// 2026-11-10 (M05-P2 operator chain, third rework after the 6167 ruling):
+// agent-team 5435→5446 measured, audited comment increment +11 lines in
+// `index.ts`: the eligibility every await returns through is named once and
+// runs AFTER the post-flush snapshot too, so a superseded or disowned outcome
+// ends the recovery with no continuation rather than falling through; the
+// fresh snapshot's lineage is judged on the Session identity and the inherited
+// cut, and its tail on the live Session's next-sequence captured before it
+// started — the length of a live log is never a completeness proof, because a
+// seeded Session's own events exclude its inherited prefix. The stale-lane
+// judgement reads the current visible surface rather than re-running the
+// planner over an old signature: a record is not evidence about the context.
 // 2026-11-10 (M05-P2 operator chain, second rework after the 6154 ruling):
 // agent-team 5426→5435 measured, audited comment increment +9 lines in
 // `index.ts`: the flush review's no-participant exit returns `stopped` like
@@ -305,7 +316,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5435,
+  'packages/agent-team/src': 5446,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

@@ -2133,4 +2133,72 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
   }, 90_000)
 
+  it('an operator recovery whose post-flush read fails steers the instruction alone, applies nothing, and keeps the precise stop', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    // A settled admitted journey: the pre-flush read and the flush both
+    // succeed, so the only failing half is the fresh snapshot the application
+    // needs — taken after the flush barrier.
+    const barrier = await driveAdmittedBarrier(test, adapter, 'p2-postflush-fail', 'admitted body behind a failed post-flush read')
+    expect(barrier.liveAdmitted).toBe(true)
+
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
+    const standingBefore = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
+    // The SECOND read of this Member's Session answers with a corrupt prefix:
+    // the first read (before the flush) still succeeds, so the recovery gets as
+    // far as applying and only the post-flush snapshot is missing.
+    const prototype = StoredSessionReader.prototype as unknown as { read: (id: SessionId) => Promise<unknown> }
+    const originalRead = prototype.read
+    let reads = 0
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      reads += 1
+      if (reads === 1) return originalRead.call(this, id)
+      return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'the post-flush snapshot could not be validated' } }
+    }
+    try {
+      const deliveries = vi.spyOn(test.ctx.logger, 'info')
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({
+        requestId: requestId('p2-postflush-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+      })
+      await agent.whenIdle()
+      const deliveriesAfter = [...deliveries.mock.calls]
+      deliveries.mockRestore()
+
+      // The fresh snapshot really was taken: this round read the Session twice,
+      // once before the flush barrier and once after it, so the failing read is
+      // the one the application needed.
+      expect(reads).toBe(2)
+      // The precise stop stands: the read that could not be validated owns the
+      // re-verification's own reason, so the automatic path stays stopped.
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      expect(status.diagnostic?.class).toBe('notification-stopped')
+      expect(status.diagnostic!.detail).toContain('the post-flush snapshot could not be validated')
+
+      // The instruction still steers — the operator asked for it — and rides
+      // ALONE: no notice is queued, so the failed snapshot cannot hand a new
+      // fact to a wake that never saw this round's evidence.
+      const steeredLine = deliveriesAfter.map(args => String(args[0])).find(line => line.includes('operator recovery continuation steered'))
+      expect(steeredLine).toBeDefined()
+      expect(queuedNotices(deliveriesAfter)).toHaveLength(0)
+      expect(agent.inbox.nextStep).toHaveLength(0)
+      expect(agent.inbox.nextTurn).toHaveLength(0)
+
+      // Nothing was applied: the standing coverage this round found is exactly
+      // what it was before, and no read result is staged for a later wake.
+      expect(JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))).toBe(standingBefore)
+      expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+      expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
+    } finally {
+      prototype.read = originalRead
+    }
+  }, 60_000)
+
 })

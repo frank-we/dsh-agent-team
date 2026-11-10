@@ -1704,68 +1704,89 @@ export default class AgentTeam extends TypertRemoteService {
       this.steerResume(member, this.manualResumeText(), 'operator recovery')
       steered = true
     }
+    // The one unified eligibility every await returns through: the exact Agent
+    // is live, the ledger still binds this Session, the Member is enabled, the
+    // Host still accepts, and nothing is retiring. Both instructions and any
+    // application pass it AFTER the await that precedes them, never before.
+    const eligible = (): Agent | undefined => {
+      const live = this.handles.get(request.memberId)
+      const bound = live === undefined ? undefined : this.requireLedger().getMember(request.memberId)
+      if (live === undefined || live.agent !== handle.agent || bound === undefined
+        || bound.sessionId !== live.agent.id || bound.state !== 'enabled'
+        || !this.accepting || this.retiringAgents.has(live.agent)) return undefined
+      return live.agent
+    }
     await this.enqueueLifecycle(request.memberId, async () => {
-      let live = this.handles.get(request.memberId)
-      if (live === undefined || live.agent !== handle.agent) return
+      if (eligible() === undefined) return
       // This call's read, held locally: the operator recovery applies its own
       // result, so nothing it proved is staged where an ordinary wake could
       // consume what this round never confirmed.
-      const read = await this.recoverNotificationBookkeeping(member, live.agent, 'operator')
+      const read = await this.recoverNotificationBookkeeping(member, handle.agent, 'operator')
       if (read === 'superseded') return
-      live = this.handles.get(request.memberId)
       const afterRead = this.requireLedger().getMember(request.memberId)
-      if (live === undefined || live.agent !== handle.agent || afterRead === undefined || afterRead.sessionId !== live.agent.id || afterRead.state !== 'enabled') return
-      const flush = await this.verifyRecoveryDurability(afterRead, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' })
+      if (afterRead === undefined || afterRead.sessionId !== handle.agent.id || afterRead.state !== 'enabled') return
+      const flush = await this.verifyRecoveryDurability(member, handle.agent, { scope: this.memberScope(request.memberId, handle.agent.id), causeText: 'operator recovery' })
       if (flush === 'superseded') return
-      // The unified eligibility, rechecked after every await and BEFORE either
-      // instruction: the Host still accepts, the exact Agent is live, the
-      // ledger still binds this Session, the Member is enabled, and nothing is
-      // retiring. A continuation that cannot pass it steers nothing at all —
-      // success and failure alike.
-      live = this.handles.get(request.memberId)
-      const beforeSteer = this.requireLedger().getMember(request.memberId)
-      if (live === undefined || live.agent !== handle.agent || beforeSteer === undefined
-        || beforeSteer.sessionId !== live.agent.id || beforeSteer.state !== 'enabled'
-        || !this.accepting || this.retiringAgents.has(live.agent)) return
       // The read and the flush each have to have CONFIRMED, and a stop still
       // standing is a confirmation that failed: a rejected listener, a flush
       // with no durability participant, a composition with no durability
       // capability, or an unreadable stored prefix. The precise stop and its
       // debt keep standing, nothing is applied, and the continuation steers
       // without a reissue that could ride a new Inbox hint past that stop.
-      const stop = this.notificationStops.get(request.memberId)
-      const stages = stop === undefined ? undefined : stop.stages
-      if (read.kind === 'blocked' || flush === 'stopped' || stages?.flush !== undefined || stages?.['recovery-read'] !== undefined) {
-        this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' steers its continuation without an Inbox notice: the re-verification did not confirm (${[read.kind === 'blocked' ? `recovery-read: the stored Session could not be read` : undefined, flush === 'stopped' ? `flush: ${stages?.flush?.detail ?? 'the durability confirmation failed'}` : undefined].filter(line => line !== undefined).join(' | ')}); the recovery instruction still steers, no result of this round is applied, and the durable unread facts stay owed`)
+      const stages = this.notificationStops.get(request.memberId)?.stages
+      const failed = read.kind === 'blocked' || flush === 'stopped'
+        || stages?.flush !== undefined || stages?.['recovery-read'] !== undefined
+      // The unified eligibility, rechecked after every await and BEFORE either
+      // instruction: a continuation that cannot pass it steers nothing at all —
+      // success and failure alike.
+      const agent = eligible()
+      if (agent === undefined) return
+      if (failed) {
+        this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' steers its continuation without an Inbox notice: the re-verification did not confirm (${[read.kind === 'blocked' ? 'recovery-read: the stored Session could not be read' : undefined, flush === 'stopped' ? `flush: ${stages?.flush?.detail ?? 'the durability confirmation failed'}` : undefined].filter(line => line !== undefined).join(' | ')}); the recovery instruction still steers, no result of this round is applied, and the durable unread facts stay owed`)
         resume()
         return
       }
-      // This round's read is the authoritative two-lane evidence and the flush
-      // confirmed the medium, so the standing coverage is replaced ONCE, here,
-      // before the steer: a lane whose digest verifies keeps the covered
-      // record this read proved, and a lane the read verified nothing for
-      // loses the coverage it held — a successful empty or unknown result
-      // must never borrow the old standing. The replacement lands in the
-      // standing bookkeeping, so every later plan reads it, and the read is
-      // spent, so no second application repeats it.
       // The evidence that may replace the standing coverage is a FRESH snapshot
-      // taken through the same public read interface AFTER the flush barrier,
-      // under the same lifecycle guards: it is the durable medium as this round
-      // last left it, not the pre-flush snapshot. It is only this round's
-      // answer when it names the same Session and the same inherited cut as the
-      // live Agent, and a newer read has not superseded it meanwhile.
-      const confirmed = await this.recoverNotificationBookkeeping(member, live.agent, 'operator')
-      if (confirmed !== 'superseded' && confirmed.kind === 'confirmed'
-        && confirmed.sessionId === live.agent.id
+      // taken through the same public read interface AFTER the flush barrier:
+      // the persistence freshness contract makes every read started after a
+      // resolved flush observe at least the flushed prefix, so this snapshot is
+      // the medium as this round last left it, not the pre-flush one. Its
+      // lineage has to be this Session's — the same Session identity and the
+      // same inherited cut — and a newer read must not have superseded it.
+      const liveSeq = agent.session.seq
+      const confirmed = await this.recoverNotificationBookkeeping(member, agent, 'operator')
+      // This new await has its own exit: the unified eligibility runs again,
+      // and a superseded read ends the recovery here without any continuation.
+      const current = eligible()
+      if (current === undefined) return
+      if (confirmed === 'superseded') return
+      if (this.recoveryReadEpochs.get(request.memberId) !== confirmed.epoch) return
+      // An empty answer is trusted only when the prefix this read returned
+      // reaches the live Session's next-sequence captured before it started:
+      // a durable tail behind that says the newest notices have not reached the
+      // medium, which is no evidence at all about what rode. A read that could
+      // not see the Session, or one on another lineage, is never trusted.
+      const sameLineage = confirmed.sessionId === current.id
         && confirmed.inheritedEventCount === read.inheritedEventCount
-        && this.recoveryReadEpochs.get(request.memberId) === confirmed.epoch) {
-        // An empty answer is only trusted when the durable tail is not behind
-        // the live Session's: a prefix the medium has not caught up on says the
-        // newest notices have not arrived yet, which is no evidence about what
-        // rode. A live log that cannot be read is never trusted either.
-        const liveEvents = logEventsOf(live.agent)
-        const trustedEmpty = liveEvents !== undefined && confirmed.prefixEventCount >= liveEvents.length
-        this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), trustedEmpty)
+      const trustedEmpty = sameLineage && confirmed.prefixEventCount >= liveSeq
+      if (confirmed.kind === 'blocked') {
+        // The fresh read failed while the recovery was still eligible: the
+        // precise stop stands, nothing is applied, and the instruction rides
+        // alone — no Inbox hint beside it.
+        this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' steers its continuation without an Inbox notice: the post-flush read could not be confirmed; the durable unread facts stay owed and no result of this round is applied`)
+        resume()
+        return
+      }
+      if (sameLineage) {
+        // This round's read is the authoritative two-lane evidence and the flush
+        // confirmed the medium, so the standing coverage is replaced ONCE, here,
+        // before the steer: a lane whose digest verifies keeps the covered
+        // record this read proved, and a lane the read verified nothing for
+        // loses the coverage it held — a successful empty or unknown result
+        // must never borrow the old standing. The replacement lands in the
+        // standing bookkeeping, so every later plan reads it, and the read is
+        // spent, so no second application repeats it.
+        this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), trustedEmpty, agent)
       }
       resume()
     })
@@ -3386,30 +3407,30 @@ export default class AgentTeam extends TypertRemoteService {
    * read had answered it; a caller that made no read never comes here, because
    * only a recovery whose read and flush both confirmed does.
    */
-  private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean): InboxNoticeDelivery | undefined {
+  private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean, agent: Agent): InboxNoticeDelivery | undefined {
     const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)
     const standing = this.inboxNoticeDeliveries.get(memberId)
-    // Whether the current material still owes something the standing record
-    // does not answer. A digest that no longer matches proves only that the
-    // material moved; it does not prove this generation already answered the
-    // new material, and it does not prove the change is a new fact rather than
-    // an omission or a permission change. The unanswered delta against the
-    // current surface is what decides it: nothing owed means the live record
-    // stands (dropping it would present the same facts twice), something owed
-    // means the facts must be re-presented.
-    const answers = (name: 'timely' | 'ordinary', material: LaneMaterial): boolean => {
-      const record = standing?.[name]
-      if (record === undefined || record.covered === '') return false
-      const plan = planTwoLaneInboxDelivery({ timely: material, ordinary: material, covered: { timely: record.covered } })
-      return plan.timely.trigger === undefined
-    }
+    // Whether the standing record still answers this lane against the CURRENT
+    // visible surface, not against the old signature: every fact the lane now
+    // owes must still carry its body in the Member's context. A digest that no
+    // longer matches proves only that the material moved — it says nothing
+    // about whether this generation already answered it — and a record is not
+    // evidence about the context, so the surface is read directly. A fact whose
+    // body is no longer on the surface (cropped, or the notice never rendered
+    // it) stays owed and may be re-presented by this recovery's bounded notice;
+    // a fact still on the surface keeps its precise range, and a live pending
+    // notice is never stacked on top of.
+    const surface = visibleTeamSurface(agent)
+    const answers = (material: LaneMaterial): boolean => material.threads.every(({ item, facts }) => facts.every(fact => isFactOnSurface(surface, fact, item.thread.threadRef)))
+      && material.main.every(({ project, entries }) => entries.every(entry => isMainEntryOnSurface(surface, entry, project.projectRef)))
     // A lane this read proved nothing settled for loses the coverage it held
-    // only when the empty answer is TRUSTED: the durable tail is not behind the
-    // live Session, so nothing rode past this read. A prefix the medium has not
-    // caught up on proves nothing about what rode, and the standing survives it.
+    // only when the empty answer is TRUSTED: the durable tail reaches the live
+    // Session's next-sequence, so nothing rode past this read. A prefix behind
+    // that proves nothing about what rode, and the standing survives it.
     const lane = (name: 'timely' | 'ordinary', verdict: RecoveredLaneVerdict): LaneDeliveryState | undefined => {
       if (verdict.kind === 'verified') return verdict.state
-      if (verdict.kind === 'stale') return answers(name, name === 'timely' ? lanes.timely : lanes.ordinary) ? standing?.[name] : undefined
+      const material = name === 'timely' ? lanes.timely : lanes.ordinary
+      if (verdict.kind === 'stale') return answers(material) ? standing?.[name] : undefined
       return trustedEmpty ? undefined : standing?.[name]
     }
     const replaced: InboxNoticeDelivery = {
