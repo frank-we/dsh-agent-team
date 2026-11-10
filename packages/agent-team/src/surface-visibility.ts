@@ -64,8 +64,28 @@ export function teamMessageSurface(text: string, messages: readonly RenderedTeam
 }
 
 /** A live projection, not a read receipt. Cropped text cannot attest through retained metadata. */
-export function visibleTeamSurface(agent: Pick<Agent, 'session'>): readonly TeamMessageSurface[] {
-  const entries: TeamMessageSurface[] = []
+/**
+ * One currently-visible Team surface item together with the ACTUAL text this
+ * scan derived for it and where it came from. The binding fields stay exactly
+ * what the notice or the tool result recorded; `text`, `sequence`, `messageId`
+ * and `source` are this pass's own derivation, so a consumer never has to trust
+ * a body binding for what is on the surface right now. Runtime-only: nothing
+ * here is persisted, and a cropped node returns no entry at all — the original
+ * event's text is never resurrected for it.
+ */
+export type VisibleTeamSurfaceEntry = TeamMessageSurface & {
+  /** The full text derived from this event's own content on this pass. */
+  readonly text: string
+  /** The Session log position of the event this text came from. */
+  readonly sequence: number
+  /** The derived message's id, when the event produced one. */
+  readonly messageId?: string
+  /** The derived message's source, when the event produced one. */
+  readonly source?: unknown
+}
+
+export function visibleTeamSurface(agent: Pick<Agent, 'session'>): readonly VisibleTeamSurfaceEntry[] {
+  const entries: VisibleTeamSurfaceEntry[] = []
   for (const sequence of agent.session.surface.nodes) {
     const event = agent.session.snapshotEvents(SessionLogOffset(sequence), SessionLogOffset(sequence + 1))[0]
     if (event === undefined) continue
@@ -87,8 +107,12 @@ export function visibleTeamSurface(agent: Pick<Agent, 'session'>): readonly Team
     }
     const surface = surfaceOf(binding)
     if (surface === undefined || message.content.some(part => part.type !== 'text')) continue
+    // The text is derived from THIS event's content on THIS pass: not the raw
+    // event content, not a metadata rewrite, and never carried over from a node
+    // the surface no longer holds.
     const text = message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
-    if (digest(text) === surface.textDigest) entries.push(surface)
+    if (digest(text) !== surface.textDigest) continue
+    entries.push({ ...surface, text, sequence, ...(message.id === undefined ? {} : { messageId: message.id }), source: message.source })
   }
   return entries
 }

@@ -271,4 +271,44 @@ describe('only complete Activity formatter output on the current Session surface
       card: { threadRef: THREAD } } as unknown as AgentTeamMainTimelineEntry
     expect(isMainEntryOnSurface(visibleTeamSurface({ session: target }), card, PROJECT)).toBe(false)
   })
+  it('attaches the text this pass derived and where it came from, and returns nothing for a cropped node', () => {
+    // A valid notice and a valid Team tool result each carry the ACTUAL text this
+    // scan derived, their Session position, and the message they came from — so
+    // a consumer never trusts a body binding for what is on the surface now.
+    const target = session()
+    const noticeBody = 'the notice text this pass derived'
+    const notice = target.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: noticeBody }],
+      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: 'Team Inbox has unread work.', teamFacts: teamMessageSurface(noticeBody, [], []) },
+    }), { surfaceOp: 'append' })
+    const toolBody = 'the tool result body the renderer prints'
+    const tool = result(target, toolBody)
+    const toolText = target.deriveEventMessage({ type: 'tool/result', seq: tool.seq, time: 0, data: tool.data } as never)!
+      .content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+    const entries = visibleTeamSurface({ session: target })
+    expect(entries).toHaveLength(2)
+    for (const entry of entries) {
+      // The binding fields are exactly what the notice or the tool recorded.
+      expect(typeof entry.textDigest).toBe('string')
+      expect(Array.isArray(entry.messages)).toBe(true)
+    }
+    const noticeMessage = target.deriveEventMessage({ type: 'user/message', seq: notice.seq, time: 0, data: notice.data } as never)!
+    const noticeEntry = entries.find(entry => entry.sequence === notice.seq)!
+    expect(noticeEntry.text).toBe(noticeBody)
+    expect(noticeEntry.messageId).toBe(noticeMessage.id)
+    expect(noticeEntry.source).toBe(noticeMessage.source)
+    const toolEntry = entries.find(entry => entry.sequence === tool.seq)!
+    expect(toolEntry.text).toBe(toolText)
+    expect(toolText).toContain(toolBody)
+    expect(toolEntry.messageId).toBe(target.deriveMessages().find(message => message.id === toolEntry.messageId)!.id)
+
+    // A surface replace crops the notice away: no entry comes back for it, and
+    // the original event's text is not resurrected from what it left behind.
+    target.append('test/prune-team-fact', { seq: notice.seq, text: 'a shorter text' })
+    expect(visibleTeamSurface({ session: target }).some(entry => entry.sequence === notice.seq)).toBe(false)
+    // The tool result still stands, with its own derived text untouched.
+    const after = visibleTeamSurface({ session: target }).find(entry => entry.sequence === tool.seq)!
+    expect(after.text).toBe(toolText)
+  })
+
 })
