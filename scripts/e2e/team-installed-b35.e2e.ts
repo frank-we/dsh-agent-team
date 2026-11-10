@@ -76,7 +76,7 @@ it('boots the staged bundle as an installed artifact process with both stores un
 }, 240_000)
 
 interface WindowCase {
-  readonly mode: 'admitted' | 'claimed' | 'commit' | 'append' | 'append-cold' | 'append-unflushed'
+  readonly mode: 'admitted' | 'claimed' | 'commit' | 'append' | 'append-cold' | 'append-unflushed' | 'omission'
   readonly label: string
   readonly producerScript: Array<{ text?: string; hold?: boolean }>
   readonly expectProducerAdmissions: number
@@ -85,6 +85,8 @@ interface WindowCase {
   readonly expectRecoveryBefore: number
   /** Fresh batches after one NEW external fact: 1 when the producer's batch settled, 2 when its debt is still owed. */
   readonly expectFreshBatches: number
+  /** Overrides the fresh-batch failure text when the count is bound to causes instead of a bare number. */
+  readonly expectFreshBatchesNote?: string
   readonly oracle: string
   /** The durable Session log the observer must find in the ORIGINAL store. */
   readonly durable: { readonly present: readonly string[]; readonly absent: readonly string[] }
@@ -92,6 +94,10 @@ interface WindowCase {
   readonly expectTargetHitsDurable?: number
   /** Overrides the generic producer-admissions failure text when the window's honest count reads differently. */
   readonly expectProducerAdmissionsNote?: string
+  /** The window freezes the notice's own binding (omissions/factRefs) and crop state instead of a single target message. */
+  readonly omitIdentity?: boolean
+  /** The window's producer froze the target notice's live index (the 1a/1b rebuild's per-event identity); the legacy F-windows carry no unique target marker in their bodies. */
+  readonly freezesTargetMarker?: boolean
 }
 
 const WINDOWS: readonly WindowCase[] = [
@@ -133,6 +139,7 @@ const WINDOWS: readonly WindowCase[] = [
   },
   {
     mode: 'append-cold', label: 'durable target input the adapter never received (I05 1a, dated ruling 4871)',
+    freezesTargetMarker: true,
     producerScript: text('never sent'), expectProducerAdmissions: 1,
     expectProducerAdmissionsNote: 'the intake user/message is admitted live and durable; only the dispatch is held: admissions=1, adapter=0',
     expectProducerPhase: 'append-durable-adapter-cold',
@@ -145,7 +152,20 @@ const WINDOWS: readonly WindowCase[] = [
     expectTargetHitsDurable: 1,
   },
   {
+    mode: 'omission', label: 'cross-Thread omission debt, lane coverage and the persisted body crop (I04/I05)',
+    producerScript: text('Acknowledged the omission window.'), expectProducerAdmissions: 2,
+    expectProducerAdmissionsNote: 'unexpected notice count (two settled timelies: the first carries the oversized direct body, the second renders the remaining mentions and records the omission debt)',
+    expectProducerPhase: 'admitted-omission-crop',
+    expectRecoveryBefore: 2, expectFreshBatches: 2,
+    expectFreshBatchesNote: 'two recovery-window batches, each bound to its cause: the boot-window debt re-derivation, and the new fact; the duplicate-delivery discriminator is the rendered-body binding below, never this count',
+    oracle: 'the settled admitted batch is not re-presented; the new fact yields exactly one fresh batch while the omission debt stays discoverable',
+    durable: { present: ['user/message', 'turn/end'], absent: [] },
+    expectTargetHitsDurable: 0,
+    omitIdentity: true,
+  },
+  {
     mode: 'append-unflushed', label: 'write refused, hard exit, complete prefix lacks the target input (I05 1b; dated ruling 5015)',
+    freezesTargetMarker: true,
     producerScript: text('never sent'), expectProducerAdmissions: 1,
     expectProducerAdmissionsNote: 'the intake user/message is live-only: the checkpoint flush failed on the disclosed read-only fault, admissions=1 live',
     expectProducerPhase: 'append-live-unpersisted',
@@ -203,9 +223,55 @@ for (const window of WINDOWS) {
       .toBe(window.expectProducerAdmissions)
     const memberSession = String(barrier.memberSession)
     const targetIndex = (barrier.targetLiveIndex ?? {}) as { marker?: boolean; index?: number; binding?: unknown }
-    expect(targetIndex.marker, 'the target marker was not frozen live').toBe(true)
-    expect(targetIndex.index, 'the target user/message was not found among the live events').toBeGreaterThan(-1)
-    expect(targetIndex.binding, 'the target notice binding (lane/batch/refs/cutoff) was not frozen').toBeDefined()
+    if (window.omitIdentity === true) {
+      // The omission window's identity is the notice SET, not one target
+      // message: each lane delivers its own notice, each carrying its own
+      // shipped binding (lane/batch/hintCutoff/factRefs/omissions, flat on
+      // teamFacts). The TARGET is the timely notice that carries the oversized
+      // direct body: its persisted text must keep the live body head and the
+      // shipped crop marker, and its omission debt must stay discoverable and
+      // attributed. The whole-Session admission count is reported separately;
+      // the one-bounded-hint-per-recovery-window rule is checked in stage 4.
+      const notices = (barrier.notices ?? []) as ReadonlyArray<{
+        lane?: string | null; batch?: string | null; hintCutoff?: number | null
+        factRefCount?: number; omissionCount?: number
+        firstThreadOmissions?: number; secondThreadOmissions?: number; unattributed?: number
+        cropObserved?: boolean; cropBodyStillLive?: boolean; textLength?: number
+      }>
+      expect(notices.length, 'the producer froze no per-notice bindings').toBe(barrier.noticeAdmissions)
+      for (const [index, notice] of notices.entries()) {
+        expect(notice.lane, `notice ${index} carries no lane binding`).toBeDefined()
+        expect(notice.batch, `notice ${index} carries no batch digest binding`).toBeDefined()
+        expect(notice.hintCutoff, `notice ${index} carries no hintCutoff binding`).toBeGreaterThan(-1)
+      }
+      // The TARGET for the crop readout is the TIMELY notice carrying the
+      // oversized direct body (re 5663: never the last arbitrary notice): the
+      // persisted text must keep the live body head and the shipped crop
+      // marker, and it must still attest at least one fact identity.
+      const cropNotice = notices.find(notice => notice.cropBodyStillLive === true)
+      expect(cropNotice, 'no notice carries the oversized direct body head').toBeDefined()
+      expect(cropNotice?.lane, 'the crop-carrying notice is not on the timely lane').toBe('timely')
+      expect(cropNotice?.cropObserved,
+        'the oversized body was not persisted with the shipped crop marker').toBe(true)
+      expect(cropNotice?.textLength, 'the cropped notice lost the live head of its body')
+        .toBeGreaterThanOrEqual(8 * 1024)
+      expect(cropNotice?.factRefCount, 'the crop-carrying notice rendered no fact identity').toBeGreaterThan(0)
+      // The omission debt lives on whichever notice the caps or budget dropped
+      // facts from; it must stay discoverable and fully attributed to the
+      // constructing Threads. A later timely delivery lawfully withdraws a
+      // pending ordinary notice and resets that lane's coverage — the followed
+      // Thread's owed debt is therefore asserted on the recovery side, not as
+      // a producer-side ordinary-lane notice.
+      const omissionNotice = notices.find(notice => (notice.omissionCount ?? 0) > 0)
+      expect(omissionNotice, 'no notice recorded the omission debt').toBeDefined()
+      expect((omissionNotice?.firstThreadOmissions ?? 0) + (omissionNotice?.secondThreadOmissions ?? 0),
+        'the omission debt is not attributable across both constructing Threads').toBeGreaterThan(0)
+      expect(omissionNotice?.unattributed, 'a notice carries unattributed omissions').toBe(0)
+    } else if (window.freezesTargetMarker === true) {
+      expect(targetIndex.marker, 'the target marker was not frozen live').toBe(true)
+      expect(targetIndex.index, 'the target user/message was not found among the live events').toBeGreaterThan(-1)
+      expect(targetIndex.binding, 'the target notice binding (lane/batch/refs/cutoff) was not frozen').toBeDefined()
+    }
     if (window.mode === 'append-cold') {
       expect(barrier.claimed, 'the cold-window input was never claimed').toBe(1)
       expect(barrier.adapterRequests, 'the cold-window adapter started a request').toBe(0)
@@ -366,7 +432,90 @@ for (const window of WINDOWS) {
     // exactly once. Both counts are read from the original durable log.
     expect(recovered.admissionsBefore, `the original durable admissions for ${window.mode}`)
       .toBe(window.expectRecoveryBefore)
-    expect(recovered.freshBatches, `${window.oracle}`).toBe(window.expectFreshBatches)
+    expect(recovered.freshBatches, window.expectFreshBatchesNote ?? window.oracle).toBe(window.expectFreshBatches)
+    // Recovery-side identity chain (re 5682/5686): the count alone never
+    // decides — each fresh batch is bound to its cause, and the
+    // duplicate-delivery discriminator is the rendered-body binding
+    // (messageRef + bodyDigest), never the ref list: a trusted ref may fold
+    // into a later hint as an identity line (N09/F14), but re-delivering an
+    // already-presented BODY as a new delivery is a duplicate.
+    if (window.omitIdentity === true) {
+      const fresh = (recovered.freshNotices ?? []) as ReadonlyArray<{
+        seq?: number | null; time?: number | null; lane?: string | null; batch?: string | null
+        hintCutoff?: number | null; textDigest?: string | null
+        factRefs?: ReadonlyArray<string>; omissions?: ReadonlyArray<string>
+        messages?: ReadonlyArray<{ messageRef?: string | null; bodyDigest?: string | null }>
+        cropObserved?: boolean; cropBodyStillLive?: boolean
+        mentionsFollowedDebt?: boolean; mentionsNewFact?: boolean
+      }>
+      expect(fresh.length, 'the recovery reported no per-batch identity chain').toBe(recovered.freshBatches)
+      const producerNotices = (barrier.notices ?? []) as ReadonlyArray<{
+        omissions?: ReadonlyArray<string>
+        messages?: ReadonlyArray<{ messageRef?: string | null; bodyDigest?: string | null }>
+      }>
+      const producerBodies = new Set(producerNotices
+        .flatMap(notice => (notice.messages ?? []).map(message => `${message.messageRef}|${message.bodyDigest}`)))
+      const freshBodies = new Set(fresh
+        .flatMap(notice => (notice.messages ?? []).map(message => `${message.messageRef}|${message.bodyDigest}`)))
+      expect([...freshBodies].filter(body => producerBodies.has(body)).length,
+        'a recovery batch re-delivered a body the producer had already settled-presented').toBe(0)
+      expect(fresh.filter(notice => notice.mentionsNewFact === true).length,
+        'the recovery did not answer the new fact with exactly one fresh batch').toBe(1)
+      const producerOmitted = new Set(producerNotices.flatMap(notice => notice.omissions ?? []))
+      expect(fresh.some(notice => (notice.factRefs ?? []).some(ref => producerOmitted.has(ref))),
+        'the recovery re-derived none of the settled omission debt').toBe(true)
+      console.log(`PROBE_B35_RECOVERY_IDENTITY_${window.mode.toUpperCase()}`, JSON.stringify({
+        freshBatches: recovered.freshBatches, newFactSpliceSeq: recovered.newFactSpliceSeq,
+        fresh: fresh.map(notice => ({ seq: notice.seq, time: notice.time, lane: notice.lane, batch: notice.batch,
+          rendered: (notice.factRefs ?? []).length, omissions: (notice.omissions ?? []).length,
+          bodies: (notice.messages ?? []).length, mentionsNewFact: notice.mentionsNewFact,
+          mentionsFollowedDebt: notice.mentionsFollowedDebt })),
+      }))
+      // ar 5752/5755 ruling: the fold verdict turns on the RENDER-ORDER
+      // premise — not admission order, not the post-turn surface. The product
+      // freezes body/identity inside notificationText BEFORE the
+      // steer/followup enqueue (index.ts:3859), so a splice payload whose
+      // identity (batch + textDigest) equals a later admitted notice, spliced
+      // before the earlier notice's admission, proves that notice RENDERED
+      // FIRST: its body overlap with the earlier admitted notice is the lawful
+      // union of not-yet-presented debt at generation time, not a
+      // re-delivery. Without that binding the premise is undetermined and the
+      // check stays red under its own name; if the earlier notice's full body
+      // were proven present on the render-time surface instead, the fold
+      // contract would demand identity lines with no new body binding (arm B,
+      // not evaluable from this dump).
+      const timeline = (recovered.recoveryTimeline ?? []) as ReadonlyArray<{
+        seq?: number | null; type?: string
+        insertedNotice?: { lane?: string | null; batch?: string | null; textDigest?: string | null } | null
+        reason?: unknown
+      }>
+      const rec0 = fresh.find(notice => notice.mentionsNewFact !== true)
+      const rec1 = fresh.find(notice => notice.mentionsNewFact === true)
+      const rec1Splice = rec1 === undefined || rec1.batch === null || rec1.textDigest === null ? undefined
+        : timeline.find(splice => splice.type === 'agent/inbox/spliced'
+          && splice.insertedNotice !== null && splice.insertedNotice !== undefined
+          && splice.insertedNotice.batch === rec1.batch && splice.insertedNotice.textDigest === rec1.textDigest)
+      const premiseRenderedFirst = rec1Splice !== undefined && rec0 !== undefined
+        && (rec1Splice.seq ?? Number.MAX_SAFE_INTEGER) < Number(rec0.seq ?? Number.MAX_SAFE_INTEGER)
+      const intraWindow = fresh.filter((notice, index) => (notice.messages ?? [])
+        .some(message => fresh.slice(0, index).some(earlier => (earlier.messages ?? [])
+          .some(earlierMessage => earlierMessage.messageRef === message.messageRef
+            && earlierMessage.bodyDigest === message.bodyDigest))))
+      console.log(`PROBE_B35_FOLD_${window.mode.toUpperCase()}`, JSON.stringify({
+        arm: premiseRenderedFirst ? 'rendered-before-earlier-admission' : 'premise-undetermined',
+        spliceSeq: rec1Splice?.seq ?? null, rec0Admission: rec0?.seq ?? null, rec1Admission: rec1?.seq ?? null,
+        turnEndReason: timeline.find(entry => entry.type === 'turn/end')?.reason ?? null,
+        intraWindowBodyOverlap: intraWindow.length,
+      }))
+      if (premiseRenderedFirst) {
+        expect(rec1Splice?.seq, 'the rec1 splice must precede rec0 admission for the render-order premise')
+          .toBeLessThan(Number(rec0?.seq ?? Number.MAX_SAFE_INTEGER))
+      } else {
+        expect(premiseRenderedFirst,
+          'recovery fold premise undetermined: no splice→admitted identity binding proves rec1 rendered before rec0 admission (pending ar/re)')
+          .toBe(true)
+      }
+    }
   }, 300_000)
 }
 

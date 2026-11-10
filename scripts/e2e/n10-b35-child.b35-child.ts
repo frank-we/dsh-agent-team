@@ -58,6 +58,10 @@ const profile = process.env.N10_B35_PROFILE ?? 'n10-b35'
 const PROVIDER = 'n10-b35-deterministic'
 const MODEL = 'n10-b35-deterministic-model'
 const TEAM_NOTICE_SUMMARY = 'Team Inbox has unread work.'
+/** The shipped crop marker a notice carries when a body exceeds its per-message budget (UTF-16 characters). */
+const NOTIFICATION_TRUNCATION_MARKER = '[Message body truncated; use team_thread read for the full Message.]'
+/** The shipped per-message notice body budget, in UTF-16 characters. */
+const NOTIFICATION_BODY_MAX_CHARACTERS = 8 * 1024
 
 /** A scripted adapter: text answers from the lane's script file, optionally holding one stream. */
 class DeterministicAdapter extends LlmAdapter {
@@ -457,7 +461,7 @@ async function main(): Promise<void> {
     // of the producer's settled batch.
     stage('recovery-before-fresh-fact')
     const before = noticeAdmissions()
-    await scope.agentTeam.startThread({
+    const freshFact = await scope.agentTeam.startThread({
       requestId: 'b35-recovery-fact' as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: '@b35-worker the post-recovery external fact',
     })
@@ -467,6 +471,123 @@ async function main(): Promise<void> {
     report.admissionsBefore = before
     report.admissionsAfter = noticeAdmissions()
     report.freshBatches = noticeAdmissions() - before
+    // The recovery window's own activations, one binding each (re 5663: the
+    // whole-Session admission count never substitutes for the per-window
+    // bounded-hint rule). Debts that were never settled may lawfully come back
+    // here; which refs were settled-rendered is decided by the parent against
+    // the producer's per-notice factRefs.
+    if (mode === 'omission') {
+      const freshFactRef = String((freshFact as { message?: { messageRef?: string } }).message?.messageRef ?? '')
+      const followedThreadRef = String((report.omissionThreads as { followedThreadRef?: string } | undefined)?.followedThreadRef ?? '\u0000')
+      report.recoverySession = String(sessionId)
+      report.freshNotices = events().filter(event => event.type === 'user/message'
+        && JSON.stringify(event.data ?? {}).includes(TEAM_NOTICE_SUMMARY)).slice(before).map((notice, index) => {
+        const data = (notice.data ?? {}) as { content?: unknown; source?: { teamFacts?: Record<string, unknown> } }
+        const teamFacts = data.source?.teamFacts ?? {}
+        const text = Array.isArray(data.content)
+          ? data.content.map(part => typeof part === 'object' && part !== null && (part as { type?: string }).type === 'text'
+            ? String((part as { text?: string }).text ?? '') : '').join('')
+          : String(data.content ?? '')
+        const omissions = Array.isArray(teamFacts.omissions) ? (teamFacts.omissions as ReadonlyArray<string>) : []
+        const factRefs = Array.isArray(teamFacts.factRefs) ? (teamFacts.factRefs as ReadonlyArray<string>) : []
+        return {
+          index, seq: notice.seq ?? null, time: notice.time ?? null,
+          lane: teamFacts.lane ?? null, batch: teamFacts.batch ?? null, hintCutoff: teamFacts.hintCutoff ?? null,
+          textDigest: teamFacts.textDigest ?? null,
+          factRefCount: factRefs.length, factRefs, omissionCount: omissions.length, omissions,
+          // The rendered-body bindings: the duplicate-delivery discriminator is
+          // THIS set, not the ref list — a trusted ref may lawfully fold into a
+          // new hint as an identity line (N09/F14), but re-delivering a body
+          // already settled-rendered is a duplicate.
+          messages: Array.isArray(teamFacts.messages)
+            ? (teamFacts.messages as ReadonlyArray<{ messageRef?: string; bodyDigest?: string }>)
+              .map(message => ({ messageRef: message.messageRef ?? null, bodyDigest: message.bodyDigest ?? null }))
+            : [],
+          // ar 5757: an EMPTY body binding never proves an identity fold — an
+          // oversized body still renders its truncated text (marker included)
+          // without a binding. Record the actual fragment type for the crop
+          // readout instead of inferring it.
+          cropObserved: text.includes(NOTIFICATION_TRUNCATION_MARKER),
+          cropBodyStillLive: text.includes('CROP-MARKER-BODY'),
+          mentionsFollowedDebt: factRefs.includes(String(report.omissionFollowedRef ?? '\u0000'))
+            || text.includes(followedThreadRef),
+          mentionsNewFact: factRefs.includes(freshFactRef) || text.includes('post-recovery external fact'),
+          textLength: text.length,
+        }
+      })
+      const newFactSplice = freshFactRef === '' ? undefined : events().find(event => event.type === 'agent/inbox/spliced'
+        && JSON.stringify(event.data ?? {}).includes(freshFactRef))
+      report.newFactSpliceSeq = newFactSplice?.seq ?? null
+      // The same-window ownership chain (mi 5697): one timeline covering both
+      // activations — the new-fact splice, each admitted notice and every turn
+      // boundary between them — so ar/re can judge generation identity, each
+      // turn's completion, pending state and surface residency directly.
+      const timelineFrom = (report.newFactSpliceSeq ?? 1) - 6
+      // The notice identity a payload carries, if any (bounded walk: the
+      // shipped binding sits flat on teamFacts, deeper shapes are not ours to
+      // guess at).
+      const noticeIdentityIn = (value: unknown, depth = 0): { lane?: unknown; batch?: unknown; textDigest?: unknown } | undefined => {
+        if (depth > 6 || value === null || typeof value !== 'object') return undefined
+        const teamFacts = (value as { source?: { teamFacts?: Record<string, unknown> } }).source?.teamFacts
+        if (teamFacts !== undefined && typeof teamFacts === 'object') return teamFacts
+        for (const child of Object.values(value as Record<string, unknown>)) {
+          const found = noticeIdentityIn(child, depth + 1)
+          if (found !== undefined) return found
+        }
+        return undefined
+      }
+      report.recoveryTimeline = events().filter(event => (event.seq ?? 0) >= timelineFrom)
+        .map(event => {
+          const entry: Record<string, unknown> = { seq: event.seq, type: event.type, time: event.time,
+            notice: event.type === 'user/message' && JSON.stringify(event.data ?? {}).includes(TEAM_NOTICE_SUMMARY) }
+          // The render-order premise (ar 20:33/20:37): a splice payload that
+          // carries a notice identity binds the ENQUEUED notice to its later
+          // admission — text frozen at generation time precedes both.
+          if (event.type === 'agent/inbox/spliced') {
+            const identity = noticeIdentityIn(event.data)
+            entry.insertedNotice = identity === undefined ? null : {
+              lane: identity.lane ?? null, batch: identity.batch ?? null, textDigest: identity.textDigest ?? null }
+          }
+          if (event.type === 'turn/end') entry.reason = (event.data as { reason?: unknown } | undefined)?.reason ?? null
+          return entry
+        })
+      // The live-surface witness (re 5719's discriminant): the live surface
+      // nodes after the turn, every notice node's shipped textDigest
+      // re-validated over its derived text, and whether rec0's own notice is
+      // still a node. The timeline shows no crop/compaction between rec0's
+      // notice and rec1's render, so this post-turn surface decides the
+      // rec1-render-time presence: still a node with an intact digest means
+      // rec1 re-rendered full text for facts already on the surface.
+      const session = agent!.session as unknown as {
+        surface: { nodes: ReadonlyArray<number> }
+        snapshotEvents(from: number, to: number): ReadonlyArray<{ seq?: number; type: string; data?: unknown }>
+      }
+      const nodes = [...session.surface.nodes]
+      const surfaceEvents = nodes.length === 0 ? [] : session.snapshotEvents(Math.min(...nodes), Math.max(...nodes) + 1)
+      const freshNoticeSeqs = ((report.freshNotices ?? []) as ReadonlyArray<{ seq?: number | null }>)
+        .map(notice => notice.seq ?? null)
+      report.surfaceAfterTurn = {
+        nodeCount: nodes.length, nodes,
+        freshNoticeSeqs,
+        noticeNodes: surfaceEvents.filter(event => event.type === 'user/message'
+          && JSON.stringify(event.data ?? {}).includes(TEAM_NOTICE_SUMMARY)).map(notice => {
+          const data = (notice.data ?? {}) as { content?: unknown; source?: { teamFacts?: Record<string, unknown> } }
+          const teamFacts = data.source?.teamFacts ?? {}
+          const text = Array.isArray(data.content)
+            ? data.content.map(part => typeof part === 'object' && part !== null && (part as { type?: string }).type === 'text'
+              ? String((part as { text?: string }).text ?? '') : '').join('')
+            : String(data.content ?? '')
+          return {
+            seq: notice.seq ?? null, lane: teamFacts.lane ?? null, batch: teamFacts.batch ?? null,
+            textDigest: teamFacts.textDigest ?? null,
+            digestValid: String(teamFacts.textDigest ?? '') === createHash('sha256').update(text).digest('hex'),
+            renderedBodyCount: Array.isArray(teamFacts.messages) ? (teamFacts.messages as ReadonlyArray<unknown>).length : 0,
+          }
+        }),
+        rec0StillOnSurface: nodes.includes(Number(freshNoticeSeqs[0] ?? -1)),
+        rec1StillOnSurface: nodes.includes(Number(freshNoticeSeqs[1] ?? -1)),
+      }
+    }
     await ctx.sessions.flush(agent!.session)
     // A recovery Host owns long-lived handles (server, ledger, timers); the
     // report is the completion point, so exit with it flushed.
@@ -599,13 +720,132 @@ async function main(): Promise<void> {
     // Self-guard: the ORIGINAL readable prefix must NOT carry the target
     // user/message at the barrier.
     report.originalSession = await readOriginalSession(String(sessionId), process.env.N10_B35_TARGET_MARKER)
+  } else if (mode === 'omission') {
+    // I04/I05 omission debt, lane coverage and the persisted body crop, on the
+    // installed composition. Two Threads carry more direct mentions than one
+    // notice can expand (the shipped per-notice detail budget), so the
+    // delivered notice's own binding records omissions across BOTH Threads;
+    // one Thread also carries a body longer than the shipped per-message
+    // notice budget, so the persisted notice carries the shipped crop marker.
+    // A followed Thread carries the ordinary lane's own unread. The batches
+    // settle and a real writer flush runs before the barrier, so the fresh
+    // recovery must keep the debt discoverable and must not present the
+    // cropped text as the whole fact.
+    const refsByThread: { first: string[]; second: string[] } = { first: [], second: [] }
+    const cropBody = `CROP-MARKER-BODY ${'x'.repeat(NOTIFICATION_BODY_MAX_CHARACTERS + 64)}`
+    const first = await scope.agentTeam.startThread({
+      requestId: 'b35-omission-thread-a' as never, workspaceId: workspaceId as never,
+      projectRef, kind: 'discussion', body: `@b35-worker ${cropBody}`,
+    })
+    const second = await scope.agentTeam.startThread({
+      requestId: 'b35-omission-thread-b' as never, workspaceId: workspaceId as never,
+      projectRef, kind: 'discussion', body: '@b35-worker sibling body 0',
+    })
+    refsByThread.first.push(String((first as { message: { messageRef: string } }).message.messageRef))
+    refsByThread.second.push(String((second as { message: { messageRef: string } }).message.messageRef))
+    let revisionA = (first as { thread: { revision: number } }).thread.revision
+    let revisionB = (second as { thread: { revision: number } }).thread.revision
+    for (let index = 0; index < 12; index += 1) {
+      const reply = await scope.agentTeam.reply({
+        requestId: `b35-omission-a-${index}` as never, workspaceId: workspaceId as never,
+        threadRef: (first as { thread: { threadRef: string } }).thread.threadRef as never,
+        body: `@b35-worker batch body ${index}`, baseRevision: revisionA,
+      })
+      if ((reply as { kind?: string }).kind !== 'committed') throw new Error(`omission reply A${index} did not commit`)
+      revisionA = (reply as { thread: { revision: number } }).thread.revision
+      refsByThread.first.push(String((reply as { message: { messageRef: string } }).message.messageRef))
+    }
+    for (let index = 0; index < 12; index += 1) {
+      const reply = await scope.agentTeam.reply({
+        requestId: `b35-omission-b-${index}` as never, workspaceId: workspaceId as never,
+        threadRef: (second as { thread: { threadRef: string } }).thread.threadRef as never,
+        body: `@b35-worker sibling body ${index + 1}`, baseRevision: revisionB,
+      })
+      if ((reply as { kind?: string }).kind !== 'committed') throw new Error(`omission reply B${index} did not commit`)
+      revisionB = (reply as { thread: { revision: number } }).thread.revision
+      refsByThread.second.push(String((reply as { message: { messageRef: string } }).message.messageRef))
+    }
+    // The ordinary lane's own debt: a Thread the Member follows with a reply it
+    // has never read; presenting a notice never consumes unread.
+    const followed = await scope.agentTeam.startThread({
+      requestId: 'b35-omission-followed' as never, workspaceId: workspaceId as never,
+      projectRef, kind: 'discussion', body: 'The followed Thread opens.',
+    })
+    // The shipped Agent-only entry: it derives the Member actor from the Agent
+    // itself. Building the actor by hand was wrong here — `agent.id` is the
+    // Member's SESSION id (`agent-team-<uuid>`), not its `member:` ref, and the
+    // ledger refuses an unknown Member ref.
+    if (agent === undefined) throw new Error('the Member runtime is not live for the follow action')
+    await scope.agentTeam.changeAttentionForAgent(agent, {
+      requestId: 'b35-omission-follow' as never, workspaceId: workspaceId as never,
+      threadRef: (followed as { thread: { threadRef: string } }).thread.threadRef as never,
+      action: 'follow',
+    })
+    const ordinaryReply = await scope.agentTeam.reply({
+      requestId: 'b35-omission-ordinary' as never, workspaceId: workspaceId as never,
+      threadRef: (followed as { thread: { threadRef: string } }).thread.threadRef as never,
+      body: 'An ordinary update the follower has not seen.', baseRevision: (followed as { thread: { revision: number } }).thread.revision,
+    })
+    if ((ordinaryReply as { kind?: string }).kind !== 'committed') throw new Error('the ordinary reply did not commit')
+    report.omissionFollowedRef = String((ordinaryReply as { message: { messageRef: string } }).message.messageRef)
+    await agent!.whenIdle()
+    let omissionFlushParticipants = 0
+    const offOmissionFlush = ctx.on('session/flush', () => { omissionFlushParticipants += 1 })
+    const omissionFlushAllTrue = await ctx.sessions.flush(agent!.session)
+    offOmissionFlush()
+    // The notices' OWN bindings, read from the live admissions they produced.
+    // The shipped `teamMessageSurface` binds lane/batch/hintCutoff/factRefs/
+    // omissions FLAT on `teamFacts` (surface-visibility.ts:58-65) — there is no
+    // inner `.source` layer. Per the card contract each lane delivers its own
+    // notice, so EVERY notice is dumped with its identity; the parent pins the
+    // TARGET timely notice (the one carrying the oversized direct body) instead
+    // of the last arbitrary one.
+    const notices = events().filter(event => event.type === 'user/message'
+      && JSON.stringify(event.data ?? {}).includes(TEAM_NOTICE_SUMMARY))
+    report.noticeAdmissions = notices.length
+    report.notices = notices.map((notice, index) => {
+      const data = (notice.data ?? {}) as { content?: unknown; source?: { teamFacts?: Record<string, unknown> } }
+      const teamFacts = data.source?.teamFacts ?? {}
+      const text = Array.isArray(data.content)
+        ? data.content.map(part => typeof part === 'object' && part !== null && (part as { type?: string }).type === 'text'
+          ? String((part as { text?: string }).text ?? '') : '').join('')
+        : String(data.content ?? '')
+      const omissions = Array.isArray(teamFacts.omissions) ? (teamFacts.omissions as ReadonlyArray<string>) : []
+      const factRefs = Array.isArray(teamFacts.factRefs) ? (teamFacts.factRefs as ReadonlyArray<string>) : []
+      return {
+        index, seq: notice.seq ?? null, time: notice.time ?? null,
+        lane: teamFacts.lane ?? null, batch: teamFacts.batch ?? null, hintCutoff: teamFacts.hintCutoff ?? null,
+        textDigest: teamFacts.textDigest ?? null, textLength: text.length,
+        factRefCount: factRefs.length, factRefs,
+        omissionCount: omissions.length, omissions,
+        // The rendered-body bindings: a recovery batch that re-delivers one of
+        // these (same messageRef, same bodyDigest) is a duplicate; a ref that
+        // folds into a later hint as an identity line only is lawful (N09/F14).
+        messages: Array.isArray(teamFacts.messages)
+          ? (teamFacts.messages as ReadonlyArray<{ messageRef?: string; bodyDigest?: string }>)
+            .map(message => ({ messageRef: message.messageRef ?? null, bodyDigest: message.bodyDigest ?? null }))
+          : [],
+        firstThreadOmissions: omissions.filter(ref => refsByThread.first.includes(String(ref))).length,
+        secondThreadOmissions: omissions.filter(ref => refsByThread.second.includes(String(ref))).length,
+        unattributed: omissions.filter(ref => !refsByThread.first.includes(String(ref))
+          && !refsByThread.second.includes(String(ref))).length,
+        cropObserved: text.includes(NOTIFICATION_TRUNCATION_MARKER),
+        cropBodyStillLive: text.includes('CROP-MARKER-BODY'),
+      }
+    })
+    report.omissionFlushAllTrue = omissionFlushAllTrue
+    report.omissionFlushParticipants = omissionFlushParticipants
+    report.omissionThreads = { first: refsByThread.first.length, second: refsByThread.second.length,
+      followedThreadRef: String((followed as { thread: { threadRef: string } }).thread.threadRef) }
+    report.omissionThreadRefs = { first: refsByThread.first, second: refsByThread.second }
+    report.phase = 'admitted-omission-crop'
   } else if (mode === 'append') {
     // user append with no request / not persisted: the notice is appended as a
     // user message, the adapter's stream is held in flight, so no completed
     // request and no flush settle before the kill.
     await scope.agentTeam.startThread({
       requestId: 'b35-append-thread' as never, workspaceId: workspaceId as never,
-      projectRef, kind: 'discussion', body: '@b35-worker the append window body',
+      projectRef, kind: 'discussion', body: `@b35-worker the append window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
     await waitFor('the appended user message with its request held in flight',
       () => adapter.requests > 0 && noticeAdmissions() > 0)
@@ -618,7 +858,7 @@ async function main(): Promise<void> {
     // fresh recovery must not present again.
     await scope.agentTeam.startThread({
       requestId: 'b35-admitted-thread' as never, workspaceId: workspaceId as never,
-      projectRef, kind: 'discussion', body: '@b35-worker the admitted window body',
+      projectRef, kind: 'discussion', body: `@b35-worker the admitted window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
     await waitFor('the notice admitted into the Member Session', () => noticeAdmissions() > 0)
     await agent!.whenIdle()
