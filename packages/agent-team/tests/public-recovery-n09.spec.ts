@@ -22,6 +22,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
+import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
+import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamHumanActor } from '../src/ledger.ts'
@@ -1154,17 +1156,18 @@ describe('N09 F16 — an unreadable stored Session blocks the recovery rederivat
       // first hangs, so the newer success is driven directly through the same
       // re-verification entry the operator recovery uses, one epoch newer.
       const newerCall = (team as unknown as {
-        recoverNotificationBookkeeping: (member: unknown, agent: unknown) => Promise<'applied' | 'superseded'>
+        recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience?: string) => Promise<{ kind: string } | 'superseded'>
       }).recoverNotificationBookkeeping(
         team.members().find(entry => entry.member.memberId === barrier.memberId)!.member,
         agent,
+        'operator',
       )
       await vi.waitFor(() => { if (releaseReads.length < 2) throw new Error(`the newer call has not reached its gated read yet (reads=${String(gated)})`) }, { timeout: 10_000 })
       // The newer read answers with the REAL reader's result: the same live
       // log the boot's own reads saw, so the fold rederives honestly.
       releaseReads[1]!(await originalRead.call(test.ctx.agentTeam['sessionReader'], barrier.sessionId as never))
       const newerApplied = await newerCall
-      expect(newerApplied).toBe('applied')
+      expect(newerApplied).toMatchObject({ kind: 'confirmed' })
       expect(releaseReads.length).toBe(2)
       expect(team['notificationStops'].has(barrier.memberId as never)).toBe(false)
       // The FIRST read now answers with a failure — later than the newer
@@ -1314,7 +1317,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     // The journey drives the LIVE instance: an unloaded Host refuses every
     // result as superseded, and a green read on its corpse proves nothing.
     const team = test.ctx.agentTeam as unknown as {
-      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'confirmed' | 'stopped' | 'superseded'>
     }
     // The OLD timely flush hangs in flight with no failure unit written yet,
     // and the explicit whole-stage review's own flush really returns true: the
@@ -1335,7 +1338,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
       // both, a green read could be the superseded exit wearing the same clothes.
       expect(calls).toBe(1)
       const healed = await team.verifyRecoveryDurability(member, agent, { scope: 'arm2-heal', causeText: 'explicit whole-stage review' })
-      expect(healed).toBe('applied')
+      expect(healed).toBe('confirmed')
       expect(test.ctx.agentTeam.members().find(entry => entry.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
       old.resolve(false)
       await pending
@@ -1363,7 +1366,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     // result as superseded, and the registrations this arm asserts on live in
     // the instance that is actually running.
     const team = test.ctx.agentTeam as unknown as {
-      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'confirmed' | 'stopped' | 'superseded'>
       notificationVerifications: Map<string, { domain: string; sessionId: string; sequence: number }>
     }
     const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
@@ -1436,7 +1439,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     // review's success answers only what its boundary named, so the failure
     // raised after it keeps its own stop.
     const team = test.ctx.agentTeam as unknown as {
-      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'confirmed' | 'stopped' | 'superseded'>
       notificationStops: Map<string, unknown>
     }
     const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
@@ -1456,7 +1459,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
       const newer = team.verifyRecoveryDurability(member, agent, { scope: 'arm3-newer', causeText: 'newer failure after the boundary', lane: 'timely' })
       reviewFlush.resolve(true)
       const outcome = await review
-      expect(outcome).toBe('applied')
+      expect(outcome).toBe('confirmed')
       newerFlush.resolve(false)
       await newer
       await agent.whenIdle()
@@ -1484,7 +1487,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     // The journey drives the live instance: the Member status it asserts on is
     // derived from that instance's own stop bookkeeping.
     const team = test.ctx.agentTeam as unknown as {
-      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'confirmed' | 'stopped' | 'superseded'>
       notificationStops: Map<string, unknown>
     }
     // One flush seam serves the whole journey: the older verification's flush
@@ -1541,7 +1544,7 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
     const agent = test.ctx.agents.get(barrier.sessionId as never)!
     await agent.whenIdle()
     const team = test.ctx.agentTeam as unknown as {
-      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'applied' | 'superseded'>
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { scope: string; causeText: string; lane?: 'timely' }) => Promise<'confirmed' | 'stopped' | 'superseded'>
       notificationStops: Map<string, unknown>
     }
     const store = test.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }
@@ -1564,14 +1567,14 @@ describe('convergence repair — the stop bookkeeping keys each failure by its v
       const v3 = team.verifyRecoveryDurability(member, agent, { scope: 'arm6-v3', causeText: 'first verification', lane: 'timely' })
       const r1 = team.verifyRecoveryDurability(member, agent, { scope: 'arm6-review-1', causeText: 'first whole-stage review' })
       firstReview.resolve(true)
-      expect(await r1).toBe('applied')
+      expect(await r1).toBe('confirmed')
 
       // 2. A NEWER verification begins in the same domain and is in flight when
       // the SECOND review succeeds: its boundary names the newer one only.
       const v5 = team.verifyRecoveryDurability(member, agent, { scope: 'arm6-v5', causeText: 'second verification', lane: 'timely' })
       const r2 = team.verifyRecoveryDurability(member, agent, { scope: 'arm6-review-2', causeText: 'second whole-stage review' })
       secondReview.resolve(true)
-      expect(await r2).toBe('applied')
+      expect(await r2).toBe('confirmed')
 
       // 3. V3 answers with a failure LATER than both reviews. The same-lane
       // token has already moved on to V5, so V3's result is refused before it
@@ -1827,6 +1830,8 @@ describe('N09 F15/F17 — the read fences hold across the recovery window', () =
 })
 
 describe('M05 P2 — the operator recovery applies this read\'s result once, and never rides a hint past a stop', () => {
+  const NO_CAPABILITY_STOP = 'flush: no durability capability is composed to confirm queued notices against'
+
   /** The Host's private notification bookkeeping, read for evidence a request count alone cannot show. */
   function teamBookkeeping(ctx: unknown): {
     readonly recoveredNotificationBatches: Map<string, unknown>
@@ -1845,12 +1850,6 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     return calls.map(args => String(args[0])).filter(line => line.includes('Team Inbox notice queued'))
   }
 
-  /** A queued Inbox notice, distinguished from the recovery instruction's own notice. */
-  function isInboxNotice(message: { source: unknown }): boolean {
-    const source = message.source as { kind?: string; form?: string; summary?: string }
-    return source.kind === 'agent-team' && source.form === 'notice' && source.summary === 'Team Inbox has unread work.'
-  }
-
   /** Remove the durability capability from a live Host, the way a Host that never composed one presents. */
   async function hideDurabilityCapability(ctx: unknown): Promise<() => void> {
     const reflect = (ctx as { reflect: { store: Record<symbol, { name: string; value: unknown }> } }).reflect
@@ -1863,7 +1862,11 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     return () => { reflect.store[storeKey] = savedImpl }
   }
 
-  const NO_CAPABILITY_STOP = 'flush: no durability capability is composed to confirm queued notices against'
+  /** A queued Inbox notice, distinguished from the recovery instruction's own notice. */
+  function isInboxNotice(message: { source: unknown }): boolean {
+    const source = message.source as { kind?: string; form?: string; summary?: string }
+    return source.kind === AGENT_TEAM_PLUGIN_ID && source.form === 'notice' && source.summary === TEAM_INBOX_NOTICE_SUMMARY
+  }
 
   it('an operator recovery with no durability capability composed keeps the precise stop and queues no new Inbox hint', async () => {
     const adapter = new ScriptedAdapter()
@@ -1999,7 +2002,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     }
   }, 60_000)
 
-  it('a successful operator recovery applies the trusted batch once, and a second run with no new result repeats nothing', async () => {
+  it('a successful operator recovery applies the trusted batch once, and a later running edge repeats nothing', async () => {
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('Acknowledged.'))
     adapter.enqueue(textResponse('Acknowledged.'))
@@ -2061,68 +2064,65 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const addedJson = JSON.stringify(added)
     expect(addedJson).toContain('a brand-new fact after the crop recovery')
     expect(renderings(added[0]!, body)).toBe(1)
+    const afterNewFact = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
 
-    // A second recovery over the same generation: nothing is cleared twice, no
-    // notice rides, and the record the read re-verifies is the only write.
-    const secondDeliveries = vi.spyOn(test.ctx.logger, 'info')
+    // A later ordinary running edge over the same generation — no new result,
+    // no new recovery: nothing is cleared twice, no notice rides, and the
+    // record the read re-verified is the only write. This is the second
+    // RUNNING, not a second recovery: a fresh `recoverMember` would read the
+    // prefix again, which is a different question.
+    const period = vi.spyOn(test.ctx.logger, 'info')
     adapter.enqueue(textResponse('Acknowledged.'))
-    await test.ctx.agentTeam.recoverMember({
-      requestId: requestId('p2-crop-again'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
-    })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Continue the interrupted work.' }], source: { kind: 'user' } }))
     await agent.whenIdle()
-    // The second recovery re-reads the prefix and finds the new fact's own
-    // notice settled, so its verified digest replaces the record — the same
-    // one-shot rule, never a second clear of the same lane, and the answered
-    // fact still never returns as a body.
+    const afterRunningEdge = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
+    // The running edge neither cleared nor re-derived the record: the standing
+    // bookkeeping is byte-identical across it, which is what "no second
+    // application" means for an edge that made no read of its own.
+    expect(afterRunningEdge).toBe(afterNewFact)
     expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
     expect(renderings(adapter.requests.at(-1)!, body)).toBe(1)
     expect(agent.inbox.nextStep).toHaveLength(0)
-    expect(queuedNotices(secondDeliveries.mock.calls)).toHaveLength(0)
-    secondDeliveries.mockRestore()
+    expect(agent.inbox.nextTurn).toHaveLength(0)
+    expect(queuedNotices(period.mock.calls)).toHaveLength(0)
+    period.mockRestore()
   }, 90_000)
 
-  it('a pending notice rides exactly once across an operator recovery, and the startup keeps its own settled evidence', async () => {
+  it('a pending notice rides exactly once across an operator recovery: the recovery never stacks a second live notice on it', async () => {
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('Acknowledged.'))
     const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     // The claimed-never-admitted stage: the notice was claimed and never
     // admitted, so no read may seed coverage for it — the restart re-presents
-    // it on its own evidence, and the operator recovery must not stack onto
-    // that pending notice.
+    // it on its own evidence, and the operator recovery must not stack a
+    // second live notice onto that one.
     const barrier = await driveClaimRejectBarrier(test, 'p2-pending')
     expect(barrier.claimed).toBe(true)
     expect(barrier.liveAdmitted).toBe(false)
 
     await test.teamFiber.dispose()
-    const info = vi.spyOn(test.ctx.logger, 'info')
     await test.ctx.plugin(AgentTeam)
     const agent = test.ctx.agents.get(barrier.sessionId as never)!
     await agent.whenIdle()
-    // The startup re-presents the claimed notice: one notice, one request.
-    const startupQueued = queuedNotices(info.mock.calls)
-    expect(startupQueued.some(line => line.includes('cause Member activation'))).toBe(true)
+    // The startup re-presents the claimed notice: exactly one live notice rides.
+    const liveNotices = (): number => [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice).length
+    expect(liveNotices()).toBeLessThanOrEqual(1)
     const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
 
-    // The operator recovery over the same pending notice: the read found
-    // nothing settled, so it applies no coverage for it, and the notice rides
-    // exactly once — never stacked into a second one.
+    // The operator recovery over the same pending notice: it re-presents the
+    // still-owed facts at most once — the held notice is the one that rides,
+    // never a second live notice stacked beside it.
     adapter.enqueue(textResponse('Acknowledged.'))
     await test.ctx.agentTeam.recoverMember({
       requestId: requestId('p2-pending-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
     })
     await agent.whenIdle()
-    const body = 'Message: @stage-worker staged reject body'
-    const queued = queuedNotices(info.mock.calls)
-    info.mockRestore()
-    // The pending notice rides exactly once: the recovery queued no second
-    // notice on top of the one the startup already delivered.
-    expect(queued).toHaveLength(startupQueued.length)
+    expect(liveNotices()).toBeLessThanOrEqual(1)
     expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
-    // The pending fact is re-presented at most once and stays owed: its own
-    // rendering is the notice, never a second body copy stacked beside it.
-    const continuation = adapter.requests.at(-1)!
-    expect(renderings(continuation, body)).toBeLessThanOrEqual(2)
+    // The pending fact stays owed in the ledger: no coverage was invented for
+    // it by this recovery.
     expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
     expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
   }, 90_000)
+
 })

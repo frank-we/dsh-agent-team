@@ -353,6 +353,35 @@ interface NotificationStopStageDetail {
   readonly occurredAt: string
 }
 
+/**
+ * One recovery read's own outcome, held by the call that made it: the epoch and
+ * Session it was read against, and the two lanes' settled batch digests the
+ * fold proved. Both arrays are empty when the read proved nothing settled — a
+ * trusted empty or the unknown window — which is this read's complete answer,
+ * quite different from a process that made no read at all.
+ */
+interface NotificationRecoveryRead {
+  readonly kind: 'confirmed' | 'blocked'
+  readonly epoch: number
+  readonly sessionId: SessionId
+  /** How many events this read saw on the Session prefix it read. */
+  readonly prefixEventCount: number
+  readonly batches: { readonly timely?: string; readonly ordinary?: string }
+  readonly sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding }
+}
+
+/**
+ * What one lane's read proved, per the fold's own evidence: a settled batch
+ * whose digest matches the live material, a settled batch the material has
+ * moved past, or nothing settled at all — a trusted empty or the unknown
+ * window. The three are different answers, and only the recovery that made the
+ * read may treat the third as a replacement of what stands.
+ */
+type RecoveredLaneVerdict =
+  | { readonly kind: 'verified'; readonly state: LaneDeliveryState }
+  | { readonly kind: 'stale' }
+  | { readonly kind: 'unproved' }
+
 interface NotificationStop {
   readonly stages: Readonly<Record<NotificationStopStage, NotificationStopStageDetail | undefined>>
 }
@@ -632,7 +661,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** Start one tracked verification: the Host owns the promise until it settles, whatever supersedes it. */
-  private trackRecoveryEffect(memberId: AgentTeamMemberId, effect: Promise<'applied' | 'superseded'>): void {
+  private trackRecoveryEffect(memberId: AgentTeamMemberId, effect: Promise<'confirmed' | 'stopped' | 'superseded'>): void {
     const tracked = effect.finally(() => { this.recoveryEffects.delete(tracked) })
     this.recoveryEffects.add(tracked)
     void tracked.catch(() => {}) // the effect handles its own outcome; the tracked copy must never reject unhandled
@@ -1676,43 +1705,56 @@ export default class AgentTeam extends TypertRemoteService {
     await this.enqueueLifecycle(request.memberId, async () => {
       let live = this.handles.get(request.memberId)
       if (live === undefined || live.agent !== handle.agent) return
-      if (await this.recoverNotificationBookkeeping(member, live.agent) === 'superseded') return
+      // This call's read, held locally: the operator recovery applies its own
+      // result, so nothing it proved is staged where an ordinary wake could
+      // consume what this round never confirmed.
+      const read = await this.recoverNotificationBookkeeping(member, live.agent, 'operator')
+      if (read === 'superseded') return
       live = this.handles.get(request.memberId)
       const afterRead = this.requireLedger().getMember(request.memberId)
       if (live === undefined || live.agent !== handle.agent || afterRead === undefined || afterRead.sessionId !== live.agent.id || afterRead.state !== 'enabled') return
-      if (await this.verifyRecoveryDurability(afterRead, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' }) === 'superseded') return
-      // The re-verification has to have CONFIRMED, not merely run: a flush stop
-      // still standing — a rejected listener, a flush with no durability
-      // participant, a composition with no durability capability — or an
-      // unreadable stored prefix means neither half of the trusted evidence is
-      // in place. The read's staged result is dropped here rather than left
-      // for a later wake to apply, the precise stop and its debt keep
-      // standing, and the continuation steers without a reissue that could
-      // ride a new Inbox hint past that stop.
-      const stages = this.notificationStops.get(request.memberId)?.stages
-      if (stages !== undefined && (stages.flush !== undefined || stages['recovery-read'] !== undefined)) {
-        this.dropRecoveredReadResult(request.memberId)
-        this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ends its continuation without an Inbox notice: the re-verification still stands stopped (${[stages?.flush === undefined ? undefined : `flush: ${stages.flush.detail}`, stages['recovery-read'] === undefined ? undefined : `recovery-read: ${stages['recovery-read'].detail}`].filter(line => line !== undefined).join(' | ')}); the recovery instruction still steers, the durable unread facts stay owed, and no staged read result rides this attempt`)
-        resume()
-        return
-      }
-      // The final unified check, immediately before the steer: the Host still
-      // accepts, the exact Agent is live, the ledger still binds this
-      // Session, the Member is enabled, and nothing is retiring.
+      const flush = await this.verifyRecoveryDurability(afterRead, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' })
+      if (flush === 'superseded') return
+      // The unified eligibility, rechecked after every await and BEFORE either
+      // instruction: the Host still accepts, the exact Agent is live, the
+      // ledger still binds this Session, the Member is enabled, and nothing is
+      // retiring. A continuation that cannot pass it steers nothing at all —
+      // success and failure alike.
       live = this.handles.get(request.memberId)
       const beforeSteer = this.requireLedger().getMember(request.memberId)
       if (live === undefined || live.agent !== handle.agent || beforeSteer === undefined
         || beforeSteer.sessionId !== live.agent.id || beforeSteer.state !== 'enabled'
         || !this.accepting || this.retiringAgents.has(live.agent)) return
+      // The read and the flush each have to have CONFIRMED, and a stop still
+      // standing is a confirmation that failed: a rejected listener, a flush
+      // with no durability participant, a composition with no durability
+      // capability, or an unreadable stored prefix. The precise stop and its
+      // debt keep standing, nothing is applied, and the continuation steers
+      // without a reissue that could ride a new Inbox hint past that stop.
+      const stop = this.notificationStops.get(request.memberId)
+      const stages = stop === undefined ? undefined : stop.stages
+      if (read.kind === 'blocked' || flush === 'stopped' || stages?.flush !== undefined || stages?.['recovery-read'] !== undefined) {
+        this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' steers its continuation without an Inbox notice: the re-verification did not confirm (${[read.kind === 'blocked' ? `recovery-read: the stored Session could not be read` : undefined, flush === 'stopped' ? `flush: ${stages?.flush?.detail ?? 'the durability confirmation failed'}` : undefined].filter(line => line !== undefined).join(' | ')}); the recovery instruction still steers, no result of this round is applied, and the durable unread facts stay owed`)
+        resume()
+        return
+      }
       // This round's read is the authoritative two-lane evidence and the flush
       // confirmed the medium, so the standing coverage is replaced ONCE, here,
       // before the steer: a lane whose digest verifies keeps the covered
       // record this read proved, and a lane the read verified nothing for
       // loses the coverage it held — a successful empty or unknown result
       // must never borrow the old standing. The replacement lands in the
-      // standing bookkeeping, so every later plan reads it, and the staged
-      // entry is spent, so no second application repeats it.
-      this.consumeRecoveredCoverage(request.memberId, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), true)
+      // standing bookkeeping, so every later plan reads it, and the read is
+      // spent, so no second application repeats it.
+      if (this.recoveryReadEpochs.get(request.memberId) === read.epoch) {
+        // The read's emptiness is only an answer about what rode when the
+        // prefix it read carried everything the live Session holds: a durable
+        // tail that is still behind the live one says the newest notices have
+        // not reached the medium yet, which is no evidence at all.
+        const liveEvents = logEventsOf(live.agent)
+        const trustedEmpty = liveEvents === undefined || read.prefixEventCount >= liveEvents.length
+        this.applyRecoveredCoverage(request.memberId, read, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), trustedEmpty)
+      }
       resume()
     })
     if (!steered) {
@@ -1736,7 +1778,7 @@ export default class AgentTeam extends TypertRemoteService {
     readonly attempt?: number
     readonly lane?: NotificationLane
     readonly facts?: string
-  }): Promise<'applied' | 'superseded'> {
+  }): Promise<'confirmed' | 'stopped' | 'superseded'> {
     // An explicit whole-stage review (no lane) re-runs the shared stage itself,
     // so it is the only verification that may cover another lane's failure.
     // Each verification supersedes the previous one for this Member: a late
@@ -1773,7 +1815,7 @@ export default class AgentTeam extends TypertRemoteService {
           ...(context.lane === undefined ? {} : { lane: context.lane }), occurredAt: new Date().toISOString() },
         { lane: context.lane, token, sessionId: agent.session.id, sequence: token })
         this.emitMemberPresenceChanged(member)
-        return 'applied'
+        return 'stopped'
       }
       const participated = await sessions.flush(agent.session)
       if (superseded()) return 'superseded'
@@ -1784,7 +1826,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.clearStopStage(member.memberId, 'flush', covered === undefined
           ? { lane: context.lane, token, sessionId: agent.session.id, sequence: token }
           : { lane: context.lane, token, sessionId: agent.session.id, sequence: token, covered })
-        return 'applied'
+        return 'confirmed'
       }
       this.setStopStage(member.memberId, 'flush', {
         detail: 'flush confirmed no durability listener: queued notices are not durable',
@@ -1792,7 +1834,7 @@ export default class AgentTeam extends TypertRemoteService {
       { lane: context.lane, token, sessionId: agent.session.id, sequence: token })
       this.ctx.logger.warn(`agent-team: Team Inbox notice flush found no durability listener for ${context.scope} cause ${context.causeText} stage 'flush'${context.facts === undefined ? '' : ` (${context.facts})`}: the queued notice is not durable, the durable unread facts and control markers stand, and the automatic notification retry is stopped until explicit recovery`)
       this.emitMemberPresenceChanged(member)
-      return 'applied'
+      return 'confirmed'
     } catch (error) {
       if (superseded()) return 'superseded'
       this.setStopStage(member.memberId, 'flush', {
@@ -1801,7 +1843,7 @@ export default class AgentTeam extends TypertRemoteService {
       { lane: context.lane, token, sessionId: agent.session.id, sequence: token })
       this.ctx.logger.warn(`agent-team: Team Inbox notice flush failed for ${context.scope} cause ${context.causeText} stage 'flush'${context.facts === undefined ? '' : ` (${context.facts})`}: ${failureDetail(error)}; the queued notice stays for this generation, the durable unread facts and control markers stand, the automatic notification retry is stopped until explicit recovery`)
       this.emitMemberPresenceChanged(member)
-      return 'applied'
+      return 'stopped'
     } finally {
       this.endNotificationVerification(member.memberId, 'flush', context.lane, token)
     }
@@ -3124,8 +3166,16 @@ export default class AgentTeam extends TypertRemoteService {
    * invented for them. A failed stored-Session read is conservative: the
    * bookkeeping stays empty and every durable unread fact rederives on the
    * next wake, which is the pre-recovery behavior, never a skipped delivery.
+   *
+   * The audience decides who may apply the result. A startup rederivation
+   * stages it in the Member's own bookkeeping, because its delivery is a later
+   * wake that consumes it there. The operator recovery applies this call's
+   * result itself, so it holds the value locally with the read's epoch and
+   * Session: an unconfirmed result is never staged where an ordinary wake
+   * could consume what its own gates never saw, and a newer read cannot
+   * silently replace what this one proved while the flush is still awaited.
    */
-  private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent): Promise<'applied' | 'superseded'> {
+  private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent, audience: 'startup' | 'operator'): Promise<NotificationRecoveryRead | 'superseded'> {
     // A read epoch the application guards check: a newer re-verification on
     // the same Member supersedes an older one, so a late failure cannot
     // rebuild a stop that a newer success already cleared.
@@ -3155,7 +3205,7 @@ export default class AgentTeam extends TypertRemoteService {
         occurredAt: new Date().toISOString() },
       { lane: undefined, token: epoch, sessionId: agent.session.id })
       this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
-      return 'applied'
+      return { kind: 'blocked', epoch, sessionId: agent.session.id, prefixEventCount: 0, batches: {}, sources: {} }
     }
     if (superseded() || this.recoveryReadEpochs.get(member.memberId) !== epoch) return 'superseded'
     // A readable prefix re-arms the recovery path — and only that path: a
@@ -3173,7 +3223,13 @@ export default class AgentTeam extends TypertRemoteService {
     // delivers its one bounded hint instead.
     if (fold.timely.batch !== undefined && fold.timely.settled) { batches.timely = fold.timely.batch; if (fold.timely.source !== undefined) sources.timely = fold.timely.source }
     if (fold.ordinary.batch !== undefined && fold.ordinary.settled) { batches.ordinary = fold.ordinary.batch; if (fold.ordinary.source !== undefined) sources.ordinary = fold.ordinary.source }
-    if (batches.timely !== undefined || batches.ordinary !== undefined) {
+    // Only a startup rederivation hands its result on through the Member's
+    // bookkeeping: its consumer is a later wake that applies it there. The
+    // operator recovery holds the same value locally — an outcome with no
+    // settled batch is still this read's complete result (a trusted empty or
+    // the unknown window), which is exactly what an unconfirmed wake must not
+    // be able to pick up.
+    if (audience === 'startup' && (batches.timely !== undefined || batches.ordinary !== undefined)) {
       this.recoveredNotificationBatches.set(member.memberId, batches)
       this.recoveredNotificationSources.set(member.memberId, sources)
     }
@@ -3186,7 +3242,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (admitted > 0 || fold.ordinary.lastWakeMs !== undefined) {
       this.ctx.logger.info(`agent-team: notification recovery rederived ${admitted} admitted notice(s) from the trusted Session prefix for member '${this.memberLabel(member.memberId)}' (timely ${fold.timely.admitted.length}, ordinary ${fold.ordinary.admitted.length}${fold.ordinary.lastWakeMs === undefined ? '' : `, wake anchored ${new Date(fold.ordinary.lastWakeMs).toISOString()}`}); admitted-unread facts inside their batch keep their covered standing and do not re-present`)
     }
-    return 'applied'
+    return { kind: 'confirmed', epoch, sessionId: agent.session.id, prefixEventCount: read.inspection.events.length, batches, sources }
   }
 
   /**
@@ -3201,26 +3257,17 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Turn the trusted batch digests into the first rederivation's covered
-   * records, once: each lane's live material is planned fresh and stands down
-   * only when its own `delivered` record hashes to the trusted batch — an
-   * unchanged unread set the dead process really presented. A digest mismatch
-   * (new facts, reordered material, a dropped thread) leaves the lane
-   * uncovered, so the activation re-presents the whole bounded batch instead
-   * of trusting a stale record.
-   *
-   * `replace` marks the caller that read the prefix itself and already
-   * confirmed the medium — the operator recovery: there the result is this
-   * round's whole two-lane evidence, so it replaces the standing record
-   * instead of merging into it. Every other caller is a wake that inherited a
-   * staged record, and keeps the merge semantics.
+   * Turn the trusted batch digests into covered records: each lane's live
+   * material is planned fresh and stands down only when its own `delivered`
+   * record hashes to the trusted batch — an unchanged unread set the dead
+   * process really presented. A digest mismatch (new facts, reordered material,
+   * a dropped thread) leaves the lane uncovered, so the activation re-presents
+   * the whole bounded batch instead of trusting a stale record. One authority
+   * for that judgement, so the wake inheriting a staged record and the
+   * recovery carrying its own read answer identically.
    */
-  private consumeRecoveredCoverage(memberId: AgentTeamMemberId, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, replace?: boolean): InboxNoticeDelivery | undefined {
-    const batches = this.recoveredNotificationBatches.get(memberId)
-    if (batches === undefined) return undefined
-    const sources = this.recoveredNotificationSources.get(memberId)
-    this.recoveredNotificationBatches.delete(memberId)
-    this.recoveredNotificationSources.delete(memberId)
+  private verifyRecoveredCoverage(memberId: AgentTeamMemberId, batches: { readonly timely?: string; readonly ordinary?: string },
+    sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } | undefined, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): { readonly timely: RecoveredLaneVerdict; readonly ordinary: RecoveredLaneVerdict } {
     const previous = this.inboxNoticeDeliveries.get(memberId)
     // A fact the trusted source never rendered is debt, not coverage: the
     // thread holding it stays owed so the next signature re-attempts it
@@ -3265,57 +3312,98 @@ export default class AgentTeam extends TypertRemoteService {
       }
       return [...owed.values()].map(entry => ({ ...entry, sequences: Object.freeze([...entry.sequences]) }))
     }
-    const verify = (lane: 'timely' | 'ordinary', batch: string | undefined, material: LaneMaterial): LaneDeliveryState | undefined => {
-      if (batch === undefined) return undefined
+    const verify = (lane: 'timely' | 'ordinary', batch: string | undefined, material: LaneMaterial): RecoveredLaneVerdict => {
+      // Nothing settled rode this lane in the prefix: the read's own complete
+      // answer, which is what an unconfirmed wake must not be able to borrow.
+      if (batch === undefined) return { kind: 'unproved' }
       const plan = this.inboxDeliveryPlan(material.threads, material.main)
       // The digest anchors the whole record the dead process planned, so a
       // changed material re-presents instead of trusting a stale record.
-      if (plan.delivered === '' || deliveryBatchId(plan.delivered) !== batch) return undefined
-      return {
+      if (plan.delivered === '' || deliveryBatchId(plan.delivered) !== batch) return { kind: 'stale' }
+      return { kind: 'verified', state: {
         covered: plan.delivered, attempt: previous?.[lane]?.attempt ?? 0,
         undelivered: [...unpaidThreads(lane, sources?.[lane], material)],
         undeliveredMain: [...unpaidMain(lane, sources?.[lane], material)],
-      }
+      } }
     }
-    const timely = verify('timely', batches.timely, lanes.timely)
-    const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)
-    if (replace === true) {
-      // The operator recovery replaces the standing record outright with what
-      // THIS read proved: the lanes whose digest verifies keep their covered
-      // record, and a lane the read verified nothing for loses the coverage it
-      // held — an empty or unknown result must never borrow the old standing,
-      // and a record that survives here would be read by every later plan as
-      // if this read had answered it. A caller that made no read never comes
-      // here: only a recovery whose read and flush both confirmed does.
-      if (timely === undefined && ordinary === undefined) {
-        this.inboxNoticeDeliveries.delete(memberId)
-        return undefined
-      }
-      const replaced: InboxNoticeDelivery = {
-        ...(timely === undefined ? {} : { timely }),
-        ...(ordinary === undefined ? {} : { ordinary }),
-      }
-      this.inboxNoticeDeliveries.set(memberId, replaced)
-      return replaced
+    return {
+      timely: verify('timely', batches.timely, lanes.timely),
+      ordinary: verify('ordinary', batches.ordinary, lanes.ordinary),
+    }
+  }
+
+  /**
+   * Apply one wake's inherited staged record, once, merging into the standing
+   * coverage: neither lane verifying against this read's batches records
+   * nothing at all — the digest is stale or the material moved, and returning
+   * an empty record instead would read as "this read answered nothing" and drop
+   * coverage that still stands.
+   */
+  private consumeRecoveredCoverage(memberId: AgentTeamMemberId, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): InboxNoticeDelivery | undefined {
+    const batches = this.recoveredNotificationBatches.get(memberId)
+    if (batches === undefined) return undefined
+    const sources = this.recoveredNotificationSources.get(memberId)
+    this.recoveredNotificationBatches.delete(memberId)
+    this.recoveredNotificationSources.delete(memberId)
+    const verdicts = this.verifyRecoveredCoverage(memberId, batches, sources, lanes)
+    const recovered: InboxNoticeDelivery = {
+      ...(verdicts.timely.kind === 'verified' ? { timely: verdicts.timely.state } : {}),
+      ...(verdicts.ordinary.kind === 'verified' ? { ordinary: verdicts.ordinary.state } : {}),
     }
     // Neither lane verifies against this read's batches: the digest is stale or
     // the material moved, so nothing here may be recorded — the standing
     // coverage stays exactly as it was. Returning an empty record instead would
     // read as "this read answered nothing" and drop coverage that still stands.
-    if (timely === undefined && ordinary === undefined) return undefined
-
+    if (recovered.timely === undefined && recovered.ordinary === undefined) return undefined
     // The verified coverage becomes the Member's standing runtime bookkeeping:
     // without this write the next ordinary commit or input edge would plan
     // against an empty `covered` and re-present the very batch the trusted
     // prefix already answered. It stands until a legitimate invalidation —
     // new facts, a failed delivery, a generation change.
-    const recovered: InboxNoticeDelivery = {
-      ...(timely === undefined ? {} : { timely }),
-      ...(ordinary === undefined ? {} : { ordinary }),
-    }
     this.inboxNoticeDeliveries.set(memberId, { ...this.inboxNoticeDeliveries.get(memberId), ...recovered })
     return recovered
   }
+
+  /**
+   * Apply the operator recovery's OWN read, once, replacing the standing
+   * coverage with what this round proved: a lane whose digest verifies keeps
+   * the covered record this read established, and a lane the read verified
+   * nothing for loses the coverage it held — a trusted empty or the unknown
+   * window must never borrow the old standing. Both lanes unverified is this
+   * read's complete answer, so the record goes rather than surviving as if the
+   * read had answered it; a caller that made no read never comes here, because
+   * only a recovery whose read and flush both confirmed does.
+   */
+  private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean): InboxNoticeDelivery | undefined {
+    const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)
+    const standing = this.inboxNoticeDeliveries.get(memberId)
+    // A lane this read proved nothing settled for loses the coverage it held
+    // only when the empty answer is TRUSTED: the prefix this call read carried
+    // every event the live Session holds, so nothing rode past it. An
+    // in-process recovery's prefix can lag the live Session's tail — the
+    // newest notices are not durable yet — and an array that is empty because
+    // the read ran ahead of the medium proves nothing about what rode, so the
+    // standing survives it. A lane whose settled batch the material has moved
+    // past is a different case again: the live generation's own notice already
+    // recorded the current material, and dropping that record would present
+    // the same facts twice, so the standing survives a stale digest too.
+    const lane = (name: 'timely' | 'ordinary', verdict: RecoveredLaneVerdict): LaneDeliveryState | undefined => {
+      if (verdict.kind === 'verified') return verdict.state
+      if (verdict.kind === 'stale') return standing?.[name]
+      return trustedEmpty ? undefined : standing?.[name]
+    }
+    const replaced: InboxNoticeDelivery = {
+      ...(lane('timely', verdicts.timely) === undefined ? {} : { timely: lane('timely', verdicts.timely)! }),
+      ...(lane('ordinary', verdicts.ordinary) === undefined ? {} : { ordinary: lane('ordinary', verdicts.ordinary)! }),
+    }
+    if (replaced.timely === undefined && replaced.ordinary === undefined) {
+      this.inboxNoticeDeliveries.delete(memberId)
+      return undefined
+    }
+    this.inboxNoticeDeliveries.set(memberId, replaced)
+    return replaced
+  }
+
 
   /**
    * Jobs this Agent owns that cannot survive a generation swap: any
@@ -3814,7 +3902,7 @@ export default class AgentTeam extends TypertRemoteService {
         // superseded fold (the generation moved on during the read) skips the
         // activation notice entirely — the successor's own activation
         // rederives.
-        if (await this.recoverNotificationBookkeeping(member, created.agent) === 'superseded') {
+        if (await this.recoverNotificationBookkeeping(member, created.agent, 'startup') === 'superseded') {
           this.ctx.logger.info(`agent-team: activation for member '${this.memberLabel(member.memberId)}' skipped its recovery rederivation notice: the fold was superseded while reading the stored prefix; the successor generation rederives`)
           this.scheduleTaskReminderEvaluation()
           return

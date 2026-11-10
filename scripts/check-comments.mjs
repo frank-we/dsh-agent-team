@@ -178,6 +178,18 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // stop gate a failed flush just proved. `consumeRecoveredCoverage` documents
 // that its `replace` caller read the prefix itself and confirmed the medium,
 // so its result is this round's whole two-lane evidence.
+// 2026-11-10 (M05-P2 operator chain, rework after the 6132 ruling): agent-team
+// 5373→5426 measured, audited comment increment +53 lines in `index.ts`: the
+// recovery read names its own audience — a startup rederivation stages its
+// result in the Member's bookkeeping, the operator recovery holds the same
+// value locally with the read's epoch, Session and prefix length — and the
+// durability confirmation returns `confirmed` only when the medium really took
+// the notice, so the caller treats the outcome as the certificate instead of
+// inferring success from the absence of a stop. The unified eligibility now
+// stands before either instruction, and the lane verdicts separate a verified
+// digest from a stale one and from an unproved answer, because only a read
+// whose prefix carried every event the live Session holds makes an empty answer
+// a statement about what rode.
 // 2026-11-10 (M05-P2 coverage guard): agent-team 5320→5324 measured, audited
 // comment increment +4 lines in `index.ts`: the consumer states why neither
 // lane verifying against the read's batches records nothing — an empty record
@@ -282,7 +294,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5373,
+  'packages/agent-team/src': 5426,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
