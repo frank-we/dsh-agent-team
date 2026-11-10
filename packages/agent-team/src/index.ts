@@ -79,7 +79,7 @@ import {
 } from './session-model-submission.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { planInboxDelivery, type InboxDeliveryPlan } from './inbox-delivery.ts'
-import { foldNotificationRecovery, type RecoveryFold } from './notification-recovery.ts'
+import { foldNotificationRecovery, noticeBindingOf, type PersistedNotice, type RecoveryFold } from './notification-recovery.ts'
 import { MemberIdleTracker } from './member-idle.ts'
 import type {
   AgentTeamAddMemberRequest,
@@ -455,6 +455,17 @@ interface NotificationVerificationInFlight {
   readonly domain: string
   readonly sessionId: SessionId
   readonly sequence: number
+}
+
+/** Whether two delivery contracts are the same one: every field equal, arrays equal in order. */
+function sameNoticeBinding(left: NoticeSourceBinding, right: NoticeSourceBinding): boolean {
+  return left.lane === right.lane
+    && left.batch === right.batch
+    && left.hintCutoff === right.hintCutoff
+    && left.factRefs.length === right.factRefs.length
+    && left.factRefs.every((ref, index) => ref === right.factRefs[index])
+    && left.omissions.length === right.omissions.length
+    && left.omissions.every((ref, index) => ref === right.omissions[index])
 }
 
 /** Which verification writes a stop unit: a lane's own failure, or an explicit whole-stage one. */
@@ -3473,6 +3484,42 @@ export default class AgentTeam extends TypertRemoteService {
   private dropRecoveredReadResult(memberId: AgentTeamMemberId): void {
     this.recoveredNotificationBatches.delete(memberId)
     this.recoveredNotificationSources.delete(memberId)
+  }
+
+  /**
+   * Match this read's durable pending notices against the Agent's REAL queue,
+   * as one synchronous snapshot: a candidate from `fold[lane].pending` matches
+   * only while an Inbox notice with the same message id and the same immutable
+   * delivery contract — lane, batch, hintCutoff, factRefs and omissions, arrays
+   * in order — sits in this exact Agent's `nextStep`/`nextTurn` right now.
+   *
+   * What a match proves is only that: the same queued identity with the same
+   * source range at this instant. It proves nothing about admission, about the
+   * notice's own turn having completed, about bodies still on the surface,
+   * about an explicit read, or about a whole lane being answered — and the
+   * caller must re-ask after its last eligibility check rather than keep a
+   * snapshot across awaits. A poisoned fold has withdrawn its batch and settled
+   * flags, so its diagnostic arrays never restore credibility. A notice that is
+   * queued but newer than this read's prefix is not this read's pending: it is
+   * left untouched, never re-inserted and never cancelled.
+   */
+  private matchDurablePending(read: NotificationRecoveryReadConfirmed, agent: Agent, lane: NotificationLane): readonly PersistedNotice[] {
+    const recovered = read.fold[lane]
+    // A fold that withdrew its batch and settled flags is not evidence of
+    // anything: its arrays stay for the diagnostic, never to re-qualify a lane.
+    if (recovered.batch === undefined || !recovered.settled) return []
+    const queued: PersistedNotice[] = []
+    for (const message of [...agent.inbox.nextStep, ...agent.inbox.nextTurn]) {
+      const binding = noticeBindingOf(message)
+      if (binding === undefined) continue
+      for (const candidate of recovered.pending) {
+        if (message.id !== candidate.messageId) continue
+        if (!sameNoticeBinding(binding, candidate.binding)) continue
+        queued.push(candidate)
+        break
+      }
+    }
+    return Object.freeze(queued)
   }
 
   /**
