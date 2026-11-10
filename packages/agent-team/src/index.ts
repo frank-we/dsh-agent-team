@@ -3504,6 +3504,12 @@ export default class AgentTeam extends TypertRemoteService {
    * left untouched, never re-inserted and never cancelled.
    */
   private matchDurablePending(read: NotificationRecoveryReadConfirmed, agent: Agent, lane: NotificationLane): readonly PersistedNotice[] {
+    // The read and the queue must describe the SAME Session: this read's Session
+    // id and the stored header it read through have to be this exact Agent's.
+    // Two parameters' types state no such equation, so a read of one Session can
+    // never attest a notice queued on another — the caller's live-owner check
+    // stays the caller's, and this matcher refuses rather than assuming.
+    if (read.sessionId !== agent.session.id || read.storedSessionId !== agent.session.header.id) return []
     const recovered = read.fold[lane]
     // A fold that withdrew its batch and settled flags is not evidence of
     // anything: its arrays stay for the diagnostic, never to re-qualify a lane.

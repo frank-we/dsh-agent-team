@@ -23,12 +23,11 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
 import type { RecoveryFold } from '../src/notification-recovery.ts'
-import { teamMessageSurface } from '../src/surface-visibility.ts'
 import type { NoticeSourceBinding } from '../src/surface-visibility.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createToolResultMessage, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamHumanActor } from '../src/ledger.ts'
 import { StoredSessionReader } from '../src/stored-session-reader.ts'
 import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
@@ -1865,6 +1864,13 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     return () => { reflect.store[storeKey] = savedImpl }
   }
 
+  /** Whether two delivery contracts are the same one, so an assertion can say what a match proved. */
+  function sameBinding(left: NoticeSourceBinding, right: NoticeSourceBinding): boolean {
+    return left.lane === right.lane && left.batch === right.batch && left.hintCutoff === right.hintCutoff
+      && left.factRefs.length === right.factRefs.length && left.factRefs.every((ref, index) => ref === right.factRefs[index])
+      && left.omissions.length === right.omissions.length && left.omissions.every((ref, index) => ref === right.omissions[index])
+  }
+
   /** A queued Inbox notice, distinguished from the recovery instruction's own notice. */
   function isInboxNotice(message: { source: unknown }): boolean {
     const source = message.source as { kind?: string; form?: string; summary?: string }
@@ -2415,76 +2421,89 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     }
   }, 60_000)
 
-  it('never matches a queued notice this read did not fold as pending, whatever its id, contract or lane', async () => {
-    // This journey's notice was claimed and never admitted, so the fold names it
-    // among the claims and reports NO pending notice at all. Every notice that
-    // is nonetheless sitting in the real queue must therefore fail to match:
-    // the matcher takes its candidates from THIS read's pending list, never from
-    // the queue, and a claimed notice is not pending.
+  it('matches a real pending notice the queue still holds, and refuses one whose Session is not this Agent\'s', async () => {
+    // The positive, built the way the card prescribes: the ORIGINAL notice
+    // message is observed out of the real claim, spliced back into the same
+    // Agent's real queue, re-read from the real medium, and only then matched.
     const adapter = new ScriptedAdapter()
     adapter.enqueue(textResponse('Acknowledged.'))
     adapter.enqueue(textResponse('Acknowledged.'))
     const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
-    const barrier = await driveClaimRejectBarrier(test, 'm3b-mismatch')
+
+    // 1. Observe the real claim and keep the original UserMessage itself: the
+    // barrier drives the journey, and this observer captures the very message
+    // the Agent claimed from its durable queue.
+    const claimed = new Map<string, UserMessage>()
+    const offClaim = test.ctx.on('agent/inbox/claimed', ({ message }) => {
+      claimed.set(String(message.id), message as UserMessage)
+    })
+    // The journey drives its own Member and Agent, so this case observes the
+    // real claim on THAT Agent and later splices back into THAT queue.
+    const barrier = await driveClaimRejectBarrier(test, 'm3b1-splice')
+    offClaim()
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
     expect(barrier.claimed).toBe(true)
     expect(barrier.liveAdmitted).toBe(false)
+    const original = barrier.noticeId === undefined ? undefined : claimed.get(String(barrier.noticeId))
+    expect(original).toBeDefined()
+    expect(original!.id).toBe(barrier.noticeId as never)
+    expect(isInboxNotice(original!)).toBe(true)
+    // The Queue is empty again after the blocked turn: the notice is not pending.
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
 
-    await test.teamFiber.dispose()
-    await test.ctx.plugin(AgentTeam)
-    const agent = test.ctx.agents.get(barrier.sessionId as never)!
-    await agent.whenIdle()
+    // 2. Splice the ORIGINAL message back into the same Agent's real queue —
+    // a real splice, not a steer, so nothing wakes and nothing claims it.
+    agent.inbox.splice('next-turn', 0, 0, [original!])
+    const live = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)
+    expect(live.some(message => message.id === original!.id)).toBe(true)
+
+    // 3. Flush the real writer, then take a NEW read of that prefix.
+    expect(await test.ctx.sessions.flush(agent.session)).toBe(true)
     const team = test.ctx.agentTeam as unknown as {
       recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
-        { kind: 'confirmed'; fold: RecoveryFold } | { kind: 'blocked' }
+        { kind: 'confirmed'; fold: RecoveryFold; sessionId: string; storedSessionId: string } | { kind: 'blocked' } | 'superseded'
       >
-      matchDurablePending: (read: unknown, agent: unknown, lane: string) => readonly { messageId: string }[]
+      matchDurablePending: (read: unknown, agent: unknown, lane: string) => readonly { messageId: string; binding: NoticeSourceBinding }[]
       members: () => readonly { member: { memberId: string } }[]
     }
     const member = team.members().find(entry => entry.member.memberId === barrier.memberId)!.member
     const read = await team.recoverNotificationBookkeeping(member, agent, 'operator')
-    if (read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read.kind)}`)
-    expect(read.fold.timely.pending).toHaveLength(0)
-    const claimedId = read.fold.timely.claimed.at(-1)!
-    const binding = { lane: 'timely', batch: 'the-batch-this-read-saw', hintCutoff: 1, factRefs: [], omissions: [] } as NoticeSourceBinding
+    if (read === 'superseded' || read.kind !== 'confirmed') {
+      throw new Error(`expected a confirmed read, received ${JSON.stringify(read).slice(0, 200)}`)
+    }
 
-    // 1. The claimed notice, queued again by identity: still not a pending
-    // match — this read's fold names no pending notice on the lane.
-    const requeued = createUserMessage({
-      content: [{ type: 'text', text: 'the claimed notice' }],
-      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY,
-        teamFacts: teamMessageSurface('the claimed notice', [], [], binding) },
-    })
-    Reflect.set(requeued, 'id', claimedId)
-    agent.steer(requeued)
-    expect(team.matchDurablePending(read, agent, 'timely')).toHaveLength(0)
+    // The fold really holds it as pending: same id, same binding, not presented.
+    const pending = read.fold.timely.pending.filter(notice => notice.messageId === original!.id)
+    expect(pending).toHaveLength(1)
+    expect(read.fold.timely.presented).toBe(false)
+    expect(read.fold.timely.batch).not.toBeUndefined()
 
-    // 2. A notice with a contract this read never recorded: no match either.
-    const stranger = createUserMessage({
-      content: [{ type: 'text', text: 'a stranger notice' }],
-      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY,
-        teamFacts: teamMessageSurface('a stranger notice', [], [], { ...binding, batch: 'another-batch', factRefs: ['message:x'] }) },
-    })
-    agent.steer(stranger)
-    expect(team.matchDurablePending(read, agent, 'timely')).toHaveLength(0)
+    // The matcher reports exactly that identity and that source range.
+    const matched = team.matchDurablePending(read, agent, 'timely')
+    expect(matched.map(entry => entry.messageId)).toEqual([original!.id])
+    expect(sameBinding(matched[0]!.binding, pending[0]!.binding)).toBe(true)
 
-    // 3. A notice on the other lane: not this lane's match.
-    const ordinary = createUserMessage({
-      content: [{ type: 'text', text: 'an ordinary notice' }],
-      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY,
-        teamFacts: teamMessageSurface('an ordinary notice', [], [], { ...binding, lane: 'ordinary' }) },
-    })
-    agent.steer(ordinary)
-    expect(team.matchDurablePending(read, agent, 'timely')).toHaveLength(0)
-    for (const message of [...agent.inbox.nextStep, ...agent.inbox.nextTurn]) agent.inbox.remove(message.id)
-
-    // 4. A fold whose batch and settled flags were withdrawn: its diagnostic
-    // arrays never re-qualify a lane.
-    const withdrawn = { ...read, fold: { timely: { ...read.fold.timely, batch: undefined, settled: false }, ordinary: read.fold.ordinary } }
-    expect(team.matchDurablePending(withdrawn, agent, 'timely')).toHaveLength(0)
-
-    // And the empty-queue case: nothing queued, nothing matched, nothing left behind.
+    // 4. Revoke it from the real queue: the same OLD read now matches nothing,
+    // and nothing is spliced back in.
+    agent.inbox.remove(original!.id)
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
     expect(team.matchDurablePending(read, agent, 'timely')).toHaveLength(0)
     expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
-  }, 90_000)
+
+    // 5. A real SECOND Agent on a different Session, with the same original
+    // message spliced into ITS queue: this Session's read still matches nothing
+    // there, and that queue is left alone.
+    const second = await test.ctx.agentTeam.addMember({
+      requestId: requestId('m3b1-second'), workspaceId: test.workspaceId, handle: 'second-worker',
+      description: 'another Session holding the same message', presetId: 'team-member', projectRefs: [],
+    })
+    const secondAgent = test.ctx.agents.get(second.status.member.sessionId)!
+    await secondAgent.whenIdle()
+    secondAgent.inbox.splice('next-turn', 0, 0, [original!])
+    expect([...secondAgent.inbox.nextStep, ...secondAgent.inbox.nextTurn].some(message => message.id === original!.id)).toBe(true)
+    expect(team.matchDurablePending(read, secondAgent, 'timely')).toHaveLength(0)
+    // The second Agent's queue keeps the message: nothing was removed for it.
+    expect([...secondAgent.inbox.nextStep, ...secondAgent.inbox.nextTurn].some(message => message.id === original!.id)).toBe(true)
+  }, 120_000)
 
 })
