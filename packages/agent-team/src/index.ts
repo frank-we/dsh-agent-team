@@ -3689,7 +3689,29 @@ export default class AgentTeam extends TypertRemoteService {
     // standing survives it — never converted into a trusted empty.
     const lane = (name: 'timely' | 'ordinary', verdict: RecoveredLaneVerdict): LaneDeliveryState | undefined => {
       const material = name === 'timely' ? lanes.timely : lanes.ordinary
-      if (verdict.kind === 'verified') return answeredOnSurface(name, material) ? verdict.state : undefined
+      if (verdict.kind === 'verified') {
+        // The digest verifies against the live material, so this read proved
+        // the batch the notice answered. The surface check may still say the
+        // body is not in the context right now — a notice that was queued and
+        // never admitted has presented nothing yet. That is not a reason to
+        // drop the lane: the notice is still legitimately queued, and the read
+        // that proved this batch is on record. The matcher is asked HERE, in
+        // this synchronous section, after the caller's last eligibility check,
+        // for the very notice whose source this lane's binding came from.
+        if (answeredOnSurface(name, material)) return verdict.state
+        const source = read.kind === 'confirmed' ? read.sources[name] : undefined
+        if (source !== undefined && read.batches[name] !== undefined
+          && read.kind === 'confirmed'
+          && this.matchDurablePending(read, agent, name).some(notice => sameNoticeBinding(notice.binding, source))) {
+          // The original notice is still queued with its whole contract: the
+          // coverage this read proved keeps standing, together with the debt
+          // that source recorded. Nothing here says the body was presented, no
+          // attempt is added, the queue is untouched, and an omission is never
+          // promoted to coverage.
+          return verdict.state
+        }
+        return undefined
+      }
       if (verdict.kind === 'stale') return answeredOnSurface(name, material) ? standing?.[name] : undefined
       return trustedEmpty ? undefined : standing?.[name]
     }

@@ -19,10 +19,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
 import type { RecoveryFold } from '../src/notification-recovery.ts'
+import { splitInboxLanes } from '../src/notification-lanes.ts'
+import { visibleTeamSurface } from '../src/surface-visibility.ts'
 import type { NoticeSourceBinding } from '../src/surface-visibility.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
@@ -1864,6 +1867,11 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     return () => { reflect.store[storeKey] = savedImpl }
   }
 
+  /** The digest of one text, the way a notice's surface records it, so a case can say a body is absent. */
+  function digestOf(text: string): string {
+    return createHash('sha256').update(text).digest('hex')
+  }
+
   /** Whether two delivery contracts are the same one, so an assertion can say what a match proved. */
   function sameBinding(left: NoticeSourceBinding, right: NoticeSourceBinding): boolean {
     return left.lane === right.lane && left.batch === right.batch && left.hintCutoff === right.hintCutoff
@@ -2504,6 +2512,75 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     expect(team.matchDurablePending(read, secondAgent, 'timely')).toHaveLength(0)
     // The second Agent's queue keeps the message: nothing was removed for it.
     expect([...secondAgent.inbox.nextStep, ...secondAgent.inbox.nextTurn].some(message => message.id === original!.id)).toBe(true)
+  }, 120_000)
+
+  it('keeps a verified lane whose original notice is still legitimately queued, and drops it once that notice is gone', async () => {
+    // The positive: this read proved the batch, the digest still verifies
+    // against the live material, the body is NOT on the surface because the
+    // notice was never admitted — and the original notice is still queued with
+    // its whole contract. The lane keeps the coverage this read proved.
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const claimed = new Map<string, UserMessage>()
+    const offClaim = test.ctx.on('agent/inbox/claimed', ({ message }) => {
+      claimed.set(String(message.id), message as UserMessage)
+    })
+    const barrier = await driveClaimRejectBarrier(test, 'm3c-keep')
+    offClaim()
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const original = barrier.noticeId === undefined ? undefined : claimed.get(String(barrier.noticeId))
+    expect(original).toBeDefined()
+    expect(isInboxNotice(original!)).toBe(true)
+
+    // The original notice, spliced back into this Agent's real queue.
+    agent.inbox.splice('next-turn', 0, 0, [original!])
+    expect(await test.ctx.sessions.flush(agent.session)).toBe(true)
+    const team = test.ctx.agentTeam as unknown as {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
+        { kind: 'confirmed'; fold: RecoveryFold; batches: { timely?: string }; sources: { timely?: NoticeSourceBinding } } | { kind: 'blocked' } | 'superseded'
+      >
+      matchDurablePending: (read: unknown, agent: unknown, lane: string) => readonly { messageId: string; binding: NoticeSourceBinding }[]
+      applyRecoveredCoverage: (memberId: string, read: unknown, lanes: unknown, trustedEmpty: boolean, agent: unknown) => unknown
+      inboxNoticeDeliveries: Map<string, { timely?: { covered: string; attempt: number; undelivered: readonly unknown[] } }>
+      requireLedger: () => { notificationSnapshot: (memberId: string) => unknown }
+      members: () => readonly { member: { memberId: string } }[]
+    }
+    const memberId = barrier.memberId
+    const read = await team.recoverNotificationBookkeeping(team.members().find(entry => entry.member.memberId === memberId)!.member, agent, 'operator')
+    if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${JSON.stringify(read).slice(0, 160)}`)
+    // The body is not on the surface: the notice was never admitted.
+    const surface = visibleTeamSurface(agent)
+    expect(surface.every(entry => entry.textDigest !== digestOf('the original queued notice'))).toBe(true)
+    // The read proved the batch this lane's source carries, and the digest
+    // verifies against the live material.
+    expect(read.fold.timely.pending.some(notice => notice.messageId === original!.id)).toBe(true)
+    const source = read.sources.timely
+    expect(source).toBeDefined()
+    expect(read.batches.timely).toBe(source!.batch)
+    expect(team.matchDurablePending(read, agent, 'timely').map(entry => entry.messageId)).toContain(original!.id)
+    const before = team.inboxNoticeDeliveries.get(memberId)
+
+    // Apply through the private entry: the lane is NOT dropped for a body that
+    // is absent while the original notice still rides the queue.
+    const snapshot = team.requireLedger().notificationSnapshot(memberId)
+    const lanes = splitInboxLanes(snapshot as never)
+    const applied = team.applyRecoveredCoverage(memberId, read, lanes, false, agent) as { timely?: { covered: string; attempt: number } } | undefined
+    expect(applied?.timely?.covered).toBe(before?.timely?.covered ?? '')
+    expect(applied?.timely?.attempt).toBe(before?.timely?.attempt ?? 0)
+    // The queue, the pending identity and the unread facts are untouched.
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.id === original!.id)).toBe(true)
+    expect(team.matchDurablePending(read, agent, 'timely').map(entry => entry.messageId)).toContain(original!.id)
+    expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
+
+    // Revoke the original notice: the same read no longer keeps the lane.
+    agent.inbox.remove(original!.id)
+    const revoked = team.applyRecoveredCoverage(memberId, read, lanes, false, agent) as { timely?: { covered: string } } | undefined
+    expect(revoked?.timely?.covered ?? '').toBe('')
+    // And the queue is not repopulated by any of this.
+    expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
   }, 120_000)
 
 })
