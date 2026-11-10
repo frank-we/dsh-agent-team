@@ -1889,17 +1889,47 @@ export default class AgentTeam extends TypertRemoteService {
     // The boundary this review covers, captured by domain before anything is
     // awaited: a failure raised after it stands on its own.
     const covered = context.lane === undefined ? this.captureRecoveryBoundary(member.memberId, 'flush') : undefined
-    const superseded = (): boolean => {
-      if (this.currentRecoveryVerificationToken(member.memberId, lane) !== token) return true
+    // The owner this flush is answerable against, checked as a judgment rather
+    // than assumed from an Agent object in hand: the exact Agent is still the
+    // live handle, its scope still runs, the Member is enabled with its durable
+    // binding still on this Session, the Host still accepts, nothing is
+    // retiring, and the persistence capability still resolves to an identity.
+    const scopeOwns = (): boolean => {
       const live = this.handles.get(member.memberId)?.agent
-      const liveMember = live === agent ? this.memberForAgent(agent) : undefined
+      if (live !== agent) return false
+      // A disposed fiber has its uid cleared and rejects every effect: reading
+      // it is the liveness question, so a throw means the scope is gone.
+      try {
+        agent.ctx.fiber.assertActive()
+      } catch {
+        return false
+      }
+      return true
+    }
+    const ownerQualified = (): boolean => {
+      if (!scopeOwns()) return false
+      const liveMember = this.memberForAgent(agent)
+      if (liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return false
       // memberForAgent resolves by handle, not by the durable binding: the
       // ledger's current Session must still be exactly the one verified.
-      const bound = liveMember === undefined ? undefined : this.requireLedger().getMember(liveMember.memberId)
-      if (live !== agent || liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
-      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return true
+      const bound = this.requireLedger().getMember(liveMember.memberId)
+      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return false
+      return true
+    }
+    const superseded = (): boolean => {
+      if (this.currentRecoveryVerificationToken(member.memberId, lane) !== token) return true
+      if (!ownerQualified()) return true
+      // The capability that backed this review must still be the one the flush
+      // ran on: a persistence service that moved on makes this flush's result
+      // someone else's fact, so it neither confirms nor fails a stop.
+      if (this.currentPersistenceIdentity() !== persistedOnFlush) return true
       return false
     }
+    // The check itself runs here, BEFORE the flush is issued: nothing above
+    // substitutes for it. A failure returns without calling the capability, so
+    // there is no effect to drain, and the caller sees `superseded`.
+    if (!ownerQualified() || this.currentPersistenceIdentity() === undefined) return 'superseded'
+    const persistedOnFlush = this.currentPersistenceIdentity()
     const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
     try {
       if (sessions === undefined) {
