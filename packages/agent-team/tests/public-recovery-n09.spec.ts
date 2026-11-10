@@ -22,21 +22,25 @@ import { describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentTeam from '../src/index.ts'
 import type { RecoveryFold } from '../src/notification-recovery.ts'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
-import { noticeSourceOf, teamMessageSurface, visibleTeamSurface } from '../src/surface-visibility.ts'
+import { noticeSourceOf, teamMessageSurface, visibleTeamSurface, type VisibleTeamSurfaceEntry } from '../src/surface-visibility.ts'
 import type { NoticeSourceBinding } from '../src/surface-visibility.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
-import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
-import { createToolResultMessage, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionId, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
+import { createToolResultMessage, createUserMessage, ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamHumanActor } from '../src/ledger.ts'
 import { StoredSessionReader } from '../src/stored-session-reader.ts'
+import { formatTeamTimestamp } from '../src/time-format.ts'
 import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
-import { realHarness, waitFor } from './helpers/member-harness.ts'
+import { realHarness, realHarnessFastRelease, waitFor } from './helpers/member-harness.ts'
 import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-scenario.ts'
 import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
+import type { AgentTeamMainTimelineEntry } from '../src/types/requests-results.ts'
+import type { AgentTeamThreadReadFact } from '../src/types/entities.ts'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 
@@ -2752,5 +2756,371 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       vi.useRealTimers()
     }
   }, 180_000)
+
+  describe('the ordinary lane is answered only by the one current notice carrying its own count line and range', () => {
+    /** The private entries this criterion runs through; every test below drives them on a real Host. */
+    type OrdinaryTeam = {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
+        { kind: 'confirmed'; batches: { ordinary?: string }; sources: { ordinary?: NoticeSourceBinding } } | { kind: 'blocked' } | 'superseded'>
+      applyRecoveredCoverage: (memberId: string, read: unknown, lanes: unknown, trustedEmpty: boolean, agent: unknown) =>
+        { ordinary?: { covered: string; attempt: number } } | undefined
+      inboxNoticeDeliveries: Map<string, { ordinary?: { covered: string; attempt: number } }>
+      requireLedger: () => { notificationSnapshot: (memberId: string) => unknown }
+      members: () => readonly { member: { memberId: string } }[]
+    }
+    /** The exact count line the renderer writes, spelled out here so no expectation is produced by calling the tested formatter. */
+    const threadLine = (threadRef: string, count: number, occurredAt: string): string =>
+      `Thread ${threadRef}: ${count} unread update${count === 1 ? '' : 's'} · newest at ${formatTeamTimestamp(occurredAt)}.`
+    const taskLine = (taskRef: string, count: number, occurredAt: string): string =>
+      `Task ${taskRef}: ${count} unread update${count === 1 ? '' : 's'} · newest at ${formatTeamTimestamp(occurredAt)}.`
+    const mainLine = (projectRef: string, count: number, occurredAt: string): string =>
+      `Main stream: ${count} unread update${count === 1 ? '' : 's'} · Project ${projectRef} · newest at ${formatTeamTimestamp(occurredAt)}.`
+    /** The counted Thread refs and sequences: the renderer's own non-direct Message set, in ledger order. */
+    const countedThread = (facts: readonly AgentTeamThreadReadFact[]): { refs: string[]; sequences: number[]; newest: string } => {
+      const refs: string[] = []
+      const sequences: number[] = []
+      let newest = ''
+      for (const fact of facts) {
+        if (fact.direct || fact.fact.kind !== 'message') continue
+        refs.push(fact.fact.message.messageRef)
+        sequences.push(fact.fact.sequence)
+        newest = fact.fact.occurredAt
+      }
+      return { refs, sequences, newest }
+    }
+    /** The counted Main refs and sequences: non-direct Messages and observer Activities, in ledger order. */
+    const countedMain = (entries: readonly AgentTeamMainTimelineEntry[]): { refs: string[]; sequences: number[]; newest: string } => {
+      const refs: string[] = []
+      const sequences: number[] = []
+      let newest = ''
+      for (const entry of entries) {
+        if (entry.direct || (entry.kind !== 'message' && entry.kind !== 'activity')) continue
+        refs.push(entry.kind === 'message' ? entry.message.messageRef : entry.activity.activityRef)
+        sequences.push(entry.sequence)
+        newest = entry.occurredAt
+      }
+      return { refs, sequences, newest }
+    }
+    /** That same notice's own record covers this range: every ref rendered in order, none omitted, cutoff over them all. */
+    const rangeHeld = (binding: NoticeSourceBinding | undefined, refs: readonly string[], sequences: readonly number[]): boolean => {
+      if (binding === undefined || binding.lane !== 'ordinary') return false
+      if (refs.some(ref => binding.omissions.includes(ref))) return false
+      if (!Number.isSafeInteger(binding.hintCutoff) || binding.hintCutoff < 0) return false
+      if (sequences.some(sequence => binding.hintCutoff < sequence)) return false
+      let position = 0
+      return refs.every(ref => {
+        const found = binding.factRefs.indexOf(ref, position)
+        if (found < 0) return false
+        position = found + 1
+        return true
+      })
+    }
+    /** The current notice carrying this line verbatim as a whole section of its own derived text. */
+    const noticeWithLine = (agent: Agent, line: string): VisibleTeamSurfaceEntry | undefined =>
+      visibleTeamSurface(agent).find(entry => entry.text.split('\n\n').includes(line))
+    /** A real Session surface replace: every node after the head is cropped, which is where a notice body lives. */
+    const cropSurface = (agent: Agent): void => {
+      const nodes = agent.session.surface.nodes.slice(1)
+      if (nodes.length === 0) return
+      agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Earlier context removed.' }], source: { kind: 'user' } }), {
+        surfaceOp: { op: 'replace', startSeq: SessionSeq(Number(nodes[0])), endSeq: SessionSeq(Number(nodes.at(-1))) }, sourceEventSeqs: [...nodes],
+      })
+    }
+    /** Wait for a real delivered notice to carry a section this predicate names, then let its turn settle. */
+    const waitForSection = async (agent: Agent, matches: (section: string) => boolean): Promise<void> => {
+      await waitFor(() => visibleTeamSurface(agent).some(entry => entry.text.split('\n\n').some(matches)) ? true : undefined)
+      await agent.whenIdle()
+    }
+    /** Bind one notice onto this Session the way the product renders one, varying only the axis under test. */
+    const bindNotice = (agent: Agent, text: string, binding: NoticeSourceBinding,
+      messages: readonly { threadRef?: string; projectRef?: string; messageRef: string; body: string }[], activities: readonly never[] = []): void => {
+      agent.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_INBOX_NOTICE_SUMMARY,
+          teamFacts: teamMessageSurface(text, messages as never, activities as never, binding) },
+      }), { surfaceOp: 'append' })
+    }
+    /** A Team tool result carrying a whole body and no delivery record — the shape the product's own reads have. */
+    const bindToolBody = (agent: Agent, text: string,
+      messages: readonly { threadRef?: string; projectRef?: string; messageRef: string; body: string }[]): void => {
+      const callId = ToolCallId(`call:m3e3-body-${agent.session.snapshotEvents().length}`)
+      const call = agent.session.append('tool/call', { turn: 1, step: 1, callId, name: 'team_thread',
+        arguments: JSON.stringify({ action: 'message', threadRef: 'thread:m3e3', messageRef: 'message:m3e3' }) })
+      agent.session.append('tool/result', { turn: 1, step: 1,
+        message: createToolResultMessage({ callId, content: [{ type: 'text', text }], isError: false }),
+        meta: { teamFacts: teamMessageSurface(text, messages as never) } as never,
+      }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
+    }
+    /** The same text and binding carried by a Team tool result, which is not a notice source at all. */
+    const bindToolResult = (agent: Agent, text: string, binding: NoticeSourceBinding,
+      messages: readonly { threadRef?: string; projectRef?: string; messageRef: string; body: string }[]): void => {
+      const callId = ToolCallId(`call:m3e3-${agent.session.snapshotEvents().length}`)
+      const call = agent.session.append('tool/call', { turn: 1, step: 1, callId, name: 'team_thread',
+        arguments: JSON.stringify({ action: 'message', threadRef: 'thread:m3e3', messageRef: 'message:m3e3' }) })
+      agent.session.append('tool/result', { turn: 1, step: 1,
+        message: createToolResultMessage({ callId, content: [{ type: 'text', text }], isError: false }),
+        meta: { teamFacts: teamMessageSurface(text, messages as never, [], binding) } as never,
+      }, { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
+    }
+    const applied = (team: OrdinaryTeam, memberId: string, read: unknown, lanes: unknown, agent: Agent): string =>
+      team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered ?? ''
+    /** The verdict this read's digest really earned for the ordinary lane, read off the product's own verifier. */
+    const ordinaryVerdict = (team: OrdinaryTeam, read: unknown, lanes: unknown): string =>
+      (team as unknown as { verifyRecoveredCoverage: (memberId: string, batches: unknown, sources: unknown, lanes: unknown) => { ordinary: { kind: string } } })
+        .verifyRecoveredCoverage('', (read as { batches: unknown }).batches, (read as { sources: unknown }).sources, lanes).ordinary.kind
+    /** Flush the real writer, take a NEW operator read of that prefix, and hand back the read itself. */
+    const confirmedRead = async (team: OrdinaryTeam, test: { ctx: { sessions: { flush: (session: Session) => Promise<boolean> } } },
+      agent: Agent, memberId: string): Promise<{ read: unknown; batch: string; source: NoticeSourceBinding }> => {
+      expect(await test.ctx.sessions.flush(agent.session)).toBe(true)
+      const read = await team.recoverNotificationBookkeeping(
+        team.members().find(entry => entry.member.memberId === memberId)!.member, agent, 'operator')
+      if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read)}`)
+      const source = read.sources.ordinary
+      if (source === undefined || read.batches.ordinary === undefined) throw new Error('the read carried no settled ordinary source')
+      expect(read.batches.ordinary).toBe(source.batch)
+      return { read, batch: read.batches.ordinary, source }
+    }
+
+    it('judges ordinary Thread and Task summaries by their current text and range', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 6; index += 1) adapter.enqueue(textResponse(`Noted the ordinary work ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const project = await ctx.agentTeam.createProject({ requestId: requestId('m3e3-project'), workspaceId,
+        name: 'Ordinary ranges', description: 'M-3e-3 Thread and Task ordinary presentation' })
+      const projectRef = project.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3e3-member'), workspaceId,
+        handle: 'ordinary-reader', description: 'reads ordinary Thread work', presetId: 'team-member', projectRefs: [projectRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      const discussion = await ctx.agentTeam.startThread({ requestId: requestId('m3e3-discussion'), workspaceId,
+        projectRef, kind: 'discussion', body: 'Ordinary discussion anchor' })
+      if (discussion.kind !== 'committed') throw new Error('discussion Thread did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3e3-discussion-follow'), workspaceId,
+        threadRef: discussion.thread.threadRef, action: 'follow' })
+      let revision = discussion.thread.revision
+      for (let index = 1; index <= 2; index += 1) {
+        const reply = await ctx.agentTeam.reply({ requestId: requestId(`m3e3-discussion-reply-${index}`), workspaceId,
+          threadRef: discussion.thread.threadRef, body: `Ordinary discussion reply ${index}`, baseRevision: revision })
+        if (reply.kind !== 'committed') throw new Error(`ordinary discussion reply ${index} did not commit`)
+        revision = reply.thread.revision
+      }
+      await agent.whenIdle()
+      const task = await ctx.agentTeam.startThread({ requestId: requestId('m3e3-task'), workspaceId,
+        projectRef, kind: 'task', body: 'Ordinary Task anchor' })
+      if (task.kind !== 'committed' || task.task === undefined) throw new Error('ordinary Task did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3e3-task-follow'), workspaceId,
+        threadRef: task.thread.threadRef, action: 'follow' })
+      const taskReply = await ctx.agentTeam.reply({ requestId: requestId('m3e3-task-reply'), workspaceId,
+        threadRef: task.thread.threadRef, body: 'Ordinary Task reply', baseRevision: task.thread.revision })
+      if (taskReply.kind !== 'committed') throw new Error('ordinary Task reply did not commit')
+      // The ordinary lane releases on its own window; wait for the real notice that names the Task
+      // route, which is the last line this material can produce.
+      await waitForSection(agent, section => section.startsWith(`Task ${task.task!.taskRef}:`))
+
+      const snapshot = team.requireLedger().notificationSnapshot(memberId)
+      const lanes = splitInboxLanes(snapshot as never)
+      const threadMaterial = lanes.ordinary.threads.find(entry => entry.item.thread.threadRef === discussion.thread.threadRef)!
+      const taskMaterial = lanes.ordinary.threads.find(entry => entry.item.task !== undefined)!
+      const thread = countedThread(threadMaterial.facts)
+      const taskCount = countedThread(taskMaterial.facts)
+      // The material is real: both routes owe ordinary Messages, and no Main stream rides this lane.
+      expect(thread.refs).toHaveLength(2)
+      expect(taskCount.refs).toHaveLength(1)
+      expect(lanes.ordinary.main).toHaveLength(0)
+      // The current notice carries each line verbatim as its OWN section, and that notice's own
+      // record binds the whole counted range. Nothing is queued, so no pending notice can answer it.
+      const threadNotice = noticeWithLine(agent, threadLine(discussion.thread.threadRef, thread.refs.length, thread.newest))
+      const taskNotice = noticeWithLine(agent, taskLine(task.task.taskRef, taskCount.refs.length, taskCount.newest))
+      expect(threadNotice).toBeDefined()
+      expect(taskNotice).toBeDefined()
+      expect(rangeHeld(noticeSourceOf(threadNotice!), thread.refs, thread.sequences)).toBe(true)
+      expect(rangeHeld(noticeSourceOf(taskNotice!), taskCount.refs, taskCount.sequences)).toBe(true)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+
+      const { read, batch, source } = await confirmedRead(team, test, agent, memberId)
+      // The digest this read holds really verifies against the live material, so what follows is the
+      // verified branch and never the stale or unproved one.
+      expect(ordinaryVerdict(team, read, lanes)).toBe('verified')
+      const before = team.inboxNoticeDeliveries.get(memberId)
+      // The standing record's own coverage string is what the batch digest names.
+      expect(before?.ordinary?.covered ?? '').not.toBe('')
+      expect(batch).not.toBe('')
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      expect(unreadBefore).toBe(3)
+
+      // Positive: the line is present in ONE current notice with that notice's own whole range, so
+      // the coverage this read proved keeps standing — with no attempt added and nothing acknowledged.
+      const kept = team.applyRecoveredCoverage(memberId, read, lanes, false, agent)
+      expect(kept?.ordinary?.covered).toBe(before?.ordinary?.covered ?? '')
+      expect(kept?.ordinary?.attempt).toBe(before?.ordinary?.attempt ?? 0)
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+
+      // A real surface replace crops every notice away. The same read and material then cannot keep
+      // the lane: the count line it stands for is no longer in the context.
+      cropSurface(agent)
+      expect(visibleTeamSurface(agent).some(entry => noticeSourceOf(entry)?.lane === 'ordinary')).toBe(false)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      expect(applied(team, memberId, read, lanes, agent)).toBe('')
+
+      // A same-Thread COMPLETE body from a real Team tool result is not the count line: the reader
+      // takes one Message back verbatim through the product's own tool turn, and the lane still
+      // has no presentation to stand on.
+      // The control is the shape the product's own `team_thread message` result has: a Team tool
+      // result whose surface carries that Message's whole body and NO delivery record at all.
+      const bodyFact = threadMaterial.facts.find(fact => fact.fact.kind === 'message' && fact.fact.message.messageRef === thread.refs[0])!
+      if (bodyFact.fact.kind !== 'message') throw new Error('the control Message is not a Message fact')
+      const body = bodyFact.fact.message.body
+      expect(body.length).toBeGreaterThan(0)
+      bindToolBody(agent, body, [{ threadRef: discussion.thread.threadRef, messageRef: thread.refs[0]!, body }])
+      expect(visibleTeamSurface(agent).some(entry => entry.messages
+        .some(message => message.threadRef === discussion.thread.threadRef && message.messageRef === thread.refs[0]))).toBe(true)
+      // The text that carries it is the Message body, not the count line: no notice-like section exists.
+      expect(visibleTeamSurface(agent).some(entry => entry.text.split('\n\n')
+        .includes(threadLine(discussion.thread.threadRef, thread.refs.length, thread.newest)))).toBe(false)
+      expect(applied(team, memberId, read, lanes, agent)).toBe('')
+      // Nothing was acknowledged by any of it.
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      // The refs and the source the positive case ran on are the same ones the negative cases failed on.
+      expect(source.factRefs).toEqual(expect.arrayContaining([...thread.refs, ...taskCount.refs]))
+    }, 180_000)
+
+    it('judges Main-only ordinary summaries without vacuous Thread coverage', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 6; index += 1) adapter.enqueue(textResponse(`Noted the Main stream update ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const alpha = await ctx.agentTeam.createProject({ requestId: requestId('m3e3-alpha'), workspaceId,
+        name: 'Alpha', description: 'First ordinary Main stream' })
+      const beta = await ctx.agentTeam.createProject({ requestId: requestId('m3e3-beta'), workspaceId,
+        name: 'Beta', description: 'Second ordinary Main stream' })
+      const alphaRef = alpha.project.projectRef
+      const betaRef = beta.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3e3-main-member'), workspaceId,
+        handle: 'main-reader', description: 'reads both Main streams', presetId: 'team-member',
+        projectRefs: [alphaRef, betaRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3e3-alpha-follow'), workspaceId, projectRef: alphaRef, action: 'follow' })
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3e3-beta-follow'), workspaceId, projectRef: betaRef, action: 'follow' })
+      // A suspended other Member takes ownership: the reader sees an ordinary observer Activity,
+      // and is never upgraded to owner itself.
+      const target = await ctx.agentTeam.addMember({ requestId: requestId('m3e3-target'), workspaceId,
+        handle: 'target', description: 'takes ownership', presetId: 'team-member', projectRefs: [betaRef] })
+      await ctx.agentTeam.suspendMember({ requestId: requestId('m3e3-suspend'), memberId: target.status.member.memberId })
+      for (let index = 1; index <= 2; index += 1) {
+        await ctx.agentTeam.postMainMessage({ requestId: requestId(`m3e3-alpha-${index}`), workspaceId,
+          projectRef: alphaRef, body: `Alpha ordinary update ${index}` })
+        await agent.whenIdle()
+      }
+      for (let index = 1; index <= 2; index += 1) {
+        await ctx.agentTeam.postMainMessage({ requestId: requestId(`m3e3-beta-${index}`), workspaceId,
+          projectRef: betaRef, body: `Beta ordinary update ${index}` })
+        await agent.whenIdle()
+      }
+      await ctx.agentTeam.addProjectOwner({ requestId: requestId('m3e3-owner'), workspaceId, projectRef: betaRef,
+        memberId: target.status.member.memberId })
+      // The ordinary lane releases on its own window; wait for the notice that names Beta's route.
+      await waitForSection(agent, section => section.startsWith('Main stream:') && section.includes(betaRef))
+
+      const snapshot = team.requireLedger().notificationSnapshot(memberId)
+      const lanes = splitInboxLanes(snapshot as never)
+      // The Main stream really is the material here, and no Thread rides this lane.
+      expect(lanes.ordinary.threads).toHaveLength(0)
+      const alphaMain = lanes.ordinary.main.find(entry => entry.project.projectRef === alphaRef)!
+      const betaMain = lanes.ordinary.main.find(entry => entry.project.projectRef === betaRef)!
+      const alphaCount = countedMain(alphaMain.entries)
+      const betaCount = countedMain(betaMain.entries)
+      expect(alphaCount.refs).toHaveLength(2)
+      expect(betaCount.refs).toHaveLength(3)
+      expect(betaCount.refs.some(ref => ref.startsWith('activity:'))).toBe(true)
+      // Both lines are in the current notices, each with its own Project's range and no cross-Project ref.
+      const alphaNotice = noticeWithLine(agent, mainLine(alphaRef, alphaCount.refs.length, alphaCount.newest))
+      const betaNotice = noticeWithLine(agent, mainLine(betaRef, betaCount.refs.length, betaCount.newest))
+      expect(alphaNotice).toBeDefined()
+      expect(betaNotice).toBeDefined()
+      expect(rangeHeld(noticeSourceOf(alphaNotice!), alphaCount.refs, alphaCount.sequences)).toBe(true)
+      expect(rangeHeld(noticeSourceOf(betaNotice!), betaCount.refs, betaCount.sequences)).toBe(true)
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      expect(unreadBefore).toBe(5)
+
+      const alphaLine = mainLine(alphaRef, alphaCount.refs.length, alphaCount.newest)
+      const betaLine = mainLine(betaRef, betaCount.refs.length, betaCount.newest)
+      /** The real rendered bodies for one Project, so a re-bound notice keeps that Project's own bindings. */
+      const renderedMessages = (rows: readonly AgentTeamMainTimelineEntry[], projectRef: string) =>
+        rows.flatMap(entry => entry.kind === 'message' && !entry.direct
+          ? [{ projectRef, messageRef: entry.message.messageRef, body: entry.message.body }] : [])
+      const alphaMessages = renderedMessages(alphaMain.entries, alphaRef)
+      const betaMessages = renderedMessages(betaMain.entries, betaRef)
+      expect(alphaMessages).toHaveLength(2)
+      expect(betaMessages).toHaveLength(2)
+      const newestBetaSequence = Math.max(...betaCount.sequences)
+      const read = await confirmedRead(team, test, agent, memberId)
+      expect(ordinaryVerdict(team, read.read, lanes)).toBe('verified')
+      const coveredBefore = team.inboxNoticeDeliveries.get(memberId)?.ordinary?.covered ?? ''
+      expect(coveredBefore).not.toBe('')
+      // Positive: both Projects' own lines are present with their own ranges, so the whole lane stands.
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe(coveredBefore)
+
+      // One Project's effective line removed: the whole lane can no longer be answered, so nothing is kept.
+      cropSurface(agent)
+      bindNotice(agent, alphaLine, read.source, alphaMessages)
+      // Stated before the assertion, not inferred from an empty result: beta's line really is absent
+      // from every current notice, and alpha's really is present.
+      expect(visibleTeamSurface(agent).some(entry => entry.text.split('\n\n').includes(betaLine))).toBe(false)
+      expect(visibleTeamSurface(agent).some(entry => entry.text.split('\n\n').includes(alphaLine))).toBe(true)
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+
+      // ---- test-owned source/text fault injection, one axis at a time, on the same real material
+      /** Bind one variant, then prove it really landed with only this axis changed. */
+      const inject = (text: string, binding: NoticeSourceBinding, messages = betaMessages): void => {
+        cropSurface(agent)
+        bindNotice(agent, text, binding, messages)
+        const landed = visibleTeamSurface(agent).find(entry => entry.text === text)
+        expect(landed).toBeDefined()
+        expect(noticeSourceOf(landed!)).toEqual(binding)
+      }
+
+      // The text is right and one counted ref is missing: the range this line stands for is incomplete.
+      inject(betaLine, { ...read.source, factRefs: read.source.factRefs.filter(ref => ref !== betaCount.refs[0]) })
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // The text is right and a counted ref is dropped into the omissions: the notice itself says it did not render it.
+      inject(betaLine, { ...read.source, omissions: [...read.source.omissions, betaCount.refs[1]!] })
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // The binding belongs to the other lane.
+      inject(betaLine, { ...read.source, lane: 'timely' })
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // The cutoff sits behind the counted set: this hint answered less than the line claims.
+      inject(betaLine, { ...read.source, hintCutoff: newestBetaSequence - 1 })
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // The refs are all present but in the wrong order.
+      inject(betaLine, { ...read.source, factRefs: [...read.source.factRefs].reverse() })
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // The refs are right but the line names the wrong count.
+      inject(mainLine(betaRef, betaCount.refs.length + 1, betaCount.newest), read.source)
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // The refs are right but the line names the wrong newest instant.
+      inject(mainLine(betaRef, betaCount.refs.length, new Date(Date.parse(betaCount.newest) + 60_000).toISOString()), read.source)
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // Two notices that each carry only half the refs cannot be combined into one correct summary.
+      cropSurface(agent)
+      bindNotice(agent, betaLine, { ...read.source, factRefs: read.source.factRefs.slice(0, 1) }, betaMessages)
+      bindNotice(agent, betaLine, { ...read.source, factRefs: read.source.factRefs.slice(1) }, betaMessages)
+      expect(visibleTeamSurface(agent).filter(entry => entry.text.split('\n\n').includes(betaLine))).toHaveLength(2)
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // The right text in a Team tool result is still not a notice: no delivery record answers it.
+      cropSurface(agent)
+      bindToolResult(agent, betaLine, read.source, betaMessages)
+      const toolEntry = visibleTeamSurface(agent).find(entry => entry.text.split('\n\n').includes(betaLine))
+      expect(toolEntry).toBeDefined()
+      expect(toolEntry!.source).not.toMatchObject({ form: 'notice' })
+      expect(applied(team, memberId, read.read, lanes, agent)).toBe('')
+      // Nothing above acknowledged anything: the debt and the ledger are untouched.
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+    }, 180_000)
+  })
 
 })

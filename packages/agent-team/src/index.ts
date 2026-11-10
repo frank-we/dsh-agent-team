@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { Context, Service } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { installModelSelection, type Agent, type AgentHandle, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, type ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type MessageSource, type ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
@@ -56,7 +56,7 @@ import {
   type RouteMigrationEngine,
 } from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
-import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding } from './surface-visibility.ts'
+import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding, type VisibleTeamSurfaceEntry } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
 import { OrdinaryScheduler, type OrdinaryReleaseVia } from './ordinary-schedule.ts'
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
@@ -3686,11 +3686,11 @@ export default class AgentTeam extends TypertRemoteService {
     // says a presented notice must carry. The timely lane presents fact-level
     // detail, so a direct fact whose body is no longer in the context stays
     // owed — cropped away or never rendered — and this recovery's bounded
-    // notice may re-present it. The ordinary lane presents whole-Thread route
-    // counts, not bodies, so it is judged on its own terms: the owed Threads
-    // are answered when the routes the notice rendered are still in context,
-    // which the surface's route-level entries state. Neither lane is judged by
-    // the other's contract.
+    // notice may re-present it. The ordinary lane presents one counted line per
+    // route, not bodies, so it is judged on its own terms: a route is answered
+    // when ONE current notice still carries that line verbatim and binds that
+    // same notice's whole counted range. Neither lane is judged by the other's
+    // contract.
     // A reminder is presented by the notice that carried it: the same identity
     // the renderer binds (`reminder:<taskRef>:<kind>:<baselineSequence>`) must be
     // in the CURRENT still-valid notice's rendered refs, out of its omissions,
@@ -3710,9 +3710,53 @@ export default class AgentTeam extends TypertRemoteService {
       material.threads.every(({ item, facts, reminders }) => facts.every(fact => isFactOnSurface(surface, fact, item.thread.threadRef))
         && reminders.every(reminderOnSurface))
       && material.main.every(({ project, entries }) => entries.every(entry => isMainEntryOnSurface(surface, entry, project.projectRef)))
-    const ordinaryOnSurface = (material: LaneMaterial): boolean => material.threads.every(({ item }) =>
-      surface.some(entry => entry.messages.some(message => message.threadRef === item.thread.threadRef)
-        || entry.activities.some(activity => activity.scope === 'thread' && activity.threadRef === item.thread.threadRef)))
+    /** One notice presents this line: its own text carries the section verbatim AND its own record binds the whole range — never text from one notice and refs from another. */
+    const ordinaryCountPresent = (entry: VisibleTeamSurfaceEntry, line: string, counted: readonly { readonly ref: string; readonly sequence: number }[]): boolean => {
+      const source = entry.source
+      if (typeof source !== 'object' || source === null) return false
+      const formed = source as MessageSource
+      if (!isAgentTeamSource(formed)) return false
+      if (formed.form !== 'notice' || formed.summary !== TEAM_INBOX_NOTICE_SUMMARY) return false
+      if (!entry.text.split('\n\n').includes(line)) return false
+      const binding = noticeSourceOf(entry)
+      if (binding === undefined || binding.lane !== 'ordinary') return false
+      if (!counted.every(item => !binding.omissions.includes(item.ref))) return false
+      if (!Number.isSafeInteger(binding.hintCutoff) || binding.hintCutoff < 0) return false
+      if (!counted.every(item => binding.hintCutoff >= item.sequence)) return false
+      let position = 0
+      return counted.every(item => {
+        const found = binding.factRefs.indexOf(item.ref, position)
+        if (found < 0) return false
+        position = found + 1
+        return true
+      })
+    }
+    const ordinaryOnSurface = (material: LaneMaterial): boolean =>
+      material.threads.every(({ item, facts }) => {
+        const threadRef = item.thread.threadRef
+        // A Thread Activity is its own detail line and keeps the fact-level contract.
+        if (!facts.filter(fact => fact.fact.kind === 'activity' && !fact.direct)
+          .every(fact => isFactOnSurface(surface, fact, threadRef))) return false
+        const counted = facts.filter(fact => fact.fact.kind === 'message' && !fact.direct)
+        if (counted.length === 0) return true
+        const newest = counted.at(-1)!
+        const address = item.task === undefined ? { threadRef } : { taskRef: item.task.taskRef }
+        const line = ordinaryNoticeSummary(item.task === undefined ? { kind: 'thread' } : { kind: 'task' },
+          counted.length, formatTeamTimestamp(newest.fact.occurredAt), address)
+        return surface.some(entry => ordinaryCountPresent(entry, line, counted.map(fact => ({
+          ref: fact.fact.kind === 'message' ? fact.fact.message.messageRef : '', sequence: fact.fact.sequence }))))
+      })
+      && material.main.every(({ project, entries }) => {
+        // A Main entry outside the count — a Thread card — has no criterion here, so the route stays unproven.
+        const counted = entries.filter(entry => !entry.direct && (entry.kind === 'message' || entry.kind === 'activity'))
+        if (entries.length !== counted.length) return false
+        if (counted.length === 0) return true
+        const newest = counted.at(-1)!
+        const line = ordinaryNoticeSummary({ kind: 'main' }, counted.length, formatTeamTimestamp(newest.occurredAt),
+          { projectRef: project.projectRef })
+        return surface.some(entry => ordinaryCountPresent(entry, line, counted.map(entry => ({
+          ref: mainEntryRef(entry)!, sequence: entry.sequence }))))
+      })
     const answeredOnSurface = (name: 'timely' | 'ordinary', material: LaneMaterial): boolean =>
       name === 'timely' ? timelyOnSurface(material) : ordinaryOnSurface(material)
     // Every verdict is judged against the current surface, not only `stale`: a
