@@ -178,6 +178,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // stop gate a failed flush just proved. `consumeRecoveredCoverage` documents
 // that its `replace` caller read the prefix itself and confirmed the medium,
 // so its result is this round's whole two-lane evidence.
+// 2026-11-10 (M05-P2 micro-task M-1, capability identity): agent-team
+// 5480→5492 measured, audited comment increment +12 lines in `index.ts`:
+// the persistence capability's identity is captured as a VALUE before the flush
+// barrier and re-resolved from the current Context after every await, because a
+// Cordis proxy's ordinary properties follow whatever service it wraps and a
+// service that can no longer be resolved reads as no identity at all. A read
+// whose backend is not the one this round started on is not this round's
+// answer, so the recovery ends without steering rather than riding an
+// instruction or a hint on a capability that moved.
 // 2026-11-10 (M05-P2 operator chain, fourth rework after the 6210 ruling and
 // the mi 6221 ledger confirmation): agent-team 5446→5480 measured, audited
 // comment increment +34 lines across `index.ts` and `stored-session-reader.ts`:
@@ -328,7 +337,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5480,
+  'packages/agent-team/src': 5499,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

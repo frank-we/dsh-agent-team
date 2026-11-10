@@ -2160,7 +2160,11 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       if (id !== barrier.sessionId) return originalRead.call(this, id)
       reads += 1
       if (reads === 1) return originalRead.call(this, id)
-      return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'the post-flush snapshot could not be validated' } }
+      // The reader's own contract: a failure still names the persistence
+      // backend it went through, so the recovery can tell a read that failed on
+      // this round's capability from one on a replaced one.
+      return { ok: false, persistedOn: test.ctx.sessionPersistence.identity,
+        failure: { kind: 'corrupt', sessionId: id, detail: 'the post-flush snapshot could not be validated' } }
     }
     try {
       const deliveries = vi.spyOn(test.ctx.logger, 'info')
@@ -2199,6 +2203,65 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     } finally {
       prototype.read = originalRead
     }
+  }, 60_000)
+
+  it('an operator recovery whose persistence capability is replaced mid-flight ends without a continuation', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    // A settled admitted journey: the pre-flush read, the flush and the
+    // post-flush read all succeed, and the only thing that changes is WHICH
+    // persistence capability backs the medium.
+    const barrier = await driveAdmittedBarrier(test, adapter, 'p2-capability-swap', 'admitted body behind a capability swap')
+    expect(barrier.liveAdmitted).toBe(true)
+
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
+    const standingBefore = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
+    const requestsBefore = adapter.requests.length
+
+    // The flush listener removes the composed persistence capability from the
+    // Host's reflect store: the capability identity the recovery captured at
+    // the barrier can no longer be resolved when the post-flush read runs.
+    // Removing an isolate entry is how this file already changes a composed
+    // capability, and an unresolved capability is never the captured one.
+    const reflect = (test.ctx as unknown as { reflect: { store: Record<symbol, unknown> } }).reflect
+    const { symbols } = await import('@deepseek-ai/cordis')
+    const isolateMap: Record<string, symbol> = (test.ctx as unknown as Record<symbol, Record<string, symbol>>)[symbols.isolate]!
+    const persistenceKey: symbol = isolateMap.sessionPersistence!
+    const savedImpl = reflect.store[persistenceKey]
+    if (savedImpl === undefined) throw new Error('the sessionPersistence capability is not in the reflect store')
+    let removed = false
+    const off = test.ctx.on('session/flush', () => {
+      delete reflect.store[persistenceKey]
+      removed = true
+    })
+    try {
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({
+        requestId: requestId('p2-capability-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+      })
+      await agent.whenIdle()
+    } finally {
+      off()
+      reflect.store[persistenceKey] = savedImpl
+    }
+    // The seam really fired, and the capability resolves again afterwards.
+    expect(removed).toBe(true)
+    expect((test.ctx.sessionPersistence as { identity: symbol }).identity).toBeTypeOf('symbol')
+
+    // The capability change is not this round's answer: nothing was applied, no
+    // continuation was steered, and the durable facts stay owed for the
+    // successor's own rederivation.
+    expect(adapter.requests.length).toBe(requestsBefore)
+    expect(JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))).toBe(standingBefore)
+    expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+    expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
+    expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
   }, 60_000)
 
 })

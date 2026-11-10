@@ -1748,7 +1748,10 @@ export default class AgentTeam extends TypertRemoteService {
       const liveSeq = barrierAgent.session.seq
       const liveInherited = barrierAgent.session.inheritedEventCount
       const liveHeader = barrierAgent.session.header
-      const persistence = this.ctx.sessionPersistence
+      // The persistence capability's identity, captured as a VALUE: an instance
+      // property cannot prove the current provider is still this one, because a
+      // Cordis proxy hands back ordinary properties of whatever object it wraps.
+      const persistedOnBarrier = this.currentPersistenceIdentity()
       const flush = await this.verifyRecoveryDurability(member, handle.agent, { scope: this.memberScope(request.memberId, handle.agent.id), causeText: 'operator recovery' })
       if (flush === 'superseded') return
       // The read and the flush each have to have CONFIRMED, and a stop still
@@ -1790,34 +1793,64 @@ export default class AgentTeam extends TypertRemoteService {
       // all have to be the live ones. A read of another Session, another
       // lineage, or a backend the live capability does not resolve to is not
       // this round's answer at all.
+      // The capability is re-resolved AFTER every await, and compared with the
+      // value captured at the barrier and with the backend this read reports:
+      // holding the old object proves nothing, because a proxy's ordinary
+      // properties follow whatever service it currently wraps.
+      const currentIdentity = (): symbol | undefined => {
+        try {
+          return this.ctx.sessionPersistence.identity
+        } catch {
+          // A capability that can no longer be resolved at all is not the one
+          // this round started on: an absent or replaced service reads as no
+          // identity, never as the captured one.
+          return undefined
+        }
+      }
+      const capabilityStillCurrent = currentIdentity() === persistedOnBarrier
+        && confirmed.persistedOn === persistedOnBarrier
       const sameLineage = confirmed.storedSessionId === String(current.id)
         && confirmed.storedParentSession === liveHeader.parentSession
         && confirmed.inheritedEventCount === liveInherited
-        && confirmed.persistedOn === persistence.identity
+        && capabilityStillCurrent
       // An empty answer is trusted only when the prefix this read returned
       // reaches the live Session's next-sequence captured BEFORE the barrier:
       // a durable tail behind that says the newest notices have not reached the
       // medium, which is no evidence at all about what rode.
       const trustedEmpty = sameLineage && confirmed.prefixEventCount >= liveSeq
+      // A read that went through a persistence capability which no longer
+      // resolves to the one this round started on is not this round's answer at
+      // all: nothing is applied and no continuation rides it. A revoked
+      // capability must not be turned into an instruction or a hint, so the
+      // recovery ends here without steering either.
+      if (!capabilityStillCurrent) {
+        this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ended without a continuation: the persistence capability changed while the recovery was in flight; the successor's own activation rederives the durable facts`)
+        return
+      }
       if (confirmed.kind === 'blocked') {
-        // The fresh read failed while the recovery was still eligible: the
-        // precise stop stands, nothing is applied, and the instruction rides
-        // alone — no Inbox hint beside it.
+        // The fresh read failed on the SAME capability while the recovery was
+        // still eligible: the precise stop stands, nothing is applied, and the
+        // instruction rides alone — no Inbox hint beside it.
         this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' steers its continuation without an Inbox notice: the post-flush read could not be confirmed; the durable unread facts stay owed and no result of this round is applied`)
         resume()
         return
       }
-      if (sameLineage) {
-        // This round's read is the authoritative two-lane evidence and the flush
-        // confirmed the medium, so the standing coverage is replaced ONCE, here,
-        // before the steer: a lane whose digest verifies keeps the covered
-        // record this read proved, and a lane the read verified nothing for
-        // loses the coverage it held — a successful empty or unknown result
-        // must never borrow the old standing. The replacement lands in the
-        // standing bookkeeping, so every later plan reads it, and the read is
-        // spent, so no second application repeats it.
-        this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), trustedEmpty, agent)
+      // A read that names another Session or lineage is not this round's
+      // answer either: nothing is applied and no continuation rides it.
+      if (!sameLineage) {
+        this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ended without a continuation: the post-flush read is not this round's evidence (a different Session or lineage); the successor's own activation rederives the durable facts`)
+        return
       }
+      // This round's read is the authoritative two-lane evidence and the flush
+      // confirmed the medium, so the standing coverage is replaced ONCE, here,
+      // before the steer: a lane whose digest verifies keeps the covered record
+      // this read proved while the current surface still answers it, and a lane
+      // the read verified nothing for loses the coverage it held when the empty
+      // answer is trusted — a trusted empty or the unknown window must never
+      // borrow the old standing. The replacement lands in the standing
+      // bookkeeping, so every later plan reads it, and the read is spent, so no
+      // second application repeats it.
+      this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), trustedEmpty, agent)
       resume()
     })
     if (!steered) {
@@ -3238,6 +3271,15 @@ export default class AgentTeam extends TypertRemoteService {
    * could consume what its own gates never saw, and a newer read cannot
    * silently replace what this one proved while the flush is still awaited.
    */
+  /** The persistence capability's identity right now, or undefined when it can no longer be resolved: an absent or replaced service is never the captured one. */
+  private currentPersistenceIdentity(): symbol | undefined {
+    try {
+      return this.ctx.sessionPersistence.identity
+    } catch {
+      return undefined
+    }
+  }
+
   private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent, audience: 'startup' | 'operator'): Promise<NotificationRecoveryRead | 'superseded'> {
     // A read epoch the application guards check: a newer re-verification on
     // the same Member supersedes an older one, so a late failure cannot
