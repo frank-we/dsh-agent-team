@@ -3798,8 +3798,30 @@ export default class AgentTeam extends TypertRemoteService {
         // owes is present on the surface, the CURRENT plan's own delivered
         // record is this lane's coverage: rebasing onto it is what lets the next
         // plan stand down instead of re-presenting ranges already in context.
-        if (!answeredOnSurface(name, material)) return undefined
-        const current = this.inboxDeliveryPlan(material.threads, material.main)
+        //
+        // A timely lane the surface answers only in part still has a precise
+        // range to claim: the same surface, through the same per-item criteria,
+        // selects the original objects it does present, and the ORIGINAL planner
+        // over exactly those objects yields that range. The whole material still
+        // enters the next planner, so the presented objects fold to an identity
+        // while the rest stay owed. The ordinary lane has no partial form: its
+        // contract is one counted line per route, judged whole.
+        const claimable = name === 'timely'
+          ? {
+            threads: material.threads.flatMap(({ item, facts, reminders }) => {
+              const presentedFacts = facts.filter(fact => isFactOnSurface(surface, fact, item.thread.threadRef))
+              const presentedReminders = reminders.filter(reminderOnSurface)
+              return presentedFacts.length === 0 && presentedReminders.length === 0
+                ? [] : [{ item, facts: presentedFacts, reminders: presentedReminders }]
+            }),
+            main: material.main.flatMap(({ project, entries }) => {
+              const presented = entries.filter(entry => isMainEntryOnSurface(surface, entry, project.projectRef))
+              return presented.length === 0 ? [] : [{ project, entries: presented }]
+            }),
+          } satisfies LaneMaterial
+          : answeredOnSurface(name, material) ? material : undefined
+        if (claimable === undefined) return undefined
+        const current = this.inboxDeliveryPlan(claimable.threads, claimable.main)
         if (current.delivered === '') return undefined
         return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
       }

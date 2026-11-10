@@ -2768,6 +2768,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       applyRecoveredCoverage: (memberId: string, read: unknown, lanes: unknown, trustedEmpty: boolean, agent: unknown) =>
         InboxLaneState | undefined
       inboxDeliveryPlan: (threads: unknown, main: unknown, coverage?: unknown) => { delivered: string; trigger: unknown }
+      notificationText: (agent: Agent, threads: unknown, readerId: string, main: unknown, plan: unknown, prefix: string, lane: string) => { text: string }
       inboxNoticeDeliveries: Map<string, InboxLaneState>
       requireLedger: () => { notificationSnapshot: (memberId: string) => unknown }
       members: () => readonly { member: { memberId: string } }[]
@@ -3255,6 +3256,183 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(team.inboxDeliveryPlan(timelyLanes.timely.threads, timelyLanes.timely.main,
         { covered: timelyRebased.timely!.covered, undelivered: timelyRebased.timely!.undelivered,
           undeliveredMain: timelyRebased.timely!.undeliveredMain }).trigger).toBeUndefined()
+    }, 180_000)
+
+    it('keeps only the currently presented part of a stale timely Thread lane', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 8; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const project = await ctx.agentTeam.createProject({ requestId: requestId('m3g-project'), workspaceId,
+        name: 'Partial timely', description: 'M-3g partial timely Thread lane' })
+      const projectRef = project.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3g-member'), workspaceId,
+        handle: 'partial-mentioned', description: 'is mentioned', presetId: 'team-member', projectRefs: [projectRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3g-thread'), workspaceId,
+        projectRef, kind: 'discussion', body: 'Partial anchor' })
+      if (thread.kind !== 'committed') throw new Error('the Thread did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3g-follow'), workspaceId,
+        threadRef: thread.thread.threadRef, action: 'follow' })
+      // Two real direct Messages, each delivered by its own admitted timely notice.
+      const first = await ctx.agentTeam.reply({ requestId: requestId('m3g-mention-a'), workspaceId,
+        threadRef: thread.thread.threadRef, body: '@partial-mentioned alpha summons', baseRevision: thread.thread.revision })
+      if (first.kind !== 'committed') throw new Error('mention A did not commit')
+      await waitForSection(agent, section => section.includes('alpha summons'))
+      const lanesBefore = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      // At this read the lane carried alpha alone, so the later partial range is not
+      // simply the whole material it already knew.
+      expect(lanesBefore.timely.threads[0]?.facts.filter(fact => fact.fact.kind === 'message')).toHaveLength(1)
+      const { read: oldRead } = await settledRead(team, test, agent, memberId, 'timely')
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.timely?.covered ?? '').not.toBe('')
+      const second = await ctx.agentTeam.reply({ requestId: requestId('m3g-mention-b'), workspaceId,
+        threadRef: thread.thread.threadRef, body: '@partial-mentioned beta summons', baseRevision: first.thread.revision })
+      if (second.kind !== 'committed') throw new Error('mention B did not commit')
+      await waitForSection(agent, section => section.includes('beta summons'))
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      const material = lanes.timely.threads[0]!
+      const facts = material.facts.filter(fact => fact.fact.kind === 'message')
+      expect(facts).toHaveLength(2)
+      const [aFact, bFact] = facts as [typeof facts[0], typeof facts[0]]
+      // Only the newest notice is cropped, so beta's body is gone while alpha's is still
+      // carried by the notice that was admitted before it.
+      const newest = visibleTeamSurface(agent).find(entry => entry.text.split('\n\n').some(section => section.includes('beta summons')))
+      expect(newest).toBeDefined()
+      cropNode(agent, newest!.sequence)
+      // Stated before any assertion about coverage: alpha's own body is still bound,
+      // beta's is not, and no queued notice can answer for either.
+      const bodyBound = (ref: string): boolean => visibleTeamSurface(agent).some(entry => entry.messages
+        .some(message => message.messageRef === ref))
+      const aRef = aFact.fact.kind === 'message' ? aFact.fact.message.messageRef : ''
+      const bRef = bFact.fact.kind === 'message' ? bFact.fact.message.messageRef : ''
+      const aBody = aFact.fact.kind === 'message' ? aFact.fact.message.body : ''
+      const bBody = bFact.fact.kind === 'message' ? bFact.fact.message.body : ''
+      expect(bodyBound(aRef)).toBe(true)
+      expect(bodyBound(bRef)).toBe(false)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      expect(laneVerdict(team, memberId, oldRead, lanes, 'timely')).toBe('stale')
+
+      // The range this state may claim is derived by the ORIGINAL planner over the
+      // explicitly selected alpha objects — not by copying the production filter.
+      const selected = team.inboxDeliveryPlan([{ item: material.item, facts: [aFact], reminders: [] }], [])
+      expect(selected.delivered).not.toBe('')
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const state = team.applyRecoveredCoverage(memberId, oldRead, lanes, false, agent)!
+      expect(state.timely?.covered).toBe(selected.delivered)
+      // The attempt this lane had on record, not a new one.
+      expect(state.timely?.attempt).toBe(standing.timely?.attempt ?? 0)
+      expect(state.timely?.undelivered).toEqual([])
+      expect(state.timely?.undeliveredMain).toEqual([])
+      // The full material still owes beta: the partial range must not stand the whole lane down.
+      const fullPlan = team.inboxDeliveryPlan(lanes.timely.threads, lanes.timely.main,
+        { covered: state.timely!.covered, undelivered: state.timely!.undelivered, undeliveredMain: state.timely!.undeliveredMain })
+      expect(fullPlan.trigger).toBeDefined()
+      // And the renderer still folds the presented one to an identity while carrying the other's body.
+      const rendered = team.notificationText(agent, lanes.timely.threads, memberId, lanes.timely.main, undefined, '', 'timely').text
+      expect(rendered).toContain(aRef)
+      expect(rendered).not.toContain(aBody)
+      expect(rendered).toContain(bBody)
+      // Nothing was acknowledged, re-queued or added an attempt.
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+
+      // Without a standing record the same branch still answers the presented range,
+      // with the attempt restarting at 0.
+      team.inboxNoticeDeliveries.delete(memberId)
+      const noStanding = team.applyRecoveredCoverage(memberId, oldRead, lanes, false, agent)!
+      expect(noStanding.timely?.covered).toBe(selected.delivered)
+      expect(noStanding.timely?.attempt).toBe(0)
+      // With nothing presented, no partial range is claimed at all.
+      cropSurface(agent)
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect(team.applyRecoveredCoverage(memberId, oldRead, lanes, false, agent)?.timely?.covered ?? '').toBe('')
+    }, 180_000)
+
+    it('keeps only the currently presented part of a stale timely Main lane', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 10; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const first = await ctx.agentTeam.createProject({ requestId: requestId('m3g-alpha'), workspaceId,
+        name: 'Alpha main', description: 'M-3g partial timely Main' })
+      const second = await ctx.agentTeam.createProject({ requestId: requestId('m3g-beta'), workspaceId,
+        name: 'Beta main', description: 'M-3g partial timely Main' })
+      const alphaRef = first.project.projectRef
+      const betaRef = second.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3g-main-member'), workspaceId,
+        handle: 'partial-main', description: 'reads both Main streams', presetId: 'team-member',
+        projectRefs: [alphaRef, betaRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3g-alpha-follow'), workspaceId, projectRef: alphaRef, action: 'follow' })
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3g-beta-follow'), workspaceId, projectRef: betaRef, action: 'follow' })
+      // One ordinary Main fact keeps a second lane present, so this apply's effect on it is observable.
+      await ctx.agentTeam.postMainMessage({ requestId: requestId('m3g-ordinary'), workspaceId, projectRef: alphaRef, body: 'Ordinary alpha backlog' })
+      await waitForSection(agent, section => section.startsWith('Main stream:') && section.includes(alphaRef))
+      await ctx.agentTeam.postMainMessage({ requestId: requestId('m3g-direct-alpha'), workspaceId, projectRef: alphaRef, body: '@partial-main alpha summons' })
+      await waitForSection(agent, section => section.includes('alpha summons'))
+      const lanesBefore = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(lanesBefore.timely.threads).toHaveLength(0)
+      // Beta carries no timely fact yet: its only one arrives after this read.
+      expect(lanesBefore.timely.main).toHaveLength(1)
+      const { read: oldRead } = await settledRead(team, test, agent, memberId, 'timely')
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.timely?.covered ?? '').not.toBe('')
+      // A new direct fact in each Project: the material moves, so the old digest is stale.
+      // Beta's ONE fact arrives now, so the only notice that ever carried it is the one
+      // cropped below: Beta contributes nothing while Alpha's earlier notice still stands.
+      await ctx.agentTeam.postMainMessage({ requestId: requestId('m3g-beta-late'), workspaceId, projectRef: betaRef, body: '@partial-main beta follow-up' })
+      await waitForSection(agent, section => section.includes('beta follow-up'))
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(lanes.timely.threads).toHaveLength(0)
+      expect(lanes.timely.main.find(entry => entry.project.projectRef === betaRef)!.entries).toHaveLength(1)
+      const betaNotice = visibleTeamSurface(agent).find(entry => entry.text.split('\n\n').some(section => section.includes('beta follow-up')))
+      expect(betaNotice).toBeDefined()
+      cropNode(agent, betaNotice!.sequence)
+      const betaHolds = visibleTeamSurface(agent).some(entry => entry.messages
+        .some(message => message.projectRef === betaRef))
+      expect(betaHolds).toBe(false)
+      const alphaHolds = visibleTeamSurface(agent).some(entry => entry.messages.some(message => message.projectRef === alphaRef))
+      expect(alphaHolds).toBe(true)
+      expect(laneVerdict(team, memberId, oldRead, lanes, 'timely')).toBe('stale')
+      expect(laneVerdict(team, memberId, oldRead, lanes, 'ordinary')).toBe('verified')
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+
+      // The expected range is the original planner over exactly the Project still bound.
+      const alphaMaterial = lanes.timely.main.find(entry => entry.project.projectRef === alphaRef)!
+      const selected = team.inboxDeliveryPlan([], [alphaMaterial])
+      expect(selected.delivered).not.toBe('')
+      const ordinaryBefore = team.inboxNoticeDeliveries.get(memberId)?.ordinary?.covered ?? ''
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const state = team.applyRecoveredCoverage(memberId, oldRead, lanes, false, agent)!
+      expect(state.timely?.covered).toBe(selected.delivered)
+      expect(state.timely?.undelivered).toEqual([])
+      // Beta's own sequences never ride this range: compared in the SAME representation
+      // the planner writes (`[projectRef, ...sequences]`), not as a digest.
+      const coveredRanges = JSON.parse(state.timely!.covered) as readonly (readonly [string, ...number[]])[]
+      expect(coveredRanges.some(range => range[0] === betaRef)).toBe(false)
+      expect(coveredRanges.some(range => range[0] === alphaRef)).toBe(true)
+      // The other lane is untouched by this branch.
+      expect(state.ordinary?.covered ?? '').toBe(ordinaryBefore)
+      // The full material still owes Beta.
+      expect(team.inboxDeliveryPlan(lanes.timely.threads, lanes.timely.main,
+        { covered: state.timely!.covered, undelivered: state.timely!.undelivered,
+          undeliveredMain: state.timely!.undeliveredMain }).trigger).toBeDefined()
+
+      // Presenting everything again must fall back to the WHOLE-lane branch, not stay partial.
+      await ctx.agentTeam.postMainMessage({ requestId: requestId('m3g-beta-again'), workspaceId, projectRef: betaRef, body: '@partial-main beta again' })
+      await waitForSection(agent, section => section.includes('beta again'))
+      const lanesFull = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      const fullPlan = team.inboxDeliveryPlan(lanesFull.timely.threads, lanesFull.timely.main)
+      expect(laneVerdict(team, memberId, oldRead, lanesFull, 'timely')).toBe('stale')
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const whole = team.applyRecoveredCoverage(memberId, oldRead, lanesFull, false, agent)!
+      expect(whole.timely?.covered).toBe(fullPlan.delivered)
     }, 180_000)
 
     it('does not cover a new fact that the current stale surface has not presented', async () => {
