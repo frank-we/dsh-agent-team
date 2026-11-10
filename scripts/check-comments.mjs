@@ -167,6 +167,17 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // flag stands for — the prepared write, the recheck that follows it, and the
 // migration machinery — and why a stop raised between the set and the machinery
 // is an ended preparation rather than an in-flight one.
+// 2026-11-10 (M05-P2 operator chain): agent-team 5324→5373 measured, audited
+// comment increment +49 lines in `index.ts`: the operator recovery states the
+// whole chain it now runs — the re-verification has to have CONFIRMED rather
+// than merely run, so a standing flush or recovery-read stop drops the staged
+// read result and steers the instruction alone; the successful read replaces
+// the standing coverage once before the steer, a lane the read verified
+// nothing for losing its coverage instead of borrowing the old standing; and
+// the continuation's own reissue is bounded to one notice but never passes the
+// stop gate a failed flush just proved. `consumeRecoveredCoverage` documents
+// that its `replace` caller read the prefix itself and confirmed the medium,
+// so its result is this round's whole two-lane evidence.
 // 2026-11-10 (M05-P2 coverage guard): agent-team 5320→5324 measured, audited
 // comment increment +4 lines in `index.ts`: the consumer states why neither
 // lane verifying against the read's batches records nothing — an empty record
@@ -271,7 +282,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5324,
+  'packages/agent-team/src': 5373,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,

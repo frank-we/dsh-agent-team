@@ -1825,3 +1825,304 @@ describe('N09 F15/F17 — the read fences hold across the recovery window', () =
     expect(test.ctx.agentTeam.status().sequence).toBeGreaterThan(sequenceWhileBlocked)
   })
 })
+
+describe('M05 P2 — the operator recovery applies this read\'s result once, and never rides a hint past a stop', () => {
+  /** The Host's private notification bookkeeping, read for evidence a request count alone cannot show. */
+  function teamBookkeeping(ctx: unknown): {
+    readonly recoveredNotificationBatches: Map<string, unknown>
+    readonly inboxNoticeDeliveries: Map<string, { readonly timely?: { readonly covered: string } }>
+  } {
+    return ctx as never
+  }
+
+  /** Count a needle's renderings inside one request, so resumed history is not mistaken for a fresh notice. */
+  function renderings(request: { messages: unknown }, needle: string): number {
+    return JSON.stringify(request.messages).split(needle).length - 1
+  }
+
+  /** The notices this span queued: one Host line per delivered notice, so a resumed history line never counts as a new one. */
+  function queuedNotices(calls: readonly unknown[][]): readonly string[] {
+    return calls.map(args => String(args[0])).filter(line => line.includes('Team Inbox notice queued'))
+  }
+
+  /** A queued Inbox notice, distinguished from the recovery instruction's own notice. */
+  function isInboxNotice(message: { source: unknown }): boolean {
+    const source = message.source as { kind?: string; form?: string; summary?: string }
+    return source.kind === 'agent-team' && source.form === 'notice' && source.summary === 'Team Inbox has unread work.'
+  }
+
+  /** Remove the durability capability from a live Host, the way a Host that never composed one presents. */
+  async function hideDurabilityCapability(ctx: unknown): Promise<() => void> {
+    const reflect = (ctx as { reflect: { store: Record<symbol, { name: string; value: unknown }> } }).reflect
+    const { symbols } = await import('@deepseek-ai/cordis')
+    const isolateMap: Record<string, symbol> = (ctx as Record<symbol, Record<string, symbol>>)[symbols.isolate]!
+    const storeKey: symbol = isolateMap.sessions!
+    const savedImpl = reflect.store[storeKey]
+    if (savedImpl === undefined) throw new Error('the sessions capability is not in the reflect store')
+    delete reflect.store[storeKey]
+    return () => { reflect.store[storeKey] = savedImpl }
+  }
+
+  const NO_CAPABILITY_STOP = 'flush: no durability capability is composed to confirm queued notices against'
+
+  it('an operator recovery with no durability capability composed keeps the precise stop and queues no new Inbox hint', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    // The claimed-never-admitted stage: the restart re-presents the owed
+    // notice, and its own flush check meets the composed absence, so the
+    // recovery path is already stopped when the operator acts.
+    const barrier = await driveClaimRejectBarrier(test, 'p2-absent')
+    expect(barrier.claimed).toBe(true)
+    const restore = await hideDurabilityCapability(test.ctx)
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    try {
+      await vi.waitFor(() => {
+        const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+        if (status.diagnostic?.class !== 'notification-stopped') throw new Error('the stop has not surfaced yet')
+      })
+      const stoppedDetail = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic!.detail
+
+      // While the fault stands, the automatic path stays stopped: a fresh
+      // commit touches the Member but queues no second notice.
+      const requestsBefore = adapter.requests.length
+      const armed = await test.ctx.agentTeam.startThread({
+        requestId: requestId('p2-absent-new-fact'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+        kind: 'discussion', body: `@${barrier.handle} a new fact while the recovery path is stopped`,
+      })
+      expect(armed.kind).toBe('committed')
+      await agent.whenIdle()
+      expect(adapter.requests.length).toBe(requestsBefore)
+      expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(2)
+
+      const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
+      const standingBefore = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
+      const deliveries = vi.spyOn(test.ctx.logger, 'info')
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({
+        requestId: requestId('p2-absent-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+      })
+      await agent.whenIdle()
+      const deliveriesAfter = [...deliveries.mock.calls]
+      deliveries.mockRestore()
+
+      // The precise stop stands: the re-verification met the composed absence
+      // and recorded its own reason instead of healing the stage.
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      expect(status.diagnostic?.class).toBe('notification-stopped')
+      expect(status.diagnostic!.detail).toBe(stoppedDetail)
+      expect(status.diagnostic!.detail).toBe(NO_CAPABILITY_STOP)
+
+      // The operator's continuation still steers — the operator asked for it.
+      expect(JSON.stringify(adapter.requests.at(-1)!.messages)).toContain('The operator asked you to resume after the previous turn ended early.')
+      // Zero new Inbox hint: the continuation's reissue does not pass the stop
+      // gate, so the new fact the commit left owed is NOT queued here — the
+      // per-delivery log records none for this recovery span.
+      expect(queuedNotices(deliveriesAfter)).toHaveLength(0)
+      expect(agent.inbox.nextStep).toHaveLength(0)
+      expect(agent.inbox.nextTurn).toHaveLength(0)
+      expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(2)
+
+      // No staged read result rides this attempt, and the standing coverage is
+      // not rewritten by a recovery whose flush never confirmed.
+      expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+      expect(JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))).toBe(standingBefore)
+    } finally {
+      restore()
+    }
+  }, 60_000)
+
+  it('an operator recovery whose flush is rejected keeps the precise stop and queues no new Inbox hint', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveClaimRejectBarrier(test, 'p2-rejected')
+    expect(barrier.claimed).toBe(true)
+
+    // The durability confirmation meets a real public listener that rejects.
+    const offBrokenFlush = test.ctx.on('session/flush', () => { throw new Error('flush listener rejected (test seam)') })
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    try {
+      await vi.waitFor(() => {
+        const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+        if (status.diagnostic?.class !== 'notification-stopped') throw new Error('the stop has not surfaced yet')
+      })
+      const stoppedDetail = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic!.detail
+      const armed = await test.ctx.agentTeam.startThread({
+        requestId: requestId('p2-rejected-new-fact'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+        kind: 'discussion', body: `@${barrier.handle} a new fact while the flush is rejected`,
+      })
+      expect(armed.kind).toBe('committed')
+      await agent.whenIdle()
+
+      const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
+      const standingBefore = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
+      const deliveries = vi.spyOn(test.ctx.logger, 'info')
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({
+        requestId: requestId('p2-rejected-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+      })
+      await agent.whenIdle()
+      const deliveriesAfter = [...deliveries.mock.calls]
+      deliveries.mockRestore()
+
+      // The precise rejection reason stands: the operator recovery re-ran the
+      // failing stage rather than healing it.
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      expect(status.diagnostic?.class).toBe('notification-stopped')
+      expect(status.diagnostic!.detail).toBe(stoppedDetail)
+      expect(status.diagnostic!.detail).toContain('flush rejected')
+      // The operator's continuation still steers — the operator asked for it.
+      const steeredLine = deliveriesAfter.map(args => String(args[0])).find(line => line.includes('operator recovery continuation steered'))
+      expect(steeredLine).toBeDefined()
+      expect(steeredLine).toContain('not yet read by the model')
+
+      // Zero new Inbox hint, and no staged read result left behind for a later
+      // wake to apply what this recovery never confirmed: nothing queued here
+      // is an Inbox notice, only the recovery instruction itself.
+      expect(queuedNotices(deliveriesAfter)).toHaveLength(0)
+      const queued = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+      expect(queued.filter(message => isInboxNotice(message))).toHaveLength(0)
+      expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+      expect(JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))).toBe(standingBefore)
+      expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(2)
+    } finally {
+      offBrokenFlush()
+    }
+  }, 60_000)
+
+  it('a successful operator recovery applies the trusted batch once, and a second run with no new result repeats nothing', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveAdmittedBarrier(test, adapter, 'p2-crop', 'admitted body the crop recovery applies')
+    expect(barrier.liveAdmitted).toBe(true)
+    expect(barrier.completedTurnEnd).toBe(true)
+
+    await test.teamFiber.dispose()
+    const info = vi.spyOn(test.ctx.logger, 'info')
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The startup rederivation stood the settled batch down on its own
+    // pending/settled evidence: no notice queued, no request spent.
+    expect(agent.inbox.nextStep).toHaveLength(0)
+    expect(adapter.requests).toHaveLength(barrier.targetAdapterRequests)
+    const lines = info.mock.calls.map(args => String(args[0])).join('\n')
+    expect(lines).toContain('notification recovery rederived')
+    info.mockRestore()
+
+    const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
+    const body = 'Message: @recovery-worker admitted body the crop recovery applies'
+    // The successful recovery: the flush confirmed the medium, so this round's
+    // read replaces the standing coverage ONCE — the same verified record, in
+    // the standing bookkeeping every later plan reads — and the staged entry is
+    // spent. The continuation steers without re-presenting the answered fact.
+    const standingBefore = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
+    const recoveryDeliveries = vi.spyOn(test.ctx.logger, 'info')
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({
+      requestId: requestId('p2-crop-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+    })
+    await agent.whenIdle()
+    recoveryDeliveries.mockRestore()
+    const standingAfter = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
+    expect(standingAfter).toBe(standingBefore)
+    expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+    expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+    const continuation = adapter.requests.at(-1)!
+    expect(JSON.stringify(continuation.messages)).toContain('The operator asked you to resume after the previous turn ended early.')
+    // The one rendering of the fact body is the resumed history: nothing was
+    // re-presented, and nothing new is queued.
+    expect(renderings(continuation, body)).toBe(1)
+    expect(agent.inbox.nextStep).toHaveLength(0)
+    expect(queuedNotices(recoveryDeliveries.mock.calls)).toHaveLength(0)
+
+    // The replacement is visible to later planning: a new external fact still
+    // re-arms, and the fact the trusted batch answered never returns as a body.
+    const before = adapter.requests.length
+    const second = await test.ctx.agentTeam.startThread({
+      requestId: requestId('p2-crop-new-fact'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
+      kind: 'discussion', body: '@recovery-worker a brand-new fact after the crop recovery',
+    })
+    expect(second.kind).toBe('committed')
+    await agent.whenIdle()
+    const added = adapter.requests.slice(before)
+    expect(added).toHaveLength(1)
+    const addedJson = JSON.stringify(added)
+    expect(addedJson).toContain('a brand-new fact after the crop recovery')
+    expect(renderings(added[0]!, body)).toBe(1)
+
+    // A second recovery over the same generation: nothing is cleared twice, no
+    // notice rides, and the record the read re-verifies is the only write.
+    const secondDeliveries = vi.spyOn(test.ctx.logger, 'info')
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({
+      requestId: requestId('p2-crop-again'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+    })
+    await agent.whenIdle()
+    // The second recovery re-reads the prefix and finds the new fact's own
+    // notice settled, so its verified digest replaces the record — the same
+    // one-shot rule, never a second clear of the same lane, and the answered
+    // fact still never returns as a body.
+    expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+    expect(renderings(adapter.requests.at(-1)!, body)).toBe(1)
+    expect(agent.inbox.nextStep).toHaveLength(0)
+    expect(queuedNotices(secondDeliveries.mock.calls)).toHaveLength(0)
+    secondDeliveries.mockRestore()
+  }, 90_000)
+
+  it('a pending notice rides exactly once across an operator recovery, and the startup keeps its own settled evidence', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    // The claimed-never-admitted stage: the notice was claimed and never
+    // admitted, so no read may seed coverage for it — the restart re-presents
+    // it on its own evidence, and the operator recovery must not stack onto
+    // that pending notice.
+    const barrier = await driveClaimRejectBarrier(test, 'p2-pending')
+    expect(barrier.claimed).toBe(true)
+    expect(barrier.liveAdmitted).toBe(false)
+
+    await test.teamFiber.dispose()
+    const info = vi.spyOn(test.ctx.logger, 'info')
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    // The startup re-presents the claimed notice: one notice, one request.
+    const startupQueued = queuedNotices(info.mock.calls)
+    expect(startupQueued.some(line => line.includes('cause Member activation'))).toBe(true)
+    const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
+
+    // The operator recovery over the same pending notice: the read found
+    // nothing settled, so it applies no coverage for it, and the notice rides
+    // exactly once — never stacked into a second one.
+    adapter.enqueue(textResponse('Acknowledged.'))
+    await test.ctx.agentTeam.recoverMember({
+      requestId: requestId('p2-pending-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+    })
+    await agent.whenIdle()
+    const body = 'Message: @stage-worker staged reject body'
+    const queued = queuedNotices(info.mock.calls)
+    info.mockRestore()
+    // The pending notice rides exactly once: the recovery queued no second
+    // notice on top of the one the startup already delivered.
+    expect(queued).toHaveLength(startupQueued.length)
+    expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+    // The pending fact is re-presented at most once and stays owed: its own
+    // rendering is the notice, never a second body copy stacked beside it.
+    const continuation = adapter.requests.at(-1)!
+    expect(renderings(continuation, body)).toBeLessThanOrEqual(2)
+    expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
+    expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
+  }, 90_000)
+})

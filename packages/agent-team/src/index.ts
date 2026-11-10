@@ -287,7 +287,8 @@ type NotificationCause =
   | { readonly kind: 'commit'; readonly receipt: AgentTeamOperationReceipt; readonly operationKind: AgentTeamOperation['kind'] }
   | { readonly kind: 'transition'; readonly requestId: AgentTeamRequestId; readonly previousSessionId: SessionId }
   | { readonly kind: 'activation'; readonly previousSessionId?: SessionId }
-  | { readonly kind: 'running'; readonly recoveryReissue?: true }
+  // A failure-recovery reissue: the Member failed, now runs again, and its durable Inbox rederives as it enters recovery — so it re-arms the stopped retry and passes the stop gate. The operator recovery's continuation is bounded to one notice exactly like one, but never bypasses a stop the same recovery just proved, so a failed flush costs no new hint.
+  | { readonly kind: 'running'; readonly recoveryReissue?: true; readonly operatorRecovery?: true }
   | { readonly kind: 'release'; readonly via: OrdinaryReleaseVia }
 
 /**
@@ -1668,6 +1669,10 @@ export default class AgentTeam extends TypertRemoteService {
     // chain — Host-tracked and drainable — so an unload that starts mid-way
     // serializes behind it and the guards decide with the Host's own state.
     let steered = false
+    const resume = (): void => {
+      this.steerResume(member, this.manualResumeText(), 'operator recovery')
+      steered = true
+    }
     await this.enqueueLifecycle(request.memberId, async () => {
       let live = this.handles.get(request.memberId)
       if (live === undefined || live.agent !== handle.agent) return
@@ -1676,6 +1681,21 @@ export default class AgentTeam extends TypertRemoteService {
       const afterRead = this.requireLedger().getMember(request.memberId)
       if (live === undefined || live.agent !== handle.agent || afterRead === undefined || afterRead.sessionId !== live.agent.id || afterRead.state !== 'enabled') return
       if (await this.verifyRecoveryDurability(afterRead, live.agent, { scope: this.memberScope(request.memberId, live.agent.id), causeText: 'operator recovery' }) === 'superseded') return
+      // The re-verification has to have CONFIRMED, not merely run: a flush stop
+      // still standing — a rejected listener, a flush with no durability
+      // participant, a composition with no durability capability — or an
+      // unreadable stored prefix means neither half of the trusted evidence is
+      // in place. The read's staged result is dropped here rather than left
+      // for a later wake to apply, the precise stop and its debt keep
+      // standing, and the continuation steers without a reissue that could
+      // ride a new Inbox hint past that stop.
+      const stages = this.notificationStops.get(request.memberId)?.stages
+      if (stages !== undefined && (stages.flush !== undefined || stages['recovery-read'] !== undefined)) {
+        this.dropRecoveredReadResult(request.memberId)
+        this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ends its continuation without an Inbox notice: the re-verification still stands stopped (${[stages?.flush === undefined ? undefined : `flush: ${stages.flush.detail}`, stages['recovery-read'] === undefined ? undefined : `recovery-read: ${stages['recovery-read'].detail}`].filter(line => line !== undefined).join(' | ')}); the recovery instruction still steers, the durable unread facts stay owed, and no staged read result rides this attempt`)
+        resume()
+        return
+      }
       // The final unified check, immediately before the steer: the Host still
       // accepts, the exact Agent is live, the ledger still binds this
       // Session, the Member is enabled, and nothing is retiring.
@@ -1684,8 +1704,16 @@ export default class AgentTeam extends TypertRemoteService {
       if (live === undefined || live.agent !== handle.agent || beforeSteer === undefined
         || beforeSteer.sessionId !== live.agent.id || beforeSteer.state !== 'enabled'
         || !this.accepting || this.retiringAgents.has(live.agent)) return
-      this.steerResume(member, this.manualResumeText(), 'operator recovery')
-      steered = true
+      // This round's read is the authoritative two-lane evidence and the flush
+      // confirmed the medium, so the standing coverage is replaced ONCE, here,
+      // before the steer: a lane whose digest verifies keeps the covered
+      // record this read proved, and a lane the read verified nothing for
+      // loses the coverage it held — a successful empty or unknown result
+      // must never borrow the old standing. The replacement lands in the
+      // standing bookkeeping, so every later plan reads it, and the staged
+      // entry is spent, so no second application repeats it.
+      this.consumeRecoveredCoverage(request.memberId, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), true)
+      resume()
     })
     if (!steered) {
       this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ended without a continuation: the re-verification did not apply (superseded by unload, suspension, a newer verification, or a generation that moved on); the successor's own activation rederives the durable facts`)
@@ -1996,7 +2024,14 @@ export default class AgentTeam extends TypertRemoteService {
     // reissue triggers: consume the batch, and leave the cooldown alone —
     // another's wake is not an ordinary automatic wake.
     this.ordinaryScheduler.consume(member.memberId)
-    this.notifyMember(handle.agent, { kind: 'running', recoveryReissue: true })
+    // The continuation's own reissue is bounded to one notice but is not a
+    // recovery re-arm: it passes the ordinary stop gate like any other edge,
+    // so a flush the same recovery just failed cannot be ridden around for a
+    // new Inbox hint. The automatic recovery's own reissue keeps the re-arm
+    // shape — it is a different journey with a different cause.
+    this.notifyMember(handle.agent, trigger === 'operator recovery'
+      ? { kind: 'running', operatorRecovery: true }
+      : { kind: 'running', recoveryReissue: true })
     this.ctx.logger.info(`agent-team: ${trigger} continuation steered for ${this.memberScope(member.memberId, handle.agent.session.id)}: the recovery instruction is queued for the Member's next step and the durable Inbox rederives through the bounded per-lane delivery, not yet read by the model`)
   }
 
@@ -3155,6 +3190,17 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
+   * Drop the staged read result a recovery that is NOT applying it leaves
+   * behind: a stopped re-verification must not leave a batch for a later wake
+   * to consume, because that wake never saw this round's evidence and would
+   * apply a result its own gates did not confirm.
+   */
+  private dropRecoveredReadResult(memberId: AgentTeamMemberId): void {
+    this.recoveredNotificationBatches.delete(memberId)
+    this.recoveredNotificationSources.delete(memberId)
+  }
+
+  /**
    * Turn the trusted batch digests into the first rederivation's covered
    * records, once: each lane's live material is planned fresh and stands down
    * only when its own `delivered` record hashes to the trusted batch — an
@@ -3162,8 +3208,14 @@ export default class AgentTeam extends TypertRemoteService {
    * (new facts, reordered material, a dropped thread) leaves the lane
    * uncovered, so the activation re-presents the whole bounded batch instead
    * of trusting a stale record.
+   *
+   * `replace` marks the caller that read the prefix itself and already
+   * confirmed the medium — the operator recovery: there the result is this
+   * round's whole two-lane evidence, so it replaces the standing record
+   * instead of merging into it. Every other caller is a wake that inherited a
+   * staged record, and keeps the merge semantics.
    */
-  private consumeRecoveredCoverage(memberId: AgentTeamMemberId, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): InboxNoticeDelivery | undefined {
+  private consumeRecoveredCoverage(memberId: AgentTeamMemberId, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, replace?: boolean): InboxNoticeDelivery | undefined {
     const batches = this.recoveredNotificationBatches.get(memberId)
     if (batches === undefined) return undefined
     const sources = this.recoveredNotificationSources.get(memberId)
@@ -3227,6 +3279,25 @@ export default class AgentTeam extends TypertRemoteService {
     }
     const timely = verify('timely', batches.timely, lanes.timely)
     const ordinary = verify('ordinary', batches.ordinary, lanes.ordinary)
+    if (replace === true) {
+      // The operator recovery replaces the standing record outright with what
+      // THIS read proved: the lanes whose digest verifies keep their covered
+      // record, and a lane the read verified nothing for loses the coverage it
+      // held — an empty or unknown result must never borrow the old standing,
+      // and a record that survives here would be read by every later plan as
+      // if this read had answered it. A caller that made no read never comes
+      // here: only a recovery whose read and flush both confirmed does.
+      if (timely === undefined && ordinary === undefined) {
+        this.inboxNoticeDeliveries.delete(memberId)
+        return undefined
+      }
+      const replaced: InboxNoticeDelivery = {
+        ...(timely === undefined ? {} : { timely }),
+        ...(ordinary === undefined ? {} : { ordinary }),
+      }
+      this.inboxNoticeDeliveries.set(memberId, replaced)
+      return replaced
+    }
     // Neither lane verifies against this read's batches: the digest is stale or
     // the material moved, so nothing here may be recorded — the standing
     // coverage stays exactly as it was. Returning an empty record instead would
@@ -4348,10 +4419,18 @@ export default class AgentTeam extends TypertRemoteService {
     // deadline or status edge must not spin on a Session that could not take
     // the last notice. A recovery cause is not an automatic edge — it is the
     // re-run of the failed stage itself, so it passes this gate and the
-    // attempt clears the stage it owns before spending it again.
+    // attempt clears the stage it owns before spending it again. The operator
+    // recovery's continuation is the one reissue that does NOT: it rides a
+    // generation whose own re-verification may have just failed, so it must
+    // not use the recovery pass to spend a new hint past that stop.
     const stop = this.notificationStops.get(member.memberId)
     const reattemptingRecoveryStage = cause.kind === 'activation' || cause.kind === 'transition'
       || (cause.kind === 'running' && cause.recoveryReissue === true)
+    // The operator recovery's continuation is bounded to one notice exactly
+    // like a recovery re-arm — it rides the same one-notice-per-recovery
+    // contract — but, unlike a re-arm, it does not pass the stop gate above.
+    const boundedRecoveryReissue = reattemptingRecoveryStage
+      || (cause.kind === 'running' && cause.operatorRecovery === true)
     if (stop !== undefined && !reattemptingRecoveryStage) {
       const stages = (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
         .filter(([, detail]) => detail !== undefined)
@@ -4379,7 +4458,7 @@ export default class AgentTeam extends TypertRemoteService {
     // stacking a second recovery notice onto the same wake. The ordinary debt
     // keeps its unread standing, so the next commit arms a window that
     // re-presents it.
-    if (reattemptingRecoveryStage && plans.timely.trigger !== undefined) {
+    if (boundedRecoveryReissue && plans.timely.trigger !== undefined) {
       this.ctx.logger.debug(`agent-team: Team Inbox ordinary notice not delivered for ${scope} cause ${causeText}: lane 'ordinary' keeps its debt for the next window — one bounded notice per recovery activation`)
       this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
       return
@@ -4422,9 +4501,11 @@ export default class AgentTeam extends TypertRemoteService {
     // is the way back in for a stopped Member, and a swap's successor must
     // carry its durable facts. So does a Member that failed and starts its
     // recovery work: the reissue is the failure-recovery path, not an ordinary
-    // running edge. A bounded release delivers the armed batch.
+    // running edge. The operator recovery's continuation is the same way back
+    // in once its own re-verification cleared the stop. A bounded release
+    // delivers the armed batch.
     if (cause.kind === 'release' || cause.kind === 'activation' || cause.kind === 'transition'
-      || (cause.kind === 'running' && cause.recoveryReissue === true)) {
+      || boundedRecoveryReissue) {
       this.deliverLaneNotice(agent, member, cause, 'ordinary', lanes.ordinary, ordinaryPlan, sequenced)
       return
     }
