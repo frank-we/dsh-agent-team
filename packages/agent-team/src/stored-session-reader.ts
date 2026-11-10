@@ -135,7 +135,6 @@ export class StoredSessionReader {
     // failed to resolve — or one that was replaced mid-read — would either throw
     // a second, unclassified error or fabricate an identity this read never had.
     let persistedOn: symbol | undefined
-    let handle: SessionHandle | undefined
     try {
       const persistence = this.ctx.sessionPersistence
       // The one capture, before any await: every result this read returns names
@@ -143,15 +142,22 @@ export class StoredSessionReader {
       // from, and the catch never has to resolve the service again.
       const identity = persistence.identity
       persistedOn = identity
-      handle = await persistence.open(sessionId, 'read')
-      const { events } = await handle.read()
-      return { ok: true, persistedOn: identity, inspection: { header: handle.header, inheritedEventCount: handle.inheritedEventCount, events } }
+      // The handle's whole life is one inner try/finally inside this outer
+      // catch, so the close that always drains it is itself caught: a close
+      // failure is a read failure of this Session, reported through the same
+      // classifier as an open or read failure instead of escaping the seam.
+      // A success therefore returns only after the close has succeeded, and a
+      // failed read or a failed close each closes exactly once, in order.
+      let handle: SessionHandle | undefined
+      try {
+        handle = await persistence.open(sessionId, 'read')
+        const { events } = await handle.read()
+        return { ok: true, persistedOn: identity, inspection: { header: handle.header, inheritedEventCount: handle.inheritedEventCount, events } }
+      } finally {
+        if (handle !== undefined) await handle.close()
+      }
     } catch (error) {
       return { ok: false, persistedOn, failure: classifyStoredSessionFailure(error, sessionId) }
-    } finally {
-      // A handle that was obtained is always closed: the read's own owner drains
-      // its channel on every path, including the failure that ended it.
-      if (handle !== undefined) await handle.close()
     }
   }
 

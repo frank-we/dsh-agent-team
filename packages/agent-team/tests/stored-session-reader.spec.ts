@@ -101,6 +101,19 @@ describe('StoredSessionReader failure normalization', () => {
     expect(await reader.read(sessionId)).toMatchObject({ ok: false, failure: { kind: 'unknown', detail: 'close exploded' } })
   })
 
+  it('closes the handle once after a failed read and reports the read failure, not the close', async () => {
+    const close = vi.fn(async () => {})
+    const failure = ioError('EIO: read failed', 'EIO')
+    const read = vi.fn(async () => { throw failure })
+    const handle = handleWith({ close })
+    handle.read = read as never
+    const reader = readerWith({ open: async () => handle })
+    // The read failure is what this Session read reports, and the handle is
+    // still closed exactly once: an inner read must not leak its channel.
+    expect(await reader.read(sessionId)).toMatchObject({ ok: false, failure: { kind: 'io', detail: 'EIO: read failed' } })
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
   it('exists reports missing sessions as absent and propagates unexpected stat failures', async () => {
     const missing = readerWith({ stat: async () => undefined })
     expect(await missing.exists(sessionId)).toBe(false)
