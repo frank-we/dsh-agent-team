@@ -360,8 +360,8 @@ interface NotificationStopStageDetail {
  * trusted empty or the unknown window — which is this read's complete answer,
  * quite different from a process that made no read at all.
  */
-interface NotificationRecoveryRead {
-  readonly kind: 'confirmed' | 'blocked'
+/** What every recovery read carries, whichever half it proved. */
+interface NotificationRecoveryReadBase {
   readonly epoch: number
   readonly sessionId: SessionId
   /** How many events this read saw on the Session prefix it read. */
@@ -375,19 +375,31 @@ interface NotificationRecoveryRead {
   readonly persistedOn: symbol
   readonly batches: { readonly timely?: string; readonly ordinary?: string }
   readonly sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding }
-  /**
-   * This read's own two-lane fold of the durable prefix: the pending notices
-   * with their identities and bindings, the claimed-never-admitted ids, the
-   * admitted notices, and the newest notice's `presented`/`settled` outcome per
-   * lane. A durable pending notice is not proof that a notice is still pending
-   * when this result is applied, and `settled` means either a legitimate
-   * pending notice or a newest admitted notice whose own turn completed — the
-   * arrays are what tell those apart, so they travel with the result instead of
-   * being re-guessed from a batch digest. Absent on a blocked read, which never
-   * saw a successful fold.
-   */
-  readonly fold?: RecoveryFold
 }
+
+/**
+ * A read that qualified: it names a real backend, and it carries the whole
+ * two-lane fold it produced from this Session's durable prefix — the pending
+ * notices with their identities and bindings, the claimed-never-admitted ids,
+ * the admitted notices, and the newest notice's `presented`/`settled` outcome
+ * per lane. A durable pending notice is not proof that a notice is still
+ * pending when this result is applied, and `settled` means either a legitimate
+ * pending notice or a newest admitted notice whose own turn completed — the
+ * arrays are what tell those apart, so they travel with the result instead of
+ * being re-guessed from a batch digest. The field is required, so a consumer
+ * that has judged this read confirmed never needs an optional fallback.
+ */
+interface NotificationRecoveryReadConfirmed extends NotificationRecoveryReadBase {
+  readonly kind: 'confirmed'
+  readonly fold: RecoveryFold
+}
+
+/** A read that could not be completed: it never saw a successful fold, so it carries none — and none may be invented. */
+interface NotificationRecoveryReadBlocked extends NotificationRecoveryReadBase {
+  readonly kind: 'blocked'
+}
+
+type NotificationRecoveryRead = NotificationRecoveryReadConfirmed | NotificationRecoveryReadBlocked
 
 /**
  * What one lane's read proved, per the fold's own evidence: a settled batch

@@ -22,6 +22,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import AgentTeam from '../src/index.ts'
+import type { RecoveryFold } from '../src/notification-recovery.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -2371,20 +2372,20 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const agent = test.ctx.agents.get(barrier.sessionId as never)!
     await agent.whenIdle()
     const team = test.ctx.agentTeam as unknown as {
-      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<Record<string, never>>
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
+        { kind: 'confirmed'; fold: RecoveryFold } | { kind: 'blocked' }
+      >
       members: () => readonly { member: { memberId: string } }[]
     }
     const member = team.members().find(entry => entry.member.memberId === barrier.memberId)!.member
 
     // The same-read fold, taken through the same helper this recovery uses.
     const read = await team.recoverNotificationBookkeeping(member, agent, 'operator')
-    expect(read.kind).toBe('confirmed')
-    // The fold travelled with the result: it names this read's own claims and
-    // its newest notice's outcome, so a later step never has to guess them.
-    const fold = read.fold as unknown as {
-      timely: { claimed: readonly string[]; pending: readonly { messageId: string }[]; admitted: readonly { messageId: string }[]; settled: boolean; presented: boolean; batch: string | undefined }
-      ordinary: { claimed: readonly string[]; settled: boolean }
-    }
+    if (read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read.kind)}`)
+    // The union requires the fold on a confirmed read, so the consumer reads it
+    // without an optional fallback: it names this read's own claims and its
+    // newest notice's outcome, and a later step never has to guess them.
+    const fold: RecoveryFold = read.fold
     expect(fold).toBeDefined()
     expect(fold.timely.claimed).toContain(barrier.noticeId as never)
     // No settled batch for the claimed-never-admitted lane: `settled` is false,
@@ -2404,7 +2405,9 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     try {
       const blocked = await team.recoverNotificationBookkeeping(member, agent, 'operator')
       expect(blocked.kind).toBe('blocked')
-      expect(blocked.fold).toBeUndefined()
+      // A blocked read has no fold field at all: the union does not offer one,
+      // so there is nothing to fall back to and nothing to invent.
+      expect('fold' in blocked).toBe(false)
     } finally {
       prototype.read = originalRead
     }
