@@ -3373,6 +3373,18 @@ export default class AgentTeam extends TypertRemoteService {
       if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return true
       return false
     }
+    // The reader's own evidence about which backend it went through, taken as
+    // this read's fact. A failure that carries no identity at all is not this
+    // Member's read failure: the capability could not even be resolved, so
+    // nothing here proves anything about a medium, a stop, or a batch. It ends
+    // this rederivation before any State is touched — no verification is
+    // begun, no stop is written, no staged result is left for a later wake —
+    // and it is never read as a trusted empty.
+    if (read.persistedOn === undefined) return 'superseded'
+    // From here the read names a real backend, so every later result may carry
+    // that symbol: `NotificationRecoveryRead` requires one, and the narrowing
+    // is explicit rather than asserted.
+    const persistedOn = read.persistedOn
     if (!read.ok) {
       if (superseded()) return 'superseded'
       // The trusted evidence rederivation is blocked: not a fallback to the
@@ -3385,7 +3397,7 @@ export default class AgentTeam extends TypertRemoteService {
         occurredAt: new Date().toISOString() },
       { lane: undefined, token: epoch, sessionId: agent.session.id })
       this.ctx.logger.warn(`agent-team: notification recovery could not read the stored Session '${String(agent.session.id)}' for member '${this.memberLabel(member.memberId)}' stage 'recovery-read' (${read.failure.kind}): ${read.failure.detail}; delivery bookkeeping starts empty, every durable unread fact stays owed, and the automatic notification retry is stopped until a successful re-verification`)
-      return { kind: 'blocked', epoch, sessionId: agent.session.id, prefixEventCount: 0, inheritedEventCount: 0, storedSessionId: '', storedParentSession: undefined, persistedOn: read.persistedOn, batches: {}, sources: {} }
+      return { kind: 'blocked', epoch, sessionId: agent.session.id, prefixEventCount: 0, inheritedEventCount: 0, storedSessionId: '', storedParentSession: undefined, persistedOn, batches: {}, sources: {} }
     }
     if (superseded()) return 'superseded'
     // A readable prefix re-arms the recovery path — and only that path: a
@@ -3425,7 +3437,7 @@ export default class AgentTeam extends TypertRemoteService {
     const header = read.inspection.header
     return { kind: 'confirmed', epoch, sessionId: agent.session.id, prefixEventCount: read.inspection.events.length,
       inheritedEventCount: read.inspection.inheritedEventCount, storedSessionId: header.id,
-      storedParentSession: header.parentSession, persistedOn: read.persistedOn, batches, sources }
+      storedParentSession: header.parentSession, persistedOn, batches, sources }
   }
 
   /**

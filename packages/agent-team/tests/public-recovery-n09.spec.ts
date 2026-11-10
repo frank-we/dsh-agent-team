@@ -2264,4 +2264,93 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
   }, 60_000)
 
+  it('a recovery read the reader could not give a backend for ends without consuming any recovery state', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveAdmittedBarrier(test, adapter, 'p2-no-identity', 'admitted body behind an identity-less read')
+    expect(barrier.liveAdmitted).toBe(true)
+
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
+    const standingBefore = JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))
+
+    // The reader cannot resolve the persistence capability at all, so it answers
+    // with NO identity evidence — the shape M-2c normalized. This read is not
+    // this Member's read failure, so nothing it says may be consumed.
+    const prototype = StoredSessionReader.prototype as unknown as { read: (id: SessionId) => Promise<unknown> }
+    const originalRead = prototype.read
+    let reads = 0
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      reads += 1
+      return { ok: false, persistedOn: undefined, failure: { kind: 'unknown', sessionId: id, detail: 'the persistence capability could not be resolved' } }
+    }
+    try {
+      adapter.enqueue(textResponse('Acknowledged.'))
+      const recovered = await test.ctx.agentTeam.recoverMember({
+        requestId: requestId('p2-no-identity-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+      })
+      await agent.whenIdle().catch(() => undefined)
+
+      // The rederivation ended as superseded: the reader was called, and nothing
+      // downstream consumed its result.
+      expect(reads).toBeGreaterThanOrEqual(1)
+      expect(recovered.status.diagnostic).toBeUndefined()
+      // No stop, no stage, no re-arm, no staged batch: the recovery state this
+      // read cannot speak about was never written.
+      expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+      expect(JSON.stringify(bookkeeping.inboxNoticeDeliveries.get(barrier.memberId))).toBe(standingBefore)
+      const stops = (test.ctx.agentTeam as unknown as { notificationStops: Map<string, unknown> }).notificationStops
+      expect(stops.has(barrier.memberId as never)).toBe(false)
+      // The durable facts stay owed: no coverage was invented and none dropped.
+      expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
+    } finally {
+      prototype.read = originalRead
+    }
+  }, 60_000)
+
+  it('a recovery read that failed with a real backend behind it keeps the precise stop and stages nothing', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    const barrier = await driveAdmittedBarrier(test, adapter, 'p2-identity-kept', 'admitted body behind an identity-carrying failure')
+    expect(barrier.liveAdmitted).toBe(true)
+
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+
+    // The same failure, this time WITH the capability identity the reader
+    // resolved: the contrast case — a real read failure of this Member keeps its
+    // precise stop, and the identity is not lost on the way.
+    const prototype = StoredSessionReader.prototype as unknown as { read: (id: SessionId) => Promise<unknown> }
+    const originalRead = prototype.read
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      return { ok: false, persistedOn: test.ctx.sessionPersistence.identity,
+        failure: { kind: 'unknown', sessionId: id, detail: 'the stored prefix could not be validated' } }
+    }
+    try {
+      adapter.enqueue(textResponse('Acknowledged.'))
+      await test.ctx.agentTeam.recoverMember({
+        requestId: requestId('p2-identity-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
+      })
+      await agent.whenIdle().catch(() => undefined)
+      const status = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
+      expect(status.diagnostic?.class).toBe('notification-stopped')
+      expect(status.diagnostic!.detail).toContain('the stored prefix could not be validated')
+      expect((test.ctx.agentTeam as unknown as { recoveredNotificationBatches: Map<string, unknown> }).recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
+      expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
+    } finally {
+      prototype.read = originalRead
+    }
+  }, 60_000)
+
 })
