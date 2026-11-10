@@ -3792,7 +3792,17 @@ export default class AgentTeam extends TypertRemoteService {
         }
         return undefined
       }
-      if (verdict.kind === 'stale') return answeredOnSurface(name, material) ? standing?.[name] : undefined
+      if (verdict.kind === 'stale') {
+        // The digest names material that moved, so the standing record says
+        // nothing about what the context carries now. When every fact this lane
+        // owes is present on the surface, the CURRENT plan's own delivered
+        // record is this lane's coverage: rebasing onto it is what lets the next
+        // plan stand down instead of re-presenting ranges already in context.
+        if (!answeredOnSurface(name, material)) return undefined
+        const current = this.inboxDeliveryPlan(material.threads, material.main)
+        if (current.delivered === '') return undefined
+        return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
+      }
       return trustedEmpty ? undefined : standing?.[name]
     }
     const replaced: InboxNoticeDelivery = {
