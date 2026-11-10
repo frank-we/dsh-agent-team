@@ -3804,8 +3804,9 @@ export default class AgentTeam extends TypertRemoteService {
         // selects the original objects it does present, and the ORIGINAL planner
         // over exactly those objects yields that range. The whole material still
         // enters the next planner, so the presented objects fold to an identity
-        // while the rest stay owed. The ordinary lane has no partial form: its
-        // contract is one counted line per route, judged whole.
+        // while the rest stay owed. The ordinary lane's partial form is whole
+        // routes: its contract is one counted line per route, so a route holds
+        // only with its whole counted set and a half line keeps it owed.
         const claimable = name === 'timely'
           ? {
             threads: material.threads.flatMap(({ item, facts, reminders }) => {
@@ -3819,8 +3820,20 @@ export default class AgentTeam extends TypertRemoteService {
               return presented.length === 0 ? [] : [{ project, entries: presented }]
             }),
           } satisfies LaneMaterial
-          : answeredOnSurface(name, material) ? material : undefined
-        if (claimable === undefined) return undefined
+          : answeredOnSurface(name, material)
+            ? material
+            // One original Thread/Task item or Project Main item is one route,
+            // judged by the SAME per-route criteria over exactly its own facts or
+            // entries: a route is selected whole or stays owed. A Main route that
+            // carries a Thread card, and any route whose own count line is not a
+            // complete current section with its whole counted set, is not
+            // selected — never a repaired or re-grouped substitute.
+            : {
+              threads: material.threads.filter(({ item, facts, reminders }) =>
+                facts.length > 0 && ordinaryOnSurface({ threads: [{ item, facts, reminders }], main: [] })),
+              main: material.main.filter(route =>
+                route.entries.length > 0 && ordinaryOnSurface({ threads: [], main: [route] })),
+            } satisfies LaneMaterial
         const current = this.inboxDeliveryPlan(claimable.threads, claimable.main)
         if (current.delivered === '') return undefined
         return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }

@@ -3435,6 +3435,218 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(whole.timely?.covered).toBe(fullPlan.delivered)
     }, 180_000)
 
+    it('keeps only complete currently presented routes of a stale ordinary Thread lane', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 8; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const project = await ctx.agentTeam.createProject({ requestId: requestId('m3h-project'), workspaceId,
+        name: 'Complete routes', description: 'M-3h ordinary complete Thread routes' })
+      const projectRef = project.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3h-member'), workspaceId,
+        handle: 'route-reader', description: 'reads ordinary Thread routes', presetId: 'team-member', projectRefs: [projectRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      // Route A: a discussion Thread owing two ordinary Messages.
+      const discussion = await ctx.agentTeam.startThread({ requestId: requestId('m3h-discussion'), workspaceId,
+        projectRef, kind: 'discussion', body: 'Route A anchor' })
+      if (discussion.kind !== 'committed') throw new Error('route A did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3h-a-follow'), workspaceId,
+        threadRef: discussion.thread.threadRef, action: 'follow' })
+      let revision = discussion.thread.revision
+      for (let index = 1; index <= 2; index += 1) {
+        const reply = await ctx.agentTeam.reply({ requestId: requestId(`m3h-a-${index}`), workspaceId,
+          threadRef: discussion.thread.threadRef, body: `Route A ordinary ${index}`, baseRevision: revision })
+        if (reply.kind !== 'committed') throw new Error(`route A reply ${index} did not commit`)
+        revision = reply.thread.revision
+      }
+      // Route B: a Task Thread owing one ordinary Message.
+      const task = await ctx.agentTeam.startThread({ requestId: requestId('m3h-task'), workspaceId,
+        projectRef, kind: 'task', body: 'Route B anchor' })
+      if (task.kind !== 'committed' || task.task === undefined) throw new Error('route B did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3h-b-follow'), workspaceId,
+        threadRef: task.thread.threadRef, action: 'follow' })
+      const taskReply = await ctx.agentTeam.reply({ requestId: requestId('m3h-b-1'), workspaceId,
+        threadRef: task.thread.threadRef, body: 'Route B ordinary', baseRevision: task.thread.revision })
+      if (taskReply.kind !== 'committed') throw new Error('route B reply did not commit')
+      await waitForSection(agent, section => section.startsWith(`Task ${task.task!.taskRef}:`))
+      // A read of this prefix: both routes are presented, so its digest really verifies.
+      const before = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      const aBefore = before.ordinary.threads.find(entry => entry.item.thread.threadRef === discussion.thread.threadRef)!
+      const aCount = countedThread(aBefore.facts)
+      expect(aCount.refs).toHaveLength(2)
+      const { read } = await confirmedRead(team, test, agent, memberId)
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.ordinary?.covered ?? '').not.toBe('')
+      // Route B moves: the lane's old digest no longer names the material, while B re-renders.
+      const bMore = await ctx.agentTeam.reply({ requestId: requestId('m3h-b-2'), workspaceId,
+        threadRef: task.thread.threadRef, body: 'Route B second ordinary', baseRevision: taskReply.thread.revision })
+      if (bMore.kind !== 'committed') throw new Error('route B second reply did not commit')
+      await waitForSection(agent, section => section.startsWith(`Task ${task.task!.taskRef}: 2 unread updates`))
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      const aMaterial = lanes.ordinary.threads.find(entry => entry.item.thread.threadRef === discussion.thread.threadRef)!
+      const bMaterial = lanes.ordinary.threads.find(entry => entry.item.task !== undefined)!
+      const bCount = countedThread(bMaterial.facts)
+      expect(bCount.refs).toHaveLength(2)
+      // Crop the node that carries B's CURRENT line. A's own line is unchanged and was
+      // delivered by an earlier notice, so A stays current while B does not.
+      const bLine = taskLine(task.task.taskRef, bCount.refs.length, bCount.newest)
+      const aLine = threadLine(discussion.thread.threadRef, aCount.refs.length, aCount.newest)
+      const bNode = visibleTeamSurface(agent).find(entry => entry.text.split('\n\n').includes(bLine))
+      expect(bNode).toBeDefined()
+      const aNotice = noticeWithLine(agent, aLine)
+      expect(aNotice).toBeDefined()
+      const aSource = noticeSourceOf(aNotice!)!
+      cropNode(agent, bNode!.sequence)
+      expect(noticeWithLine(agent, aLine)).toBeDefined()
+      expect(noticeWithLine(agent, aLine)).toBeDefined()
+      expect(laneVerdict(team, memberId, read, lanes, 'ordinary')).toBe('stale')
+      // The expected range is the ORIGINAL planner over exactly the one route that holds.
+      const expected = team.inboxDeliveryPlan([aMaterial], [])
+      expect(expected.delivered).not.toBe('')
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const state = team.applyRecoveredCoverage(memberId, read, lanes, false, agent)!
+      expect(state.ordinary?.covered).toBe(expected.delivered)
+      expect(state.ordinary?.attempt).toBe(standing.ordinary?.attempt ?? 0)
+      expect(state.ordinary?.undelivered).toEqual([])
+      expect(state.ordinary?.undeliveredMain).toEqual([])
+      expect(state.timely).toBeUndefined()
+      const held = JSON.parse(state.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
+      expect(held.some(range => range[0] === task.thread.threadRef)).toBe(false)
+      expect(held.some(range => range[0] === discussion.thread.threadRef)).toBe(true)
+      // The whole material still owes B, so the earlier range is not a stand-down.
+      expect(team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main,
+        { covered: state.ordinary!.covered, undelivered: [], undeliveredMain: [] }).trigger).toBeDefined()
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+
+      // Without a standing record the same partial range is claimed with attempt 0.
+      team.inboxNoticeDeliveries.delete(memberId)
+      const noStanding = team.applyRecoveredCoverage(memberId, read, lanes, false, agent)!
+      expect(noStanding.ordinary?.covered).toBe(expected.delivered)
+      expect(noStanding.ordinary?.attempt).toBe(0)
+
+      // A current line whose OWN record omits one counted ref is not a complete route.
+      cropNode(agent, aNotice!.sequence)
+      const aBodies = aMaterial.facts.flatMap(fact => fact.fact.kind === 'message' && !fact.direct
+        ? [{ threadRef: discussion.thread.threadRef, messageRef: fact.fact.message.messageRef, body: fact.fact.message.body }] : [])
+      bindNotice(agent, aLine, { ...aSource, factRefs: aSource.factRefs.filter(ref => ref !== aCount.refs[0]),
+        omissions: [...aSource.omissions, aCount.refs[0]!] }, aBodies)
+      expect(noticeWithLine(agent, aLine)).toBeDefined()
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered ?? '').toBe('')
+
+      // Two notices that each carry half the counted set never add up to one route.
+      bindNotice(agent, aLine, { ...aSource, factRefs: [aCount.refs[1]!], omissions: [] }, aBodies.slice(1))
+      bindNotice(agent, aLine, { ...aSource, factRefs: [aCount.refs[0]!], omissions: [] }, aBodies.slice(0, 1))
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered ?? '').toBe('')
+
+      // Restore one complete current notice: the same route is selected again.
+      bindNotice(agent, aLine, aSource, aBodies)
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered).toBe(expected.delivered)
+
+      // Presenting the owed route again returns the WHOLE-lane branch, not a partial one.
+      const bAgain = await ctx.agentTeam.reply({ requestId: requestId('m3h-b-3'), workspaceId,
+        threadRef: task.thread.threadRef, body: 'Route B third ordinary', baseRevision: bMore.thread.revision })
+      if (bAgain.kind !== 'committed') throw new Error('route B third reply did not commit')
+      await waitForSection(agent, section => section.startsWith(`Task ${task.task!.taskRef}: 3 unread updates`))
+      const lanesFull = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      const fullPlan = team.inboxDeliveryPlan(lanesFull.ordinary.threads, lanesFull.ordinary.main)
+      expect(laneVerdict(team, memberId, read, lanesFull, 'ordinary')).toBe('stale')
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect(team.applyRecoveredCoverage(memberId, read, lanesFull, false, agent)?.ordinary?.covered).toBe(fullPlan.delivered)
+
+      // With nothing of this lane presented, no partial range is claimed at all.
+      cropSurface(agent)
+      expect(team.applyRecoveredCoverage(memberId, read, lanesFull, false, agent)?.ordinary?.covered ?? '').toBe('')
+    }, 180_000)
+
+    it('keeps only complete currently presented routes of a stale ordinary Main lane', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 10; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const alpha = await ctx.agentTeam.createProject({ requestId: requestId('m3h-main-alpha'), workspaceId,
+        name: 'Alpha routes', description: 'M-3h alpha Main route' })
+      const beta = await ctx.agentTeam.createProject({ requestId: requestId('m3h-main-beta'), workspaceId,
+        name: 'Beta routes', description: 'M-3h beta Main route' })
+      const cardProject = await ctx.agentTeam.createProject({ requestId: requestId('m3h-main-card'), workspaceId,
+        name: 'Card routes', description: 'M-3h card Main route' })
+      const alphaRef = alpha.project.projectRef
+      const betaRef = beta.project.projectRef
+      const cardRef = cardProject.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3h-main-member'), workspaceId,
+        handle: 'main-route-reader', description: 'reads ordinary Main routes', presetId: 'team-member',
+        projectRefs: [alphaRef, betaRef, cardRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      for (const ref of [alphaRef, betaRef, cardRef]) {
+        await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId(`m3h-main-follow-${ref}`), workspaceId,
+          projectRef: ref, action: 'follow' })
+      }
+      for (const [projectRef, index] of [[alphaRef, 1], [alphaRef, 2], [betaRef, 1], [betaRef, 2]] as const) {
+        await ctx.agentTeam.postMainMessage({ requestId: requestId(`m3h-main-${projectRef}-${index}`), workspaceId,
+          projectRef, body: `Ordinary Main update ${index}` })
+      }
+      // A Thread card rides the card Project's Main route: that route is never a countable line.
+      const cardThread = await ctx.agentTeam.startThread({ requestId: requestId('m3h-main-card-thread'), workspaceId,
+        projectRef: cardRef, kind: 'discussion', body: 'Card route anchor' })
+      if (cardThread.kind !== 'committed') throw new Error('the card Thread did not commit')
+      await waitForSection(agent, section => section.startsWith('Main stream:') && section.includes(betaRef))
+      const before = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(before.ordinary.threads).toHaveLength(0)
+      const alphaBefore = before.ordinary.main.find(entry => entry.project.projectRef === alphaRef)!
+      const alphaCount = countedMain(alphaBefore.entries)
+      expect(alphaCount.refs).toHaveLength(2)
+      const cardRoute = before.ordinary.main.find(entry => entry.project.projectRef === cardRef)
+      expect(cardRoute?.entries.some(entry => entry.kind === 'thread-card') ?? false).toBe(true)
+      const { read } = await confirmedRead(team, test, agent, memberId)
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.ordinary?.covered ?? '').not.toBe('')
+      // Beta moves: its own line re-renders, and only that node is cropped.
+      await ctx.agentTeam.postMainMessage({ requestId: requestId('m3h-main-beta-3'), workspaceId, projectRef: betaRef, body: 'Ordinary Main update three' })
+      await waitForSection(agent, section => section.startsWith('Main stream: 3 unread updates') && section.includes(betaRef))
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      const betaMaterial = lanes.ordinary.main.find(entry => entry.project.projectRef === betaRef)!
+      const betaCount = countedMain(betaMaterial.entries)
+      expect(betaCount.refs).toHaveLength(3)
+      const betaLine = mainLine(betaRef, betaCount.refs.length, betaCount.newest)
+      const alphaMaterial = lanes.ordinary.main.find(entry => entry.project.projectRef === alphaRef)!
+      const alphaLine = mainLine(alphaRef, alphaCount.refs.length, alphaCount.newest)
+      // Crop the node carrying Beta's CURRENT line; Alpha's own line came in an earlier
+      // notice and its material has not moved, so Alpha stays current.
+      const betaNode = visibleTeamSurface(agent).find(entry => entry.text.split('\n\n').includes(betaLine))
+      expect(betaNode).toBeDefined()
+      cropNode(agent, betaNode!.sequence)
+      expect(noticeWithLine(agent, alphaLine)).toBeDefined()
+      expect(laneVerdict(team, memberId, read, lanes, 'ordinary')).toBe('stale')
+
+      const expected = team.inboxDeliveryPlan([], [alphaMaterial])
+      expect(expected.delivered).not.toBe('')
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const state = team.applyRecoveredCoverage(memberId, read, lanes, false, agent)!
+      expect(state.ordinary?.covered).toBe(expected.delivered)
+      expect(state.ordinary?.undelivered).toEqual([])
+      expect(state.ordinary?.undeliveredMain).toEqual([])
+      const held = JSON.parse(state.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
+      expect(held.some(range => range[0] === betaRef)).toBe(false)
+      expect(held.some(range => range[0] === cardRef)).toBe(false)
+      expect(held.some(range => range[0] === alphaRef)).toBe(true)
+      expect(held.find(range => range[0] === alphaRef)!.slice(1)).toEqual(alphaCount.sequences)
+      // The card route and Beta's debt still stand: the full planner keeps a trigger.
+      expect(team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main,
+        { covered: state.ordinary!.covered, undelivered: [], undeliveredMain: [] }).trigger).toBeDefined()
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      // Nothing of this lane presented: no partial range is claimed.
+      cropSurface(agent)
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered ?? '').toBe('')
+    }, 180_000)
+
     it('does not cover a new fact that the current stale surface has not presented', async () => {
       const adapter = new ScriptedAdapter()
       for (let index = 0; index < 8; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
