@@ -79,7 +79,7 @@ import {
 } from './session-model-submission.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { planInboxDelivery, type InboxDeliveryPlan } from './inbox-delivery.ts'
-import { foldNotificationRecovery } from './notification-recovery.ts'
+import { foldNotificationRecovery, type RecoveryFold } from './notification-recovery.ts'
 import { MemberIdleTracker } from './member-idle.ts'
 import type {
   AgentTeamAddMemberRequest,
@@ -375,6 +375,18 @@ interface NotificationRecoveryRead {
   readonly persistedOn: symbol
   readonly batches: { readonly timely?: string; readonly ordinary?: string }
   readonly sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding }
+  /**
+   * This read's own two-lane fold of the durable prefix: the pending notices
+   * with their identities and bindings, the claimed-never-admitted ids, the
+   * admitted notices, and the newest notice's `presented`/`settled` outcome per
+   * lane. A durable pending notice is not proof that a notice is still pending
+   * when this result is applied, and `settled` means either a legitimate
+   * pending notice or a newest admitted notice whose own turn completed — the
+   * arrays are what tell those apart, so they travel with the result instead of
+   * being re-guessed from a batch digest. Absent on a blocked read, which never
+   * saw a successful fold.
+   */
+  readonly fold?: RecoveryFold
 }
 
 /**
@@ -3437,7 +3449,7 @@ export default class AgentTeam extends TypertRemoteService {
     const header = read.inspection.header
     return { kind: 'confirmed', epoch, sessionId: agent.session.id, prefixEventCount: read.inspection.events.length,
       inheritedEventCount: read.inspection.inheritedEventCount, storedSessionId: header.id,
-      storedParentSession: header.parentSession, persistedOn, batches, sources }
+      storedParentSession: header.parentSession, persistedOn, batches, sources, fold }
   }
 
   /**

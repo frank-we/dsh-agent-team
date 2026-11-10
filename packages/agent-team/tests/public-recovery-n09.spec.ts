@@ -2353,4 +2353,61 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     }
   }, 60_000)
 
+  it('a qualified read hands this read\'s own fold through, and a blocked read carries none', async () => {
+    // The fold this read produced is the evidence the caller may judge pending
+    // identity and own-turn outcomes with; the helper must pass exactly THAT
+    // read's fold, not a re-guessed one, and a blocked read must carry none.
+    const adapter = new ScriptedAdapter()
+    adapter.enqueue(textResponse('Acknowledged.'))
+    adapter.enqueue(textResponse('Acknowledged.'))
+    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    // A claimed-never-admitted journey: the fold has a claimed id, so the
+    // passed-through evidence names it without inventing coverage.
+    const barrier = await driveClaimRejectBarrier(test, 'm3a-fold')
+    expect(barrier.claimed).toBe(true)
+
+    await test.teamFiber.dispose()
+    await test.ctx.plugin(AgentTeam)
+    const agent = test.ctx.agents.get(barrier.sessionId as never)!
+    await agent.whenIdle()
+    const team = test.ctx.agentTeam as unknown as {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<Record<string, never>>
+      members: () => readonly { member: { memberId: string } }[]
+    }
+    const member = team.members().find(entry => entry.member.memberId === barrier.memberId)!.member
+
+    // The same-read fold, taken through the same helper this recovery uses.
+    const read = await team.recoverNotificationBookkeeping(member, agent, 'operator')
+    expect(read.kind).toBe('confirmed')
+    // The fold travelled with the result: it names this read's own claims and
+    // its newest notice's outcome, so a later step never has to guess them.
+    const fold = read.fold as unknown as {
+      timely: { claimed: readonly string[]; pending: readonly { messageId: string }[]; admitted: readonly { messageId: string }[]; settled: boolean; presented: boolean; batch: string | undefined }
+      ordinary: { claimed: readonly string[]; settled: boolean }
+    }
+    expect(fold).toBeDefined()
+    expect(fold.timely.claimed).toContain(barrier.noticeId as never)
+    // No settled batch for the claimed-never-admitted lane: `settled` is false,
+    // and the arrays say so — the admitted list is not silently treated as
+    // answered work.
+    expect(fold.timely.settled).toBe(false)
+    expect(fold.timely.batch).toBeUndefined()
+
+    // A blocked read — no successful fold at all — carries none.
+    const prototype = StoredSessionReader.prototype as unknown as { read: (id: SessionId) => Promise<unknown> }
+    const originalRead = prototype.read
+    prototype.read = async function (id: SessionId) {
+      if (id !== barrier.sessionId) return originalRead.call(this, id)
+      return { ok: false, persistedOn: test.ctx.sessionPersistence.identity,
+        failure: { kind: 'unknown', sessionId: id, detail: 'blocked for the fold check' } }
+    }
+    try {
+      const blocked = await team.recoverNotificationBookkeeping(member, agent, 'operator')
+      expect(blocked.kind).toBe('blocked')
+      expect(blocked.fold).toBeUndefined()
+    } finally {
+      prototype.read = originalRead
+    }
+  }, 60_000)
+
 })
