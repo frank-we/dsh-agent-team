@@ -26,7 +26,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentTeam from '../src/index.ts'
 import type { RecoveryFold } from '../src/notification-recovery.ts'
 import { splitInboxLanes, deliveryBatchId } from '../src/notification-lanes.ts'
-import { noticeSourceOf, teamMessageSurface, visibleTeamSurface, type VisibleTeamSurfaceEntry } from '../src/surface-visibility.ts'
+import { isFactOnSurface, noticeSourceOf, teamMessageSurface, visibleTeamSurface, type VisibleTeamSurfaceEntry } from '../src/surface-visibility.ts'
 import type { NoticeSourceBinding } from '../src/surface-visibility.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
@@ -3645,6 +3645,124 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // Nothing of this lane presented: no partial range is claimed.
       cropSurface(agent)
       expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered ?? '').toBe('')
+    }, 180_000)
+
+    it('does not keep a stale ordinary Task route whose Activity detail is no longer presented', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 10; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const project = await ctx.agentTeam.createProject({ requestId: requestId('m3ha-project'), workspaceId,
+        name: 'Activity route', description: 'M-3h Activity detail route' })
+      const projectRef = project.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3ha-reader'), workspaceId,
+        handle: 'activity-reader', description: 'follows the Task', presetId: 'team-member', projectRefs: [projectRef] })
+      const reader = ctx.agents.get(added.status.member.sessionId)!
+      const readerId = String(added.status.member.memberId)
+      const worker = await ctx.agentTeam.addMember({ requestId: requestId('m3ha-worker'), workspaceId,
+        handle: 'activity-worker', description: 'claims the Task', presetId: 'team-member', projectRefs: [projectRef] })
+      const workerAgent = ctx.agents.get(worker.status.member.sessionId)!
+      // A second complete route, so a partial covered range is observable.
+      const discussion = await ctx.agentTeam.startThread({ requestId: requestId('m3ha-discussion'), workspaceId,
+        projectRef, kind: 'discussion', body: 'Activity neighbour anchor' })
+      if (discussion.kind !== 'committed') throw new Error('the neighbour Thread did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(reader, { requestId: requestId('m3ha-discussion-follow'), workspaceId,
+        threadRef: discussion.thread.threadRef, action: 'follow' })
+      let revision = discussion.thread.revision
+      for (let index = 1; index <= 2; index += 1) {
+        const reply = await ctx.agentTeam.reply({ requestId: requestId(`m3ha-discussion-${index}`), workspaceId,
+          threadRef: discussion.thread.threadRef, body: `Neighbour ordinary ${index}`, baseRevision: revision })
+        if (reply.kind !== 'committed') throw new Error(`neighbour reply ${index} did not commit`)
+        revision = reply.thread.revision
+      }
+      // The Task stays accountable to the Human: the reader is a plain follower.
+      const task = await ctx.agentTeam.startThread({ requestId: requestId('m3ha-task'), workspaceId,
+        projectRef, kind: 'task', body: 'Activity Task anchor' })
+      if (task.kind !== 'committed' || task.task === undefined) throw new Error('the Task did not commit')
+      const taskRef = task.task.taskRef
+      // Follow BEFORE the Activity exists, so Attention turns it into ordinary unread.
+      await ctx.agentTeam.changeAttentionForAgent(reader, { requestId: requestId('m3ha-task-follow'), workspaceId,
+        threadRef: task.thread.threadRef, action: 'follow' })
+      // A real second Member reads the Task and legally claims it; the reader is neither the
+      // actor, the accountable, nor a control-receipt recipient of that claim.
+      const workerRead = await ctx.agentTeam.readThreadForAgent(workerAgent, { requestId: requestId('m3ha-worker-read'), workspaceId, taskRef })
+      const claim = await ctx.agentTeam.changeClaimForAgent(workerAgent, { requestId: requestId('m3ha-claim'), workspaceId,
+        taskRef, action: 'claim', baseRevision: workerRead.thread.revision, direction: 'own the fix' })
+      if (claim.kind !== 'committed') throw new Error(`the claim did not commit: ${claim.kind}`)
+      await waitFor(() => visibleTeamSurface(reader).some(entry => entry.activities.length > 0) ? true : undefined)
+      await reader.whenIdle()
+      const claimLanes = splitInboxLanes(team.requireLedger().notificationSnapshot(readerId) as never)
+      const taskRoute = claimLanes.ordinary.threads.find(entry => entry.item.task !== undefined)!
+      const activityFact = taskRoute.facts.find(fact => fact.fact.kind === 'activity')
+      expect(activityFact).toBeDefined()
+      expect(activityFact!.direct).toBe(false)
+      expect((activityFact!.fact as { readonly kind: 'activity'; readonly activity: { readonly actor: string } }).activity.actor)
+        .toBe(String(worker.status.member.memberId))
+      expect(claimLanes.timely.threads.some(entry => entry.facts.some(fact => fact.fact.kind === 'activity'))).toBe(false)
+      // The first real notice carries the FULL Activity payload.
+      const activityEntry = (): VisibleTeamSurfaceEntry | undefined =>
+        visibleTeamSurface(reader).find(entry => isFactOnSurface([entry], activityFact!, task.thread.threadRef))
+      expect(activityEntry()).toBeDefined()
+      expect(isFactOnSurface(visibleTeamSurface(reader), activityFact!, task.thread.threadRef)).toBe(true)
+      // A real ordinary Message: its own count line is generated separately from the Activity.
+      // The Human owns the Task, so the claim is unread for it and must be read before posting.
+      const humanRead = await ctx.agentTeam.readThread({ requestId: requestId('m3ha-human-read'), workspaceId, taskRef })
+      const messageOne = await ctx.agentTeam.reply({ requestId: requestId('m3ha-message-one'), workspaceId,
+        threadRef: task.thread.threadRef, body: 'Ordinary Task message one', baseRevision: humanRead.thread.revision })
+      if (messageOne.kind !== 'committed') throw new Error('the first Task message did not commit')
+      await waitForSection(reader, section => section.startsWith(`Task ${taskRef}:`))
+      // The read this recovery applies really names this prefix.
+      const { read } = await confirmedRead(team, test, reader, readerId)
+      const standing = team.inboxNoticeDeliveries.get(readerId)!
+      expect(standing.ordinary?.covered ?? '').not.toBe('')
+      // A second real Message moves the material: the verifier is stale from here on.
+      const messageTwo = await ctx.agentTeam.reply({ requestId: requestId('m3ha-message-two'), workspaceId,
+        threadRef: task.thread.threadRef, body: 'Ordinary Task message two', baseRevision: messageOne.thread.revision })
+      if (messageTwo.kind !== 'committed') throw new Error('the second Task message did not commit')
+      await waitForSection(reader, section => section.startsWith(`Task ${taskRef}: 2 unread updates`))
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(readerId) as never)
+      const taskNow = lanes.ordinary.threads.find(entry => entry.item.task !== undefined)!
+      const counted = countedThread(taskNow.facts)
+      expect(counted.refs).toHaveLength(2)
+      const line = taskLine(taskRef, counted.refs.length, counted.newest)
+      // The current count node's own legal source covers the whole counted set…
+      const countNode = noticeWithLine(reader, line)
+      expect(countNode).toBeDefined()
+      expect(rangeHeld(noticeSourceOf(countNode!), counted.refs, counted.sequences)).toBe(true)
+      // …and it carries no full Activity payload: the renderer folded the Activity to an identity.
+      expect(isFactOnSurface([countNode!], activityFact!, task.thread.threadRef)).toBe(false)
+      // The payload still lives on its own earlier node.
+      const payload = activityEntry()
+      expect(payload).toBeDefined()
+      expect(laneVerdict(team, readerId, read, lanes, 'ordinary')).toBe('stale')
+      // Positive first: with the detail present the whole lane stands.
+      const fullPlan = team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main)
+      team.inboxNoticeDeliveries.set(readerId, standing)
+      expect(team.applyRecoveredCoverage(readerId, read, lanes, false, reader)?.ordinary?.covered).toBe(fullPlan.delivered)
+      // Crop ONLY the node carrying the full Activity payload; the count node stays.
+      cropNode(reader, payload!.sequence)
+      expect(activityEntry()).toBeUndefined()
+      expect(isFactOnSurface(visibleTeamSurface(reader), activityFact!, task.thread.threadRef)).toBe(false)
+      expect(rangeHeld(noticeSourceOf(noticeWithLine(reader, line)!), counted.refs, counted.sequences)).toBe(true)
+      expect([...reader.inbox.nextStep, ...reader.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      // The Task route owes an Activity detail that is no longer presented: it is not
+      // selected, and the covered range is exactly the neighbour route.
+      const discussionMaterial = lanes.ordinary.threads.find(entry => entry.item.thread.threadRef === discussion.thread.threadRef)!
+      const expected = team.inboxDeliveryPlan([discussionMaterial], [])
+      expect(expected.delivered).not.toBe('')
+      const unreadBefore = ctx.agentTeam.inboxForAgent(reader, { workspaceId }).totalUnreadCount
+      team.inboxNoticeDeliveries.set(readerId, standing)
+      const state = team.applyRecoveredCoverage(readerId, read, lanes, false, reader)!
+      expect(state.ordinary?.covered).toBe(expected.delivered)
+      const held = JSON.parse(state.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
+      expect(held.some(range => range[0] === task.thread.threadRef)).toBe(false)
+      expect(held.some(range => range[0] === discussion.thread.threadRef)).toBe(true)
+      // The un-presented Activity and both Messages still stand owed.
+      expect(team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main,
+        { covered: state.ordinary!.covered, undelivered: [], undeliveredMain: [] }).trigger).toBeDefined()
+      expect(ctx.agentTeam.inboxForAgent(reader, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...reader.inbox.nextStep, ...reader.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
     }, 180_000)
 
     it('does not cover a new fact that the current stale surface has not presented', async () => {
