@@ -31,7 +31,7 @@ import type { NoticeSourceBinding } from '../src/surface-visibility.ts'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
 import { SessionId, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
-import { createToolResultMessage, createUserMessage, ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createToolResultMessage, createUserMessage, ToolCallId, type GenerateOptions, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamHumanActor } from '../src/ledger.ts'
 import { StoredSessionReader } from '../src/stored-session-reader.ts'
 import { formatTeamTimestamp } from '../src/time-format.ts'
@@ -2757,6 +2757,42 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     }
   }, 180_000)
 
+  /**
+   * Two independent one-shot holds over the real Adapter, so one journey can
+   * gate two different seed turns: the mention turn and every other call pass
+   * through, the second and third calls wait for their own release.
+   */
+  class TwoGateAdapter extends ScriptedAdapter {
+    readonly firstStarted = Promise.withResolvers<void>()
+    readonly firstRelease = Promise.withResolvers<void>()
+    readonly secondStarted = Promise.withResolvers<void>()
+    readonly secondRelease = Promise.withResolvers<void>()
+    private calls = 0
+
+    override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+      this.calls += 1
+      const gate = this.calls === 2
+        ? { started: this.firstStarted, release: this.firstRelease }
+        : this.calls === 3
+          ? { started: this.secondStarted, release: this.secondRelease }
+          : undefined
+      if (gate === undefined) {
+        yield* super.stream(options)
+        return
+      }
+      this.requests.push(options)
+      gate.started.resolve()
+      const aborted = new Promise<'abort'>(resolve => {
+        const signal = options.signal
+        if (signal === undefined) return
+        if (signal.aborted) { resolve('abort'); return }
+        signal.addEventListener('abort', () => resolve('abort'), { once: true })
+      })
+      const outcome = await Promise.race([gate.release.promise.then(() => 'release' as const), aborted])
+      if (outcome === 'abort') return
+      for (const chunk of textResponse('Initial work finished.')) yield chunk
+    }
+  }
   describe('the ordinary lane is answered only by the one current notice carrying its own count line and range', () => {
     /** One lane's standing record as the product keeps it, plus the plan shape the next round reads. */
     type LaneState = { covered: string; attempt: number; undelivered: readonly string[]; undeliveredMain?: readonly { projectRef: string; sequences: readonly number[] }[] }
@@ -4417,7 +4453,10 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // The real release journey: this test's own seed work is held inside the real Adapter,
       // the ordinary fact lands while that turn runs, and the lane may release only on the
       // turn's real completion. The rejection hook fires for the target notice alone.
-      const adapter = new GatedAdapter()
+      // The first Adapter request answers the neighbour-lane mention below; the
+      // seed turn is the second and stays held until this test releases it.
+      const adapter = new TwoGateAdapter()
+      adapter.enqueue(textResponse('The mention is answered.'))
       const test = await realHarnessFastRelease(adapter)
       const { ctx, workspaceId } = test
       const team = ctx.agentTeam as unknown as OrdinaryTeam
@@ -4433,6 +4472,19 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       if (thread.kind !== 'committed') throw new Error('the anchor Thread did not commit')
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3l-o-follow'), workspaceId,
         threadRef: thread.thread.threadRef, action: 'follow' })
+      // 0. A real completed mention builds the non-empty neighbouring timely lane
+      // BEFORE the ordinary seed is gated: a real direct fact, admitted into a
+      // completed turn and carried by the surface. No fabricated empty state.
+      const mention = await ctx.agentTeam.startThread({ requestId: requestId('m3l-o-mention'), workspaceId,
+        projectRef, kind: 'discussion', body: '@parked-ordinary neighbour lane check' })
+      if (mention.kind !== 'committed') throw new Error('the mention Thread did not commit')
+      await waitFor(() => adapter.requests.length >= 1 ? true : undefined)
+      await agent.whenIdle()
+      expect(agent.session.ownEvents().some(event => event.type === 'turn/end'
+        && (event.data as { readonly reason?: { readonly kind?: string } }).reason?.kind === 'completed')).toBe(true)
+      expect(visibleTeamSurface(agent).some(entry => noticeSourceOf(entry)?.lane === 'timely')).toBe(true)
+      const neighbourLane = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(neighbourLane.timely.threads.flatMap(entry => entry.facts).length).toBeGreaterThan(0)
       // 1. The REAL configuration and this Member's own state, before anything runs.
       const deliveryConfig = (team as unknown as {
         config: { ordinaryDelivery: { get: () => { readonly windowMs: number; readonly cooldownMs: number } } } })
@@ -4441,8 +4493,9 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect((team as unknown as { notificationStops: Map<string, unknown> }).notificationStops.size).toBe(0)
       // 2. Seed work this test owns, held inside the real Adapter.
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Start the ordinary seed work.' }], source: { kind: 'user' } }))
-      await adapter.started.promise
-      expect(adapter.requests).toHaveLength(1)
+      await adapter.firstStarted.promise
+      // The mention turn's request plus this held seed request.
+      expect(adapter.requests).toHaveLength(2)
       // 3. The ordinary fact lands while that turn still runs: the lane arms, nothing is claimable.
       const claimed = new Map<string, UserMessage>()
       const offClaim = ctx.on('agent/inbox/claimed', ({ message }) => { claimed.set(String(message.id), message as UserMessage) })
@@ -4460,10 +4513,14 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       if (reply.kind !== 'committed') throw new Error('the ordinary reply did not commit')
       const owed = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
       expect(owed.ordinary.threads.flatMap(entry => entry.facts).length).toBeGreaterThan(0)
+      // The non-empty neighbour lane is untouched by the armed ordinary release.
+      expect(owed.timely.threads.flatMap(entry => entry.facts).length)
+        .toBe(neighbourLane.timely.threads.flatMap(entry => entry.facts).length)
+      expect(visibleTeamSurface(agent).some(entry => noticeSourceOf(entry)?.lane === 'timely')).toBe(true)
       expect(claimed.size).toBe(0)
-      expect(adapter.requests).toHaveLength(1)
+      expect(adapter.requests).toHaveLength(2)
       // 4. Release the seed turn: it completes for real, and only then may the lane release.
-      adapter.release.resolve()
+      adapter.firstRelease.resolve()
       await agent.whenIdle()
       await waitFor(() => claimed.size > 0 ? true : undefined)
       offReject()
@@ -4489,6 +4546,9 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(laneVerdict(team, memberId, read, lanesBefore, 'ordinary')).toBe('verified')
       const standing = team.inboxNoticeDeliveries.get(memberId)!
       expect(standing.ordinary?.covered ?? '').not.toBe('')
+      // The neighbouring timely lane holds its own real coverage from the
+      // completed mention, and the ordinary round never touches it.
+      expect(standing.timely?.covered ?? '').not.toBe('')
       // A REAL new ordinary fact through the ledger, with no Host notification scheduling.
       const nextRevision = await ledgerReply(test, workspaceId, thread.thread.threadRef, 'Ordinary update two, unseen', reply.thread.revision)
       expect(nextRevision).toBeGreaterThan(reply.thread.revision)
@@ -4503,6 +4563,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const applied = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined
       expect(applied?.ordinary?.covered ?? '').toBe('')
       expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.covered ?? '').toBe('')
+      expect(team.inboxNoticeDeliveries.get(memberId)?.timely?.covered).toBe(standing.timely!.covered)
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.id === original.id)).toBe(true)
       expect(matchedPending(team, read, agent, 'ordinary').map(entry => entry.messageId)).toContain(original.id)
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
@@ -4525,14 +4586,77 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       team.inboxNoticeDeliveries.set(memberId, standing)
       const rebuilt = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined
       expect(rebuilt?.ordinary?.covered).toBe(expected.delivered)
-      // Removing the queued notice on an empty surface: the same read no longer matches,
-      // and nothing comes back — the consumer never re-inserts what it did not claim.
-      cropSurface(agent)
+      // Removing the injected presentation by its exact node: the same read no longer
+      // matches, and nothing comes back — the consumer never re-inserts what it did not
+      // claim. Cropping the whole tail would also take the real timely notice with it,
+      // and a cropped timely lane re-presents at the next completion, which is a
+      // different journey than this one.
+      cropNode(agent, Number(agent.session.surface.nodes.at(-1)!))
+      expect(visibleTeamSurface(agent).some(entry => noticeSourceOf(entry)?.lane === 'timely')).toBe(true)
       agent.inbox.remove(original.id)
       expect(matchedPending(team, read, agent, 'ordinary')).toHaveLength(0)
       team.inboxNoticeDeliveries.set(memberId, standing)
       expect((team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined)?.ordinary?.covered ?? '').toBe('')
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      // A REAL newer pending, taken by the same claim/release device: another
+      // Host-scheduled ordinary fact, claimed and rejected at the pre-step, then
+      // saved back as its own object. The OLD read below names only its own
+      // batch, so it must neither claim nor alter this one.
+      const newerClaimed = new Map<string, UserMessage>()
+      const offNewerClaim = ctx.on('agent/inbox/claimed', ({ agent: subject, message }) => {
+        if (subject === agent) newerClaimed.set(String(message.id), message as UserMessage)
+      })
+      const offNewerReject = ctx.on('agent/pre-step', async (payload, next) => {
+        if ((payload as { agent?: unknown }).agent !== agent) return next()
+        const messages = (payload as { messages?: readonly { readonly source?: unknown }[] }).messages ?? []
+        if (!messages.some(message => noticeBindingOf(message as never)?.lane === 'ordinary')) return next()
+        return { kind: 'reject' as const }
+      })
+      // The same real device, second gate: another seed turn this test holds,
+      // another Host-scheduled ordinary fact that lands while it runs, and the
+      // lane may release only on that turn's real completion. The pre-step
+      // rejection claims the newer notice, which goes back as its own object.
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Start the second ordinary seed work.' }], source: { kind: 'user' } }))
+      await adapter.secondStarted.promise
+      // The mention turn, the first seed and this second seed.
+      expect(adapter.requests).toHaveLength(3)
+      const newerReply = await ctx.agentTeam.reply({ requestId: requestId('m3l-o-reply-2'), workspaceId,
+        threadRef: thread.thread.threadRef, body: 'Ordinary update three, newer', baseRevision: nextRevision })
+      if (newerReply.kind !== 'committed') throw new Error('the newer ordinary reply did not commit')
+      const claimedNewer = (): UserMessage | undefined =>
+        [...newerClaimed.values()].find(message => noticeBindingOf(message)?.lane === 'ordinary')
+      // Nothing is claimable while the seed turn still runs.
+      expect(claimedNewer()).toBeUndefined()
+      adapter.secondRelease.resolve()
+      await waitFor(() => claimedNewer() !== undefined ? true : undefined, 60_000)
+      offNewerReject()
+      offNewerClaim()
+      await agent.whenIdle()
+      const newer = [...newerClaimed.values()].find(message => noticeBindingOf(message)?.lane === 'ordinary')
+      if (newer === undefined) throw new Error('the ordinary lane claimed no newer notice; no real newer pending exists')
+      expect(isInboxNotice(newer)).toBe(true)
+      agent.inbox.splice('next-turn', 0, 0, [newer])
+      // The newer pending is durably real: a fresh read proves it queued, never
+      // presented, settled. The OLD read does not name it at all.
+      const newerRead = await operatorReadOf(team, test, agent, memberId)
+      expect(newerRead.fold.ordinary.pending.some(notice => notice.messageId === newer.id)).toBe(true)
+      expect(newerRead.fold.ordinary.presented).toBe(false)
+      expect(newerRead.fold.ordinary.settled).toBe(true)
+      expect(read.fold.ordinary.pending.some(notice => notice.messageId === newer.id)).toBe(false)
+      expect(matchedPending(team, read, agent, 'ordinary').map(entry => entry.messageId)).not.toContain(newer.id)
+      // The same matcher DOES claim this newer pending for its own read: the
+      // contrast is the read's batch, never a queue that matches nothing.
+      expect(matchedPending(team, newerRead, agent, 'ordinary').map(entry => entry.messageId)).toContain(newer.id)
+      const newerBinding = noticeBindingOf(newer)!
+      const unreadWithNewer = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      const lanesNewer = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      // Applying the OLD read against the CURRENT material claims nothing and
+      // leaves the newer pending exactly as it was queued.
+      expect((team.applyRecoveredCoverage(memberId, read, lanesNewer, agent) as { ordinary?: { covered: string } } | undefined)?.ordinary?.covered ?? '').toBe('')
+      const queuedNewer = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].find(message => message.id === newer.id)
+      expect(queuedNewer).toBeDefined()
+      expect(noticeBindingOf(queuedNewer!)).toEqual(newerBinding)
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadWithNewer)
     }, 180_000)
   })
 
