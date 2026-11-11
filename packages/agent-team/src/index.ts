@@ -1837,7 +1837,9 @@ export default class AgentTeam extends TypertRemoteService {
       // An empty answer is trusted only when the prefix this read returned
       // reaches the live Session's next-sequence captured BEFORE the barrier:
       // a durable tail behind that says the newest notices have not reached the
-      // medium, which is no evidence at all about what rode.
+      // medium, which is no evidence at all about what rode. No lane consults it
+      // as a reason to keep old coverage, because a prefix says nothing about
+      // what this context still presents.
       const trustedEmpty = sameLineage && confirmed.prefixEventCount >= liveSeq
       // A read that went through a persistence capability which no longer
       // resolves to the one this round started on is not this round's answer at
@@ -1866,9 +1868,9 @@ export default class AgentTeam extends TypertRemoteService {
       // confirmed the medium, so the standing coverage is replaced ONCE, here,
       // before the steer: a lane whose digest verifies keeps the covered record
       // this read proved while the current surface still answers it, and a lane
-      // the read verified nothing for loses the coverage it held when the empty
-      // answer is trusted — a trusted empty or the unknown window must never
-      // borrow the old standing. The replacement lands in the standing
+      // the read verified nothing for is rebuilt from that surface alone — a
+      // trusted empty or the unknown window never borrows the old standing.
+      // The replacement lands in the standing
       // bookkeeping, so every later plan reads it, and the read is spent, so no
       // second application repeats it.
       this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), trustedEmpty, agent)
@@ -3591,10 +3593,10 @@ export default class AgentTeam extends TypertRemoteService {
    * with what this round proved, judged against the CURRENT surface: a record
    * or digest is never evidence about the context. A verified lane keeps the
    * range this read established while the surface answers it and loses it once
-   * the body is gone; an unproved TIMELY lane is rebuilt from the surface and
-   * its empty result never borrows old coverage, while an unproved ordinary
-   * lane still returns its standing until its own contract proves otherwise.
-   * Only a recovery whose read and flush both confirmed reaches here.
+   * the body is gone; an unproved lane is rebuilt from the surface — timely
+   * from its fact-level presentation, ordinary from whole routes — and an
+   * empty rebuild never borrows old coverage. Only a recovery whose read and
+   * flush both confirmed reaches here.
    */
   private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean, agent: Agent): InboxNoticeDelivery | undefined {
     const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)
@@ -3696,14 +3698,24 @@ export default class AgentTeam extends TypertRemoteService {
         return presented.length === 0 ? [] : [{ project, entries: presented }]
       }),
     })
+    /**
+     * The ordinary lane's own presented subset: one Thread/Task item or Project
+     * Main item is one ROUTE, judged by the same per-route criteria over exactly
+     * its own facts or entries, so a route is selected whole or stays owed. A
+     * Main route that carries a Thread card, and any route whose own count line
+     * is not one complete current section with its whole counted set, is not
+     * selected — never a repaired or re-grouped substitute.
+     */
+    const presentedOrdinary = (material: LaneMaterial): LaneMaterial => ({
+      threads: material.threads.filter(({ item, facts, reminders }) =>
+        facts.length > 0 && ordinaryOnSurface({ threads: [{ item, facts, reminders }], main: [] })),
+      main: material.main.filter(route =>
+        route.entries.length > 0 && ordinaryOnSurface({ threads: [], main: [route] })),
+    })
     // Every verdict is judged against the current surface, not only `stale`: a
     // digest that verifies can still name a body this generation cropped away,
     // so `verified` keeps its record only while the surface still answers the
-    // lane. A lane this read proved nothing for loses the coverage it held only
-    // when the empty answer is TRUSTED: the durable tail reached the live
-    // next-sequence captured before the barrier, so nothing rode past this
-    // read. A prefix behind that proves nothing about what rode, and the
-    // standing survives it — never converted into a trusted empty.
+    // lane, and any rebuild below starts from what that surface proves NOW.
     const lane = (name: 'timely' | 'ordinary', verdict: RecoveredLaneVerdict): LaneDeliveryState | undefined => {
       const material = name === 'timely' ? lanes.timely : lanes.ordinary
       if (verdict.kind === 'verified') {
@@ -3733,45 +3745,28 @@ export default class AgentTeam extends TypertRemoteService {
         // The digest names material that moved, so the standing record says
         // nothing about what the context carries now. The CURRENT plan's own
         // delivered record over what the surface answers is this lane's
-        // coverage: timely keeps the presented subset through the same
-        // per-item criteria; ordinary keeps whole routes only, since its
-        // contract is one counted line per route and a half line stays owed.
-        // The whole material still enters the next planner, so presented
-        // objects fold to an identity while the rest stay owed.
+        // coverage, and the whole material still enters the next planner, so
+        // presented objects fold to an identity while the rest stay owed.
         const claimable = name === 'timely'
           ? presentedTimely(material)
           : answeredOnSurface(name, material)
             ? material
-            // One original Thread/Task item or Project Main item is one route,
-            // judged by the SAME per-route criteria over exactly its own facts or
-            // entries: a route is selected whole or stays owed. A Main route that
-            // carries a Thread card, and any route whose own count line is not a
-            // complete current section with its whole counted set, is not
-            // selected — never a repaired or re-grouped substitute.
-            : {
-              threads: material.threads.filter(({ item, facts, reminders }) =>
-                facts.length > 0 && ordinaryOnSurface({ threads: [{ item, facts, reminders }], main: [] })),
-              main: material.main.filter(route =>
-                route.entries.length > 0 && ordinaryOnSurface({ threads: [], main: [route] })),
-            } satisfies LaneMaterial
+            : presentedOrdinary(material)
         const current = this.inboxDeliveryPlan(claimable.threads, claimable.main)
         if (current.delivered === '') return undefined
         return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
       }
-      if (name === 'timely' && verdict.kind === 'unproved') {
-        // This read proved no settled timely batch, so the standing record is
-        // not evidence about the context: `trustedEmpty` only says the prefix
-        // reached this apply's cut, never that the old coverage is still
-        // present. Rebuild from the surface: the presented original objects
-        // enter the ORIGINAL planner, and only a non-empty delivered range is
-        // claimed. Nothing presented — or nothing the planner can deliver —
-        // leaves the lane unkept, even when the old record was non-empty.
-        const presented = presentedTimely(material)
-        const current = this.inboxDeliveryPlan(presented.threads, presented.main)
-        if (current.delivered === '') return undefined
-        return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
-      }
-      return trustedEmpty ? undefined : standing?.[name]
+      // This read proved no settled batch for this lane, so the standing record
+      // is not evidence about the context: the empty answer says nothing about
+      // what this context still carries. Rebuild from the surface: presented
+      // original objects enter the ORIGINAL planner, and only a non-empty
+      // delivered range is claimed. Nothing presented — or nothing the planner
+      // can deliver — leaves the lane unkept, even when the old record was
+      // non-empty: neither a trusted cut nor a short prefix can revive it.
+      const presented = name === 'timely' ? presentedTimely(material) : presentedOrdinary(material)
+      const current = this.inboxDeliveryPlan(presented.threads, presented.main)
+      if (current.delivered === '') return undefined
+      return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
     }
     const replaced: InboxNoticeDelivery = {
       ...(lane('timely', verdicts.timely) === undefined ? {} : { timely: lane('timely', verdicts.timely)! }),

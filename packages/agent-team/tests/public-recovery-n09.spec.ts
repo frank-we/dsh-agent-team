@@ -4025,6 +4025,280 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // Nothing was acknowledged by any of it.
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(3)
     }, 180_000)
+
+    it('rederives unproved ordinary coverage from complete current routes', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 12; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const project = await ctx.agentTeam.createProject({ requestId: requestId('m3j-project'), workspaceId,
+        name: 'Unproved ordinary', description: 'M-3j unproved ordinary rebuild' })
+      const projectRef = project.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3j-member'), workspaceId,
+        handle: 'ordinary-unproved', description: 'reads ordinary routes', presetId: 'team-member',
+        projectRefs: [projectRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      // A real timely neighbour, presented and settled: the ordinary verdict below
+      // must never touch this lane.
+      const summons = await ctx.agentTeam.startThread({ requestId: requestId('m3j-timely'), workspaceId,
+        projectRef, kind: 'discussion', body: '@ordinary-unproved keep this summons presented' })
+      if (summons.kind !== 'committed') throw new Error('the summons Thread did not commit')
+      await waitForSection(agent, section => section.includes('keep this summons presented'))
+      // Route A: a discussion Thread owing two ordinary Messages.
+      const discussion = await ctx.agentTeam.startThread({ requestId: requestId('m3j-a'), workspaceId,
+        projectRef, kind: 'discussion', body: 'Route A anchor' })
+      if (discussion.kind !== 'committed') throw new Error('route A did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3j-a-follow'), workspaceId,
+        threadRef: discussion.thread.threadRef, action: 'follow' })
+      let revision = discussion.thread.revision
+      for (let index = 1; index <= 2; index += 1) {
+        const reply = await ctx.agentTeam.reply({ requestId: requestId(`m3j-a-${index}`), workspaceId,
+          threadRef: discussion.thread.threadRef, body: `Route A ordinary ${index}`, baseRevision: revision })
+        if (reply.kind !== 'committed') throw new Error(`route A reply ${index} did not commit`)
+        revision = reply.thread.revision
+      }
+      await agent.whenIdle()
+      // Route B: a Task Thread owing one ordinary Message.
+      const task = await ctx.agentTeam.startThread({ requestId: requestId('m3j-b'), workspaceId,
+        projectRef, kind: 'task', body: 'Route B anchor' })
+      if (task.kind !== 'committed' || task.task === undefined) throw new Error('route B did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3j-b-follow'), workspaceId,
+        threadRef: task.thread.threadRef, action: 'follow' })
+      const taskReply = await ctx.agentTeam.reply({ requestId: requestId('m3j-b-1'), workspaceId,
+        threadRef: task.thread.threadRef, body: 'Route B ordinary', baseRevision: task.thread.revision })
+      if (taskReply.kind !== 'committed') throw new Error('route B reply did not commit')
+      await waitForSection(agent, section => section.startsWith(`Task ${task.task!.taskRef}:`))
+      // The previous ordinary notice's OWN turn completed and left a non-empty standing.
+      const { read: oldRead } = await confirmedRead(team, test, agent, memberId)
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.ordinary?.covered ?? '').not.toBe('')
+      expect(standing.timely?.covered ?? '').not.toBe('')
+      const coveredBefore = standing.ordinary!.covered
+      const timelyBefore = { covered: standing.timely!.covered, attempt: standing.timely!.attempt }
+      // A real new ordinary fact, whose notice is actually admitted and then failed by
+      // this test's own Adapter: no completed turn consumes it, which is the unknown window.
+      const requestsBefore = adapter.requests.length
+      adapter.failWith = new Error('M-3j: the admitted ordinary request fails in the test adapter')
+      const moved = await ctx.agentTeam.reply({ requestId: requestId('m3j-a-3'), workspaceId,
+        threadRef: discussion.thread.threadRef, body: 'Route A ordinary three', baseRevision: revision })
+      if (moved.kind !== 'committed') throw new Error('route A third reply did not commit')
+      await waitForSection(agent, section => section.startsWith(`Thread ${discussion.thread.threadRef}: 3 unread updates`))
+      await agent.whenIdle()
+      // The failing request really carried that notice, not a substitute.
+      expect(adapter.requests.length).toBeGreaterThan(requestsBefore)
+      expect(JSON.stringify(adapter.requests.at(-1)!.messages))
+        .toContain(`Thread ${discussion.thread.threadRef}: 3 unread updates`)
+      expect(await test.ctx.sessions.flush(agent.session)).toBe(true)
+      const member = team.members().find(entry => entry.member.memberId === memberId)!.member
+      const read = await team.recoverNotificationBookkeeping(member, agent, 'operator')
+      if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read)}`)
+      const folded = read as unknown as {
+        readonly fold: { readonly ordinary: { readonly presented: boolean; readonly settled: boolean } }
+      }
+      // The real fold names an admitted, presented ordinary notice with NO completed turn.
+      expect(folded.fold.ordinary.presented).toBe(true)
+      expect(folded.fold.ordinary.settled).toBe(false)
+      expect(read.batches.ordinary).toBeUndefined()
+      expect(read.batches.timely).toBeDefined()
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(laneVerdict(team, memberId, read, lanes, 'ordinary')).toBe('unproved')
+      expect(laneVerdict(team, memberId, read, lanes, 'timely')).toBe('verified')
+      const aMaterial = lanes.ordinary.threads.find(entry => entry.item.thread.threadRef === discussion.thread.threadRef)!
+      const bMaterial = lanes.ordinary.threads.find(entry => entry.item.task !== undefined)!
+      const aCount = countedThread(aMaterial.facts)
+      const bCount = countedThread(bMaterial.facts)
+      expect(aCount.refs).toHaveLength(3)
+      expect(bCount.refs).toHaveLength(1)
+      expect(lanes.ordinary.main).toHaveLength(0)
+      const aLine = threadLine(discussion.thread.threadRef, aCount.refs.length, aCount.newest)
+      const bLine = taskLine(task.task!.taskRef, bCount.refs.length, bCount.newest)
+      const aNotice = noticeWithLine(agent, aLine)
+      const bNotice = noticeWithLine(agent, bLine)
+      expect(aNotice).toBeDefined()
+      expect(bNotice).toBeDefined()
+      expect(rangeHeld(noticeSourceOf(aNotice!), aCount.refs, aCount.sequences)).toBe(true)
+      expect(rangeHeld(noticeSourceOf(bNotice!), bCount.refs, bCount.sequences)).toBe(true)
+      // Same representation, really different: the old record is a JSON range string too.
+      const plan = team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main)
+      expect(plan.delivered).not.toBe('')
+      expect(typeof coveredBefore).toBe('string')
+      expect(plan.delivered).not.toBe(coveredBefore)
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      // Complete current presentation: the rebuild claims the CURRENT whole plan, and the
+      // verified timely neighbour keeps its own covered record and attempt untouched.
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const full = team.applyRecoveredCoverage(memberId, read, lanes, false, agent)!
+      expect(full.ordinary?.covered).toBe(plan.delivered)
+      expect(full.ordinary?.attempt).toBe(standing.ordinary?.attempt ?? 0)
+      expect(full.ordinary?.undelivered).toEqual([])
+      expect(full.ordinary?.undeliveredMain).toEqual([])
+      expect(full.timely?.covered ?? '').not.toBe('')
+      expect(full.timely?.covered).toBe(timelyBefore.covered)
+      expect(full.timely?.attempt).toBe(timelyBefore.attempt)
+      // The product carries A's and B's current count lines inside ONE notice here, so no
+      // public crop can remove only B while leaving A whole. The current surface is replaced
+      // and A's own real line, binding and bodies are bound back in one product-shaped notice:
+      // A's route stays complete, and B has no current count notice at all.
+      cropSurface(agent)
+      expect(visibleTeamSurface(agent).some(entry => noticeSourceOf(entry)?.lane === 'ordinary')).toBe(false)
+      const aSource = noticeSourceOf(aNotice!)!
+      const aBodies = aMaterial.facts.flatMap(fact => fact.fact.kind === 'message' && !fact.direct
+        ? [{ threadRef: discussion.thread.threadRef, messageRef: fact.fact.message.messageRef, body: fact.fact.message.body }] : [])
+      expect(aBodies).toHaveLength(3)
+      bindNotice(agent, aLine, aSource, aBodies)
+      expect(noticeWithLine(agent, aLine)).toBeDefined()
+      expect(noticeWithLine(agent, bLine)).toBeUndefined()
+      const aOnly = team.inboxDeliveryPlan([aMaterial], [])
+      expect(aOnly.delivered).not.toBe('')
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const partial = team.applyRecoveredCoverage(memberId, read, lanes, false, agent)!
+      expect(partial.ordinary?.covered).toBe(aOnly.delivered)
+      const held = JSON.parse(partial.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
+      expect(held.some(range => range[0] === task.thread.threadRef)).toBe(false)
+      expect(held.some(range => range[0] === discussion.thread.threadRef)).toBe(true)
+      expect(held.find(range => range[0] === discussion.thread.threadRef)!.slice(1)).toEqual(aCount.sequences)
+      // The whole material still owes B, so the next planner round keeps a trigger.
+      expect(team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main,
+        { covered: partial.ordinary!.covered, undelivered: [], undeliveredMain: [] }).trigger).toBeDefined()
+      // B is never rescued by a half answer: a notice that names its line but omits the
+      // counted ref is not a complete route.
+      const bSource = noticeSourceOf(bNotice!)!
+      const bBodies = bMaterial.facts.flatMap(fact => fact.fact.kind === 'message' && !fact.direct
+        ? [{ threadRef: task.thread.threadRef, messageRef: fact.fact.message.messageRef, body: fact.fact.message.body }] : [])
+      bindNotice(agent, bLine, { ...bSource, factRefs: bSource.factRefs.filter(ref => ref !== bCount.refs[0]),
+        omissions: [...bSource.omissions, bCount.refs[0]!] }, bBodies)
+      expect(noticeWithLine(agent, bLine)).toBeDefined()
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered).toBe(aOnly.delivered)
+      // Nor by a line naming a count this route does not have.
+      bindNotice(agent, taskLine(task.task!.taskRef, bCount.refs.length + 1, bCount.newest), bSource, bBodies)
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered).toBe(aOnly.delivered)
+      // Without any standing record the same route is claimed with attempt 0.
+      team.inboxNoticeDeliveries.delete(memberId)
+      const noStanding = team.applyRecoveredCoverage(memberId, read, lanes, false, agent)!
+      expect(noStanding.ordinary?.covered).toBe(aOnly.delivered)
+      expect(noStanding.ordinary?.attempt).toBe(0)
+      // Nothing above acknowledged, queued or re-read anything: the read, the fold and the
+      // ledger are untouched by the claim.
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      expect(laneVerdict(team, memberId, read, lanes, 'ordinary')).toBe('unproved')
+      // The old read really names material this lane has moved past: it is the stale answer,
+      // never a second source of coverage.
+      expect(laneVerdict(team, memberId, oldRead, lanes, 'ordinary')).toBe('stale')
+    }, 180_000)
+
+    it('does not borrow ordinary coverage from an unproved short prefix', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 10; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const alpha = await ctx.agentTeam.createProject({ requestId: requestId('m3jc-alpha'), workspaceId,
+        name: 'Alpha short prefix', description: 'M-3j short prefix alpha' })
+      const beta = await ctx.agentTeam.createProject({ requestId: requestId('m3jc-beta'), workspaceId,
+        name: 'Beta short prefix', description: 'M-3j short prefix beta' })
+      const alphaRef = alpha.project.projectRef
+      const betaRef = beta.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3jc-member'), workspaceId,
+        handle: 'short-ordinary', description: 'reads both Main streams', presetId: 'team-member',
+        projectRefs: [alphaRef, betaRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      for (const [ref, key] of [[alphaRef, 'alpha'], [betaRef, 'beta']] as const) {
+        await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId(`m3jc-follow-${key}`), workspaceId,
+          projectRef: ref, action: 'follow' })
+      }
+      for (const [ref, key] of [[alphaRef, 'alpha'], [betaRef, 'beta']] as const) {
+        for (let index = 1; index <= 2; index += 1) {
+          await ctx.agentTeam.postMainMessage({ requestId: requestId(`m3jc-${key}-${index}`), workspaceId,
+            projectRef: ref, body: `${key} ordinary Main update ${index}` })
+          await agent.whenIdle()
+        }
+      }
+      // The ordinary lane releases on its own window; wait for the real notice naming a route.
+      await waitForSection(agent, section => section.startsWith('Main stream:') && section.includes(betaRef))
+      const lanesBefore = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(lanesBefore.ordinary.threads).toHaveLength(0)
+      const alphaBefore = lanesBefore.ordinary.main.find(entry => entry.project.projectRef === alphaRef)!
+      const betaBefore = lanesBefore.ordinary.main.find(entry => entry.project.projectRef === betaRef)!
+      expect(countedMain(alphaBefore.entries).refs).toHaveLength(2)
+      expect(countedMain(betaBefore.entries).refs).toHaveLength(2)
+      const { read: oldRead } = await confirmedRead(team, test, agent, memberId)
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.ordinary?.covered ?? '').not.toBe('')
+      // A real new ordinary fact whose notice is actually admitted and then failed by this
+      // test's own Adapter: the newest ordinary notice has no completed turn behind it.
+      const requestsBefore = adapter.requests.length
+      adapter.failWith = new Error('M-3j: the admitted ordinary request fails in the test adapter')
+      await ctx.agentTeam.postMainMessage({ requestId: requestId('m3jc-alpha-3'), workspaceId,
+        projectRef: alphaRef, body: 'alpha ordinary Main update three' })
+      await waitForSection(agent, section => section.startsWith('Main stream: 3 unread updates') && section.includes(alphaRef))
+      await agent.whenIdle()
+      expect(adapter.requests.length).toBeGreaterThan(requestsBefore)
+      expect(JSON.stringify(adapter.requests.at(-1)!.messages)).toContain('Main stream: 3 unread updates')
+      expect(await test.ctx.sessions.flush(agent.session)).toBe(true)
+      const member = team.members().find(entry => entry.member.memberId === memberId)!.member
+      const read = await team.recoverNotificationBookkeeping(member, agent, 'operator')
+      if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read)}`)
+      const folded = read as unknown as {
+        readonly fold: { readonly ordinary: { readonly presented: boolean; readonly settled: boolean } }
+        readonly prefixEventCount: number
+      }
+      expect(folded.fold.ordinary.presented).toBe(true)
+      expect(folded.fold.ordinary.settled).toBe(false)
+      expect(read.batches.ordinary).toBeUndefined()
+      // A real event lands after the read: the prefix this read carried is now behind the
+      // live Session's NEXT sequence. That is the complete coordinate — the log length over
+      // the inherited prefix and this Session's own events — never an own-events count.
+      agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Live cut advanced.' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+      expect(agent.session.seq).toBeGreaterThan(agent.session.inheritedEventCount)
+      expect(folded.prefixEventCount).toBeLessThan(agent.session.seq)
+      // The ledger still owes the real facts, and this lane is Main-only: no Thread card.
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(lanes.ordinary.threads).toHaveLength(0)
+      const alphaMain = lanes.ordinary.main.find(entry => entry.project.projectRef === alphaRef)!
+      const betaMain = lanes.ordinary.main.find(entry => entry.project.projectRef === betaRef)!
+      const alphaCount = countedMain(alphaMain.entries)
+      const betaCount = countedMain(betaMain.entries)
+      expect(alphaCount.refs).toHaveLength(3)
+      expect(betaCount.refs).toHaveLength(2)
+      expect(laneVerdict(team, memberId, read, lanes, 'ordinary')).toBe('unproved')
+      // The old read names material this lane has moved past: stale, never a second source.
+      expect(laneVerdict(team, memberId, oldRead, lanes, 'ordinary')).toBe('stale')
+      // Crop every ordinary presentation this Member holds: nothing of the lane is on screen,
+      // while the original facts stay owed in the ledger and the old standing stays non-empty.
+      cropSurface(agent)
+      expect(visibleTeamSurface(agent).some(entry => noticeSourceOf(entry)?.lane === 'ordinary')).toBe(false)
+      expect(visibleTeamSurface(agent).some(entry => entry.text.split('\n\n')
+        .some(section => section.startsWith('Main stream:') && section.includes(alphaRef)))).toBe(false)
+      expect(visibleTeamSurface(agent).some(entry => entry.text.split('\n\n')
+        .some(section => section.startsWith('Main stream:') && section.includes(betaRef)))).toBe(false)
+      expect(noticeWithLine(agent, mainLine(alphaRef, alphaCount.refs.length, alphaCount.newest))).toBeUndefined()
+      expect(noticeWithLine(agent, mainLine(betaRef, betaCount.refs.length, betaCount.newest))).toBeUndefined()
+      // No substitute notice and no pending fallback can answer the lane either.
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      // The read's own coordinate above is what makes the empty answer untrusted; the boolean
+      // below is only the consumer parameter injected by this test, not a real trusted cut.
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, false, agent)?.ordinary?.covered ?? '').toBe('')
+      // A trusted cut is not presentation either: the same surface claims nothing.
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, true, agent)?.ordinary?.covered ?? '').toBe('')
+      // The old standing was dropped, not merely left unused.
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.covered ?? '').toBe('')
+      // The full material still owes both routes to the next planner round.
+      expect(team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main).trigger).toBeDefined()
+      // Empty current material must not resurrect the old record either, trusted or not.
+      expect(team.applyRecoveredCoverage(memberId, read,
+        { timely: lanes.timely, ordinary: { threads: [], main: [] } }, true, agent)?.ordinary?.covered ?? '').toBe('')
+      // Nothing was acknowledged by any of it.
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+    }, 180_000)
   })
 
 })
