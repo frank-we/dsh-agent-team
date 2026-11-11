@@ -4413,14 +4413,11 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
     }, 180_000)
 
-    // NOT VERIFIED — kept verbatim as the card requires, skipped so the suite never
-    // claims a green it does not have. The device stops at this precondition: with the
-    // pre-step rejection installed, the ordinary lane records `armed` but schedules no
-    // deadline and never releases a notice (`stops: []`, `timers: []`, nothing steered),
-    // so no real ordinary pending notice exists to consume. See the M-3l delivery.
-    it.skip('does not read a real queued ordinary notice as coverage for a route it never answered', async () => {
-      const adapter = new ScriptedAdapter()
-      for (let index = 0; index < 4; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+    it('does not read a real queued ordinary notice as coverage for a route it never answered', async () => {
+      // The real release journey: this test's own seed work is held inside the real Adapter,
+      // the ordinary fact lands while that turn runs, and the lane may release only on the
+      // turn's real completion. The rejection hook fires for the target notice alone.
+      const adapter = new GatedAdapter()
       const test = await realHarnessFastRelease(adapter)
       const { ctx, workspaceId } = test
       const team = ctx.agentTeam as unknown as OrdinaryTeam
@@ -4436,30 +4433,48 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       if (thread.kind !== 'committed') throw new Error('the anchor Thread did not commit')
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3l-o-follow'), workspaceId,
         threadRef: thread.thread.threadRef, action: 'follow' })
-      // Let the Member's own boot turn finish first, so the ordinary release is judged
-      // against an idle Agent rather than a running one.
-      await agent.whenIdle()
-      // The test's own pre-step rejection: the ordinary notice is claimed and never admitted.
+      // 1. The REAL configuration and this Member's own state, before anything runs.
+      const deliveryConfig = (team as unknown as {
+        config: { ordinaryDelivery: { get: () => { readonly windowMs: number; readonly cooldownMs: number } } } })
+        .config.ordinaryDelivery.get()
+      expect(deliveryConfig).toEqual({ windowMs: 0, cooldownMs: 0 })
+      expect((team as unknown as { notificationStops: Map<string, unknown> }).notificationStops.size).toBe(0)
+      // 2. Seed work this test owns, held inside the real Adapter.
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Start the ordinary seed work.' }], source: { kind: 'user' } }))
+      await adapter.started.promise
+      expect(adapter.requests).toHaveLength(1)
+      // 3. The ordinary fact lands while that turn still runs: the lane arms, nothing is claimable.
       const claimed = new Map<string, UserMessage>()
       const offClaim = ctx.on('agent/inbox/claimed', ({ message }) => { claimed.set(String(message.id), message as UserMessage) })
-      let rejected = false
-      const offReject = ctx.on('agent/pre-step', async ({ agent: subject }, next) => {
-        if (subject !== agent || rejected) return next()
-        rejected = true
+      const rejected: string[] = []
+      const offReject = ctx.on('agent/pre-step', async (payload, next) => {
+        if ((payload as { agent?: unknown }).agent !== agent) return next()
+        const messages = (payload as { messages?: readonly { readonly source?: unknown }[] }).messages ?? []
+        const target = messages.find(message => noticeBindingOf(message as never)?.lane === 'ordinary')
+        if (target === undefined) return next()
+        rejected.push(String((target as { readonly id?: unknown }).id))
         return { kind: 'reject' as const }
       })
       const reply = await ctx.agentTeam.reply({ requestId: requestId('m3l-o-reply'), workspaceId,
         threadRef: thread.thread.threadRef, body: 'Ordinary update one', baseRevision: thread.thread.revision })
       if (reply.kind !== 'committed') throw new Error('the ordinary reply did not commit')
-      // The ordinary lane releases on its own window (0 ms in this helper), so wait for
-      // the real notice to reach the queue before the rejection hook is taken down.
-      await waitForSection(agent, section => section.startsWith(`Thread ${thread.thread.threadRef}:`))
+      const owed = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(owed.ordinary.threads.flatMap(entry => entry.facts).length).toBeGreaterThan(0)
+      expect(claimed.size).toBe(0)
+      expect(adapter.requests).toHaveLength(1)
+      // 4. Release the seed turn: it completes for real, and only then may the lane release.
+      adapter.release.resolve()
       await agent.whenIdle()
+      await waitFor(() => claimed.size > 0 ? true : undefined)
       offReject()
       offClaim()
       const original = [...claimed.values()].find(message => noticeBindingOf(message)?.lane === 'ordinary')
       // No real ordinary notice was claimed: stop at that precondition, never fake a source.
-      if (original === undefined) throw new Error(`no ordinary notice was claimed (claimed ${claimed.size} notice(s)); the lane never released a notice in this journey`)
+      if (original === undefined) throw new Error('the ordinary lane claimed no notice after the seed turn completed; no real pending exists to consume')
+      // The phase record: the seed turn really completed, and the target claim really followed it.
+      const turnEnds = agent.session.ownEvents().filter(event => event.type === 'turn/end')
+      expect(turnEnds.some(event => (event.data as { readonly reason?: { readonly kind?: string } }).reason?.kind === 'completed')).toBe(true)
+      expect(rejected).toContain(String(original.id))
       expect(isInboxNotice(original)).toBe(true)
       // Test-owned queue stage: the ORIGINAL object goes back, no steer, no substitute id.
       agent.inbox.splice('next-turn', 0, 0, [original])
