@@ -126,28 +126,20 @@ export class StoredSessionReader {
 
   /** Reads one stored Session completely; the handle is closed on every path and failures are returned as a category, never thrown. */
   async read(sessionId: SessionId): Promise<StoredSessionReadResult> {
-    // The identity this read will answer for, captured as a VALUE before any
-    // await: process-local, stable through Context proxies, and distinct after
-    // a service replacement, so a caller can tell a read of the same backend
-    // from one that resolved a replaced service — without a new identity store.
-    // It stays undefined when the capability cannot be resolved at all, and the
-    // catch below never resolves the service again: touching a capability that
-    // failed to resolve — or one that was replaced mid-read — would either throw
-    // a second, unclassified error or fabricate an identity this read never had.
+    // The identity this read answers for, captured as a VALUE before any await:
+    // process-local, stable through Context proxies, distinct after a service
+    // replacement — so a caller can tell the same backend from a replaced one
+    // without a new identity store. It stays undefined when the capability
+    // cannot be resolved, and the catch never resolves the service again.
     let persistedOn: symbol | undefined
     try {
       const persistence = this.ctx.sessionPersistence
-      // The one capture, before any await: every result this read returns names
-      // this value, so a success and a failure agree on which backend they came
-      // from, and the catch never has to resolve the service again.
       const identity = persistence.identity
       persistedOn = identity
-      // The handle's whole life is one inner try/finally inside this outer
-      // catch, so the close that always drains it is itself caught: a close
-      // failure is a read failure of this Session, reported through the same
-      // classifier as an open or read failure instead of escaping the seam.
-      // A success therefore returns only after the close has succeeded, and a
-      // failed read or a failed close each closes exactly once, in order.
+      // The handle lives in an inner try/finally inside this outer catch, so a
+      // close failure is this Session's read failure through the same
+      // classifier; a success returns only after the close succeeded, and a
+      // failed read or close each closes exactly once, in order.
       let handle: SessionHandle | undefined
       try {
         handle = await persistence.open(sessionId, 'read')

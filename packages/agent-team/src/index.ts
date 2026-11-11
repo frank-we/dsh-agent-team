@@ -382,9 +382,12 @@ interface NotificationRecoveryReadBase {
  * A read that qualified: it names a real backend and carries the whole two-lane
  * fold from this Session's durable prefix — pending identities and bindings,
  * claimed-never-admitted ids, admitted notices, and the newest notice's
- * `presented`/`settled` outcome per lane. The arrays tell a legitimate pending
- * notice apart from a settled one, so they travel with the result; a consumer
- * that judged this read confirmed needs no optional fallback.
+ * `presented`/`settled` outcome per lane. A durable pending notice never proves
+ * the same notice is still pending when this result is applied, and `settled`
+ * may be a legitimate pending notice or an admitted notice whose own turn
+ * completed; the arrays keep those apart instead of being re-guessed from a
+ * batch digest, so a consumer that judged this read confirmed needs no optional
+ * fallback.
  */
 interface NotificationRecoveryReadConfirmed extends NotificationRecoveryReadBase {
   readonly kind: 'confirmed'
@@ -3597,10 +3600,12 @@ export default class AgentTeam extends TypertRemoteService {
    * with what this round proved — judged against the CURRENT surface for every
    * verdict, because a record or a digest is never evidence about the context.
    * A verified lane keeps the range this read established while the surface
-   * still answers it and loses it once the body is gone; an unproved lane is
-   * rebuilt from the surface and its empty result never borrows old coverage.
-   * A read that cannot be trusted changes nothing, and only a recovery whose
-   * read and flush both confirmed reaches here.
+   * still answers it and loses it once the body is gone. An unproved TIMELY
+   * lane is rebuilt from the surface and its empty result never borrows old
+   * coverage; an unproved ordinary lane still returns its standing until its
+   * own contract proves otherwise. A read that cannot be trusted changes
+   * nothing, and only a recovery whose read and flush both confirmed reaches
+   * here.
    */
   private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean, agent: Agent): InboxNoticeDelivery | undefined {
     const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)

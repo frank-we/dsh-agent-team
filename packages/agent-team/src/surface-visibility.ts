@@ -63,7 +63,6 @@ export function teamMessageSurface(text: string, messages: readonly RenderedTeam
     factRefs: [...source.factRefs], omissions: [...source.omissions] }) }
 }
 
-/** A live projection, not a read receipt. Cropped text cannot attest through retained metadata. */
 /**
  * One currently-visible Team surface item together with the ACTUAL text this
  * scan derived for it and where it came from. The binding fields stay exactly
@@ -107,9 +106,8 @@ export function visibleTeamSurface(agent: Pick<Agent, 'session'>): readonly Visi
     }
     const surface = surfaceOf(binding)
     if (surface === undefined || message.content.some(part => part.type !== 'text')) continue
-    // The text is derived from THIS event's content on THIS pass: not the raw
-    // event content, not a metadata rewrite, and never carried over from a node
-    // the surface no longer holds.
+    // This pass's own derivation: never the raw event content, a metadata
+    // rewrite, or text from a node the surface no longer holds.
     const text = message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
     if (digest(text) !== surface.textDigest) continue
     entries.push({ ...surface, text, sequence, ...(message.id === undefined ? {} : { messageId: message.id }), source: message.source })
