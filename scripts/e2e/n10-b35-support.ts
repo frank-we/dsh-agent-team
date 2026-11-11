@@ -113,6 +113,29 @@ const B35_HARNESS_EXPORT_KEYS = [
   '@deepseek-ai/dsh-host-plugin-inventory',
   '@deepseek-ai/dsh-llm',
   '@deepseek-ai/cordis',
+  // N-I8-P1 clause 2 (ar card message:ff2da16b): the actual ② boot failed on
+  // `@deepseek-ai/dsh-storage` (staged Team lib import, no staged link — see
+  // ni8-window2-run.raw.log). The same staged lib imports the workspace
+  // packages below as bare specifiers, and the Team repo's two root
+  // dependencies give the staged world no links for any of them; each is an
+  // actually observed bare import of the staged build, mapped here by the
+  // same manifest-located rule. `react` imports live in client chunks the
+  // headless lane never activates and stay unmapped (disclosed).
+  '@deepseek-ai/dsh-agent',
+  '@deepseek-ai/dsh-api-gateway',
+  '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-compaction-basic',
+  '@deepseek-ai/dsh-home-paths',
+  '@deepseek-ai/dsh-sandbox-policy',
+  '@deepseek-ai/dsh-scope',
+  '@deepseek-ai/dsh-session-persistence',
+  '@deepseek-ai/dsh-skill-filesystem',
+  '@deepseek-ai/dsh-storage',
+  '@deepseek-ai/dsh-storage-domain',
+  '@deepseek-ai/dsh-system-prompt',
+  '@deepseek-ai/dsh-tools',
+  '@deepseek-ai/dsh-typert-protocol',
+  '@deepseek-ai/schemastery',
 ] as const
 
 /** The Team bundle specifier the child itself must pin to THIS world's staged build. */
@@ -187,9 +210,14 @@ async function buildB35ExportMapping(harnessRoot: string, staged: string, withTe
       || Array.isArray(declaration)) {
       throw new Error(`the manifest of ${manifest.name ?? packageDir} declares no object export for '${exportSubpath}'`)
     }
-    const target = (declaration as { default?: unknown }).default
+    const conditions = declaration as { default?: unknown; import?: unknown }
+    // The runtime condition: `default` when declared, else the ESM `import`
+    // condition (e.g. schemastery ships lib/index.mjs under `import`). Still
+    // exactly ONE runtime file per key — never a fallback array.
+    const target = typeof conditions.default === 'string' ? conditions.default
+      : typeof conditions.import === 'string' ? conditions.import : undefined
     if (typeof target !== 'string') {
-      throw new Error(`the manifest export '${exportSubpath}' of ${manifest.name ?? packageDir} declares no runtime default condition`)
+      throw new Error(`the manifest export '${exportSubpath}' of ${manifest.name ?? packageDir} declares no runtime condition`)
     }
     if (target.includes('*')) throw new Error(`the mapped export '${exportSubpath}' is a wildcard pattern`)
     if (target.endsWith('.d.ts') || target.includes('/types/')) {
