@@ -24,7 +24,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentTeam from '../src/index.ts'
-import type { RecoveryFold } from '../src/notification-recovery.ts'
+import { noticeBindingOf, type RecoveryFold } from '../src/notification-recovery.ts'
 import { splitInboxLanes, deliveryBatchId } from '../src/notification-lanes.ts'
 import { isFactOnSurface, noticeSourceOf, teamMessageSurface, visibleTeamSurface, type VisibleTeamSurfaceEntry } from '../src/surface-visibility.ts'
 import type { NoticeSourceBinding } from '../src/surface-visibility.ts'
@@ -4296,6 +4296,227 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
         { timely: lanes.timely, ordinary: { threads: [], main: [] } }, agent)?.ordinary?.covered ?? '').toBe('')
       // Nothing was acknowledged by any of it.
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+    }, 180_000)
+
+    /** The operator read this round made, with the fold the product itself handed back. */
+    const operatorReadOf = async (team: OrdinaryTeam, test: { ctx: { sessions: { flush: (session: Session) => Promise<boolean> } } },
+      agent: Agent, memberId: string) => {
+      expect(await test.ctx.sessions.flush(agent.session)).toBe(true)
+      const read = await team.recoverNotificationBookkeeping(
+        team.members().find(entry => entry.member.memberId === memberId)!.member, agent, 'operator')
+      if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read)}`)
+      return read as unknown as {
+        readonly fold: {
+          readonly timely: { readonly pending: readonly { readonly messageId: string }[]; readonly presented: boolean; readonly settled: boolean }
+          readonly ordinary: { readonly pending: readonly { readonly messageId: string }[]; readonly presented: boolean; readonly settled: boolean }
+        }
+        readonly batches: { readonly timely?: string; readonly ordinary?: string }
+        readonly sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding }
+      }
+    }
+    /** The product's own matcher, asked the way the apply asks it: this read's fold against the live queue. */
+    const matchedPending = (team: OrdinaryTeam, read: unknown, agent: Agent, lane: 'timely' | 'ordinary'): readonly { readonly messageId: string }[] =>
+      (team as unknown as { matchDurablePending: (read: unknown, agent: unknown, lane: string) => readonly { readonly messageId: string }[] })
+        .matchDurablePending(read, agent, lane)
+    /**
+     * A real ledger fact written straight through the ledger. The Host's own
+     * notification scheduling is NOT involved — that is this test's production
+     * stage control, so the material moves without any notice being presented.
+     */
+    const ledgerReply = async (test: { ctx: { agentTeam: unknown } }, workspaceId: string, threadRef: string,
+      body: string, baseRevision: number): Promise<number> => {
+      const ledger = (test.ctx.agentTeam as { ['ledger']: {
+        reply: (request: unknown) => Promise<{ readonly committed: boolean; readonly value: { readonly thread: { readonly revision: number } } }> } })['ledger']
+      const result = await ledger.reply({ requestId: requestId(`m3l-${body.replace(/[^a-z0-9]+/gi, '-')}-${baseRevision}`),
+        workspaceId, threadRef, body, baseRevision, actor: agentTeamHumanActor() })
+      expect(result.committed).toBe(true)
+      return result.value.thread.revision
+    }
+
+    it('does not read a real queued timely notice as coverage for a fact it never answered', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 4; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      // A real notice the Agent claimed and this test's own pre-step rejected: the exact
+      // UserMessage is kept, then spliced back into the same queue.
+      const claimed = new Map<string, UserMessage>()
+      const offClaim = ctx.on('agent/inbox/claimed', ({ message }) => { claimed.set(String(message.id), message as UserMessage) })
+      const barrier = await driveClaimRejectBarrier(test, 'm3l-timely')
+      offClaim()
+      const agent = ctx.agents.get(barrier.sessionId as never)!
+      await agent.whenIdle()
+      const original = barrier.noticeId === undefined ? undefined : claimed.get(String(barrier.noticeId))
+      expect(original).toBeDefined()
+      expect(isInboxNotice(original!)).toBe(true)
+      const memberId = barrier.memberId
+      // Test-owned queue stage: the ORIGINAL object goes back, no steer, no substitute id.
+      agent.inbox.splice('next-turn', 0, 0, [original!])
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.id === original!.id)).toBe(true)
+      const read = await operatorReadOf(team, test, agent, memberId)
+      // The fold really carries it as pending (never presented), and the read proved its batch.
+      expect(read.fold.timely.pending.some(notice => notice.messageId === original!.id)).toBe(true)
+      expect(read.fold.timely.presented).toBe(false)
+      expect(read.fold.timely.settled).toBe(true)
+      expect(read.batches.timely).toBe(read.sources.timely!.batch)
+      expect(matchedPending(team, read, agent, 'timely').map(entry => entry.messageId)).toContain(original!.id)
+      const lanesBefore = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      // The OLD material is what this notice answered: the digest verifies against it.
+      expect(laneVerdict(team, memberId, read, lanesBefore, 'timely')).toBe('verified')
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.timely?.covered ?? '').not.toBe('')
+      // A REAL new direct fact, written straight through the ledger so no notice is
+      // scheduled for it: the material moves past the queued notice's batch.
+      await ledgerReply(test, workspaceId, barrier.threadRef, `@${barrier.handle} second summons`, barrier.threadRevision)
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(laneVerdict(team, memberId, read, lanes, 'timely')).toBe('stale')
+      // The queue and the identity it holds are untouched by the fact landing.
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.id === original!.id)).toBe(true)
+      expect(matchedPending(team, read, agent, 'timely').map(entry => entry.messageId)).toContain(original!.id)
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      // Nothing of the current fact is presented: the queued notice answers the OLD batch,
+      // so a stale read claims nothing and never promotes the queue into coverage.
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const applied = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { timely?: { covered: string } } | undefined
+      expect(applied?.timely?.covered ?? '').toBe('')
+      expect(team.inboxNoticeDeliveries.get(memberId)?.timely?.covered ?? '').toBe('')
+      // The queue, the pending identity, the unread facts and the read are unchanged.
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.id === original!.id)).toBe(true)
+      expect(matchedPending(team, read, agent, 'timely').map(entry => entry.messageId)).toContain(original!.id)
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      // With the CURRENT facts fully presented, the stale read rebuilds exactly those
+      // facts — never the old pending's refs. The injection is the test's own consumer
+      // guardrail; queue, ledger and read stay real.
+      const material = lanes.timely.threads.find(entry => entry.item.thread.threadRef === barrier.threadRef)!
+      const bodies = material.facts.flatMap(fact => fact.fact.kind === 'message'
+        ? [{ threadRef: barrier.threadRef, messageRef: fact.fact.message.messageRef, body: fact.fact.message.body }] : [])
+      expect(bodies).toHaveLength(2)
+      bindNotice(agent, 'The current timely facts, presented.', read.sources.timely!, bodies)
+      const expected = team.inboxDeliveryPlan([{ item: material.item, facts: material.facts, reminders: [] }], [])
+      expect(expected.delivered).not.toBe('')
+      expect(expected.delivered).not.toBe(standing.timely!.covered)
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const rebuilt = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { timely?: { covered: string } } | undefined
+      expect(rebuilt?.timely?.covered).toBe(expected.delivered)
+      // Remove the injected presentation by an exact surface replace: cropSurface is a
+      // no-op when the surface holds a single node, which is this test's own device.
+      cropNode(agent, Number(agent.session.surface.nodes.at(-1)!))
+      expect(visibleTeamSurface(agent).filter(entry => noticeSourceOf(entry)?.lane === 'timely')).toHaveLength(0)
+      // Removing the queued notice on an empty surface: the same read no longer matches,
+      // and nothing comes back — the consumer never re-inserts what it did not claim.
+      agent.inbox.remove(original!.id)
+      expect(matchedPending(team, read, agent, 'timely')).toHaveLength(0)
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect((team.applyRecoveredCoverage(memberId, read, lanes, agent) as { timely?: { covered: string } } | undefined)?.timely?.covered ?? '').toBe('')
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+    }, 180_000)
+
+    // NOT VERIFIED — kept verbatim as the card requires, skipped so the suite never
+    // claims a green it does not have. The device stops at this precondition: with the
+    // pre-step rejection installed, the ordinary lane records `armed` but schedules no
+    // deadline and never releases a notice (`stops: []`, `timers: []`, nothing steered),
+    // so no real ordinary pending notice exists to consume. See the M-3l delivery.
+    it.skip('does not read a real queued ordinary notice as coverage for a route it never answered', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 4; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const project = await ctx.agentTeam.createProject({ requestId: requestId('m3l-o-project'), workspaceId,
+        name: 'Parked ordinary', description: 'M-3l ordinary pending notice' })
+      const projectRef = project.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3l-o-member'), workspaceId,
+        handle: 'parked-ordinary', description: 'reads ordinary routes', presetId: 'team-member', projectRefs: [projectRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3l-o-thread'), workspaceId,
+        projectRef, kind: 'discussion', body: 'Ordinary anchor' })
+      if (thread.kind !== 'committed') throw new Error('the anchor Thread did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3l-o-follow'), workspaceId,
+        threadRef: thread.thread.threadRef, action: 'follow' })
+      // Let the Member's own boot turn finish first, so the ordinary release is judged
+      // against an idle Agent rather than a running one.
+      await agent.whenIdle()
+      // The test's own pre-step rejection: the ordinary notice is claimed and never admitted.
+      const claimed = new Map<string, UserMessage>()
+      const offClaim = ctx.on('agent/inbox/claimed', ({ message }) => { claimed.set(String(message.id), message as UserMessage) })
+      let rejected = false
+      const offReject = ctx.on('agent/pre-step', async ({ agent: subject }, next) => {
+        if (subject !== agent || rejected) return next()
+        rejected = true
+        return { kind: 'reject' as const }
+      })
+      const reply = await ctx.agentTeam.reply({ requestId: requestId('m3l-o-reply'), workspaceId,
+        threadRef: thread.thread.threadRef, body: 'Ordinary update one', baseRevision: thread.thread.revision })
+      if (reply.kind !== 'committed') throw new Error('the ordinary reply did not commit')
+      // The ordinary lane releases on its own window (0 ms in this helper), so wait for
+      // the real notice to reach the queue before the rejection hook is taken down.
+      await waitForSection(agent, section => section.startsWith(`Thread ${thread.thread.threadRef}:`))
+      await agent.whenIdle()
+      offReject()
+      offClaim()
+      const original = [...claimed.values()].find(message => noticeBindingOf(message)?.lane === 'ordinary')
+      // No real ordinary notice was claimed: stop at that precondition, never fake a source.
+      if (original === undefined) throw new Error(`no ordinary notice was claimed (claimed ${claimed.size} notice(s)); the lane never released a notice in this journey`)
+      expect(isInboxNotice(original)).toBe(true)
+      // Test-owned queue stage: the ORIGINAL object goes back, no steer, no substitute id.
+      agent.inbox.splice('next-turn', 0, 0, [original])
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.id === original.id)).toBe(true)
+      const read = await operatorReadOf(team, test, agent, memberId)
+      expect(read.fold.ordinary.pending.some(notice => notice.messageId === original.id)).toBe(true)
+      expect(read.fold.ordinary.presented).toBe(false)
+      expect(read.fold.ordinary.settled).toBe(true)
+      expect(read.batches.ordinary).toBe(read.sources.ordinary!.batch)
+      expect(matchedPending(team, read, agent, 'ordinary').map(entry => entry.messageId)).toContain(original.id)
+      const lanesBefore = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(laneVerdict(team, memberId, read, lanesBefore, 'ordinary')).toBe('verified')
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.ordinary?.covered ?? '').not.toBe('')
+      // A REAL new ordinary fact through the ledger, with no Host notification scheduling.
+      const nextRevision = await ledgerReply(test, workspaceId, thread.thread.threadRef, 'Ordinary update two, unseen', reply.thread.revision)
+      expect(nextRevision).toBeGreaterThan(reply.thread.revision)
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(laneVerdict(team, memberId, read, lanes, 'ordinary')).toBe('stale')
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.id === original.id)).toBe(true)
+      expect(matchedPending(team, read, agent, 'ordinary').map(entry => entry.messageId)).toContain(original.id)
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      // No current count line is presented: the queued notice answers the OLD route, so the
+      // stale read claims nothing instead of promoting the queue into route coverage.
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const applied = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined
+      expect(applied?.ordinary?.covered ?? '').toBe('')
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.covered ?? '').toBe('')
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.id === original.id)).toBe(true)
+      expect(matchedPending(team, read, agent, 'ordinary').map(entry => entry.messageId)).toContain(original.id)
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      // With the CURRENT route fully presented, the stale read rebuilds exactly that route.
+      // The binding and line below are the test's own consumer guardrail, built from the
+      // CURRENT material — never from the old pending's refs or cutoff.
+      const material = lanes.ordinary.threads.find(entry => entry.item.thread.threadRef === thread.thread.threadRef)!
+      const count = countedThread(material.facts)
+      expect(count.refs).toHaveLength(2)
+      const line = threadLine(thread.thread.threadRef, count.refs.length, count.newest)
+      const currentBinding: NoticeSourceBinding = { lane: 'ordinary', batch: 'test-owned-consumer-guardrail',
+        hintCutoff: Math.max(...count.sequences), factRefs: [...count.refs], omissions: [] }
+      const bodies = material.facts.flatMap(fact => fact.fact.kind === 'message' && !fact.direct
+        ? [{ threadRef: thread.thread.threadRef, messageRef: fact.fact.message.messageRef, body: fact.fact.message.body }] : [])
+      bindNotice(agent, line, currentBinding, bodies)
+      expect(noticeWithLine(agent, line)).toBeDefined()
+      const expected = team.inboxDeliveryPlan([{ item: material.item, facts: material.facts, reminders: [] }], [])
+      expect(expected.delivered).not.toBe('')
+      expect(expected.delivered).not.toBe(standing.ordinary!.covered)
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const rebuilt = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined
+      expect(rebuilt?.ordinary?.covered).toBe(expected.delivered)
+      // Removing the queued notice on an empty surface: the same read no longer matches,
+      // and nothing comes back — the consumer never re-inserts what it did not claim.
+      cropSurface(agent)
+      agent.inbox.remove(original.id)
+      expect(matchedPending(team, read, agent, 'ordinary')).toHaveLength(0)
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect((team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined)?.ordinary?.covered ?? '').toBe('')
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
     }, 180_000)
   })
