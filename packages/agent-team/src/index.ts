@@ -1802,13 +1802,11 @@ export default class AgentTeam extends TypertRemoteService {
         resume()
         return
       }
-      // The evidence that may replace the standing coverage is a FRESH snapshot
-      // taken through the same public read interface AFTER the flush barrier:
-      // the persistence freshness contract makes every read started after a
-      // resolved flush observe at least the flushed prefix, so this snapshot is
-      // the medium as this round last left it, not the pre-flush one. Its
-      // lineage has to be this Session's — the same Session identity and the
-      // same inherited cut — and a newer read must not have superseded it.
+      // The evidence that may replace standing coverage is a FRESH snapshot
+      // through the same public read interface AFTER the flush barrier: the
+      // freshness contract makes a read started after a resolved flush observe
+      // at least the flushed prefix, so this is the medium as this round left
+      // it. Its lineage (Session identity, inherited cut) must be this one's.
       const confirmed = await this.recoverNotificationBookkeeping(member, agent, 'operator')
       // This new await has its own exit: the unified eligibility runs again,
       // and a superseded read ends the recovery here without any continuation.
@@ -1816,16 +1814,14 @@ export default class AgentTeam extends TypertRemoteService {
       if (current === undefined) return
       if (confirmed === 'superseded') return
       if (this.recoveryReadEpochs.get(request.memberId) !== confirmed.epoch) return
-      // This read is this round's evidence only when it names the same lineage
-      // the barrier was taken on: the stored header's Session identity and
-      // parent, its inherited cut, and the persistence backend it went through
-      // all have to be the live ones. A read of another Session, another
-      // lineage, or a backend the live capability does not resolve to is not
-      // this round's answer at all.
-      // The capability is re-resolved AFTER every await, and compared with the
-      // value captured at the barrier and with the backend this read reports:
-      // holding the old object proves nothing, because a proxy's ordinary
-      // properties follow whatever service it currently wraps.
+      // This read is this round's evidence only when its stored header names
+      // the live Session identity, parent and inherited cut, and the backend it
+      // went through is the live capability's; another Session, lineage or
+      // backend is not this round's answer.
+      // The capability is re-resolved after every await and compared with the
+      // value captured at the barrier and the backend this read reports: an old
+      // object proves nothing, because a proxy follows whatever service it
+      // currently wraps.
       const currentIdentity = (): symbol | undefined => {
         try {
           return this.ctx.sessionPersistence.identity
