@@ -29,7 +29,7 @@
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { readFile, readdir, stat, chmod } from 'node:fs/promises'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -301,6 +301,15 @@ async function teamEntryCorrespondence(ctx: Awaited<ReturnType<typeof runProfile
  * beside the built lib) and the window's writer evidence would not belong to
  * the imported reader's module family.
  */
+
+/** The staged bundle manifest for the member-mount gate's base checks. */
+function stagedManifestForGate(): { exports?: Record<string, unknown> } {
+  return JSON.parse(readFileSync(join(
+    process.env.N10_B35_ROOT ?? '', 'staged', '@contexera/dsh-agent-team', 'package.json'), 'utf8')) as {
+    exports?: Record<string, unknown>
+  }
+}
+
 function jsonlProviderCorrespondence(ctx: Awaited<ReturnType<typeof runProfile>>['ctx']): Record<string, unknown> {
   const entries = [...ctx.loader.entries()] as unknown as Array<{
     id: string; moduleNamespace?: unknown; disabled?: boolean
@@ -749,6 +758,83 @@ async function main(): Promise<void> {
   const agent = ctx.agents.get(sessionId)
   report.memberSession = String(sessionId)
   report.memberSessionLive = agent !== undefined
+
+  // N-I8-P2-3 (ar card message:5c2c6c4c): the Team preset's ACTUAL
+  // composition is read at its first verifiable point — after the REAL Member
+  // mounted, before any ② target input or fault injection. The registry comes
+  // from the Team Host entry's ACTIVE fiber ctx (`get('agentPresets')`, the
+  // same isolate) — no new inject fiber, no root global registry, and the
+  // sync reads (`composedPreset`, `inspectCompositions`) never await a
+  // Context/Service object. Hard checks: the exact team-member revision is
+  // non-empty, every Team-own module resolves per its reported base to THIS
+  // world's staged build, and the revision leaked no services. Producer and
+  // fresh recovery BOTH carry this result; a missing or wrong-scope read
+  // stops the run before the fault input.
+  const hostEntry = ([...ctx.loader.entries()] as unknown as Array<{
+    id: string; fiber?: { ctx?: { get(name: string): unknown } }
+  }>).find(entry => entry.id.includes('contexera-agent-team-host'))
+  const registry = (hostEntry?.fiber?.ctx as unknown as
+    { get(name: string): { composedPreset(ctx: unknown): string | undefined; inspectCompositions(ctx: unknown): Array<{ id: string; modules: ReadonlyArray<{ moduleName: string; baseUrl?: string; useHostBase: boolean }>; leakedServices: readonly string[] }> } | undefined } | undefined)
+    ?.get('agentPresets')
+  let memberPresetComposition: Record<string, unknown>
+  if (registry === undefined) {
+    memberPresetComposition = {
+      ok: false,
+      reasons: ["the Team Host entry's active fiber exposes no 'agentPresets' registry at member mount"],
+    }
+  } else {
+    try {
+      const revision = registry.composedPreset(agent!.ctx)
+      const inspections = registry.inspectCompositions(agent!.ctx)
+      const own = inspections.find(row => row.id === 'team-member')
+      const teamModules = (own?.modules ?? []).filter(row =>
+        row.moduleName === '@contexera/dsh-agent-team' || row.moduleName.startsWith('@contexera/dsh-agent-team/'))
+      const stagedRoot = realpathSync(join(process.env.N10_B35_ROOT ?? '', 'staged', '@contexera/dsh-agent-team'))
+      const resolutionReasons: string[] = []
+      for (const row of teamModules) {
+        const subpath = row.moduleName === '@contexera/dsh-agent-team' ? '.'
+          : `./${row.moduleName.slice('@contexera/dsh-agent-team/'.length)}`
+        const declaration = stagedManifestForGate()?.exports?.[subpath]
+        const conditions = declaration !== null && typeof declaration === 'object' && !Array.isArray(declaration)
+          ? declaration as { default?: unknown; import?: unknown } : undefined
+        const target = typeof conditions?.default === 'string' ? conditions.default
+          : typeof conditions?.import === 'string' ? conditions.import : undefined
+        if (typeof target !== 'string') {
+          resolutionReasons.push(`${row.moduleName}: the staged manifest declares no runtime export for '${subpath}'`)
+          continue
+        }
+        if (row.baseUrl !== undefined && !row.baseUrl.replaceAll('\\', '/').includes(stagedRoot.replaceAll('\\', '/'))) {
+          resolutionReasons.push(`${row.moduleName}: its reported base ${row.baseUrl} is outside this world's staged build`)
+        }
+      }
+      const holds = revision === 'team-member' && own !== undefined
+        && own.leakedServices.length === 0 && resolutionReasons.length === 0
+      memberPresetComposition = {
+        ok: holds,
+        revision: revision ?? null,
+        teamModuleCount: teamModules.length,
+        teamModules: teamModules.map(row => ({ moduleName: row.moduleName, baseUrl: row.baseUrl ?? null, useHostBase: row.useHostBase })),
+        leakedServices: own?.leakedServices ?? null,
+        reasons: [
+          ...(revision === 'team-member' ? [] : [`the Agent's exact revision is ${String(revision)}, not 'team-member'`]),
+          ...(own === undefined ? ['no team-member inspection was retained at member mount'] : []),
+          ...(own !== undefined && own.leakedServices.length > 0 ? [`the revision leaked ${own.leakedServices.length} service(s)`] : []),
+          ...resolutionReasons,
+        ],
+      }
+    } catch (error) {
+      memberPresetComposition = { ok: false, reasons: [`the member-mount composition read failed: ${String(error)}`] }
+    }
+  }
+  if (memberPresetComposition.ok !== true) {
+    stage('gate-member-preset-refused')
+    process.stderr.write(`b35 source gate (member mount): the preset composition is not qualified: ${JSON.stringify(memberPresetComposition)}\n`)
+    process.stdout.write(`${JSON.stringify({
+      role, mode, ok: false, refused: 'member-mount preset composition', memberPresetComposition,
+    })}\n`)
+    process.exit(1)
+  }
+  report.memberPresetComposition = memberPresetComposition
 
   const events = (): ReadonlyArray<{ type: string; data?: unknown }> =>
     agent === undefined ? [] : agent.session.ownEvents() as unknown as ReadonlyArray<{ type: string; data?: unknown }>
