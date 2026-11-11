@@ -169,6 +169,92 @@ interface SessionEventLike {
   readonly data?: unknown
 }
 
+/**
+ * N-I8 (ar card message:71f1f552): after the REAL Loader has imported the
+ * composition, check that the `session-persistence-jsonl` entry's CURRENT
+ * module namespace IS the official module this child imported
+ * (`@deepseek-ai/dsh-session-persistence-jsonl`) — identity of the namespace
+ * object itself, never inferred from a package directory's existence. A
+ * mismatch means the running composition loaded a second copy (e.g. source
+ * beside the built lib) and the window's writer evidence would not belong to
+ * the imported reader's module family.
+ */
+function jsonlProviderCorrespondence(ctx: Awaited<ReturnType<typeof runProfile>>['ctx']): Record<string, unknown> {
+  const entries = [...ctx.loader.entries()] as unknown as Array<{
+    id: string; moduleNamespace?: unknown; disabled?: boolean
+  }>
+  const jsonlEntries = entries.filter(entry => entry.id.includes('session-persistence-jsonl'))
+  const official = JsonlPersistence as unknown
+  return {
+    entryIds: jsonlEntries.map(entry => entry.id),
+    officialModuleUrl: import.meta.resolve('@deepseek-ai/dsh-session-persistence-jsonl'),
+    currentNamespaceCorresponds: jsonlEntries.length > 0
+      && jsonlEntries.every(entry => entry.moduleNamespace === official),
+    checked: jsonlEntries.length,
+  }
+}
+
+/**
+ * N-I8 (ar card message:71f1f552): the child's own artifact identity — the
+ * public exports this child actually resolves, recorded as RESOLVED URLs
+ * (never as `packageOf` directory existence) with the built file's byte
+ * digest. Resolution only: no Host, no Session, no store access. The
+ * self-guard refuses a `src/` resolution: a source tree is not the shipped
+ * runtime this window exists to verify.
+ */
+async function artifactIdentity(): Promise<Record<string, unknown>> {
+  const { createHash } = await import('node:crypto')
+  const { readFile } = await import('node:fs/promises')
+  const publicExports = [
+    '@deepseek-ai/dsh/profile-boot',
+    '@deepseek-ai/dsh-app-boot',
+    '@deepseek-ai/dsh-session',
+    '@deepseek-ai/dsh-agent-loop',
+    '@deepseek-ai/dsh-session-persistence-jsonl',
+    '@deepseek-ai/dsh-host-plugin-inventory',
+    '@deepseek-ai/dsh-llm',
+    '@deepseek-ai/cordis',
+  ]
+  const modules: Record<string, unknown> = {}
+  const refusals: string[] = []
+  for (const specifier of publicExports) {
+    let url: string | undefined
+    try {
+      url = import.meta.resolve(specifier)
+    } catch (error) {
+      modules[specifier] = { resolved: false, reason: String(error) }
+      refusals.push(`${specifier}: unresolved (${String(error)})`)
+      continue
+    }
+    const filePath = url.startsWith('file:') ? new URL(url).pathname : url
+    const onLib = filePath.replaceAll('\\', '/').includes('/lib/')
+    const onSrc = filePath.replaceAll('\\', '/').includes('/src/')
+    const entry: Record<string, unknown> = { resolved: true, url, onLib, onSrc }
+    if (onSrc) refusals.push(`${specifier} resolved to a source tree (${url}), not a build output`)
+    try {
+      const raw = await readFile(filePath)
+      entry.sha256 = createHash('sha256').update(raw).digest('hex')
+      entry.size = raw.length
+    } catch (error) {
+      entry.digestReason = String(error)
+      refusals.push(`${specifier} digest unreadable (${String(error)})`)
+    }
+    modules[specifier] = entry
+  }
+  // The shipped Session-format zstd frame scanner is a SOURCE-ONLY, pure
+  // physical-frames observer: its relative import records frame counts on the
+  // durable medium and is never evidence of which backend the RUNNING
+  // composition loaded (that is this table's job). It is listed for
+  // transparency and must not be read as the runtime writer's origin.
+  return {
+    policy: { tsconfig: process.env.TSX_TSCONFIG_PATH ?? process.env.N10_B35_TSX_TSCONFIG ?? null, tsxImport: process.env.N10_B35_TSX_IMPORT ?? null },
+    modules,
+    scannerPurpose: 'source-only physical-frame observation; never the running backend',
+    ok: refusals.length === 0,
+    refusals,
+  }
+}
+
 /** The physical frame facts of one session's current-generation log file. */
 async function physicalFacts(sessionId: string): Promise<{ path: string | undefined; files: Array<{ file: string; size: number; sha256: string; frames: number; tornStart: number | undefined }> }> {
   const files: Array<{ file: string; size: number; sha256: string; frames: number; tornStart: number | undefined }> = []
@@ -343,6 +429,9 @@ async function observe(): Promise<Record<string, unknown>> {
   }
   return {
     ok: true, role, sqliteRead,
+    // N-I8: the observer records the same artifact identity — resolution
+    // facts only, no Host.
+    artifactIdentity: await artifactIdentity(),
     ledger: { path: ledger, ...ledgerIdentity, wal: walIdentity ?? null, tables },
     sessionStore: { root: world.sessions, files: records, logical },
   }
@@ -365,6 +454,9 @@ async function main(): Promise<void> {
   }
 
   stage(`${role}-before-runProfile`)
+  // N-I8: the child's own artifact identity is recorded on EVERY role, before
+  // any further work — pure resolution facts, no Host and no store access.
+  const identity = await artifactIdentity()
   const { ctx } = await runProfile({
     environment: loadLayeredEnv('dsh'),
     profile,
@@ -373,6 +465,10 @@ async function main(): Promise<void> {
   })
   const report: Record<string, unknown> = {
     role, mode, ok: true,
+    artifactIdentity: identity,
+    // N-I8: the loaded composition's jsonl entry must BE the official module
+    // this child imported — checked against the real Loader's namespace.
+    jsonlProviderCorrespondence: jsonlProviderCorrespondence(ctx),
     home: world.home, sessions: world.sessions, ledger: world.ledger,
     ledgerSize: await size(world.ledger),
     sessionFiles: existsSync(world.sessions) ? (await walk(world.sessions)).length : -1,

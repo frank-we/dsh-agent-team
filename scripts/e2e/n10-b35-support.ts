@@ -56,6 +56,11 @@ export interface B35World {
   readonly ledger: string
   /** The profile patch file both processes boot with. */
   readonly patch: string
+  /**
+   * N-I8 (ar card message:71f1f552): the lane's own child-resolution tsconfig
+   * — written ONCE into this lane's own root, with NO extends/baseUrl/paths.
+   */
+  readonly childTsconfig: string
 }
 
 /** Names of every row the lane's patch pins, recorded so a run states what it changed. */
@@ -144,15 +149,56 @@ export async function stageB35World(): Promise<B35World> {
     '    compressionThresholdBytes: 1024',
     '',
   ].join('\n'))
+  // N-I8 (ar card message:71f1f552): the lane's own child-resolution config,
+  // written ONCE into THIS lane's own root. The first candidate run resolved
+  // the shipped writer to `…/session-persistence-jsonl/src/index.ts`: the child
+  // is spawned through tsx, which read the Harness workspace tsconfig's
+  // `paths` facade and mapped the bare `@deepseek-ai/*` imports onto the
+  // SOURCE trees. This config carries NO extends/baseUrl/paths — only the TS
+  // transform options the child needs — so bare specifier resolution stays
+  // Node's own (package `exports` → the built `lib/` outputs). It borrows no
+  // Harness or Team source facade, and it owns no cleanup authority: it is
+  // removed with the rest of the lane root by the existing owner.
+  const childTsconfig = join(root, 'tsconfig.b35-child.json')
+  await writeFile(childTsconfig, JSON.stringify({
+    compilerOptions: {
+      target: 'ES2022',
+      module: 'NodeNext',
+      moduleResolution: 'NodeNext',
+      esModuleInterop: true,
+      skipLibCheck: true,
+    },
+  }, undefined, 2) + '\n')
   return {
     root, staged, home, workspace, profileDir, sessions,
     ledger: join(home, 'storages', 'agent_team.sqlite'),
-    patch,
+    patch, childTsconfig,
   }
 }
 
 /** The environment one child process inherits: the same home, cwd and patch. */
 export function b35Env(world: B35World, extra: Record<string, string> = {}): Record<string, string> {
+  // N-I8 (ar card message:71f1f552): every role gets the lane's own explicit
+  // artifact-resolution config, and conflicting inherited loader/config facts
+  // are recorded and REFUSED instead of silently overridden. The child's tsx
+  // would otherwise re-read an inherited tsconfig/tsx loader it did not choose,
+  // which is exactly the source-resolution mechanism this lane is closing.
+  const inheritedTsconfigPath = process.env.TSX_TSCONFIG_PATH
+  const inheritedNodeOptions = process.env.NODE_OPTIONS ?? ''
+  const inheritedImports = [...inheritedNodeOptions.matchAll(/(?:^|\s)--import(?:=|\s+)(\S+)/g)].map(match => match[1]!)
+  const inheritedLoaders = [...inheritedNodeOptions.matchAll(/(?:^|\s)--loader(?:=|\s+)(\S+)/g)].map(match => match[1]!)
+  const conflicts: string[] = []
+  if (inheritedTsconfigPath !== undefined && inheritedTsconfigPath !== world.childTsconfig) {
+    conflicts.push(`inherited TSX_TSCONFIG_PATH=${inheritedTsconfigPath} conflicts with the lane's own ${world.childTsconfig}`)
+  }
+  for (const specifier of [...inheritedImports, ...inheritedLoaders]) {
+    if (/(^|[\\/])tsx([\\/]|$)/.test(specifier)) {
+      conflicts.push(`inherited NODE_OPTIONS carries a tsx loader/import ${specifier}, which would double-register tsx beside the lane's own tsx/esm wiring`)
+    }
+  }
+  if (conflicts.length > 0) {
+    throw new Error(`b35 child resolution policy conflict — recorded inherited facts: TSX_TSCONFIG_PATH=${JSON.stringify(inheritedTsconfigPath ?? null)}, NODE_OPTIONS=${JSON.stringify(inheritedNodeOptions)}; ${conflicts.join('; ')}`)
+  }
   return {
     DSH_HOME: world.home,
     DSH_AGENTS_HOME: join(world.home, 'agents'),
@@ -165,6 +211,12 @@ export function b35Env(world: B35World, extra: Record<string, string> = {}): Rec
     N10_B35_WORKSPACE: world.workspace,
     N10_B35_SESSIONS: world.sessions,
     N10_B35_LEDGER: world.ledger,
+    // The lane's own resolution policy, stated for the child's self-guard and
+    // for every report: the tsconfig tsx must read, and the import specifier
+    // the parent wires.
+    N10_B35_TSX_TSCONFIG: world.childTsconfig,
+    N10_B35_TSX_IMPORT: 'tsx/esm',
+    TSX_TSCONFIG_PATH: world.childTsconfig,
     ...extra,
   }
 }
@@ -201,7 +253,13 @@ export interface B35Child {
 
 /** Spawn one installed-boot child; its first stdout line is its phase barrier report. */
 export function spawnB35(script: string, env: Record<string, string>, cwd: string): B35Child {
-  const child = spawn(process.execPath, ['--import', 'tsx', script], {
+  // N-I8 (ar card message:71f1f552): the ESM loader entry `tsx/esm` only — the
+  // bare `tsx` entry also wires the CJS preflight, and, decisive here, reads
+  // tsconfig discovery from the spawn cwd (the Harness checkout), whose paths
+  // facade maps the artifact imports onto source trees. `tsx/esm` plus the
+  // lane's own paths-free tsconfig (TSX_TSCONFIG_PATH in `b35Env`) keep every
+  // bare-specifier resolution on Node's own package `exports` → built `lib/`.
+  const child = spawn(process.execPath, ['--import', 'tsx/esm', script], {
     cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
   })
   // Raw bytes in arrival order, plus boundary-safe incremental strings: a

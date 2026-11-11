@@ -594,8 +594,10 @@ function deepDetach<T>(value: T): T {
 // The parent (wired in N-2b) calls this ONE function on the producer's report
 // material; it returns pass only when the original target input (a COMPLETE
 // MessageSource binding), the target turn's REAL EACCES/open/original-log-path
-// error whose stack LOCATES the shipped `JsonlSessionPersistence.appendLines`
-// in this package's `lib/index.js`, and zero Adapter dispatch all agree, and
+// error whose stack LOCATES the shipped `appendLines` — the service class's
+// `JsonlSessionPersistence.appendLines` frame or the traceable Proxy's
+// `Proxy.appendLines` frame (N-I8, ar card message:71f1f552) — in this
+// package's `lib/index.js`, and zero Adapter dispatch all agree, and
 // it names every reason it refused otherwise. One error node (root or captured
 // cause) must carry ALL of the failure fields itself — fields are never
 // stitched across wrapper levels, and a wrapper that repeats code/syscall/path/
@@ -673,22 +675,38 @@ const HEX16 = /^[0-9a-fA-F]{16}$/
 /** A 64-character hexadecimal digest string. */
 const HEX64 = /^[0-9a-fA-F]{64}$/
 
-/** The shipped writer symbol that actually performs `open(path, 'a')`. */
-const WRITER_FRAME_SYMBOL = 'JsonlSessionPersistence.appendLines'
+/**
+ * The shipped writer symbols that actually perform `open(path, 'a')`, in BOTH
+ * receiver representations the shipped runtime can produce (N-I8, ar card
+ * message:71f1f552): the service class's own method frame
+ * (`JsonlSessionPersistence.appendLines`) and the SAME method invoked through
+ * Cordis's traceable service Proxy — the Proxy is the lawful receiver there,
+ * so V8 names the frame `Proxy.appendLines`
+ * (vendor/cordis/src/utils.ts traceable, reflect.ts service read). Only the
+ * receiver representation differs; the file and the appendLines method do not.
+ */
+const WRITER_FRAME_SYMBOLS = ['JsonlSessionPersistence.appendLines', 'Proxy.appendLines'] as const
 
 /** The shipped file segment that frame must be located in (any host prefix, any line/col). */
 const WRITER_FRAME_FILE = 'session-persistence-jsonl/lib/index.js'
 
 /**
- * N-2a-1: the stack must LOCATE the shipped writer append — one stack-frame
- * line naming `JsonlSessionPersistence.appendLines` inside this package's
- * shipped `lib/index.js` (file URL or absolute path, dynamic line/column).
- * A message that merely mentions append, a test function's stack, a same-named
- * frame from another package, or checkpoint-only frames do not qualify.
+ * N-2a-1, receiver forms widened by N-I8 (ar card message:71f1f552): the stack
+ * must LOCATE the shipped writer append — one REAL stack-frame line (an
+ * `at …` line) naming `JsonlSessionPersistence.appendLines` OR
+ * `Proxy.appendLines`, located in this package's shipped `lib/index.js` with
+ * a legal row/column (`:row:col`). File URLs and native path separators are
+ * both accepted, and no machine root is pinned (any host prefix qualifies).
+ * A message line that merely mentions append, a test function's stack, a
+ * same-named frame from another package, a `src/` or test-file frame, or
+ * checkpoint-only / persistBatch-only frames do not qualify.
  */
 const writerStackQualifies = (stack: unknown): boolean =>
   isNonEmptyString(stack) && stack.split('\n').some(line =>
-    line.includes(WRITER_FRAME_SYMBOL) && line.includes(WRITER_FRAME_FILE))
+    /^\s*at\s/.test(line)
+    && WRITER_FRAME_SYMBOLS.some(symbol => line.includes(symbol))
+    && line.replaceAll('\\', '/').includes(WRITER_FRAME_FILE)
+    && /:\d+:\d+\)?\s*$/.test(line.trimEnd()))
 
 /** One address of exactly one kind: a Thread ref or a Project ref, never both. */
 const hasExactlyOneAddress = (item: Record<string, unknown>): boolean => {
@@ -1095,7 +1113,7 @@ export const verifyTargetErrorEvidence = (input: TargetEvidenceInput): TargetEvi
           }
           if (!isNonEmptyString(node.message)) nodeReasons.push('error node carries no non-empty message')
           if (!writerStackQualifies(node.stack)) {
-            nodeReasons.push('error node stack has no frame locating the shipped JsonlSessionPersistence.appendLines in session-persistence-jsonl/lib/index.js: the writer append source is not locatable from this capture')
+            nodeReasons.push('error node stack has no frame locating the shipped appendLines (JsonlSessionPersistence.appendLines or the traceable Proxy.appendLines) in session-persistence-jsonl/lib/index.js: the writer append source is not locatable from this capture')
           }
           if (nodeReasons.length === 0 && selected === undefined) {
             selected = { node, wrapper: via === 'captured cause' ? wrapper : undefined }

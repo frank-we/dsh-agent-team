@@ -464,23 +464,80 @@ test('verifyTargetErrorEvidence refuses malformed message and activity bindings'
   void facts
 })
 
+// SYNTHETIC PROXY-FRAME SAMPLE (N-I8, ar card message:71f1f552): the traceable
+// service Proxy is a lawful receiver in the shipped runtime, so the REAL stack
+// may name the same shipped method as `Proxy.appendLines`. This sample is
+// built with a deliberately non-local prefix and arbitrary line numbers; it
+// exercises the verifier's frame test ONLY and never counts as a real writer
+// incident.
+const SYNTHETIC_PROXY_STACK = [
+  `Error: EACCES: permission denied, open '${LOG}'`,
+  '    at Session.flush (file:///Users/anyone/anywhere/deepseek-harness/packages/core/session/src/index.js:1330:11)',
+  '    at Proxy.appendLines (file:///Users/anyone/anywhere/deepseek-harness/packages/session/session-persistence-jsonl/lib/index.js:3297:26)',
+].join('\n')
+
+test('verifyTargetErrorEvidence passes the class-name and the Proxy writer frames alike', () => {
+  // The class-name frame (the existing synthetic writer stack) still passes.
+  assert.equal(verifyTargetErrorEvidence(validMaterial()).ok, true)
+  // The Proxy receiver frame in the SAME shipped lib file passes too — only
+  // the receiver representation differs.
+  const proxyError = realEacces()
+  proxyError.stack = SYNTHETIC_PROXY_STACK
+  const proxyVerdict = verifyTargetErrorEvidence(validMaterial(proxyError))
+  assert.equal(proxyVerdict.ok, true)
+  if (proxyVerdict.ok) {
+    assert.equal(proxyVerdict.evidence.code, 'EACCES')
+    assert.equal(proxyVerdict.evidence.path, LOG)
+  }
+})
+
 test('verifyTargetErrorEvidence refuses stacks that do not locate the shipped writer append', () => {
   // An irrelevant non-empty stack: no writer frame at all.
   const testOnly = realEacces()
   testOnly.stack = '    at TestContext.test (node:testRunner:1:1)'
-  refusedFor(validMaterial(testOnly), 'no frame locating the shipped JsonlSessionPersistence.appendLines')
+  refusedFor(validMaterial(testOnly), 'no frame locating the shipped appendLines')
   // The message mentions append but no frame locates it.
   const messageOnly = realEacces()
   messageOnly.stack = `Error: failed to append to ${LOG}\n    at somewhereElse (elsewhere.js:1:1)`
-  refusedFor(validMaterial(messageOnly), 'no frame locating the shipped JsonlSessionPersistence.appendLines')
+  refusedFor(validMaterial(messageOnly), 'no frame locating the shipped appendLines')
+  // A message line that mentions BOTH the Proxy form and the shipped file is
+  // still only text: it is not a stack frame line.
+  const proxyMentionOnly = realEacces()
+  proxyMentionOnly.stack = `Error: Proxy.appendLines failed inside session-persistence-jsonl/lib/index.js for ${LOG}\n    at elsewhere (elsewhere.js:1:1)`
+  refusedFor(validMaterial(proxyMentionOnly), 'no frame locating the shipped appendLines')
   // A same-named frame from ANOTHER package does not locate this writer.
   const foreignPackage = realEacces()
   foreignPackage.stack = '    at JsonlSessionPersistence.appendLines (file:///Users/anyone/anywhere/other-harness/packages/session/session-persistence/lib/index.js:10:1)'
-  refusedFor(validMaterial(foreignPackage), 'no frame locating the shipped JsonlSessionPersistence.appendLines')
+  refusedFor(validMaterial(foreignPackage), 'no frame locating the shipped appendLines')
+  // A Proxy frame resolved to the package's SOURCE tree never qualifies.
+  const proxySrc = realEacces()
+  proxySrc.stack = '    at Proxy.appendLines (file:///Users/anyone/anywhere/deepseek-harness/packages/session/session-persistence-jsonl/src/index.ts:1414:20)'
+  refusedFor(validMaterial(proxySrc), 'no frame locating the shipped appendLines')
+  // A Proxy frame from a TEST file never qualifies.
+  const proxyTestFile = realEacces()
+  proxyTestFile.stack = '    at Proxy.appendLines (file:///Users/anyone/anywhere/dsh-agent-team/scripts/e2e/n10-error-capture-narrow.spec.ts:10:1)'
+  refusedFor(validMaterial(proxyTestFile), 'no frame locating the shipped appendLines')
+  // A same-named Proxy frame from ANOTHER package does not locate this writer.
+  const proxyForeignPackage = realEacces()
+  proxyForeignPackage.stack = '    at Proxy.appendLines (file:///Users/anyone/anywhere/other-harness/packages/session/session-persistence-jsonl/lib/writer.js:10:1)'
+  refusedFor(validMaterial(proxyForeignPackage), 'no frame locating the shipped appendLines')
   // Checkpoint-only frames do not qualify either.
   const checkpointOnly = realEacces()
   checkpointOnly.stack = '    at afterCheckpoint (file:///Users/anyone/anywhere/deepseek-harness/packages/session/session-checkpoint-policy/src/index.js:29:5)'
-  refusedFor(validMaterial(checkpointOnly), 'no frame locating the shipped JsonlSessionPersistence.appendLines')
+  refusedFor(validMaterial(checkpointOnly), 'no frame locating the shipped appendLines')
+  // persistBatch-only frames never substitute for the appendLines frame.
+  const persistBatchOnly = realEacces()
+  persistBatchOnly.stack = '    at JsonlSessionPersistence.persistBatch (file:///Users/anyone/anywhere/deepseek-harness/packages/session/session-persistence-jsonl/lib/index.js:2908:22)'
+  refusedFor(validMaterial(persistBatchOnly), 'no frame locating the shipped appendLines')
+  // The right symbol in the right file without a legal row/column is not a
+  // locatable frame.
+  const noRowCol = realEacces()
+  noRowCol.stack = '    at JsonlSessionPersistence.appendLines (file:///Users/anyone/anywhere/deepseek-harness/packages/session/session-persistence-jsonl/lib/index.js)'
+  refusedFor(validMaterial(noRowCol), 'no frame locating the shipped appendLines')
+  // The symbol and file on a non-`at` line is prose, not a stack frame.
+  const notFrameLine = realEacces()
+  notFrameLine.stack = `the writer ran JsonlSessionPersistence.appendLines in session-persistence-jsonl/lib/index.js:3297:26`
+  refusedFor(validMaterial(notFrameLine), 'no frame locating the shipped appendLines')
 })
 
 test('verifyTargetErrorEvidence refuses root/cause conflicts and dispersed fields', () => {
@@ -498,7 +555,7 @@ test('verifyTargetErrorEvidence refuses root/cause conflicts and dispersed field
   const dispersedVerdict = verifyTargetErrorEvidence(validMaterial(dispersed))
   assert.equal(dispersedVerdict.ok, false)
   assert.ok(dispersedVerdict.reasons.some(r => r.includes('code is undefined, not \'EACCES\'') || r.includes("not 'EACCES'")))
-  assert.ok(dispersedVerdict.reasons.some(r => r.includes('no frame locating the shipped JsonlSessionPersistence.appendLines')
+  assert.ok(dispersedVerdict.reasons.some(r => r.includes('no frame locating the shipped appendLines')
     || r.includes('is not this window\'s original session log')))
 })
 
