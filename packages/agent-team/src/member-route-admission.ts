@@ -1943,6 +1943,8 @@ export function installRouteAdmission(
     // spends another view on data it no longer owns (§18.11).
     if (!lease.held()) return
     for (const view of deps.attempts()) {
+      // A latch may have awaited: no later view is read after the lease went.
+      if (!lease.held()) return
       if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
       // A revoked lease ends this continuation here: no claim, no pause, no
       // projection of a new diagnostic, and no rejection for the caller to
@@ -1972,6 +1974,7 @@ export function installRouteAdmission(
       if (loaded !== undefined && !loaded.ok && loaded.reason !== undefined) {
         if (!lease.held()) return
         await latchFromFailure(view.attempt, `the route admission '${view.attempt.attemptId}' was prepared and never closed, and this Session cannot prove its outcome (${loaded.reason})`)
+        if (!lease.held()) return
         continue
       }
       const settlement = exactSettlementFor(agent.session, view)
@@ -2003,6 +2006,7 @@ export function installRouteAdmission(
       // re-derives the same stop. The lease still has to hold to start it.
       if (!lease.held()) return
       await latchFromFailure(view.attempt, durableFailureDetail(agent.session, view, `the route admission '${view.attempt.attemptId}' was prepared and never closed, and this Session cannot prove its outcome`))
+      if (!lease.held()) return
     }
   }
 

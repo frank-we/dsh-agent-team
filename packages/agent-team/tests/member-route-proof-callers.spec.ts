@@ -1400,6 +1400,24 @@ describe('M05 rework: one guard for every asynchronous admission step (H1–H6)'
     }
   }, 60_000)
 
+  it('R3: a cold read failure still latches normally when its lease holds', async () => {
+    const gap = await coldGapJourney('r3-cold-main', { readFailure: 'r3 injected original-medium read failure' })
+    let rejected: unknown
+    const reconciling = gap.reconcile().catch((error: unknown) => { rejected = error })
+    try {
+      await gap.entered
+      gap.release()
+      await reconciling
+      // No withdrawal: the same view still latches with the reader's own cause.
+      expect(rejected).toBeUndefined()
+      expect(gap.migrationViews()[0]!.status).toBe('paused')
+      expect(gap.migrationViews()[0]!.detail).toContain('r3 injected original-medium read failure')
+    } finally {
+      gap.release()
+      gap.restore()
+    }
+  }, 60_000)
+
   it('U4: a genuine cold read failure keeps the reader cause in its diagnostic', async () => {
     const gap = await coldGapJourney('u4-cold-read-failure', { readFailure: 'u injected original-medium read failure' })
     let rejected: unknown
