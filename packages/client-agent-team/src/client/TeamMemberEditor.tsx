@@ -12,7 +12,7 @@ import type { TeamModelCatalog, TeamModelEffortOption, TeamModelProviderGroup, T
 import { Button, IconChevronDownOutlineRegular, Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { applicationLocaleKey, echoLocaleKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
-import { ToolSelectionField, useMemberToolSelection, sameSelection } from './TeamMemberToolSelection.tsx'
+import { ToolSelectionField, useMemberToolSelection } from './TeamMemberToolSelection.tsx'
 import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
 import createCss from './create.module.css'
@@ -392,7 +392,7 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
           and an empty set restores the tool defaults. The three facts inside — saved, effective, application — render
           as three; `unknown` and `no-live-session` never read as an empty applied set.
         */}
-        <ToolSelectionField projection={tools.projection} checked={tools.checked} toggle={tools.toggle} disabled={saving} feedback={tools.feedback} retry={tools.retry} t={t} />
+        <ToolSelectionField projection={tools.projection} checked={tools.checked} toggle={tools.toggle} disabled={saving} feedback={tools.feedback} retry={tools.retry} onReconfirm={tools.reconfirmSelected} reconfirmAvailable={tools.reconfirmAvailable} reconfirmPending={tools.reconfirmPending} t={t} />
         {/*
           The target's own states, under the picker. `saved`, `echoed onto the current Session binding`, and `applied`
           are three different facts and are rendered as three: the echo is about the Session, not about the pending

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AgentTeamMemberId,
   AgentTeamMemberToolOptionsResult,
+  AgentTeamToolSelectionToken,
   AgentTeamSubmitMemberToolSelectionRequest,
   AgentTeamSubmitMemberToolSelectionResult,
   AgentTeamToolChoice,
@@ -51,6 +52,8 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   const [projection, setProjection] = useState<ToolSelectionProjection>({ kind: 'loading' })
   const [checked, setChecked] = useState<readonly string[]>([])
   const [touched, setTouched] = useState(false)
+  /** Explicit re-authorization draft: name → the token the Human saw when they clicked re-confirm. Dialog-local only. */
+  const [reconfirmations, setReconfirmations] = useState<ReadonlyMap<string, AgentTeamToolSelectionToken>>(new Map())
   const [feedback, setFeedback] = useState<ToolSubmitFeedback>()
   const lastOutcome = useRef<AgentTeamSubmitMemberToolSelectionResult>()
   /** The outcome the wrapped submission last recorded. Read through a call: the ref is written inside that callback. */
@@ -75,11 +78,15 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   // Only a read retires a draft: the checkboxes follow the saved selection until the Human edits them, and follow
   // again after every completed submission — never an optimistic guess about what the Host accepted.
   useEffect(() => {
-    if (!touched && projection.kind === 'ready') setChecked(savedNames(projection.value))
+    if (!touched && projection.kind === 'ready') {
+      setChecked(savedNames(projection.value))
+      setReconfirmations(previous => previous.size === 0 ? previous : new Map())
+    }
   }, [projection, touched])
 
   const readyValue = projection.kind === 'ready' ? projection.value : undefined
-  const dirty = touched && readyValue !== undefined && !sameSelection(checked, savedNames(readyValue))
+  const dirty = touched && readyValue !== undefined
+    && (!sameSelection(checked, savedNames(readyValue)) || reconfirmations.size > 0)
   /**
    * The narrow payload's `selected`: a saved name retains its grant (keeping intent even when the object is currently
    * unverifiable), a new or re-confirmed name grants through this read's selection token, and an omitted saved name is
@@ -89,6 +96,14 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
     if (readyValue === undefined) return undefined
     const choices: AgentTeamToolChoice[] = []
     for (const name of checked) {
+      // A name the Human explicitly re-confirmed grants the token they saw at click time — even if a later read
+      // minted a different one. Swapping silently would authorize an object the Human never viewed; a stale token
+      // is the Host's `selection-expired` refusal, after which the Human looks again and re-confirms.
+      const reconfirmToken = reconfirmations.get(name)
+      if (reconfirmToken !== undefined) {
+        choices.push({ kind: 'grant', token: reconfirmToken })
+        continue
+      }
       const savedGrant = readyValue.saved.grants.find(grant => grant.name === name)
       if (savedGrant !== undefined) {
         choices.push({ kind: 'retain', grantRef: savedGrant.grantRef })
@@ -103,12 +118,19 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
 
   const toolSave = useEditDialogSave<AgentTeamSubmitMemberToolSelectionRequest>({
     save: async request => {
+      // Clear first: a throw after a previous accepted answer must not leave that outcome readable as this one's.
+      lastOutcome.current = undefined
       const result = await submitMemberToolSelection(request)
-      lastOutcome.current = result.ok ? result.value : undefined
-      // A business refusal rides the result variant, so it is feedback; only a thrown error reaches the hook's own
-      // transport-error line. The accepted answer is not the applied answer: the re-read below brings the projection.
-      setFeedback(result.ok ? toolSubmitFeedback(result.value) : undefined)
-      setTouched(false)
+      if (!result.ok) return result
+      lastOutcome.current = result.value
+      setFeedback(toolSubmitFeedback(result.value))
+      // Only an accepted or unchanged answer retires the draft: a refusal or conflict keeps the checkboxes and the
+      // recorded re-confirmation tokens so the Human can retry what they saw. The re-read below brings the Host's
+      // own projection — the accepted answer is not the applied answer.
+      if (result.value.kind === 'accepted' || result.value.kind === 'unchanged') {
+        setTouched(false)
+        setReconfirmations(new Map())
+      }
       await read()
       return result
     },
@@ -117,8 +139,40 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
 
   const toggle = (name: string, next: boolean): void => {
     setTouched(true)
+    if (!next) setReconfirmations(previous => {
+      if (!previous.has(name)) return previous
+      const next = new Map(previous)
+      next.delete(name)
+      return next
+    })
     setChecked(previous => next ? (previous.includes(name) ? previous : [...previous, name]) : previous.filter(value => value !== name))
   }
+
+  /**
+   * The explicit re-confirmation action: record every checked name that is saved AND currently available, with the
+   * token this directory view carries right now. Missing, conflicted, or unavailable checked items are never
+   * recorded — they stay on retain (or are removed); the Human does not re-authorize an object they cannot see.
+   */
+  const reconfirmSelected = (): void => {
+    if (readyValue === undefined) return
+    const recorded: Array<readonly [string, AgentTeamToolSelectionToken]> = []
+    for (const name of checked) {
+      const option = readyValue.options.find(candidate => candidate.name === name)
+      if (option === undefined || option.availability.kind !== 'available') continue
+      if (!readyValue.saved.grants.some(grant => grant.name === name)) continue
+      recorded.push([name, option.availability.token])
+    }
+    if (recorded.length === 0) return
+    setTouched(true)
+    setReconfirmations(previous => new Map([...previous, ...recorded]))
+  }
+
+  /** Whether the re-confirm action has anything to act on: at least one checked saved name is currently available. */
+  const reconfirmAvailable = readyValue !== undefined && checked.some(name => {
+    const option = readyValue.options.find(candidate => candidate.name === name)
+    return option !== undefined && option.availability.kind === 'available'
+      && readyValue.saved.grants.some(grant => grant.name === name)
+  })
 
   return {
     projection,
@@ -133,17 +187,24 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
     feedback,
     invalidate: toolSave.invalidate,
     retry: () => { void read() },
+    reconfirmSelected,
+    reconfirmAvailable,
+    reconfirmPending: reconfirmations.size > 0,
   }
 }
 
 /** The optional-tools rows and their three facts; the states above them belong to the dialog's shared region. */
-export function ToolSelectionField({ projection, checked, toggle, disabled, feedback, retry, t }: {
+export function ToolSelectionField({ projection, checked, toggle, disabled, feedback, retry, onReconfirm, reconfirmAvailable, reconfirmPending, t }: {
   readonly projection: ToolSelectionProjection
   readonly checked: readonly string[]
   readonly toggle: (name: string, next: boolean) => void
   readonly disabled: boolean
   readonly feedback: ToolSubmitFeedback | undefined
   readonly retry: () => void
+  /** The explicit re-confirmation action; the original save button still submits what it prepares. */
+  readonly onReconfirm: () => void
+  readonly reconfirmAvailable: boolean
+  readonly reconfirmPending: boolean
   readonly t: TeamSidebarProps['t']
 }) {
   return (
@@ -188,6 +249,12 @@ export function ToolSelectionField({ projection, checked, toggle, disabled, feed
           <small className={css.editHint}>{t(value.saved.grants.length === 0 ? 'toolsSavedNone' : 'toolsSavedCount', { count: value.saved.grants.length })}</small>
           <small className={css.editHint}>{t(effective.key, effective.count === undefined ? {} : { count: effective.count })}</small>
           <small className={css.editHint}>{t(application.key, application.detail === undefined ? {} : { detail: application.detail })}</small>
+          {/* The explicit re-authorization action: it only records what the Human just viewed; the original save
+              button submits it. The checkbox set never has to change to re-confirm. */}
+          <div className={createCss.failure!}>
+            <Button size="sm" variant="outline" disabled={disabled || !reconfirmAvailable} onClick={onReconfirm}>{t('toolsReconfirm')}</Button>
+            {reconfirmPending && <small className={css.editHint}>{t('toolsReconfirmPending')}</small>}
+          </div>
         </>
       })()}
       {feedback !== undefined && feedback.severity === 'success' && <p role="status" className={css.editHint}>{t(feedback.key)}</p>}

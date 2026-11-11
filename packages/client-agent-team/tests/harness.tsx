@@ -462,15 +462,19 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     effective: 'no-live-session',
     application: 'applied',
   }
+  /** Directory-view generation: rotating it mints fresh tokens the way a Host-side definition change would. */
+  let toolTokenSalt = 0
   let toolReadFailure: string | undefined
   let toolWriteFailure: string | undefined
   let toolWriteRejection: string | undefined
   const toolSubmitReplays = new Map<string, { readonly grants: ToolStateSeed['grants']; readonly version: number; readonly selection: readonly { kind: string; grantRef?: string; token?: string }[] }>()
   const seedToolOptions = (options: readonly ToolSeed[]): void => { toolOptionsSeed = options }
+  /** Mint the next generation of selection tokens; a Workspace wake re-read picks them up. */
+  const rotateToolTokens = (): void => { toolTokenSalt += 1 }
   const seedToolState = (next: Partial<ToolStateSeed>): void => { toolStateSeed = { ...toolStateSeed, ...next } }
   const failToolOptions = (message?: string): void => { toolReadFailure = message }
   const failToolSubmit = (message?: string): void => { toolWriteFailure = message }
-  const rejectToolSubmit = (reason?: string): void => { toolWriteRejection = reason ?? 'host-not-ready' }
+  const rejectToolSubmit = (reason?: string | null): void => { toolWriteRejection = reason === null ? undefined : (reason ?? 'host-not-ready') }
   const memberToolOptions = vi.fn(async (_request: { memberId: string }) => {
     if (toolReadFailure !== undefined) return { ok: false as const, error: { message: toolReadFailure } }
     const options = toolOptionsSeed.map(option => ({
@@ -479,7 +483,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
       source: 'unknown' as const,
       verification: 'unverified' as const,
       availability: option.available
-        ? { kind: 'available' as const, token: `tool-token:${option.name}` }
+        ? { kind: 'available' as const, token: toolTokenSalt === 0 ? `tool-token:${option.name}` : `tool-token:${toolTokenSalt}:${option.name}` }
         : { kind: 'unavailable' as const, reason: option.reason ?? 'definition-missing' },
     }))
     for (const grant of toolStateSeed.grants) if (!options.some(option => option.name === grant.name)) {
@@ -517,7 +521,8 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     }
     const grants = request.selected.map(choice => {
       if (choice.kind === 'retain') return toolStateSeed.grants.find(grant => grant.grantRef === choice.grantRef)!
-      const name = (choice.token ?? '').replace('tool-token:', '')
+      const rest = (choice.token ?? '').slice('tool-token:'.length)
+      const name = rest.includes(':') ? rest.slice(rest.indexOf(':') + 1) : rest
       return { grantRef: `tool-grant:${request.requestId}:${name}`, name, declarationDigest: 'digest' }
     })
     const newVersion = toolStateSeed.version + 1
@@ -1158,5 +1163,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, seedToolOptions, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, failMember }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, seedToolOptions, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, failMember }
 }
