@@ -2002,24 +2002,59 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
       passed += 1
       return next()
     })
+    // Race-entry evidence: the gate wait registers its abort listener on THIS
+    // admission's exact signal. The observer calls the original method, never
+    // replaces the signal or the cancellation cause.
+    let abortRegistrations = 0
+    let gateSignal: AbortSignal | undefined
+    const offRequest = journey.harness.ctx.on('agent/request', async (payload, next) => {
+      const agent = (payload as { agent: unknown }).agent
+      const signal = (payload as { signal?: AbortSignal }).signal
+      if (agent === journey.agent && signal !== undefined) {
+        gateSignal = signal
+        const originalAdd = signal.addEventListener.bind(signal)
+        ;(signal as unknown as { addEventListener: typeof signal.addEventListener }).addEventListener =
+          ((type: string, listener: never, options?: never) => {
+            if (type === 'abort') abortRegistrations += 1
+            return originalAdd(type, listener, options)
+          }) as typeof signal.addEventListener
+      }
+      return next()
+    }, true)
     const first = run(journey, 'the ordinary request whose association stays open')
     await seam.entered
+    // The predecessor's writer is held by this seam until this test releases
+    // it; that release is ordered after the second normal's own settlement.
+    let writerReleased = false
+    const releaseWriter = (): void => { writerReleased = true; seam.release() }
     // The first turn ended with its settlement chain still open, so the next
-    // normal enters the gate and waits there: the claim of its input is the last
-    // synchronous step before that wait.
+    // normal enters the gate and waits there.
     const passedBefore = passed
     const attemptsBefore = attemptsOf(journey).length
+    const adapterRequestsBefore = journey.adapter.requests.length
     const second = run(journey, 'the normal cancelled while its predecessor writer is racing')
-    await vi.waitFor(() => {
-      if (journey.agent.inbox.nextTurn.length !== 0) return undefined
-      throw new Error('the second normal has not claimed its input yet')
-    }, { timeout: 20_000, interval: 10 })
-    // The second normal's own cancellation is the disposition it must observe
-    // when the race settles.
-    journey.agent.cancel({ kind: 'user' })
-    seam.release()
+    try {
+      await vi.waitFor(() => {
+        if (abortRegistrations > 0) return undefined
+        throw new Error('the gate wait has not registered its abort listener yet')
+      }, { timeout: 20_000, interval: 10 })
+      // The three facts together are the race entry: the gate wait registered on
+      // this exact signal, the predecessor writer is still unsettled, and the
+      // downstream body has not been entered.
+      expect(abortRegistrations).toBe(1)
+      expect(gateSignal).toBeDefined()
+      expect(writerReleased, 'the predecessor writer is still held here').toBe(false)
+      expect(passed, 'the downstream body must not be entered before the race settles').toBe(passedBefore)
+      // The second normal's own cancellation is the disposition it must observe
+      // when the race settles: it completes while the predecessor is still held.
+      journey.agent.cancel({ kind: 'user' })
+      await second.catch(() => {})
+      expect(writerReleased, 'the cancelled wait completed before its predecessor was released').toBe(false)
+    } finally {
+      offRequest()
+      releaseWriter()
+    }
     await first.catch(() => {})
-    await second.catch(() => {})
     await drain(journey)
     seam.restore()
     downstream()
@@ -2027,6 +2062,7 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
       'a normal cancelled at the gate-writer race must write no pause of its own').toHaveLength(0)
     expect(attemptsOf(journey).length, 'a normal cancelled at the race arms no attempt of its own').toBe(attemptsBefore)
     expect(passed, 'the request the cancelled normal never reached must not go out').toBe(passedBefore)
+    expect(journey.adapter.requests.length, 'the cancelled normal never reached the Adapter').toBe(adapterRequestsBefore)
   }, 60_000)
 
   it('V5: a Member suspended while the flush barrier is held writes no barrier pause', async () => {
