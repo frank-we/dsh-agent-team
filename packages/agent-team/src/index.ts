@@ -1770,7 +1770,6 @@ export default class AgentTeam extends TypertRemoteService {
       // capability or Session that moved on is a different lineage.
       const barrierAgent = eligible()
       if (barrierAgent === undefined) return
-      const liveSeq = barrierAgent.session.seq
       const liveInherited = barrierAgent.session.inheritedEventCount
       const liveHeader = barrierAgent.session.header
       // The persistence capability's identity, captured as a VALUE: an instance
@@ -1834,13 +1833,9 @@ export default class AgentTeam extends TypertRemoteService {
         && confirmed.storedParentSession === liveHeader.parentSession
         && confirmed.inheritedEventCount === liveInherited
         && capabilityStillCurrent
-      // An empty answer is trusted only when the prefix this read returned
-      // reaches the live Session's next-sequence captured BEFORE the barrier:
-      // a durable tail behind that says the newest notices have not reached the
-      // medium, which is no evidence at all about what rode. No lane consults it
-      // as a reason to keep old coverage, because a prefix says nothing about
-      // what this context still presents.
-      const trustedEmpty = sameLineage && confirmed.prefixEventCount >= liveSeq
+      // The read's own prefix count stays part of its evidence, but no lane
+      // consults it to keep old coverage: a prefix says nothing about what this
+      // context still presents, so both lanes rebuild from the surface alone.
       // A read that went through a persistence capability which no longer
       // resolves to the one this round started on is not this round's answer at
       // all: nothing is applied and no continuation rides it. A revoked
@@ -1873,7 +1868,7 @@ export default class AgentTeam extends TypertRemoteService {
       // The replacement lands in the standing
       // bookkeeping, so every later plan reads it, and the read is spent, so no
       // second application repeats it.
-      this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), trustedEmpty, agent)
+      this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), agent)
       resume()
     })
     if (!steered) {
@@ -3598,7 +3593,7 @@ export default class AgentTeam extends TypertRemoteService {
    * empty rebuild never borrows old coverage. Only a recovery whose read and
    * flush both confirmed reaches here.
    */
-  private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean, agent: Agent): InboxNoticeDelivery | undefined {
+  private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, agent: Agent): InboxNoticeDelivery | undefined {
     const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)
     const standing = this.inboxNoticeDeliveries.get(memberId)
     // Whether the standing record still answers this lane against the CURRENT
