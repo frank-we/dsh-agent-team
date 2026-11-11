@@ -11,6 +11,8 @@ import type {
   AgentTeamProjectOwnerRequest,
   AgentTeamStartThreadRequest,
   AgentTeamSubmitMemberModelTargetRequest,
+  AgentTeamMemberToolOptionsRequest,
+  AgentTeamSubmitMemberToolSelectionRequest,
   AgentTeamPostMainMessageRequest,
   AgentTeamMainStreamReadRequest,
   AgentTeamMainStreamHistoryRequest,
@@ -224,6 +226,10 @@ function teamSharedRemotes(
     updateMember: (request: AgentTeamUpdateMemberRequest) => ctx.remote.agentTeam.updateMember(request),
     memberModelTarget: (request: AgentTeamMemberModelTargetRequest) => queries.read(memberModelTargetQuery(request), () => ctx.remote.agentTeam.memberModelTarget(request)),
     submitMemberModelTarget: (request: AgentTeamSubmitMemberModelTargetRequest) => ctx.remote.agentTeam.submitMemberModelTarget(request),
+    // Tokens are process-local Host credentials, so this read is never cached: every call answers with the current
+    // directory and the tokens this Host instance just minted.
+    memberToolOptions: (request: AgentTeamMemberToolOptionsRequest) => ctx.remote.agentTeam.memberToolOptions(request),
+    submitMemberToolSelection: (request: AgentTeamSubmitMemberToolSelectionRequest) => ctx.remote.agentTeam.submitMemberToolSelection(request),
     recoverMember: (request: AgentTeamRecoverMemberRequest) => ctx.remote.agentTeam.recoverMember(request),
     archiveMember: (request: AgentTeamArchiveMemberRequest) => ctx.remote.agentTeam.archiveMember(request),
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => ctx.remote.agentTeam.joinWorkspace(request),

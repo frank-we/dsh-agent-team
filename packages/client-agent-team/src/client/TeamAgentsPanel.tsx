@@ -27,6 +27,8 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly memberModelTarget: TeamSidebarProps['memberModelTarget']
   readonly submitMemberModelTarget: TeamSidebarProps['submitMemberModelTarget']
+  readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
+  readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
   readonly recoverMember: TeamSidebarProps['recoverMember']
   readonly archiveMember: TeamSidebarProps['archiveMember']
   readonly joinWorkspace: TeamSidebarProps['joinWorkspace']
@@ -88,7 +90,7 @@ function useMemberSessionFollow(
   }, [])
 }
 
-export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, memberModelTarget, submitMemberModelTarget, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
+export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
@@ -262,7 +264,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         <div className={css.agentList}>
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} t={t} />
+              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberToolOptions={memberToolOptions} submitMemberToolSelection={submitMemberToolSelection} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} t={t} />
             </SortableRow>
           ))}
         </div>
@@ -277,7 +279,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   )
 }
 
-function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, memberModelTarget, submitMemberModelTarget, subscribeChanges, recoverMember, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
+function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, subscribeChanges, recoverMember, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly status: AgentTeamClientMemberStatus
@@ -286,6 +288,8 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly memberModelTarget: TeamSidebarProps['memberModelTarget']
   readonly submitMemberModelTarget: TeamSidebarProps['submitMemberModelTarget']
+  readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
+  readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
   readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
   readonly recoverMember: TeamSidebarProps['recoverMember']
   readonly archiveMember: TeamSidebarProps['archiveMember']
@@ -397,6 +401,8 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
           updateMember={updateMember}
           memberModelTarget={memberModelTarget}
           submitMemberModelTarget={submitMemberModelTarget}
+          memberToolOptions={memberToolOptions}
+          submitMemberToolSelection={submitMemberToolSelection}
           subscribeChanges={subscribeChanges}
           workspaceId={workspaceId}
           loadModels={loadModels}

@@ -63,6 +63,10 @@ import type {
   AgentTeamMemberModelTargetResult,
   AgentTeamSubmitMemberModelTargetRequest,
   AgentTeamSubmitMemberModelTargetResult,
+  AgentTeamMemberToolOptionsRequest,
+  AgentTeamMemberToolOptionsResult,
+  AgentTeamSubmitMemberToolSelectionRequest,
+  AgentTeamSubmitMemberToolSelectionResult,
   AgentTeamUpdateProjectRequest,
   AgentTeamUpdateProjectResult,
   AgentTeamUpdateMemberRequest,
@@ -138,6 +142,10 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     memberModelTarget: (request: AgentTeamMemberModelTargetRequest) => Promise<RemoteResult<AgentTeamMemberModelTargetResult>>
     /** M04 write: the narrow target submission. It carries no handle or description override, and the answer is a result variant — a business refusal never arrives as a thrown error. */
     submitMemberModelTarget: (request: AgentTeamSubmitMemberModelTargetRequest) => Promise<RemoteResult<AgentTeamSubmitMemberModelTargetResult>>
+    /** Optional-tools read: the global tool directory with the Member's saved selection, effective set, and application state; a Workspace-scope wake re-reads it. */
+    memberToolOptions: (request: AgentTeamMemberToolOptionsRequest) => Promise<RemoteResult<AgentTeamMemberToolOptionsResult>>
+    /** Optional-tools write: the narrow Human-only selection. Tokens are process-local, so a stale draft answers `selection-expired` instead of pretending to save. */
+    submitMemberToolSelection: (request: AgentTeamSubmitMemberToolSelectionRequest) => Promise<RemoteResult<AgentTeamSubmitMemberToolSelectionResult>>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>

@@ -12,6 +12,7 @@ import type { TeamModelCatalog, TeamModelEffortOption, TeamModelProviderGroup, T
 import { Button, IconChevronDownOutlineRegular, Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { applicationLocaleKey, echoLocaleKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
+import { ToolSelectionField, useMemberToolSelection, sameSelection } from './TeamMemberToolSelection.tsx'
 import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
 import createCss from './create.module.css'
@@ -217,12 +218,14 @@ type TargetProjection =
   | { readonly kind: 'ready'; readonly value: AgentTeamMemberModelTargetResult }
   | { readonly kind: 'failed'; readonly message: string }
 
-export function AgentEditorDialog({ status, workspaceId, updateMember, memberModelTarget, submitMemberModelTarget, subscribeChanges, loadModels, onCommitted, onClose, t }: {
+export function AgentEditorDialog({ status, workspaceId, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, subscribeChanges, loadModels, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly workspaceId: WorkspaceId
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly memberModelTarget: TeamSidebarProps['memberModelTarget']
   readonly submitMemberModelTarget: TeamSidebarProps['submitMemberModelTarget']
+  readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
+  readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
   readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly onCommitted: () => Promise<void> | void
@@ -271,10 +274,12 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
 
   /** Whether this submission wrote a target; a submission that did keeps the dialog open on the target's own states. */
   const targetWritten = useRef(false)
+  /** Same for a tool selection: its saved/effective/application states are the point, so the dialog stays open on them. */
+  const toolsWritten = useRef(false)
   const fieldSave = useEditDialogSave({
     save: updateMember,
     onCommitted,
-    onClose: () => { if (!targetWritten.current) onClose() },
+    onClose: () => { if (!targetWritten.current && !toolsWritten.current) onClose() },
   })
   const targetSave = useEditDialogSave<AgentTeamSubmitMemberModelTargetRequest>({
     save: async request => {
@@ -293,16 +298,44 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
   const baselineModel = projection.kind === 'ready' ? projection.value.target ?? undefined : status.member.model
   const fieldsDirty = handle.trim() !== status.member.handle || description.trim() !== status.member.description
   const modelDirty = !sameModel(model, baselineModel)
-  const saving = fieldSave.saving || targetSave.saving
+  const tools = useMemberToolSelection({
+    memberId,
+    workspaceId,
+    memberToolOptions,
+    submitMemberToolSelection,
+    subscribeChanges,
+    onCommitted,
+  })
+  const saving = fieldSave.saving || targetSave.saving || tools.toolSave.saving
   // A model change with no readable version has nothing to fence with, so it is not submittable while the read stands failed.
   const targetUnavailable = modelDirty && projection.kind !== 'ready'
-  const dirty = fieldsDirty || modelDirty
+  // Same for a tool draft: the narrow submission fences on `saved.version` and needs this read's tokens.
+  const toolsUnavailable = tools.dirty && !tools.ready
+  const dirty = fieldsDirty || modelDirty || tools.dirty
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const normalizedHandle = handle.trim()
     const normalizedDescription = description.trim()
-    if (saving || !dirty || normalizedHandle.length === 0 || targetUnavailable) return
+    if (saving || !dirty || normalizedHandle.length === 0 || targetUnavailable || toolsUnavailable) return
     targetWritten.current = false
+    toolsWritten.current = false
+    if (tools.dirty && tools.ready) {
+      const selected = tools.buildChoices()
+      const expectedSelectionVersion = tools.savedVersion
+      if (selected === undefined || expectedSelectionVersion === undefined) return
+      toolsWritten.current = true
+      await tools.toolSave.save(previous => previous !== undefined && previous.memberId === memberId
+        && previous.expectedSelectionVersion === expectedSelectionVersion
+        && JSON.stringify(previous.selected) === JSON.stringify(selected) ? previous : {
+        requestId: mintRequestId(),
+        memberId,
+        expectedSelectionVersion,
+        selected,
+      })
+      // A refused or conflicted selection holds the whole submission: the dialog stays on the tools' own feedback.
+      const outcome = tools.settledOutcome()
+      if (outcome === undefined || outcome.kind === 'conflict' || outcome.kind === 'rejected') return
+    }
     if (modelDirty && projection.kind === 'ready') {
       const expectedTargetVersion = projection.value.targetVersion
       targetWritten.current = true
@@ -341,7 +374,7 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
       description={`@${status.member.handle}`}
       closeLabel={t('close')}
       contentClassName={createCss.dialogContent!}
-      footer={<><Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button><Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0 || targetUnavailable}>{saving ? t('editSaving') : t('editSave')}</Button></>}
+      footer={<><Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button><Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0 || targetUnavailable || toolsUnavailable}>{saving ? t('editSaving') : t('editSave')}</Button></>}
     >
       <form id="team-agent-edit-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
         <label className={createCss.field}>
@@ -353,6 +386,13 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
           <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
         </label>
         <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
+        {/*
+          The optional-tools block, under the model picker. The same dialog save button drives its narrow submission:
+          a saved name retains its grant, a new name grants through this read's token, an omitted saved name is dropped,
+          and an empty set restores the tool defaults. The three facts inside — saved, effective, application — render
+          as three; `unknown` and `no-live-session` never read as an empty applied set.
+        */}
+        <ToolSelectionField projection={tools.projection} checked={tools.checked} toggle={tools.toggle} disabled={saving} feedback={tools.feedback} retry={tools.retry} t={t} />
         {/*
           The target's own states, under the picker. `saved`, `echoed onto the current Session binding`, and `applied`
           are three different facts and are rendered as three: the echo is about the Session, not about the pending
@@ -387,6 +427,7 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
         </div>
         {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
         {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
+        {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
       </form>
     </Modal>
   )
