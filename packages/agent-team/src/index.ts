@@ -2028,14 +2028,12 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Converge one Member's external effects onto its durable lifecycle state: the effect table every lifecycle operation runs after commit and startup re-runs for non-enabled Members.
-   *
-   * - `suspended`: no live handle; the Session and private memory stay.
-   * - `archived`: no live handle; the Session is hidden from grouping surfaces; log and private memory stay.
-   * - `inactive`: no live handle; the Session is archived and private memory deleted.
-   *
-   * `enabled` has no entry: its effects belong to the Session transition and activation. Every step is derived from durable state and safe to repeat,
-   * so a repeat after a crash runs exactly the owed steps and never a second durable write. Callers must hold the lifecycle queue (or run before other lifecycle work).
+   * Converge one Member's external effects onto its durable lifecycle state:
+   * `suspended` keeps the Session and private memory; `archived` hides the
+   * Session from grouping surfaces and keeps the log and memory; `inactive`
+   * archives it and deletes private memory. `enabled` has no entry — its
+   * effects belong to the Session transition and activation. Every step is
+   * idempotent and callers hold the lifecycle queue.
    */
   private async convergeMemberEffects(member: AgentTeamAgentMember): Promise<void> {
     if (member.state === 'enabled') return
@@ -3490,14 +3488,11 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Turn the trusted batch digests into covered records: each lane's live
-   * material is planned fresh and stands down only when its own `delivered`
-   * record hashes to the trusted batch — an unchanged unread set the dead
-   * process really presented. A digest mismatch (new facts, reordered material,
-   * a dropped thread) leaves the lane uncovered, so the activation re-presents
-   * the whole bounded batch instead of trusting a stale record. One authority
-   * for that judgement, so the wake inheriting a staged record and the
-   * recovery carrying its own read answer identically.
+   * Turn trusted batch digests into covered records: each lane's live material
+   * is planned fresh and stands down only when its own `delivered` hashes to
+   * the trusted batch. A mismatch (new facts, reorder, dropped thread) leaves
+   * the lane uncovered so the activation re-presents the bounded batch. One
+   * authority, so a staged-record wake and a recovery read answer identically.
    */
   private verifyRecoveredCoverage(memberId: AgentTeamMemberId, batches: { readonly timely?: string; readonly ordinary?: string },
     sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } | undefined, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): { readonly timely: RecoveredLaneVerdict; readonly ordinary: RecoveredLaneVerdict } {
@@ -4131,16 +4126,11 @@ export default class AgentTeam extends TypertRemoteService {
           trackWriter: chain => { this.trackRouteWriter(chain) },
           onPause: detail => {
             // A stale generation's gate can still fire while its successor is
-            // activating; only the live handle's pause reaches the projection.
-            // The projection is the successor of a write the gate started, and
-            // the same activation lease that let it start decides whether it may
-            // land: the exact Agent this gate was installed for, still alive,
-            // still the mounted binding, the Member still enabled on exactly
-            // this Session, and the Host still accepting (§18.11). A handle
-            // check alone is not a P check — a Member suspended or re-bound
-            // between the gate's own recheck and this projection owns neither
-            // the session nor the diagnostic, so the pause would outlive its
-            // owner and surface on a successor that revoked it.
+            // activating, so only the live handle's pause reaches the projection,
+            // and the same activation lease that let the write start decides
+            // whether it lands (§18.11): exact Agent, mounted binding, Member
+            // enabled on this Session, Host accepting. A handle check alone is
+            // not a P check — otherwise the pause outlives its owner.
             const liveMember = this.requireLedger().getMember(member.memberId)
             if (!activationLeaseHeld({
               accepting: this.accepting,
@@ -5001,13 +4991,10 @@ export default class AgentTeam extends TypertRemoteService {
 
   /**
    * One bounded release attempt for the armed ordinary batch, always invoked
-   * from a fresh stack by the scheduler. The attempt re-verifies the Member's
-   * state synchronously — exact handle identity, enabled, accepting Host, no
-   * transition in flight, no queued non-Team work — and a qualified attempt
-   * always consumes the armed batch: the facts are either presented or stay
-   * owed behind the stop, and the next first fact arms a fresh window. An
-   * unqualified attempt keeps the batch and waits for the next actual
-   * completed turn instead of polling.
+   * from a fresh stack. It re-verifies the Member synchronously (exact handle,
+   * enabled, accepting Host, no transition, no queued non-Team work); a
+   * qualified attempt consumes the batch — facts present or stay owed behind
+   * the stop — while an unqualified one waits for the next completed turn.
    */
   private attemptOrdinaryRelease(memberId: AgentTeamMemberId, via: OrdinaryReleaseVia): void {
     const handle = this.handles.get(memberId)
