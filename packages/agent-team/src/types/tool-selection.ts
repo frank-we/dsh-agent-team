@@ -1,0 +1,79 @@
+import type {
+  AgentTeamMemberId,
+  AgentTeamToolSelection,
+  AgentTeamOperationReceipt,
+  AgentTeamRequestId,
+  AgentTeamToolGrant,
+  AgentTeamToolGrantRef,
+  AgentTeamToolSelectionToken,
+  AgentTeamToolSelectionVersion,
+} from '../types.ts'
+
+/** One explicit choice: preserve a saved grant, or authorize the current directory object. */
+export type AgentTeamToolChoice =
+  | { readonly kind: 'retain'; readonly grantRef: AgentTeamToolGrantRef }
+  | { readonly kind: 'grant'; readonly token: AgentTeamToolSelectionToken }
+
+/** Human-only narrow update of optional tools; it never changes baseline capabilities. */
+export interface AgentTeamSubmitMemberToolSelectionRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly memberId: AgentTeamMemberId
+  readonly expectedSelectionVersion: AgentTeamToolSelectionVersion
+  readonly selected: readonly AgentTeamToolChoice[]
+}
+
+/** Why a tool selection could not be accepted. */
+export type AgentTeamToolSelectionRejection =
+  | 'unauthorized'
+  | 'host-not-ready'
+  | 'member-unavailable'
+  | 'invalid-request'
+  | 'selection-expired'
+  | 'tool-unavailable'
+  | 'tool-conflict'
+
+/** Current availability of an optional-tool object. */
+export type AgentTeamToolAvailability =
+  | { readonly kind: 'available'; readonly token: AgentTeamToolSelectionToken }
+  | { readonly kind: 'unavailable'; readonly reason: 'definition-missing' | 'definition-changed' | 'conflict' | 'confirmation-required' }
+
+/** Read-only directory metadata; unknown origin is not a compatibility verdict. */
+export interface AgentTeamToolOption {
+  readonly name: string
+  readonly description: string
+  readonly source: 'unknown'
+  readonly verification: 'unverified'
+  readonly availability: AgentTeamToolAvailability
+}
+
+/** Whether the current Agent is known to carry a particular optional-tool set. */
+export type AgentTeamToolEffective =
+  | { readonly kind: 'known'; readonly grants: readonly AgentTeamToolGrant[] }
+  | { readonly kind: 'unknown' }
+  | { readonly kind: 'no-live-session' }
+
+/** How the saved tool selection relates to the current runtime effects. */
+export type AgentTeamToolApplication =
+  | { readonly kind: 'applied' }
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'confirmation-required' }
+  | { readonly kind: 'failed'; readonly detail: string }
+
+/** Current tools of one Member, with saved intent separated from effective effects. */
+export interface AgentTeamMemberToolOptionsRequest {
+  readonly memberId: AgentTeamMemberId
+}
+
+export interface AgentTeamMemberToolOptionsResult {
+  readonly saved: AgentTeamToolSelection
+  readonly options: readonly AgentTeamToolOption[]
+  readonly effective: AgentTeamToolEffective
+  readonly application: AgentTeamToolApplication
+}
+
+/** Durable outcome independent of whether the live Agent has applied the saved grants. */
+export type AgentTeamSubmitMemberToolSelectionResult =
+  | { readonly kind: 'accepted'; readonly saved: readonly AgentTeamToolGrant[]; readonly selectionVersion: AgentTeamToolSelectionVersion; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged'; readonly saved: readonly AgentTeamToolGrant[]; readonly selectionVersion: AgentTeamToolSelectionVersion }
+  | { readonly kind: 'conflict'; readonly saved: readonly AgentTeamToolGrant[]; readonly selectionVersion: AgentTeamToolSelectionVersion }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamToolSelectionRejection }

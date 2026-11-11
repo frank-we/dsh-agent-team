@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
-import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
+import { scopeOf, scopeParentOf, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type {
@@ -70,6 +70,8 @@ export interface MemberRuntimeDeps {
   readonly ctx: Context
   /** Resolve one Member's live agent context, or throw when it has none. */
   readonly liveMemberContext: (memberId: AgentTeamMemberId) => Context
+  /** Explicit optional definitions; absence keeps the baseline-only policy. */
+  readonly optionalDefinitions?: (memberId: AgentTeamMemberId, scope: ScopeKey) => ReadonlyMap<string, ToolDefinition>
   /** Agent ids with a turn in flight; shared by reference with the service. */
   readonly runningAgents: ReadonlySet<SessionId>
 }
@@ -133,12 +135,11 @@ export class MemberRuntime {
     this.memberToolBindings.set(memberId, bindings)
     agentCtx.tools.guard(execution => {
       if (execution.agent !== scope) return undefined
-      if (!this.enforcedToolAllow.get(memberId)?.includes(execution.name)) {
-        return `Tool "${execution.name}" is not declared for this Team Member`
-      }
-      if (tools.get(execution.name, scope) !== bindings.get(execution.name)) {
-        return `Team Member tool replaced: ${execution.name}`
-      }
+      const optional = execution.agent === undefined ? undefined : this.deps.optionalDefinitions?.(memberId, execution.agent)
+      const definition = this.enforcedToolAllow.get(memberId)?.includes(execution.name)
+        ? bindings.get(execution.name) : optional?.get(execution.name)
+      if (definition === undefined) return `Tool "${execution.name}" is not declared for this Team Member`
+      if (tools.get(execution.name, scope) !== definition) return `Team Member tool replaced: ${execution.name}`
       return undefined
     })
     agentCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
@@ -147,6 +148,11 @@ export class MemberRuntime {
       const allow = new Set(this.enforcedToolAllow.get(memberId))
       for (const name of allow) {
         if (tools.get(name, scope) !== bindings.get(name)) throw new Error(`Team Member tool replaced: ${name}`)
+      }
+      const optional = scope === undefined ? undefined : this.deps.optionalDefinitions?.(memberId, scope)
+      for (const [name, definition] of optional ?? []) {
+        if (tools.get(name, scope) !== definition) throw new Error(`Team Member optional tool replaced: ${name}`)
+        allow.add(name)
       }
       const schemas = new Map(tools.schemas(scope).map(schema => [schema.name, schema]))
       return {
@@ -159,6 +165,11 @@ export class MemberRuntime {
       }
     })
     return bindings
+  }
+
+  /** Original preset names reserved against optional-tool replacement. */
+  baselineNames(memberId: AgentTeamMemberId): ReadonlySet<string> {
+    return new Set([...this.memberToolBindings.get(memberId)?.keys() ?? [], ...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
   }
 
   /** Whether the live surface is known to reflect exactly this capability intent; an absent record never matches. */

@@ -730,6 +730,17 @@ const memberModelTargetSubmitted: Op<'team/member-model-target-submitted'> = {
   },
 }
 
+const memberToolSelectionSubmitted: Op<'team/member-tool-selection-submitted'> = {
+  ...opBase('operation:protocol-tool-selection', 'request:protocol-tool-selection', 46),
+  previousOperationId,
+  kind: 'team/member-tool-selection-submitted',
+  data: {
+    member: { ...fixtureMember, toolSelection: { version: 1 as import('../src/types.ts').AgentTeamToolSelectionVersion, grants: [] } },
+    submission: { requestId: requestId('request:protocol-tool-selection'), memberId,
+      expectedSelectionVersion: 0 as import('../src/types.ts').AgentTeamToolSelectionVersion, selected: [] },
+  },
+}
+
 /**
  * Route admission fixtures. Their request ids are the derived identities the
  * Host write path itself computes from the attempt, so the retry harness that
@@ -1053,6 +1064,24 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         handle: 'protocol-agent-two',
         description: memberUpdated.data.member.description,
       }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-tool-selection-submitted': {
+    stored: memberToolSelectionSubmitted,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.submitMemberToolSelection({ ...memberToolSelectionSubmitted.data.submission,
+          actor: human, resolve: () => { throw new Error('replayed submission must not resolve expired credentials') } })
+        if (out.value.kind !== 'accepted') throw new Error('expected accepted tool replay')
+        return { ...out, value: out.value.receipt }
+      },
+      changed: () => ledger.submitMemberToolSelection({ ...memberToolSelectionSubmitted.data.submission,
+        memberId: otherMemberId, actor: human,
+        resolve: () => { throw new Error('request collision must not resolve credentials') } }),
+      changedOutcome: 'resolved-conflict',
     },
     legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'derived', inbox: 'none' },

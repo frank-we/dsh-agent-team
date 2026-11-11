@@ -15,6 +15,28 @@ export type AgentTeamTargetVersion = BrandedNumber<'AgentTeamTargetVersion'>
 /** Stable durable reference to one accepted Member model target; replaying the ledger re-derives the same ref. */
 export type AgentTeamReceiptRef = Branded<'AgentTeamReceiptRef'>
 
+/** Version of one Member's saved optional-tool selection. */
+export type AgentTeamToolSelectionVersion = BrandedNumber<'AgentTeamToolSelectionVersion'>
+
+/** Durable reference to one explicitly accepted optional-tool grant. */
+export type AgentTeamToolGrantRef = Branded<'AgentTeamToolGrantRef'>
+
+/** Process-local selection credential for an exact current global definition. */
+export type AgentTeamToolSelectionToken = Branded<'AgentTeamToolSelectionToken'>
+
+/** Human-accepted tool identity; availability and runtime bindings are derived separately. */
+export interface AgentTeamToolGrant {
+  readonly grantRef: AgentTeamToolGrantRef
+  readonly name: string
+  readonly declarationDigest: string
+}
+
+/** Saved optional-tool grants, independent of the baseline capability allow-list. */
+export interface AgentTeamToolSelection {
+  readonly version: AgentTeamToolSelectionVersion
+  readonly grants: readonly AgentTeamToolGrant[]
+}
+
 /** Stable identifier of one uploaded composer attachment (cache, not archive). */
 export type AgentTeamAttachmentId = Branded<'AgentTeamAttachmentId'>
 
@@ -98,6 +120,8 @@ export interface AgentTeamAgentMember {
   readonly model?: AgentTeamModelSelection | undefined
   /** Durable capability intent; see AgentTeamMemberCapabilities. */
   readonly capabilities?: AgentTeamMemberCapabilities | undefined
+  /** Explicitly saved optional-tool grants; omission authorizes none. */
+  readonly toolSelection?: AgentTeamToolSelection | undefined
   /** Host-internal namespace; never exposed through Client projections. */
   readonly privateMemoryPath: string
   /** Durable lifecycle state. `enabled`/`suspended` are the reversible working pair; `archived` hides the Member everywhere while keeping its Session log and private memory recoverable (no restore entry point yet); `inactive` is irreversible removal with data cleanup. */

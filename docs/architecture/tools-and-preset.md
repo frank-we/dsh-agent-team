@@ -4,7 +4,9 @@ English | [中文](tools-and-preset.zh.md)
 
 The explicit `team-member` preset is the only Team Member composition. It adds coding capability rows (shell, filesystem/search, web search and fetch, background jobs, the skill loader tool, compaction), collaboration guidance/tools, Harness Workspace instruction discovery, and bounded private-memory context. Skill discovery itself is not a preset row: each Member's provider is Host-registered on its agent scope (see Host authority). Ordinary Sessions remain outside this roster and receive no Team prompt sections, tools, or Member memory.
 
-Every Member starts restricted to the tool definitions contributed by its selected preset, plus the explicitly shared `working_directory` tool. Host-global tools are excluded. `capabilities.tools.allow` can only narrow this baseline; it cannot authorize a Host or later plugin tool. The seven Team tools and `working_directory` remain available.
+Every Member starts restricted to its preset tools plus `working_directory`. `capabilities.tools.allow` only narrows that baseline. Optional global tools require a separate explicit Human grant; the seven Team tools and `working_directory` remain available.
+
+Optional grants reuse currently registered Host-global definitions without loading or configuring plugins. Team installs Agent-owned wrappers that retain the original tool metadata and execution pipeline. A wrapper checks the exact Agent, Session, live grant and original definition immediately before calling its body; a replaced definition needs new confirmation. Ordinary Sessions and other Members are unchanged by a grant.
 
 The Host captures those definitions before Agent publication, filters request schemas during prompt assembly, and guards direct and nested execution. Later own-scope tools are hidden from requests and denied execution; replacing an allowed definition rejects request assembly and execution. Capability edits retain the original bindings. These checks apply to the exact Member, not ordinary Agents or delegated child scopes.
 

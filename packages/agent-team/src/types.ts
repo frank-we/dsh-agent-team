@@ -4,6 +4,7 @@ import type { AgentTeamAttachmentId, AgentTeamProjectRef } from './types/entitie
 export type * from "./types/entities.ts"
 export type * from "./types/operations.ts"
 export type * from "./types/requests-results.ts"
+export type * from "./types/tool-selection.ts"
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {

@@ -161,6 +161,10 @@ A migration follows the same rule at its own granularity: the compaction's marke
   Removal from archived stays available as the data hygiene path, and there is deliberately no restore entry point this round (mirroring archived dsh sessions). Ledgers written before Project archival omit `project.state`; the record schema normalizes it to `active` at load.
 
 ## Member capabilities and skills
+
+Optional tools use a separate Member `toolSelection` containing grants and a monotonic selection version. `memberToolOptions` projects saved intent, current global options, known effective grants or an unknown/no-live-session state, and application status. `submitMemberToolSelection` accepts only owner-Peer calls without an Agent initiator; bare in-process calls have no authority. It checks durable request identity before the selection-version fence and current credentials, commits only this field, and never wakes a model. Legacy capability edits cannot clear it.
+
+Runtime credentials bind an exact global definition in this Host instance. Replacement or disappearance invalidates them; Host restart preserves intent but requires explicit confirmation. A normal Session replacement rebuilds wrappers only from still-verifiable proofs. Application claims true idle through `runMaintenance`; failures keep saved intent and report the verified previous set or unknown effects. Team drains legally started bodies and releases its wrappers, never the original plugin or shared data.
 - Member capabilities (`capabilities` on the Member entity: reserved `tools.allow`, `skills.allow`) are durable intent carried verbatim by every lifecycle operation. Committing performs no known-name validation so old ledgers stay replayable across Harness upgrades; divergence is derived at activation as non-persisted `capabilityWarnings`. `tools.allow` is a deliberate interface reservation: it has no UI write path today.
 
   Edits follow the partial-update semantics of `model`: an omitted field keeps the stored value and an explicit `null` clears it, so a caller that does not manage capabilities can leave the field out and any Remote-written override survives.

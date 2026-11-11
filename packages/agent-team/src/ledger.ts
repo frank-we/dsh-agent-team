@@ -190,6 +190,13 @@ import type {
   AgentTeamSubmitMemberModelTargetRequest,
   AgentTeamSubmitMemberModelTargetResult,
   AgentTeamTargetVersion,
+  AgentTeamToolGrant,
+  AgentTeamToolGrantRef,
+  AgentTeamToolSelectionVersion,
+  AgentTeamToolSelectionRejection,
+  AgentTeamSubmitMemberToolSelectionRequest,
+  AgentTeamSubmitMemberToolSelectionResult,
+  AgentTeamMemberToolSelectionSubmittedOperation,
   AgentTeamView,
   AgentTeamViewRequest,
 } from './types.ts'
@@ -733,6 +740,17 @@ function modelTargetReceiptOf(operationId: AgentTeamOperationId): AgentTeamRecei
   return `receipt:${operationId.slice('operation:'.length)}` as AgentTeamReceiptRef
 }
 
+/** Current-source validation used only for a fresh acceptance inside the ledger queue. */
+export type AgentTeamToolChoiceResolution =
+  | { readonly kind: 'resolved'; readonly grants: readonly AgentTeamToolGrant[] }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamToolSelectionRejection }
+
+/** Host-authorized tool submission; credentials are resolved only after retry and version checks. */
+export interface AgentTeamAuthorizedToolSelectionRequest extends AgentTeamSubmitMemberToolSelectionRequest {
+  readonly actor: AgentTeamHumanActor
+  readonly resolve: (prior: AgentTeamAgentMember) => AgentTeamToolChoiceResolution
+}
+
 /** The fresh outcomes a model target submission can produce; rejections are mapped before the ledger is reached. The accepted variant carries the committing operation's full receipt for the Host's invalidation, which the Remote shape does not expose. */
 export type AgentTeamSubmitMemberModelTargetOutcome =
   | (Extract<AgentTeamSubmitMemberModelTargetResult, { readonly kind: 'accepted' }> & { readonly operationReceipt: AgentTeamOperationReceipt })
@@ -1074,6 +1092,7 @@ export class AgentTeamLedger {
       this.assertHandleAvailable(request.workspaceId, handle)
       this.assertModelSelection(request.member.model)
       this.assertCapabilities(request.member.capabilities)
+      if (request.member.toolSelection !== undefined) throw new Error('Initial Member creation cannot grant optional tools')
       const member = Object.freeze({
         ...request.member, handle, description, presetId, state: 'enabled' as const,
         ...(request.member.model === undefined ? {} : { model: Object.freeze({ ...request.member.model }) }),
@@ -1220,6 +1239,61 @@ export class AgentTeamLedger {
       currentTarget: current === undefined ? null : modelTargetOf(current),
       currentTargetVersion: (this.state.modelTargetVersions.get(request.memberId) ?? 0) as AgentTeamTargetVersion,
     }
+  }
+
+  /** Read saved optional-tool grants without consulting the current runtime registry. */
+  toolSelectionOf(memberId: AgentTeamMemberId): { readonly saved: readonly AgentTeamToolGrant[]; readonly selectionVersion: AgentTeamToolSelectionVersion } {
+    const selection = this.state.members.get(memberId)?.toolSelection
+    return { saved: selection?.grants ?? [], selectionVersion: selection?.version ?? 0 as AgentTeamToolSelectionVersion }
+  }
+
+  /** Commit one narrow optional-tool edit after durable retry identity and the selection-version fence. */
+  submitMemberToolSelection(request: AgentTeamAuthorizedToolSelectionRequest): Promise<AgentTeamLedgerResult<AgentTeamSubmitMemberToolSelectionResult>> {
+    return this.enqueue(async () => {
+      this.assertHumanActor(request.actor)
+      const existing = this.state.byRequest.get(request.requestId)
+      const current = this.toolSelectionOf(request.memberId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/member-tool-selection-submitted') return this.resolved({ kind: 'conflict', ...current })
+        const { resolve: _resolve, actor: _actor, ...submission } = request
+        if (!this.sameActor(existing.actor, request.actor) || !isDeepStrictEqual(existing.data.submission, submission)) {
+          return this.resolved({ kind: 'conflict', ...current })
+        }
+        const selection = existing.data.member.toolSelection!
+        return this.resolved({ kind: 'accepted', saved: selection.grants, selectionVersion: selection.version, receipt: this.receipt(existing) })
+      }
+      const prior = this.state.members.get(request.memberId)
+      if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived') {
+        return this.resolved({ kind: 'rejected', reason: 'member-unavailable' })
+      }
+      if (request.expectedSelectionVersion !== current.selectionVersion) return this.resolved({ kind: 'conflict', ...current })
+      const resolved = request.resolve(prior)
+      if (resolved.kind === 'rejected') return this.resolved(resolved)
+      const names = new Set<string>()
+      const refs = new Set<AgentTeamToolGrantRef>()
+      for (const grant of resolved.grants) {
+        if (grant.name.trim() === '' || !/^tool-grant:[^:]+$/.test(grant.grantRef) || !/^[a-f0-9]{64}$/.test(grant.declarationDigest)
+          || names.has(grant.name) || refs.has(grant.grantRef)) return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+        names.add(grant.name)
+        refs.add(grant.grantRef)
+      }
+      if (isDeepStrictEqual(current.saved, resolved.grants)) return this.resolved({ kind: 'unchanged', ...current })
+      if (current.selectionVersion === Number.MAX_SAFE_INTEGER) return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+      const version = current.selectionVersion + 1 as AgentTeamToolSelectionVersion
+      const grants = Object.freeze(resolved.grants.map(grant => Object.freeze({ ...grant })))
+      const { resolve: _resolve, actor: _actor, ...submission } = request
+      const operation: AgentTeamMemberToolSelectionSubmittedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()),
+        kind: 'team/member-tool-selection-submitted',
+        data: Object.freeze({
+          member: Object.freeze({ ...prior, toolSelection: Object.freeze({ version, grants }) }),
+          submission: Object.freeze({ ...submission, selected: Object.freeze(submission.selected.map(choice => Object.freeze({ ...choice }))) }),
+        }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({ kind: 'accepted', saved: grants, selectionVersion: version, receipt: this.receipt(operation) })
+    })
   }
 
   resumeMember(request: AgentTeamAuthorizedSetMemberStateRequest): Promise<AgentTeamLedgerResult<AgentTeamDurableMemberResult>> {
@@ -3589,6 +3663,7 @@ export class AgentTeamLedger {
       case 'team/member-session-recycled':
       case 'team/member-updated':
       case 'team/member-model-target-submitted':
+      case 'team/member-tool-selection-submitted':
       case 'team/member-removed':
         return this.memberWorkspaceScopes(operation.data.member.memberId)
       case 'team/member-archived':
@@ -3771,6 +3846,7 @@ export class AgentTeamLedger {
       case 'team/member-session-recycled':
       case 'team/member-updated':
       case 'team/member-model-target-submitted':
+      case 'team/member-tool-selection-submitted':
       case 'team/project-member-added':
       case 'team/thread-read':
       case 'team/control-read':
@@ -3886,7 +3962,8 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/member-added') {
       assertHuman()
       const { member, projectRefs } = operation.data
-      if (projection.members.has(member.memberId) || new Set(projectRefs).size !== projectRefs.length) throw new Error('invalid Member creation')
+      if (projection.members.has(member.memberId) || new Set(projectRefs).size !== projectRefs.length
+        || member.toolSelection !== undefined) throw new Error('invalid Member creation')
       this.addRef(refs, member.memberId)
       for (const projectRef of projectRefs) {
         const project = projection.projects.get(projectRef)
@@ -4011,7 +4088,8 @@ export class AgentTeamLedger {
       if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived' || operation.data.member.state !== prior.state
         || operation.data.member.sessionId !== prior.sessionId || operation.data.member.workspaceId !== prior.workspaceId
         || operation.data.member.presetId !== prior.presetId
-        || operation.data.member.privateMemoryPath !== prior.privateMemoryPath) throw new Error('invalid Member update')
+        || operation.data.member.privateMemoryPath !== prior.privateMemoryPath
+        || !isDeepStrictEqual(operation.data.member.toolSelection, prior.toolSelection)) throw new Error('invalid Member update')
       // The renamed handle must stay unique among the live Members sharing any Workspace participation.
       const normalized = operation.data.member.handle.normalize('NFKC').trim().toLowerCase()
       for (const other of projection.members.values()) {
@@ -4021,6 +4099,31 @@ export class AgentTeamLedger {
       if (normalized === this.humanHandle.normalize('NFKC').trim().toLowerCase()) throw new Error('invalid Member update handle')
       return
     }
+    if (operation.kind === 'team/member-tool-selection-submitted') {
+      assertHuman()
+      const prior = projection.members.get(operation.data.member.memberId)
+      const selection = operation.data.member.toolSelection
+      const submission = operation.data.submission
+      if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived' || selection === undefined
+        || submission.memberId !== prior.memberId || submission.requestId !== operation.requestId
+        || submission.expectedSelectionVersion !== (prior.toolSelection?.version ?? 0)
+        || selection.version !== submission.expectedSelectionVersion + 1) throw new Error('invalid tool selection acceptance')
+      const { toolSelection: _previous, ...previousFacts } = prior
+      const { toolSelection: _next, ...nextFacts } = operation.data.member
+      if (!isDeepStrictEqual(previousFacts, nextFacts) || selection.grants.length !== submission.selected.length
+        || new Set(selection.grants.map(grant => grant.name)).size !== selection.grants.length
+        || new Set(selection.grants.map(grant => grant.grantRef)).size !== selection.grants.length) throw new Error('invalid tool selection fields')
+      for (const [index, choice] of submission.selected.entries()) {
+        const grant = selection.grants[index]!
+        if (choice.kind === 'retain') {
+          const original = prior.toolSelection?.grants.find(value => value.grantRef === choice.grantRef)
+          if (original === undefined || !isDeepStrictEqual(original, grant)) throw new Error('invalid retained tool grant')
+        } else {
+          this.addRef(refs, grant.grantRef)
+        }
+      }
+      return
+    }
     if (operation.kind === 'team/member-model-target-submitted') {
       assertHuman()
       const prior = projection.members.get(operation.data.member.memberId)
@@ -4028,7 +4131,8 @@ export class AgentTeamLedger {
         || operation.data.member.sessionId !== prior.sessionId || operation.data.member.workspaceId !== prior.workspaceId
         || operation.data.member.handle !== prior.handle || operation.data.member.description !== prior.description
         || operation.data.member.presetId !== prior.presetId
-        || operation.data.member.privateMemoryPath !== prior.privateMemoryPath) throw new Error('invalid model target submission')
+        || operation.data.member.privateMemoryPath !== prior.privateMemoryPath
+        || !isDeepStrictEqual(operation.data.member.toolSelection, prior.toolSelection)) throw new Error('invalid model target submission')
       // The acceptance moves only the model overlay, and the recorded version
       // must be exactly the next one this Member's target sequence produced.
       if (!isDeepStrictEqual(modelTargetOf(operation.data.member), operation.data.model)) throw new Error('invalid model target submission')
@@ -4968,6 +5072,10 @@ export class AgentTeamLedger {
         target.modelTargetVersions.set(operation.data.member.memberId, (target.modelTargetVersions.get(operation.data.member.memberId) ?? 0) + 1)
         target.modelTargetReceipts.set(operation.data.member.memberId, modelTargetReceiptOf(operation.operationId))
       }
+      return
+    }
+    if (operation.kind === 'team/member-tool-selection-submitted') {
+      target.members.set(operation.data.member.memberId, operation.data.member)
       return
     }
     if (operation.kind === 'team/member-model-target-submitted') {
@@ -7462,6 +7570,7 @@ export class AgentTeamLedger {
       && left.handle === right.handle && left.description === right.description && left.presetId === right.presetId
       && isDeepStrictEqual(left.model ?? undefined, right.model ?? undefined)
       && left.privateMemoryPath === right.privateMemoryPath
+      && isDeepStrictEqual(left.toolSelection, right.toolSelection)
   }
 
   private sameActor(left: AgentTeamActor, right: AgentTeamActor): boolean {
