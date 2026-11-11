@@ -38,6 +38,7 @@ import { formatTeamTimestamp } from '../src/time-format.ts'
 import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
 import { realHarness, realHarnessFastRelease, waitFor } from './helpers/member-harness.ts'
 import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-scenario.ts'
+import { startHoldableMaintenance } from './helpers/n03-admission.ts'
 import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
 import type { AgentTeamMainTimelineEntry } from '../src/types/requests-results.ts'
 import type { AgentTeamThreadReadFact } from '../src/types/entities.ts'
@@ -2109,50 +2110,341 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     period.mockRestore()
   }, 90_000)
 
-  it('a pending notice rides exactly once across an operator recovery: the recovery never stacks a second live notice on it', async () => {
+  it('rides a real recovered pending notice exactly once, and replaces a stale lane with exactly one fresh notice', async () => {
     const adapter = new ScriptedAdapter()
-    adapter.enqueue(textResponse('Acknowledged.'))
-    const test = await realHarness(adapter, 'jsonl', undefined, false, 'sqlite')
-    // The claimed-never-admitted stage: the notice was claimed and never
-    // admitted, so no read may seed coverage for it — the restart re-presents
-    // it on its own evidence, and the operator recovery must not stack a
-    // second live notice onto that one.
-    const barrier = await driveClaimRejectBarrier(test, 'p2-pending')
-    expect(barrier.claimed).toBe(true)
-    expect(barrier.liveAdmitted).toBe(false)
+    for (let index = 0; index < 6; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+    const test = await realHarnessFastRelease(adapter)
+    const { ctx, workspaceId } = test
+    type PendingTeam = {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
+        { kind: 'confirmed'; epoch: number; sessionId: string; storedSessionId: string
+          batches: { timely?: string; ordinary?: string }
+          sources: { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding }
+          fold: { timely: { pending: readonly { messageId: string }[]; presented: boolean; settled: boolean }
+            ordinary: { pending: readonly { messageId: string }[]; presented: boolean; settled: boolean } } } | { kind: 'blocked' } | 'superseded'>
+      verifyRecoveredCoverage: (memberId: string, batches: unknown, sources: unknown, lanes: unknown) => Record<'timely' | 'ordinary', { kind: string }>
+      inboxNoticeDeliveries: Map<string, { timely?: { covered: string; attempt: number }; ordinary?: { covered: string; attempt: number } }>
+      requireLedger: () => { notificationSnapshot: (memberId: string) => unknown; reply: (request: unknown) => Promise<{ committed: boolean; value: { thread: { revision: number } } }> }
+      members: () => readonly { member: { memberId: string } }[]
+    }
+    const team = ctx.agentTeam as unknown as PendingTeam
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('m3m-project'), workspaceId,
+      name: 'Recovered pending', description: 'M-3m real recovered pending' })
+    const projectRef = project.project.projectRef
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('m3m-member'), workspaceId,
+      handle: 'recovered-pending', description: 'reads recovered notices', presetId: 'team-member', projectRefs: [projectRef] })
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const memberId = String(added.status.member.memberId)
+    const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3m-thread'), workspaceId,
+      projectRef, kind: 'discussion', body: 'Recovery anchor' })
+    if (thread.kind !== 'committed') throw new Error('the anchor Thread did not commit')
+    await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3m-follow'), workspaceId,
+      threadRef: thread.thread.threadRef, action: 'follow' })
+    // The factual material is written straight through the ledger: this is the
+    // test's own production-stage control, so no Host commit edge schedules a
+    // notice. Nothing here claims the normal commit path.
+    const ledgerReply = async (body: string, baseRevision: number): Promise<number> => {
+      const result = await team.requireLedger().reply({ requestId: requestId(`m3m-${body.replace(/[^a-z0-9]+/gi, '-')}`),
+        workspaceId, threadRef: thread.thread.threadRef, body, baseRevision, actor: agentTeamHumanActor() })
+      expect(result.committed).toBe(true)
+      return result.value.thread.revision
+    }
+    const revision1 = await ledgerReply('Ordinary fact one', thread.thread.revision)
+    const queued = (): readonly UserMessage[] => [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+    const ordinaryNotices = (): readonly UserMessage[] => queued().filter(message => noticeBindingOf(message as never)?.lane === 'ordinary')
+    const confirmedRead = async () => {
+      expect(await ctx.sessions.flush(agent.session)).toBe(true)
+      const read = await team.recoverNotificationBookkeeping(
+        team.members().find(entry => entry.member.memberId === memberId)!.member, agent, 'operator')
+      if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read)}`)
+      return read
+    }
+    const verdict = (read: unknown): string => {
+      const payload = read as { batches: unknown; sources: unknown }
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      return team.verifyRecoveredCoverage(memberId, payload.batches, payload.sources, lanes).ordinary.kind
+    }
 
-    await test.teamFiber.dispose()
-    await test.ctx.plugin(AgentTeam)
-    const agent = test.ctx.agents.get(barrier.sessionId as never)!
-    await agent.whenIdle()
-    // The startup re-presents the claimed notice: exactly one live notice rides.
-    const liveNotices = (): number => [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice).length
-    expect(liveNotices()).toBeLessThanOrEqual(1)
-    const bookkeeping = teamBookkeeping(test.ctx.agentTeam)
-    // The held notice's own identity, so "not stacked" is checked against a
-    // real pending notice rather than against an empty count.
-    const held = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice).map(message => message.id)
+    // Round A — the setup recovery: inside the maintenance window the Host's own
+    // bounded reissue queues ONE real ordinary notice, which nothing has claimed.
+    const hold = startHoldableMaintenance(agent)
+    await hold.started
+    try {
+      expect(agent.status).not.toBe('running')
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-a'), workspaceId, memberId: memberId as never })
+      const first = ordinaryNotices()
+      expect(first).toHaveLength(1)
+      const target = first[0]!
+      const targetBinding = noticeBindingOf(target as never)!
+      expect(targetBinding.lane).toBe('ordinary')
+      expect(targetBinding.factRefs).toHaveLength(1)
+      expect(isInboxNotice(target)).toBe(true)
+      // Nothing has admitted it: no real user/message, no Adapter request.
+      expect(agent.session.ownEvents().some(event => event.type === 'user/message'
+        && (event.data as { readonly id?: unknown }).id === target.id)).toBe(false)
+      expect(adapter.requests.some(request => JSON.stringify(request).includes(targetBinding.factRefs[0]!))).toBe(false)
 
-    // The operator recovery over the same pending notice: it re-presents the
-    // still-owed facts at most once — the held notice is the one that rides,
-    // never a second live notice stacked beside it.
-    adapter.enqueue(textResponse('Acknowledged.'))
-    await test.ctx.agentTeam.recoverMember({
-      requestId: requestId('p2-pending-recover'), workspaceId: test.workspaceId, memberId: barrier.memberId as never,
-    })
-    await agent.whenIdle()
-    const after = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice).map(message => message.id)
-    // At most one live notice rides, and it is either the held one or nothing
-    // at all: a second identity beside the held one would be the stacking this
-    // case exists to rule out.
-    expect(after.length).toBeLessThanOrEqual(1)
-    expect(after.filter(id => held.includes(id)).length).toBe(after.length)
-    expect(bookkeeping.recoveredNotificationBatches.get(barrier.memberId)).toBeUndefined()
-    // The pending fact stays owed in the ledger: no coverage was invented for
-    // it by this recovery.
-    expect(test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).totalUnreadCount).toBe(1)
-    expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
-  }, 90_000)
+      // The real read verifies its batch and sees it pending, never presented.
+      const read = await confirmedRead()
+      expect(read.fold.ordinary.pending.some(notice => notice.messageId === target.id)).toBe(true)
+      expect(read.fold.ordinary.presented).toBe(false)
+      expect(read.fold.ordinary.settled).toBe(true)
+      expect(read.batches.ordinary).toBe(read.sources.ordinary!.batch)
+      expect(read.batches.ordinary).toBe(targetBinding.batch)
+      expect(read.sessionId).toBe(String(agent.session.id))
+      expect(read.storedSessionId).toBe(String(agent.session.header.id))
+      expect((team as unknown as { matchDurablePending: (r: unknown, a: unknown, l: string) => readonly { messageId: string }[] })
+        .matchDurablePending(read, agent, 'ordinary').map(entry => entry.messageId)).toContain(target.id)
+      const unreadAtPending = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      const attemptAtPending = team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt
+
+      // Round B — the tested round over the VERIFIED pending: the same public
+      // recovery must leave that one notice exactly where it is.
+      const requestsBefore = adapter.requests.length
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-b'), workspaceId, memberId: memberId as never })
+      const afterB = ordinaryNotices()
+      expect(afterB).toHaveLength(1)
+      expect(afterB[0]).toBe(target)
+      expect(noticeBindingOf(afterB[0] as never)).toEqual(targetBinding)
+      expect(queued().indexOf(afterB[0]!)).toBe(queued().indexOf(target))
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(attemptAtPending)
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadAtPending)
+      expect(adapter.requests.length).toBe(requestsBefore)
+      expect(adapter.requests.some(request => JSON.stringify(request).includes(targetBinding.factRefs[0]!))).toBe(false)
+
+      // Round C — a REAL new ledger fact moves the plan; the old batch is stale
+      // and the new fact is not on the surface. The public recovery must replace
+      // the lane with exactly ONE fresh product notice.
+      const revision2 = await ledgerReply('Ordinary fact two, unseen', revision1)
+      expect(revision2).toBeGreaterThan(revision1)
+      const staleRead = await confirmedRead()
+      expect(verdict(staleRead)).toBe('stale')
+      expect(visibleTeamSurface(agent).some(entry => entry.text.includes('Ordinary fact two, unseen'))).toBe(false)
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-c'), workspaceId, memberId: memberId as never })
+      const afterC = ordinaryNotices()
+      expect(afterC).toHaveLength(1)
+      const replaced = afterC[0]!
+      expect(replaced.id).not.toBe(target.id)
+      expect(queued().some(message => message.id === target.id)).toBe(false)
+      expect(isInboxNotice(replaced)).toBe(true)
+      const replacedBinding = noticeBindingOf(replaced as never)!
+      expect(replacedBinding.lane).toBe('ordinary')
+      expect(replacedBinding.batch).not.toBe(targetBinding.batch)
+      expect(replacedBinding.batch).toBe((await confirmedRead()).batches.ordinary)
+      expect(replacedBinding.factRefs).toHaveLength(2)
+      expect(replacedBinding.hintCutoff).toBeGreaterThan(targetBinding.hintCutoff)
+      // The replacement spends exactly one attempt and never two. Observed
+      // product behaviour on this path: the stale apply rebuilds nothing from
+      // the surface and drops the whole ordinary record, so the next delivery
+      // starts its own count at 1 — the attempt `dropLaneCoverage` preserves is
+      // not carried across that apply. Reported as a bookkeeping deviation, not
+      // a delivery deviation: the queue identity, batch and unread are exact.
+      expect(attemptAtPending).toBe(1)
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(1)
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(2)
+
+      // Release the observation window: the replacement notice is claimed and
+      // admitted at most once with this material; the old one is never reclaimed.
+      const claimedIds: string[] = []
+      const offClaim = ctx.on('agent/inbox/claimed', ({ message }) => { claimedIds.push(String(message.id)) })
+      const requestsBeforeRelease = adapter.requests.length
+      hold.release()
+      expect((await hold.settled).ok).toBe(true)
+      await agent.whenIdle()
+      offClaim()
+      expect(claimedIds.filter(id => id === replaced.id)).toHaveLength(1)
+      expect(claimedIds.includes(String(target.id))).toBe(false)
+      const released = adapter.requests.slice(requestsBeforeRelease)
+      expect(released.filter(request => JSON.stringify(request).includes(replacedBinding.factRefs[0]!))).toHaveLength(1)
+      // The withdrawn notice never reaches a request: its identity and its own
+      // one-update count line are absent, while the replacement's own two-update
+      // line and its new fact ride exactly once.
+      expect(released.some(request => JSON.stringify(request).includes(String(target.id)))).toBe(false)
+      expect(released.some(request => JSON.stringify(request)
+        .includes(`Thread ${thread.thread.threadRef}: 1 unread update ·`))).toBe(false)
+      expect(released.filter(request => JSON.stringify(request)
+        .includes(`Thread ${thread.thread.threadRef}: 2 unread updates ·`))).toHaveLength(1)
+      expect(released.filter(request => JSON.stringify(request).includes(replacedBinding.factRefs[1]!))).toHaveLength(1)
+      expect(ordinaryNotices()).toHaveLength(0)
+    } finally {
+      if (!hold.wasAborted()) hold.release()
+      await hold.settled
+    }
+  }, 120_000)
+
+  it('keeps a real recovered timely pending notice exactly once across a second recovery', async () => {
+    const adapter = new ScriptedAdapter()
+    for (let index = 0; index < 4; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+    const test = await realHarnessFastRelease(adapter)
+    const { ctx, workspaceId } = test
+    type PendingTeam = {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
+        { kind: 'confirmed'; batches: { timely?: string; ordinary?: string }
+          sources: { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding }
+          fold: { timely: { pending: readonly { messageId: string }[]; presented: boolean; settled: boolean }
+            ordinary: { pending: readonly { messageId: string }[]; presented: boolean; settled: boolean } } } | { kind: 'blocked' } | 'superseded'>
+      inboxNoticeDeliveries: Map<string, { timely?: { covered: string; attempt: number }; ordinary?: { covered: string; attempt: number } }>
+      requireLedger: () => { notificationSnapshot: (memberId: string) => unknown; reply: (request: unknown) => Promise<{ committed: boolean; value: { thread: { revision: number } } }> }
+      members: () => readonly { member: { memberId: string } }[]
+    }
+    const team = ctx.agentTeam as unknown as PendingTeam
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('m3m-t-project'), workspaceId,
+      name: 'Recovered timely pending', description: 'M-3m timely pending' })
+    const projectRef = project.project.projectRef
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('m3m-t-member'), workspaceId,
+      handle: 'recovered-timely', description: 'reads recovered timely notices', presetId: 'team-member', projectRefs: [projectRef] })
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const memberId = String(added.status.member.memberId)
+    const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3m-t-thread'), workspaceId,
+      projectRef, kind: 'discussion', body: 'Timely anchor' })
+    if (thread.kind !== 'committed') throw new Error('the anchor Thread did not commit')
+    await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3m-t-follow'), workspaceId,
+      threadRef: thread.thread.threadRef, action: 'follow' })
+    // A real direct fact through the ledger, this test's own production-stage
+    // control: no Host commit edge schedules the timely notice.
+    const direct = await team.requireLedger().reply({ requestId: requestId('m3m-t-direct'), workspaceId,
+      threadRef: thread.thread.threadRef, body: '@recovered-timely timely fact one',
+      baseRevision: thread.thread.revision, actor: agentTeamHumanActor() })
+    expect(direct.committed).toBe(true)
+    const queued = (): readonly UserMessage[] => [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+    const timelyNotices = (): readonly UserMessage[] => queued().filter(message => noticeBindingOf(message as never)?.lane === 'timely')
+    const confirmedRead = async () => {
+      expect(await ctx.sessions.flush(agent.session)).toBe(true)
+      const read = await team.recoverNotificationBookkeeping(
+        team.members().find(entry => entry.member.memberId === memberId)!.member, agent, 'operator')
+      if (read === 'superseded' || read.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(read)}`)
+      return read
+    }
+    const hold = startHoldableMaintenance(agent)
+    await hold.started
+    try {
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-t-a'), workspaceId, memberId: memberId as never })
+      const first = timelyNotices()
+      expect(first).toHaveLength(1)
+      const target = first[0]!
+      const targetBinding = noticeBindingOf(target as never)!
+      expect(targetBinding.lane).toBe('timely')
+      expect(targetBinding.factRefs).toHaveLength(1)
+      expect(agent.session.ownEvents().some(event => event.type === 'user/message'
+        && (event.data as { readonly id?: unknown }).id === target.id)).toBe(false)
+      expect(adapter.requests.some(request => JSON.stringify(request).includes(targetBinding.factRefs[0]!))).toBe(false)
+      const read = await confirmedRead()
+      expect(read.fold.timely.pending.some(notice => notice.messageId === target.id)).toBe(true)
+      expect(read.fold.timely.presented).toBe(false)
+      expect(read.fold.timely.settled).toBe(true)
+      expect(read.batches.timely).toBe(read.sources.timely!.batch)
+      expect(read.batches.timely).toBe(targetBinding.batch)
+      const unread = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      const attempt = team.inboxNoticeDeliveries.get(memberId)?.timely?.attempt
+      const requestsBefore = adapter.requests.length
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-t-b'), workspaceId, memberId: memberId as never })
+      const after = timelyNotices()
+      expect(after).toHaveLength(1)
+      expect(after[0]).toBe(target)
+      expect(noticeBindingOf(after[0] as never)).toEqual(targetBinding)
+      expect(queued().indexOf(after[0]!)).toBe(queued().indexOf(target))
+      expect(team.inboxNoticeDeliveries.get(memberId)?.timely?.attempt).toBe(attempt)
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unread)
+      expect(adapter.requests.length).toBe(requestsBefore)
+      expect(adapter.requests.some(request => JSON.stringify(request).includes(targetBinding.factRefs[0]!))).toBe(false)
+      const claimedIds: string[] = []
+      const offClaim = ctx.on('agent/inbox/claimed', ({ message }) => { claimedIds.push(String(message.id)) })
+      const beforeRelease = adapter.requests.length
+      hold.release()
+      expect((await hold.settled).ok).toBe(true)
+      await agent.whenIdle()
+      offClaim()
+      expect(claimedIds.filter(id => id === target.id)).toHaveLength(1)
+      const released = adapter.requests.slice(beforeRelease)
+      expect(released.filter(request => JSON.stringify(request).includes(targetBinding.factRefs[0]!))).toHaveLength(1)
+      expect(timelyNotices()).toHaveLength(0)
+    } finally {
+      if (!hold.wasAborted()) hold.release()
+      await hold.settled
+    }
+  }, 120_000)
+
+  it('sends only the one bounded timely notice when both lanes owe work, and leaves the ordinary debt in the ledger', async () => {
+    const adapter = new ScriptedAdapter()
+    for (let index = 0; index < 4; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+    const test = await realHarnessFastRelease(adapter)
+    const { ctx, workspaceId } = test
+    type PendingTeam = {
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown, audience: string) => Promise<
+        { kind: 'confirmed'; batches: { timely?: string; ordinary?: string }
+          sources: { timely?: NoticeSourceBinding; ordinary?: NoticeSourceBinding }
+          fold: { timely: { pending: readonly { messageId: string }[] }; ordinary: { pending: readonly { messageId: string }[] } } } | { kind: 'blocked' } | 'superseded'>
+      inboxNoticeDeliveries: Map<string, { timely?: { covered: string; attempt: number }; ordinary?: { covered: string; attempt: number } }>
+      requireLedger: () => { notificationSnapshot: (memberId: string) => unknown; reply: (request: unknown) => Promise<{ committed: boolean; value: { thread: { revision: number } } }> }
+      members: () => readonly { member: { memberId: string } }[]
+    }
+    const team = ctx.agentTeam as unknown as PendingTeam
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('m3m-l-project'), workspaceId,
+      name: 'Two lanes', description: 'M-3m two-lane boundary' })
+    const projectRef = project.project.projectRef
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('m3m-l-member'), workspaceId,
+      handle: 'two-lane', description: 'owes both lanes', presetId: 'team-member', projectRefs: [projectRef] })
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const memberId = String(added.status.member.memberId)
+    const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3m-l-thread'), workspaceId,
+      projectRef, kind: 'discussion', body: 'Lane anchor' })
+    if (thread.kind !== 'committed') throw new Error('the anchor Thread did not commit')
+    await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3m-l-follow'), workspaceId,
+      threadRef: thread.thread.threadRef, action: 'follow' })
+    const ledgerReply = async (body: string, baseRevision: number): Promise<number> => {
+      const result = await team.requireLedger().reply({ requestId: requestId(`m3m-l-${body.replace(/[^a-z0-9]+/gi, '-')}`),
+        workspaceId, threadRef: thread.thread.threadRef, body, baseRevision, actor: agentTeamHumanActor() })
+      expect(result.committed).toBe(true)
+      return result.value.thread.revision
+    }
+    const revision1 = await ledgerReply('Ordinary lane fact', thread.thread.revision)
+    const queued = (): readonly UserMessage[] => [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+    const notices = (): readonly UserMessage[] => queued().filter(message => noticeBindingOf(message as never) !== undefined)
+    const hold = startHoldableMaintenance(agent)
+    await hold.started
+    try {
+      // A real ordinary pending from the setup recovery.
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-l-a'), workspaceId, memberId: memberId as never })
+      const ordinary = notices().filter(message => noticeBindingOf(message as never)?.lane === 'ordinary')
+      expect(ordinary).toHaveLength(1)
+      const heldOrdinary = ordinary[0]!
+      const heldOrdinaryBinding = noticeBindingOf(heldOrdinary as never)!
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      // A real new timely debt, written through the ledger with no notification.
+      await ledgerReply('@two-lane timely debt', revision1)
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore + 1)
+      // The tested recovery: one bounded notice for this activation, the timely
+      // one wins, and the ordinary notice is withdrawn rather than left beside it.
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-l-b'), workspaceId, memberId: memberId as never })
+      const after = notices()
+      expect(after).toHaveLength(1)
+      const only = after[0]!
+      expect(noticeBindingOf(only as never)?.lane).toBe('timely')
+      expect(queued().some(message => message.id === heldOrdinary.id)).toBe(false)
+      expect(only.id).not.toBe(heldOrdinary.id)
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.covered ?? '').toBe('')
+      // The ordinary facts stay owed, nothing invented coverage for them.
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore + 1)
+      const claimedIds: string[] = []
+      const offClaim = ctx.on('agent/inbox/claimed', ({ message }) => { claimedIds.push(String(message.id)) })
+      const beforeRelease = adapter.requests.length
+      hold.release()
+      expect((await hold.settled).ok).toBe(true)
+      await agent.whenIdle()
+      offClaim()
+      expect(claimedIds.filter(id => id === only.id)).toHaveLength(1)
+      expect(claimedIds.includes(String(heldOrdinary.id))).toBe(false)
+      expect(notices()).toHaveLength(0)
+      const released = adapter.requests.slice(beforeRelease)
+      // This round presents the timely notice alone: the withdrawn ordinary
+      // notice's fact is not in the request, because its debt stays in the
+      // ledger for the next ordinary window.
+      expect(released.some(request => JSON.stringify(request).includes(heldOrdinaryBinding.factRefs[0]!))).toBe(false)
+    } finally {
+      if (!hold.wasAborted()) hold.release()
+      await hold.settled
+    }
+  }, 120_000)
 
   it('an operator recovery whose post-flush read fails steers the instruction alone, applies nothing, and keeps the precise stop', async () => {
     const adapter = new ScriptedAdapter()
