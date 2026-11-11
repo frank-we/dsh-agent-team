@@ -119,19 +119,56 @@ const B35_HARNESS_EXPORT_KEYS = [
 const B35_TEAM_KEY = '@contexera/dsh-agent-team'
 
 /**
+ * Strip JSONC comments (the Harness tsconfig carries them) while preserving
+ * string contents, so a URL-like value inside a string survives.
+ */
+function parseJsonc(text: string): unknown {
+  let out = ''
+  let index = 0
+  while (index < text.length) {
+    const char = text[index]!
+    if (char === '"') {
+      let end = index + 1
+      while (end < text.length && text[end] !== '"') {
+        if (text[end] === '\\') end += 1
+        end += 1
+      }
+      out += text.slice(index, end + 1)
+      index = end + 1
+      continue
+    }
+    if (char === '/' && text[index + 1] === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1
+      continue
+    }
+    if (char === '/' && text[index + 1] === '*') {
+      index += 2
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1
+      index += 2
+      continue
+    }
+    out += char
+    index += 1
+  }
+  return JSON.parse(out)
+}
+
+/**
  * N-I8-P1: build the lane's exact export mapping. Harness keys locate the
  * package root through the Harness facade paths (a LOCATOR only — the mapped
  * source path points at the package whose manifest is then read), then take
  * the manifest `exports` runtime condition. The Team key reads the STAGED
  * bundle's own manifest, so the child's own import pins to this world's
- * staged build. Returns the paths object for the tsconfig plus the full
- * records for the evidence sidecar.
+ * staged build. `withTeam: false` is for the first resolution preflight only
+ * (the staged build does not exist yet); the lane's own config write site
+ * always uses the default. Returns the paths object for the tsconfig plus the
+ * full records for the evidence sidecar.
  */
-async function buildB35ExportMapping(harnessRoot: string, staged: string): Promise<{
+async function buildB35ExportMapping(harnessRoot: string, staged: string, withTeam = true): Promise<{
   paths: Record<string, string>
   records: B35ExportRecord[]
 }> {
-  const facade = JSON.parse(await readFile(join(harnessRoot, 'tsconfig.base.json'), 'utf8')) as {
+  const facade = parseJsonc(await readFile(join(harnessRoot, 'tsconfig.base.json'), 'utf8')) as {
     compilerOptions?: { paths?: Record<string, string[]> }
   }
   const facadePaths = facade.compilerOptions?.paths ?? {}
@@ -200,10 +237,15 @@ async function buildB35ExportMapping(harnessRoot: string, staged: string): Promi
     await resolveRecord(specifier, current, subpath, false)
   }
   // The Team bundle: read the STAGED manifest so the mapping pins to THIS
-  // world's staged build, never the main tree or a source tree.
-  await resolveRecord(B35_TEAM_KEY, staged, '.', true)
+  // world's staged build, never the main tree or a source tree. Skipped only
+  // by the first resolution preflight, which runs before a staged build
+  // exists; the lane's own config write site always maps it.
+  if (withTeam) await resolveRecord(B35_TEAM_KEY, staged, '.', true)
   return { paths, records }
 }
+
+/** Exposed for the lane's own resolution preflight probes (same builder, no second authority). */
+export { buildB35ExportMapping }
 
 /**
  * Stage one lane-owned installed world: the built tree copied the way the
@@ -303,7 +345,9 @@ export async function stageB35World(): Promise<B35World> {
       moduleResolution: 'NodeNext',
       esModuleInterop: true,
       skipLibCheck: true,
-      paths: { ...mapping.paths },
+      // tsconfig paths values are arrays; each key keeps exactly ONE exact
+      // built runtime file (the ruling forbids fallback arrays of >1).
+      paths: Object.fromEntries(Object.entries(mapping.paths).map(([key, file]) => [key, [file]])),
     },
   }, undefined, 2) + '\n')
   const artifactMap = join(root, 'tsconfig.b35-child.map.json')
