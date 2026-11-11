@@ -11,33 +11,368 @@
  * No `installLocalBundle` between the kill and the recovery: the staged bundle
  * is installed once, and the recovery reads the producer's original stores.
  */
-import { afterEach, it, expect } from 'vitest'
-import { chmod, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { afterEach, beforeEach, it, expect, type TestContext } from 'vitest'
+import { chmod, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import {
-  b35Env, b35ChildPath, b35RenderedDir, disposeB35World, killWithSigkill,
-  spawnB35, stageB35World, type B35World,
+  b35Env, b35ChildPath, b35RenderedDir, createB35ScriptStaging, disposeB35World,
+  killWithSigkill, spawnB35, stageB35World, type B35ScriptStaging, type B35World,
 } from './__external-agent-team-n10-b35-support.ts'
+// N-2b (ar 6623): the ONE evidence verifier, wired by its rendered sibling
+// name — the same convention as the support import above. The parent owns no
+// second judgment and re-derives no criterion.
+import { verifyTargetErrorEvidence, type TargetErrorReport, type TargetEvidenceInput, type TargetLiveIndex }
+  from './__external-agent-team-n10-b35-error-capture.ts'
+// N-4c (ar card message:90c078fd + corrections): the ONE suite-level release
+// latch — the parent's real afterEach and its per-test guard call this
+// production object; the narrow spec unit-tests the same criteria.
+import { B35_CLEANUP_WATCHDOG_MS, B35ReleaseLatch } from './__external-agent-team-n10-b35-release-latch.ts'
 
 let world: B35World | undefined
-/** Every child spawned in the current test, so a failure never leaks a held process. */
-const spawnedChildren: Array<ReturnType<typeof spawnB35>['child']> = []
+/**
+ * Every child spawned in the current test — the FULL `B35Child` (the raw child
+ * plus its spawn-time report/exit/closed promises), not the bare child alone —
+ * so a failure never leaks a held process and afterEach can confirm each exit
+ * through the promise registered at spawn time.
+ */
+const spawnedChildren: ReturnType<typeof spawnB35>[] = []
+/**
+ * N-4b (ar 6809): worlds whose release could NOT be confirmed (an unconfirmed
+ * child exit) stay referenced here — retained for inspection, never reused by
+ * a later test, and never deleted behind a live process.
+ */
+const leakedWorlds: B35World[] = []
+/**
+ * N-4c (ar card message:90c078fd + corrections): the file's ONE release latch.
+ * Set to "unconfirmed" as afterEach's FIRST statement (before its first
+ * await), cleared only when every child exit is confirmed and the world AND
+ * staging releases plus the required not-exists checks all succeeded. Any
+ * exit timeout/reject, dispose failure, or hook cut-off keeps the file
+ * fail-closed: every later `it` is refused by the guard below BEFORE creating
+ * a world, staging root, or child — no new owner, no skip, no auto retry, and
+ * the retained world/owner sets above stay untouched.
+ */
+const releaseLatch = new B35ReleaseLatch()
 
-afterEach(async () => {
-  // A failed assertion between the barrier and the SIGKILL must not leave a
-  // held child holding the lane's world while it is disposed.
-  for (const child of spawnedChildren.splice(0)) child.kill('SIGKILL')
-  if (world !== undefined) await disposeB35World(world)
-  world = undefined
+beforeEach(() => {
+  // N-4c: hard-fail the test at its very first step, before any resource is
+  // created, when an earlier test's release was never confirmed.
+  releaseLatch.guard('test body resource creation')
 })
+
+/**
+ * N-3b (ar 6735): one producer's SAME-RUN evidence — the child itself plus
+ * what this test actually obtained, in the order it obtained it. Nothing here
+ * invents a value: a field this test never reached stays “未取得”.
+ */
+interface ProducerRun {
+  readonly child: ReturnType<typeof spawnB35>
+  readonly window: string
+  readonly targetMarker: string
+  readonly worldRoot: string
+  readonly pid: number | undefined
+  report: unknown
+  reportObtained: boolean
+  memberSession: unknown
+  memberSessionObtained: boolean
+  verdict: unknown
+  verdictObtained: boolean
+  saved: boolean
+}
+
+const producerRuns: ProducerRun[] = []
+/** This checkout's own ignored evidence root; the browser runner never clears it. */
+const PRODUCER_EVIDENCE_ROOT = 'artifacts/n10-producer-evidence'
+let producerEvidenceSeq = 0
+
+/**
+ * N-3b-1 (ar 6793): the outcome of ONE bounded wait — completion, timeout, or
+ * the promise's actual rejection — so no downstream step can hang on a wait
+ * that already timed out and no rejection can silently skip the rest.
+ */
+interface ProducerWaitOutcome<T> {
+  status: '完成' | '超时' | '拒绝'
+  value?: T
+  error?: string
+}
+
+/** Bounded wait: every branch (value, timeout, rejection) clears the timer. */
+async function boundedWait<T>(promise: Promise<T>, label: string, timeoutMs = 30_000): Promise<ProducerWaitOutcome<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.then(
+        value => ({ status: '完成' as const, value }),
+        error => ({ status: '拒绝' as const, error: `${label} 拒绝: ${String(error)}` }),
+      ),
+      new Promise<ProducerWaitOutcome<T>>(resolve => {
+        timer = setTimeout(() => resolve({ status: '超时', error: `${label} 未在 ${timeoutMs}ms 内到达` }), timeoutMs)
+      }),
+    ])
+  } finally { if (timer !== undefined) clearTimeout(timer) }
+}
+
+/**
+ * Drain and save ONE producer's evidence — full original stdout/stderr, the
+ * report/verdict/exit/close results as actually obtained.
+ *
+ * N-3b-1 (ar 6793): EVERY wait is bounded — `closed`, `exit`, and `stdout()`
+ * (only called after `closed` succeeded, because it re-awaits `closed`
+ * internally). A timeout or rejection never skips the stderr snapshot, the
+ * JSON/log writes, or the caller's cleanup; an incomplete status is added to
+ * this producer's issues and thrown as an independent evidence error, so a
+ * window can never be green with incomplete evidence. The raw `.stdout.log`
+ * carries only actually-obtained bytes (possibly zero) — sentinel text like
+ * “未取得” is never written into a raw log; incompleteness lives in the JSON.
+ */
+async function saveProducerEvidence(run: ProducerRun): Promise<void> {
+  if (run.saved) return // already saved at its normal point — never saved twice
+  run.saved = true
+  const issues: string[] = []
+  const closed = await boundedWait(run.child.closed, 'closed')
+  const closedComplete = closed.status === '完成'
+  const closedStatus = closedComplete ? 'closed' : `未完成输出: ${closed.error ?? 'unknown'}`
+  if (!closedComplete) issues.push(`producer closed for ${run.window}: ${closedStatus}`)
+  let stdoutText = ''
+  let stdoutStatus: string
+  if (closedComplete) {
+    const stdout = await boundedWait(run.child.stdout(), 'stdout')
+    if (stdout.status === '完成' && stdout.value !== undefined) {
+      stdoutText = stdout.value
+      stdoutStatus = '完整（closed 后读取）'
+    } else {
+      stdoutStatus = stdout.status === '超时' ? `未完成输出: ${stdout.error}` : `未取得: ${stdout.error}`
+      issues.push(`producer stdout for ${run.window}: ${stdoutStatus}`)
+    }
+  } else {
+    stdoutStatus = `未取得: closed 未完成，stdout() 未调用（它内部会重等 closed）`
+    issues.push(`producer stdout for ${run.window}: ${stdoutStatus}`)
+  }
+  const exit = await boundedWait(run.child.exit, 'exit')
+  if (exit.status !== '完成' || exit.value === undefined) {
+    issues.push(`producer exit for ${run.window}: 未取得（${exit.error ?? 'unknown'}）`)
+  }
+  const stderrText = run.child.stderr()
+  const stderrStatus = closedComplete ? '完整（closed 后读取）' : '未完成输出'
+  const meta = {
+    window: run.window,
+    targetMarker: run.targetMarker,
+    worldRoot: run.worldRoot,
+    pid: run.pid ?? '未取得',
+    memberSession: run.memberSessionObtained ? run.memberSession : '未取得',
+    report: run.reportObtained ? run.report : '未取得',
+    verdict: run.verdictObtained ? run.verdict : '未取得',
+    exit: exit.status === '完成' && exit.value !== undefined ? exit.value : '未取得',
+    closed: closedStatus,
+    stdoutStatus,
+    // The raw bytes are the log; this only states whether they can be called complete.
+    stderrComplete: stderrStatus,
+  }
+  const runDir = join(PRODUCER_EVIDENCE_ROOT, `run-${Date.now()}-${process.pid}-${producerEvidenceSeq += 1}`)
+  let evidenceDir: string | '未取得' = '未取得'
+  try {
+    await mkdir(runDir, { recursive: true })
+    await writeFile(join(runDir, 'producer.stdout.log'), stdoutText)
+    await writeFile(join(runDir, 'producer.stderr.log'), stderrText)
+    await writeFile(join(runDir, 'producer.evidence.json'), JSON.stringify(meta, null, 2))
+    evidenceDir = runDir
+  } catch (error) {
+    issues.push(`evidence save failed: ${String(error)}`)
+  }
+  console.log(`PROBE_B35_PRODUCER_EVIDENCE_${run.window.toUpperCase()}`, JSON.stringify({
+    window: run.window,
+    pid: meta.pid,
+    memberSession: meta.memberSession,
+    closed: closedStatus,
+    exit: meta.exit,
+    evidenceDir,
+    // The original stderr as it stands: an empty stderr is recorded as empty,
+    // and no fault text is ever appended to it.
+    stderr: stderrText,
+    issues,
+  }))
+  if (issues.length > 0) {
+    throw new Error(`producer evidence for ${run.window} was NOT completely saved: ${issues.join(' | ')}`)
+  }
+}
+
+afterEach(async (runnerContext: TestContext) => {
+  // N-4c: a test that was refused at entry (an earlier release unconfirmed)
+  // must not rerun any cleanup, touch the retained sets, or lift the latch
+  // with an empty collection — the file stays fail-closed.
+  if (releaseLatch.blocked()) return
+  const cleanupErrors: unknown[] = []
+  // Release-unconfirmed state BEFORE the first await (ar 6893): from here a
+  // new resource may not be created until every exit/dispose/not-exists check
+  // below has succeeded.
+  const attempt = releaseLatch.beginRelease()
+  // N-I7 (ar card message:df41e8f2): bind the RUNNER'S abort signal to THIS
+  // attempt BEFORE the first await — a real 240000ms hook timeout (or a
+  // runner cancellation) is recorded as a persistent `runner-abort`
+  // obstruction synchronously, so no late cleanup completion can reopen the
+  // file. The listener is removed by the onTestFinished checkpoint below
+  // (NEVER in this hook's own finally: the runner's post-hook checks can
+  // still abort after the user hook returns). B35_CLEANUP_WATCHDOG_MS is the
+  // same 240000 ceiling this hook's file-local timeout uses.
+  const disposer = releaseLatch.watchRunnerSignal(
+    attempt, runnerContext.signal, 'afterEach cleanup',
+  )
+  // N-I7 补齐 (ar card message:b8ff5a5e): the checkpoint must NOT register a
+  // second listener unconditionally — a normal (non-aborted) run only releases
+  // the ORIGINAL disposer, leaving zero live listeners. Only when the signal
+  // has ALREADY aborted (the runner cut in after the user hook returned) does
+  // the existing watch Interface record the persistent `runner-abort` cause —
+  // and the disposer THAT call returns is released immediately, so both
+  // disposer paths are finally-covered and none is dropped. No resource is
+  // touched, nothing is awaited, nothing is unlocked here.
+  runnerContext.onTestFinished(() => {
+    try {
+      if (runnerContext.signal.aborted) {
+        const catchUpDisposer = releaseLatch.watchRunnerSignal(
+          attempt, runnerContext.signal, 'afterEach cleanup (checkpoint)',
+        )
+        catchUpDisposer()
+      }
+    } finally {
+      disposer()
+    }
+  })
+  const children = spawnedChildren.splice(0)
+  // A failed assertion between the barrier and the SIGKILL must not leave a
+  // held child holding the lane's world while it is disposed. The kill is
+  // fire-and-forget on the raw child (never the exit-awaiting helper — that
+  // event may already be gone).
+  for (const entry of children) entry.child.kill('SIGKILL')
+  // N-3b-1: attempt EVERY producer save — one failure is collected and the
+  // loop continues; nothing here can skip the cleanup below. A save error
+  // fails THIS window but is not itself an unconfirmed resource release.
+  for (const run of producerRuns.splice(0)) {
+    try { await saveProducerEvidence(run) } catch (error) { cleanupErrors.push(error) }
+  }
+  // N-4b (ar 6809): bounded exit confirmation for EVERY child of this test,
+  // each through the exit promise registered at spawn time (an
+  // already-settled promise is consumed, never re-listened). Parallel, ≤30s
+  // per child (the N-3b-1 bound). No sleep, no `child.killed`, no PID
+  // inference: only the OS exit fact counts.
+  const exits = await Promise.all(children.map(entry =>
+    boundedWait(entry.exit, `exit of pid ${entry.child.pid ?? '?'}`)))
+  let exitUnconfirmed = false
+  for (const [index, outcome] of exits.entries()) {
+    if (outcome.status === '完成') continue
+    exitUnconfirmed = true
+    const entry = children[index]
+    const detail = `pid ${entry?.child.pid ?? '?'}: ${outcome.error ?? outcome.status}`
+    releaseLatch.obstruct('child-exit', detail)
+    cleanupErrors.push(new Error(
+      `child exit could NOT be confirmed (${detail})`
+      + ' — its world/script roots are RETAINED, nothing is claimed cleaned',
+    ))
+  }
+  // Only with every OS exit confirmed are the world and the script staging
+  // owner released. A world dispose failure must still attempt the owner
+  // dispose, and an owner failure must not swallow the rest. Everything that
+  // failed or stayed unconfirmed is RETAINED (recorded in the leaked sets,
+  // never deleted behind a possibly-live process) and obstructs the latch.
+  if (exitUnconfirmed) {
+    if (world !== undefined) leakedWorlds.push(world)
+    if (scriptStaging !== undefined) leakedScriptStagings.push(scriptStaging)
+    world = undefined
+    scriptStaging = undefined
+  } else {
+    try {
+      if (world !== undefined) await disposeB35World(world)
+    } catch (error) {
+      cleanupErrors.push(error)
+      releaseLatch.obstruct('world-dispose', `${world?.root ?? '?'}: ${String(error)}`)
+      if (world !== undefined) leakedWorlds.push(world)
+    } finally { world = undefined }
+    const owner = scriptStaging
+    if (owner !== undefined) {
+      try {
+        await owner.dispose()
+        // Reset ONLY after a successful dispose — a failed owner keeps its
+        // remaining roots and stays referenced (below), never reused.
+        scriptStaging = undefined
+        // N-4b verifiable result: after a successful dispose, assert every
+        // recorded script path's root is genuinely absent. ENOENT is the ONLY
+        // accepted proof of absence; a permission/IO error surfaces as-is.
+        // This record is an assertion source only — never a second deletion
+        // authority.
+        await Promise.all(createdScriptFiles.splice(0).map(async path => {
+          const root = dirname(path)
+          try {
+            await stat(root)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+            throw error
+          }
+          throw new Error(`${root}: script root still exists after owner.dispose`)
+        }))
+      } catch (error) {
+        cleanupErrors.push(error)
+        releaseLatch.obstruct(
+          error instanceof Error && /still exists/.test(error.message) ? 'root-check' : 'staging-dispose',
+          String(error),
+        )
+        leakedScriptStagings.push(owner)
+        scriptStaging = undefined
+      }
+    }
+  }
+  // N-4c: the release attempt completes only when every exit and both
+  // releases plus the not-exists checks succeeded; any obstruction above
+  // keeps the file fail-closed (confirmRelease is a no-op then).
+  releaseLatch.confirmRelease(attempt)
+  // Hook/evidence failures are reported distinctly — never swallowed into a
+  // green result, and never replacing the test's own assertion failure.
+  if (cleanupErrors.length > 0) {
+    throw new AggregateError(
+      cleanupErrors.map(error => error instanceof Error ? error : new Error(String(error))),
+      'test-hook cleanup/evidence failures',
+    )
+  }
+  // Hook budget (N-4c, ar 6893/ruling message:f3e361ee): the WAITING portions
+  // are conservatively enumerable — one producer's evidence save ≤90s (its
+  // closed/exit/stdout boundedWaits, ≤30s each) and the child exit
+  // confirmations ≤30s in parallel — ≤120s total; the remaining local file IO
+  // and the world/owner disposals have NO built-in hard deadline, so 240s is
+  // this file's watchdog PROTECTION ceiling, not a measured whole-hook bound
+  // and not proof that every bounded step always fits. The file-local ceiling
+  // keeps the hook alive long enough to report its AggregateError instead of
+  // being cut off by the runner default mid-cleanup; the global runner
+  // configuration is untouched.
+}, B35_CLEANUP_WATCHDOG_MS)
 
 const CHILD = 'n10-b35-child.b35-child.ts'
 
+/**
+ * N-4b (ar 6809): this file's ONE test-scoped script staging owner, created
+ * lazily on a test's first `scriptFile`. The owner's reference is saved BEFORE
+ * the first await, so a serialization/write failure still leaves the owner
+ * (and the root it already registered) disposable by afterEach. Every script
+ * of one test — smoke, producer, recovery, I06 — goes through the same owner;
+ * the reference is reset only by afterEach (after a successful dispose or by
+ * being moved to the leaked list), so a test never reuses a previous test's
+ * owner and the owner algorithm is never re-implemented here.
+ */
+let scriptStaging: B35ScriptStaging | undefined
+/**
+ * N-4b: owners whose dispose failed or whose release was not confirmed stay
+ * referenced here — retained with their remaining-root debt, never reused,
+ * never deleted behind a live process, and named in the cleanup record.
+ */
+const leakedScriptStagings: B35ScriptStaging[] = []
+/**
+ * N-4b: read-only locator record of every script path a test actually
+ * obtained — used by afterEach ONLY to assert the roots are gone after a
+ * successful dispose; never a second deletion authority.
+ */
+const createdScriptFiles: string[] = []
+
 async function scriptFile(entries: Array<{ text?: string; hold?: boolean }>): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-n10-b35-script-'))
-  const path = join(root, 'script.json')
-  await writeFile(path, JSON.stringify(entries))
+  const owner = scriptStaging ??= createB35ScriptStaging()
+  const path = await owner.scriptFile(entries)
+  createdScriptFiles.push(path)
   return path
 }
 
@@ -65,6 +400,7 @@ it('boots the staged bundle as an installed artifact process with both stores un
   const script = await scriptFile(text('acknowledged'))
   const child = spawnB35(b35ChildPath(CHILD),
     b35Env(world, { N10_B35_ROLE: 'smoke', N10_B35_SCRIPT: script }), b35RenderedDir())
+  spawnedChildren.push(child)
   const report = await boundedReport(child, 'smoke')
   console.log('PROBE_B35_SMOKE', JSON.stringify(report))
   const killed = await killWithSigkill(child.child)
@@ -211,8 +547,25 @@ for (const window of WINDOWS) {
         N10_B35_ROLE: 'producer', N10_B35_MODE: window.mode, N10_B35_SCRIPT: producerScript,
         N10_B35_TARGET_MARKER: targetMarker,
       }), b35RenderedDir())
-    spawnedChildren.push(producer.child)
+    spawnedChildren.push(producer)
+    // N-3b: this test's producer evidence record — the child, the window's
+    // identity, and (as they are obtained below) the barrier, Member Session
+    // and verifier verdict. afterEach drains and saves whatever this test
+    // did not reach.
+    const producerRun: ProducerRun = {
+      child: producer, window: window.mode, targetMarker, worldRoot: world.root,
+      pid: producer.child.pid,
+      report: '未取得', reportObtained: false,
+      memberSession: '未取得', memberSessionObtained: false,
+      verdict: '未取得', verdictObtained: false,
+      saved: false,
+    }
+    producerRuns.push(producerRun)
     const barrier = await boundedReport(producer, 'producer')
+    producerRun.report = barrier
+    producerRun.reportObtained = true
+    producerRun.memberSession = barrier.memberSession
+    producerRun.memberSessionObtained = true
     console.log(`PROBE_B35_PRODUCER_${window.mode.toUpperCase()}`, JSON.stringify(barrier))
     expect(barrier.ok, 'the producer failed before the barrier').toBe(true)
     expect(barrier.agentTeamMounted, 'the Team Host did not mount on the producer').toBe(true)
@@ -222,7 +575,7 @@ for (const window of WINDOWS) {
       window.expectProducerAdmissionsNote ?? 'the producer admitted an unexpected number of notices')
       .toBe(window.expectProducerAdmissions)
     const memberSession = String(barrier.memberSession)
-    const targetIndex = (barrier.targetLiveIndex ?? {}) as { marker?: boolean; index?: number; binding?: unknown }
+    const targetIndex = (barrier.targetLiveIndex ?? {}) as { marker?: boolean; index?: number; seq?: number; binding?: unknown }
     if (window.omitIdentity === true) {
       // The omission window's identity is the notice SET, not one target
       // message: each lane delivers its own notice, each carrying its own
@@ -290,6 +643,38 @@ for (const window of WINDOWS) {
       const original = barrier.originalSession as { ok?: boolean; targetNoticeHits?: number }
       expect(original.ok, 'the producer could not read the original medium for its self-guard').toBe(true)
       expect(original.targetNoticeHits, 'the original medium unexpectedly carried the target user/message at the barrier').toBe(0)
+      // N-2b (ar 6623): after the fault is taken and BEFORE the SIGKILL, the
+      // parent runs the ONE shipped verifier over the barrier's own material
+      // and hard-asserts its verdict — incomplete or conflicting evidence
+      // fails this window instead of being printed and walked into the
+      // recovery path. The five inputs are the barrier's raw values: nothing
+      // is defaulted, stringified, substituted from the current Session, or
+      // taken from the fixture's own `fault.reason` disclosure. The verdict is
+      // printed whole; a pass means THIS material passed the agreed criteria,
+      // not that the physical write interruption or F-35-3 is proven closed.
+      const evidenceInput: TargetEvidenceInput = {
+        targetError: barrier.targetError as TargetErrorReport | undefined,
+        targetLiveIndex: barrier.targetLiveIndex as TargetLiveIndex | undefined,
+        memberSessionId: barrier.memberSession,
+        faultLogPath: fault?.path,
+        adapterRequests: barrier.adapterRequests,
+        // N-I1 (ar card message:c6008629): the child's independent turn/step
+        // observation, passed through VERBATIM. N-I5 (ar card
+        // message:4d4a2891): the original-stream material too — the same ONE
+        // verifier now re-derives the target and the open turn/step from the
+        // stream itself; the parent adds no identity criterion of its own and
+        // passes its OWN target marker (never one the material could pick).
+        targetStepObservation: barrier.targetStepObservation,
+        targetObservationLog: barrier.targetObservationLog,
+        targetMarker,
+      }
+      const evidenceVerdict = verifyTargetErrorEvidence(evidenceInput)
+      producerRun.verdict = evidenceVerdict
+      producerRun.verdictObtained = true
+      console.log(`PROBE_B35_EVIDENCE_VERDICT_${window.mode.toUpperCase()}`, JSON.stringify(evidenceVerdict))
+      expect(evidenceVerdict.ok, evidenceVerdict.ok
+        ? 'the ② evidence packet passed the shipped verifier'
+        : `the ② evidence packet failed the shipped verifier: ${evidenceVerdict.reasons.join(' | ')}`).toBe(true)
     }
     if (window.mode === 'append') {
       // The in-flight request the kill interrupts: the adapter has started
@@ -301,6 +686,10 @@ for (const window of WINDOWS) {
     // 2. OS-confirmed SIGKILL, with no dispose/flush between barrier and kill.
     const killed = await killWithSigkill(producer.child)
     expect(killed.signal, 'the producer was not killed by SIGKILL').toBe('SIGKILL')
+    // N-3b: the producer's own output is drained (`closed`, not `exit` alone)
+    // and saved BEFORE the observer reads anything — the same-run evidence
+    // must not be lost to the world cleanup that follows the recovery.
+    await saveProducerEvidence(producerRun)
 
     // 3. Independent observer: reads ONLY the original two stores, refuses a
     //    missing one, records every file's identity. No Host activation. The
@@ -311,7 +700,7 @@ for (const window of WINDOWS) {
         N10_B35_MEMBER_SESSION: memberSession,
         N10_B35_TARGET_MARKER: targetMarker,
       }), b35RenderedDir())
-    spawnedChildren.push(observer.child)
+    spawnedChildren.push(observer)
     const observed = await boundedReport(observer, 'observer')
     const observerExit = await observer.exit
     console.log(`PROBE_B35_OBSERVER_${window.mode.toUpperCase()}`, JSON.stringify(observed))
@@ -377,6 +766,29 @@ for (const window of WINDOWS) {
       expect(durableEvents[index]!.seq, `the durable seq is not contiguous at ${index}`)
         .toBe((durableEvents[index - 1]!.seq ?? 0) + 1)
     }
+    // N-I3 (ar card message:e7fcce1e): the target's frozen position is a
+    // FULL-LOG coordinate, so this reconciliation only means what it claims
+    // when BOTH arrays are the same 0-origin log prefix — each item's seq is
+    // exactly its own array subscript. Anything else (an own-slice after an
+    // inherited prefix, holes, reordering, duplicates, missing seq) fails the
+    // window instead of being renumbered or back-filled.
+    for (const [index, liveEvent] of live.entries()) {
+      expect(liveEvent.seq, `the live prefix is not the 0-origin full log: item ${index} carries seq ${String(liveEvent?.seq)}`)
+        .toBe(index)
+    }
+    for (const [index, durableEvent] of durableEvents.entries()) {
+      expect(durableEvent.seq, `the durable prefix is not the 0-origin full log: item ${index} carries seq ${String(durableEvent.seq)}`)
+        .toBe(index)
+    }
+    // N-I3: with both coordinates established as the same full log, the
+    // frozen target index must point AT the target's own user/message event.
+    expect(targetIndex.index, 'the frozen target index is not a legal full-log position').toBeGreaterThanOrEqual(0)
+    const targetLiveEvent = live[targetIndex.index as number]
+    expect(targetLiveEvent, 'the frozen target index points outside the live log').toBeDefined()
+    expect(targetLiveEvent?.seq, 'the frozen target index does not resolve to the target seq')
+      .toBe(targetIndex.seq)
+    expect(targetLiveEvent?.type, 'the frozen target index does not resolve to the target user/message')
+      .toBe('user/message')
     // Target identity across both planes, per window's expectation. The
     // target is the notice's OWN user/message event: the context projection
     // can carry the same Thread text, so the raw marker count is recorded
@@ -417,7 +829,7 @@ for (const window of WINDOWS) {
       b35Env(world, {
         N10_B35_ROLE: 'recovery', N10_B35_MODE: window.mode, N10_B35_SCRIPT: recoveryScript,
       }), b35RenderedDir())
-    spawnedChildren.push(recovery.child)
+    spawnedChildren.push(recovery)
     const recovered = await boundedReport(recovery, 'recovery')
     const recoveryExit = await recovery.exit
     console.log(`PROBE_B35_RECOVERY_${window.mode.toUpperCase()}`, JSON.stringify(recovered))
@@ -526,10 +938,25 @@ it('B3.5 I06 negative: an unreadable original Session store makes the fresh reco
   const producer = spawnB35(b35ChildPath(CHILD),
     b35Env(world, { N10_B35_ROLE: 'producer', N10_B35_MODE: 'admitted', N10_B35_SCRIPT: producerScript }),
     b35RenderedDir())
+  spawnedChildren.push(producer)
+  const i06Run: ProducerRun = {
+    child: producer, window: 'i06-negative', targetMarker: '(none — I06 uses an acknowledged body)',
+    worldRoot: world.root, pid: producer.child.pid,
+    report: '未取得', reportObtained: false,
+    memberSession: '未取得', memberSessionObtained: false,
+    verdict: '未取得', verdictObtained: false,
+    saved: false,
+  }
+  producerRuns.push(i06Run)
   const barrier = await boundedReport(producer, 'producer')
+  i06Run.report = barrier
+  i06Run.reportObtained = true
+  i06Run.memberSession = barrier.memberSession
+  i06Run.memberSessionObtained = true
   expect(barrier.ok, 'the producer failed before the barrier').toBe(true)
   const killed = await killWithSigkill(producer.child)
   expect(killed.signal, 'the producer was not killed by SIGKILL').toBe('SIGKILL')
+  await saveProducerEvidence(i06Run)
 
   // Deliberate fault injection, disclosed: the ORIGINAL durable Session log is
   // made unreadable. Nothing is reinstalled, re-staged, or seeded.
@@ -548,7 +975,7 @@ it('B3.5 I06 negative: an unreadable original Session store makes the fresh reco
       N10_B35_ROLE: 'observer',
       N10_B35_MEMBER_SESSION: String(barrier.memberSession),
     }), b35RenderedDir())
-  spawnedChildren.push(observer.child)
+  spawnedChildren.push(observer)
   const observed = await boundedReport(observer, 'observer')
   const observerExit = await observer.exit
   expect(observerExit.code, 'the observer did not exit cleanly').toBe(0)
@@ -567,7 +994,7 @@ it('B3.5 I06 negative: an unreadable original Session store makes the fresh reco
   const recovery = spawnB35(b35ChildPath(CHILD),
     b35Env(world, { N10_B35_ROLE: 'recovery', N10_B35_MODE: 'admitted', N10_B35_SCRIPT: await scriptFile(text('never used')) }),
     b35RenderedDir())
-  spawnedChildren.push(recovery.child)
+  spawnedChildren.push(recovery)
   const recovered = await boundedReport(recovery, 'recovery')
   const recoveryExit = await recovery.exit
   console.log('PROBE_B35_I06_RECOVERY', JSON.stringify(recovered))

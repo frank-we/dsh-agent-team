@@ -38,6 +38,10 @@ import type { LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk }
 import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
+// N-1 narrow units, imported under the RENDERED sibling name (the parent's
+// own convention for `__external-agent-team-n10-b35-support.ts`); the
+// helpers' logic carries its own minimal unit test beside this file.
+import { B35TargetCollector, errorBarrierHolds, recordAgentError } from './__external-agent-team-n10-b35-error-capture.ts'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 // The shipped Session-format zstd frame scanner is resolved by relative path:
 // this package is a workspace source of the Harness checkout the rendered
@@ -697,6 +701,50 @@ async function main(): Promise<void> {
     })
     let checkpointFlushCompletions = 0
     ctx.on('session/flush', () => { checkpointFlushCompletions += 1; return undefined })
+    // N-1 (ar 6350): the public `agent/error` emit carries the failure
+    // verbatim (`{ agent, turn, step, error }` — the loop's `throwError`
+    // rethrows the thrown value itself, and the shipped flush rethrows the
+    // writer's first listener failure, which the checkpoint policy awaits
+    // before dispatch). Registered here, BEFORE the chmod and the send,
+    // scoped to the exact target Agent. The observer only records: it never
+    // throws, rewrites the error, or flushes. The capture copies the value's
+    // OWN fields — an Error stringifies to `{}`, so `JSON.stringify` of it
+    // would fabricate evidence, and fields the value does not carry stay
+    // absent rather than being filled in. The pure units live in
+    // `n10-b35-error-capture.ts` with their own narrow unit test.
+    const memberErrors: Array<Record<string, unknown>> = []
+    ctx.on('agent/error', (payload: { agent?: unknown; turn?: unknown; step?: unknown; error?: unknown }) => {
+      recordAgentError(memberErrors, payload, agent)
+      return undefined
+    })
+    // N-I1 (ar card message:c6008629): the public `session/event` surface
+    // delivers every COMMITTED event with per-listener containment. Registered
+    // here too, BEFORE the chmod and the send, scoped to the exact original
+    // Session — the observer only records; it opens no Session, writes no
+    // history, and performs no IO. The original `turn/start`, `step/start`
+    // and the target `user/message` (with its original `MessageBase.id`) are
+    // frozen from THIS stream, never from an `agent/error` payload or a
+    // deprecated snapshot read.
+    const memberEvents: Array<{ type?: unknown; seq?: unknown; data?: unknown }> = []
+    // N-I4 (ar card message:3afdfe63): the ONE frozen collection instance for
+    // this ② window — created BEFORE the chmod and the send, fed by the same
+    // exact-Session observer. It freezes the target material on the FIRST
+    // matching input and reports waiting/refusal/ambiguity afterwards; the
+    // wait predicate and the report below consume THAT ONE result and never
+    // re-sample. The exact-Session check stays here, outside the collector.
+    const targetMarker = process.env.N10_B35_TARGET_MARKER
+    const targetCollector = new B35TargetCollector(targetMarker, String(sessionId))
+    // N-I5 (ar card message:4d4a2891): the observation window's START is the
+    // original Session's CURRENT committed seq, read synchronously from the
+    // public surface IMMEDIATELY before the observer registers — zero await
+    // between the read and the registration.
+    const observationStartSeq = agent === undefined ? undefined : (agent.session as { seq?: unknown }).seq
+    ctx.on('session/event', (session: unknown, event: { type?: unknown; seq?: unknown; data?: unknown }) => {
+      if (agent === undefined || session !== agent.session) return
+      memberEvents.push(event)
+      targetCollector.record(event)
+      return undefined
+    })
     scope.on('agent/pre-step', async ({ agent: subject }: { agent: unknown }, next: () => unknown) => {
       if (subject !== agent) return next()
       const log = await locateSessionLog(String(sessionId))
@@ -709,14 +757,90 @@ async function main(): Promise<void> {
       requestId: 'b35-append-unflushed-thread' as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: `@b35-worker the append-unflushed window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
-    await waitFor('the target input appended live with the checkpoint flush failed', () =>
-      claimedCold > 0 && noticeAdmissions() > 0 && adapter.requests === 0)
+    // N-1 barrier (ar 6350) + N-I1 identity barrier + N-I2 (ar card
+    // message:88919ba5): report only when the target live input exists, the
+    // adapter stayed cold, the unique target user/message is observed, the
+    // independent step observation is frozen, and a REAL captured error
+    // matches that observation's turn AND step on the same entry. The
+    // barrier's turn comes from the INDEPENDENT observation — the old
+    // `currentTurn()` projection from the last arbitrary turn/start is gone;
+    // with no valid observation the barrier cannot hold, and 缺证只等到既有
+    // 有界截止（不提前发 phase report 等 parent 兜底）.
+    await waitFor('the target turn real error returned with the input live and the adapter cold', () => {
+      // N-I4: only the collector's FROZEN result feeds the barrier — a
+      // waiting, refused or ambiguous collection can never satisfy it, and no
+      // helper is re-run here on a later, larger stream.
+      const frozen = targetCollector.read()
+      if (frozen.state !== 'frozen' || frozen.outcome.ok !== true) return false
+      const { observation, stepObservation } = frozen.outcome
+      return errorBarrierHolds({
+        claimed: claimedCold,
+        noticeAdmissions: noticeAdmissions(),
+        adapterRequests: adapter.requests,
+        turn: (stepObservation.turnStart.data as { turn?: unknown }).turn,
+        errors: memberErrors,
+        targetObserved: true,
+        stepObservation: {
+          turn: (stepObservation.turnStart.data as { turn?: unknown }).turn,
+          step: (stepObservation.stepStart.data as { step?: unknown }).step,
+        },
+        // observation is referenced through the destructure above; keep the
+        // binding used by the report below identical to THIS frozen material.
+        ...(observation === undefined ? {} : {}),
+      })
+    })
     report.adapterRequests = adapter.requests
     report.claimed = claimedCold
     report.noticeAdmissions = noticeAdmissions()
     report.checkpointFlushCompletions = checkpointFlushCompletions
-    report.targetLiveIndex = captureTargetLiveIndex(events())
+    // N-I4: the report consumes the SAME frozen material the barrier used —
+    // no re-sampling here. Before the ② output, re-read the ONE collector
+    // state: a duplicate target arriving between the barrier and this output
+    // is a persistent ambiguity → hard failure, never a re-pick of material.
+    const frozen = targetCollector.read()
+    if (frozen.state !== 'frozen' || frozen.outcome.ok !== true) {
+      process.stdout.write(`${JSON.stringify({
+        ...report, ok: false,
+        reason: `the ② target collection is not a frozen success (${frozen.state})`,
+        collection: frozen.state === 'ambiguous' || frozen.state === 'frozen' ? frozen : frozen.state,
+      })}\n`, () => process.exit(0))
+      return
+    }
+    // N-I5: the observation window's END is the original Session's committed
+    // seq read in this same synchronous section (after the collector's final
+    // uniqueness check above — NO await may occur between that check, this
+    // read, and the material below).
+    const observationEndSeqExclusive = (agent as { session: { seq?: unknown } }).session.seq
+    const targetObservationLog = targetCollector.observationLog(
+      observationStartSeq, observationEndSeqExclusive, targetMarker)
+    const { observation: targetObserved, stepObservation: stepObserved } = frozen.outcome
+    report.targetLiveIndex = targetObserved
+    report.targetStepObservation = stepObserved
+    report.targetObservationLog = targetObservationLog
+    report.targetMarker = targetMarker
     report.phase = 'append-live-unpersisted'
+    // N-1 association: the captured error(s) verbatim plus the identities
+    // they must match — the target Agent/Session, the target turn (from the
+    // live `turn/start`), and the target `user/message`'s own position and
+    // notice binding (lane/batch/hintCutoff/factRefs/messageRef via
+    // targetLiveIndex). Fields the error value does not carry are absent
+    // from the capture, never filled in.
+    const starts = events().filter(event => event.type === 'turn/start')
+    report.targetError = {
+      agentSessionId: String(sessionId),
+      capturedCount: memberErrors.length,
+      errors: memberErrors,
+      // N-I1/N-I4: the expected turn/step are the FROZEN independent
+      // observation's own projection — never an error value, never a later
+      // start, and never a re-sampled result.
+      targetTurn: (stepObserved.turnStart.data as { turn?: unknown }).turn,
+      targetStep: (stepObserved.stepStart.data as { step?: unknown }).step,
+      turnStartEventCount: starts.length,
+      targetUserMessage: report.targetLiveIndex,
+      adapterRequests: adapter.requests,
+      targetObservationLog: report.targetObservationLog,
+      targetMarker,
+    }
     // Self-guard: the ORIGINAL readable prefix must NOT carry the target
     // user/message at the barrier.
     report.originalSession = await readOriginalSession(String(sessionId), process.env.N10_B35_TARGET_MARKER)

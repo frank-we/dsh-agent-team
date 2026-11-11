@@ -24,6 +24,7 @@ import { cp, mkdir, mkdtemp, rm, symlink, writeFile, readFile, stat } from 'node
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawn } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = '__TEAM_ROOT__'
@@ -168,12 +169,34 @@ export function b35Env(world: B35World, extra: Record<string, string> = {}): Rec
   }
 }
 
-/** One spawned child script and its bounded report line. */
+/**
+ * One spawned child script, its bounded report line, and its full raw output.
+ *
+ * N-3a (ar 6657): the SAME child also carries its complete, unfiltered
+ * original output. Raw bytes are captured in arrival order and decoded once
+ * after the child's stdio has fully closed, so nothing here can mistake an
+ * undrained pipe for a finished log; `exit` stays the OS exit fact alone and
+ * the SIGKILL criterion is untouched. This is child-output CAPTURE capacity
+ * only — never a writer/checkpoint fault evidence source, and never another
+ * child's cache standing in for a same-run log.
+ */
 export interface B35Child {
   readonly child: ReturnType<typeof spawn>
   readonly report: Promise<Record<string, unknown>>
   readonly exit: Promise<{ code: number | null; signal: string | null }>
   readonly stderr: () => string
+  /**
+   * The complete raw stdout, decoded once from the Buffer chunks in their
+   * arrival order once the child's stdio has closed. Never sliced, filtered,
+   * or rebuilt; readable after a normal exit, a non-zero exit, or a SIGKILL.
+   */
+  readonly stdout: () => Promise<string>
+  /**
+   * Resolves on the child's own `close` event — the OS exit AND the fully
+   * drained stdio streams. It never replaces `exit` and changes no run/exit
+   * policy; a spawn-level failure rejects it with the actual error.
+   */
+  readonly closed: Promise<void>
 }
 
 /** Spawn one installed-boot child; its first stdout line is its phase barrier report. */
@@ -181,10 +204,16 @@ export function spawnB35(script: string, env: Record<string, string>, cwd: strin
   const child = spawn(process.execPath, ['--import', 'tsx', script], {
     cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
   })
+  // Raw bytes in arrival order, plus boundary-safe incremental strings: a
+  // StringDecoder holds back a multibyte character split across chunks, so
+  // neither stream ever turns it into a replacement character.
+  const stdoutChunks: Buffer[] = []
+  const stdoutDecoder = new StringDecoder('utf8')
+  const stderrDecoder = new StringDecoder('utf8')
   let stdout = ''
   let stderr = ''
-  child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
-  child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString() })
+  child.stderr.on('data', (chunk: Buffer) => { stderr += stderrDecoder.write(chunk) })
+  child.stdout.on('data', (chunk: Buffer) => { stdoutChunks.push(chunk); stdout += stdoutDecoder.write(chunk) })
   const report = new Promise<Record<string, unknown>>((resolveReport, rejectReport) => {
     const inspect = (): void => {
       const newline = stdout.indexOf('\n')
@@ -201,7 +230,27 @@ export function spawnB35(script: string, env: Record<string, string>, cwd: strin
   const exit = new Promise<{ code: number | null; signal: string | null }>(resolveExit => {
     child.on('exit', (code, signal) => resolveExit({ code, signal }))
   })
-  return { child, report, exit, stderr: () => stderr }
+  // Registered at spawn time, before any report wait or kill: `close` fires
+  // only after the OS exit AND the drained stdio, so the flushed decoders and
+  // the byte-exact chunks are the child's final output. A spawn-level failure
+  // rejects with the actual error instead of fabricating a log or an exit.
+  const closed = new Promise<void>((resolveClose, rejectClose) => {
+    child.once('close', () => {
+      stdout += stdoutDecoder.end()
+      stderr += stderrDecoder.end()
+      resolveClose()
+    })
+    child.once('error', error => rejectClose(new Error(`child failed before close: ${String(error)}`)))
+  })
+  // An unobserved spawn failure must not surface as an unhandled rejection.
+  closed.catch(() => undefined)
+  return {
+    child, report, exit, stderr: () => stderr, closed,
+    stdout: async () => {
+      await closed
+      return Buffer.concat(stdoutChunks).toString('utf8')
+    },
+  }
 }
 
 /** Kill the child with a real SIGKILL and confirm the OS reported that signal. */
@@ -210,6 +259,80 @@ export async function killWithSigkill(child: ReturnType<typeof spawn>): Promise<
   return new Promise(resolve => {
     child.once('exit', (code, signal) => resolve({ code, signal }))
   })
+}
+
+/**
+ * N-4a (ar 6768): a test-scoped staging owner for producer script files.
+ *
+ * The owner knows ONLY the roots it created itself — registration happens the
+ * moment mkdtemp returns, before any content is written, so a serialization or
+ * write failure still leaves the established root disposable. `dispose` never
+ * scans the tmp directory and never batch-deletes by prefix: it walks this
+ * owner's own recorded roots, verifies each against the recorded parent, and
+ * reports what it could not remove with an AggregateError instead of claiming
+ * a clean sweep. Unknown-ownership leftovers (the 389 historical directories)
+ * are outside this owner's universe by construction.
+ */
+export interface B35ScriptStaging {
+  /** Same input shape and `script.json` format as the original scriptFile. */
+  scriptFile: (entries: Array<{ text?: string; hold?: boolean }>) => Promise<string>
+  /** Remove this owner's own roots; a second dispose on an emptied owner is a no-op. */
+  dispose: () => Promise<void>
+}
+
+export function createB35ScriptStaging(parentDir?: string): B35ScriptStaging {
+  const base = parentDir ?? tmpdir()
+  const roots: string[] = []
+  let creating = 0
+  let disposing = false
+  return {
+    scriptFile: async entries => {
+      if (disposing) throw new Error('script staging is being disposed; no new script file may be created')
+      creating += 1
+      try {
+        const root = await mkdtemp(join(base, 'dsh-n10-b35-script-'))
+        // Attribution FIRST: the exact absolute root is this owner's debt from
+        // now on, whatever happens to the content below.
+        roots.push(root)
+        const payload = JSON.stringify(entries)
+        const path = join(root, 'script.json')
+        await writeFile(path, payload)
+        return path
+      } finally { creating -= 1 }
+    },
+    dispose: async () => {
+      if (creating > 0) throw new Error('a script file creation is still in flight; dispose may not run concurrently')
+      if (disposing) throw new Error('a dispose is already in flight')
+      if (roots.length === 0) return
+      disposing = true
+      try {
+        const failures: Array<Error> = []
+        const remaining: string[] = []
+        for (const root of roots) {
+          // Only roots this owner recorded, each verified against the parent
+          // it was created under — never a scanned or prefix-matched path.
+          if (dirname(root) !== base) {
+            failures.push(new Error(`${root}: not under this owner's recorded parent ${base}`))
+            remaining.push(root)
+            continue
+          }
+          try {
+            await rm(root, { recursive: true, force: true })
+            const still = await stat(root).then(() => true, () => false)
+            if (still) throw new Error('root still exists after removal')
+          } catch (error) {
+            failures.push(new Error(`${root}: ${String(error)}`))
+            remaining.push(root)
+          }
+        }
+        roots.length = 0
+        roots.push(...remaining)
+        if (failures.length > 0) {
+          throw new AggregateError(failures, 'script staging cleanup could not remove every root')
+        }
+      } finally { disposing = false }
+    },
+  }
 }
 
 /** A file's byte size, or undefined when it does not exist — a missing store is reported, never invented. */
