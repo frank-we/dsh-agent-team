@@ -1175,3 +1175,68 @@ export const verifyTargetErrorEvidence = (input: TargetEvidenceInput): TargetEvi
   return { ok: false, reasons }
 }
 
+// ---------------------------------------------------------------------------
+// N-I8-P2 (ar card message:403c6eea): the staged-source identity gate for the
+// composition's OWN Team entries — one pure decision unit over the per-entry
+// facts the child records, so the refusal logic carries its own narrow tests.
+// Each row states: the loader entry id, the module the lane's patch DECLARES
+// for that row, whether the declared module is a Team staged module, the
+// staged file URL the child must have imported, the URL actually imported,
+// and whether the loaded namespace IS that imported namespace. The gate holds
+// only when EVERY Team row's namespace identity held against ITS OWN staged
+// public export — never against the bundle's root entry (different subpath
+// files are different modules), never against directory existence, and never
+// against a previous run's failure stack. A wrong namespace, a wrong staged
+// URL, or an identity check that did not happen all REFUSE; non-Team rows
+// (the scope/group builtin, Harness preset modules) are recorded but never
+// demanded to be Team modules.
+// ---------------------------------------------------------------------------
+
+/** One loader entry's recorded identity facts, as the child assembles them. */
+export type TeamEntryIdentityRow = {
+  entryId: unknown
+  declaredModule: unknown
+  isTeamRow: boolean
+  /** The staged public-export file URL this row must have been loaded from. */
+  expectedUrl: unknown
+  /** The URL the child actually imported for the identity comparison. */
+  actualUrl: unknown
+  /** Whether the entry's loaded namespace IS the imported namespace. */
+  namespaceMatches: unknown
+}
+
+export type TeamEntryIdentityVerdict =
+  | { ok: true; checked: number; teamRows: number }
+  | { ok: false; reasons: string[] }
+
+export const teamEntryIdentityHolds = (rows: readonly TeamEntryIdentityRow[]): TeamEntryIdentityVerdict => {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: false, reasons: ['no loader entry identity rows were recorded'] }
+  }
+  const reasons: string[] = []
+  let teamRows = 0
+  for (const [index, row] of rows.entries()) {
+    const id = String(row.entryId ?? '')
+    if (!isNonEmptyString(row.declaredModule)) {
+      reasons.push(`entry ${id || String(index)} carries no declared module`)
+      continue
+    }
+    if (row.isTeamRow !== true) continue
+    teamRows += 1
+    if (!isNonEmptyString(row.expectedUrl)) {
+      reasons.push(`team entry ${id} (${String(row.declaredModule)}) has no staged export URL to compare against`)
+      continue
+    }
+    if (row.namespaceMatches !== true) {
+      reasons.push(`team entry ${id} (${String(row.declaredModule)}) loaded namespace does not correspond to its staged export`)
+    }
+    if (row.actualUrl !== undefined && row.actualUrl !== row.expectedUrl) {
+      reasons.push(`team entry ${id} (${String(row.declaredModule)}) identity was checked against ${String(row.actualUrl)}, not its staged export ${String(row.expectedUrl)}`)
+    }
+  }
+  if (teamRows === 0) {
+    reasons.push('no Team staged entry was present among the recorded rows')
+  }
+  if (reasons.length > 0) return { ok: false, reasons }
+  return { ok: true, checked: rows.length, teamRows }
+}

@@ -29,7 +29,7 @@
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { readFile, readdir, stat, chmod } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -41,7 +41,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 // N-1 narrow units, imported under the RENDERED sibling name (the parent's
 // own convention for `__external-agent-team-n10-b35-support.ts`); the
 // helpers' logic carries its own minimal unit test beside this file.
-import { B35TargetCollector, errorBarrierHolds, recordAgentError } from './__external-agent-team-n10-b35-error-capture.ts'
+import { B35TargetCollector, errorBarrierHolds, recordAgentError, teamEntryIdentityHolds } from './__external-agent-team-n10-b35-error-capture.ts'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 // The shipped Session-format zstd frame scanner is resolved by relative path:
 // this package is a workspace source of the Harness checkout the rendered
@@ -170,40 +170,128 @@ interface SessionEventLike {
 }
 
 /**
- * N-I8-P1 (ar card message:ff2da16b): the composition's Team rows must come
- * from THIS world's staged build. The check imports the Team bundle from the
- * child through the lane's staged-lib mapping and compares the REAL Loader's
- * current entry namespace against it — an identity of loaded module objects,
- * not a package directory's existence and not one unconsumed namespace.
+ * N-I8-P2 (ar card message:403c6eea): the composition's Team rows are checked
+ * PER ENTRY against the module the lane's patch DECLARES for that row, using
+ * the Loader's ACTUAL current namespace — the staged public export each row
+ * names, never the bundle's root entry standing in for every subpath. Rows
+ * the patch declares as non-Team modules (the `cordis:group` scope builtin,
+ * the Harness preset modules) are recorded but never demanded to be Team
+ * modules. The verdict comes from the pure unit `teamEntryIdentityHolds`; a
+ * refusal here hard-stops the child before any Member is created or driven.
  */
-async function teamBundleCorrespondence(ctx: Awaited<ReturnType<typeof runProfile>>['ctx']): Promise<Record<string, unknown>> {
+async function teamEntryCorrespondence(ctx: Awaited<ReturnType<typeof runProfile>>['ctx']): Promise<Record<string, unknown>> {
+  const { readFile, realpath } = await import('node:fs/promises')
+  const { pathToFileURL } = await import('node:url')
+  const { createHash } = await import('node:crypto')
   const entries = [...ctx.loader.entries()] as unknown as Array<{
     id: string; moduleNamespace?: unknown
   }>
-  const teamEntries = entries.filter(entry => entry.id.includes('contexera-agent-team'))
-  let stagedNamespace: unknown
-  let importReason: string | undefined
-  try {
-    stagedNamespace = await import('@contexera/dsh-agent-team')
-  } catch (error) {
-    importReason = String(error)
+  // The lane's own patch declares every row: id → module name, at any depth.
+  const declared: Array<{ id: string; name: string }> = []
+  const patchPath = process.env.N10_B35_PATCH
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) { for (const item of value) visit(item); return }
+    if (value === null || typeof value !== 'object') return
+    const record = value as Record<string, unknown>
+    if (typeof record.id === 'string' && typeof record.name === 'string') {
+      declared.push({ id: record.id, name: record.name })
+    }
+    for (const child of Object.values(record)) {
+      if (child !== record.id && child !== record.name) visit(child)
+    }
   }
-  let stagedUrl: unknown
   try {
-    stagedUrl = import.meta.resolve('@contexera/dsh-agent-team')
+    visit(loadPatchRows(patchPath))
   } catch (error) {
-    stagedUrl = null
-    importReason = importReason ?? String(error)
+    return { ok: false, reasons: [`the lane patch is unreadable: ${String(error)}`], rows: [] }
   }
+  const stagedManifest = JSON.parse(readFileSync(join(
+    process.env.N10_B35_ROOT ?? '', 'staged', '@contexera/dsh-agent-team', 'package.json'), 'utf8')) as {
+    exports?: Record<string, unknown>
+  }
+  // Structural row type matching the pure unit's TeamEntryIdentityRow — the
+  // rendered sibling import stays a VALUE import only (the repo-side path
+  // cannot typecheck from the worktree).
+  const rows: Array<{
+    entryId: unknown; declaredModule: unknown; isTeamRow: boolean
+    expectedUrl: unknown; actualUrl: unknown; namespaceMatches: unknown
+    stagedFileSha256?: unknown; importReason?: unknown
+  }> = []
+  const stagedImport = async (declaredModule: string): Promise<{ url?: string; namespace?: unknown; sha256?: string; reason?: string }> => {
+    // The staged public export the row names — resolved through the STAGED
+    // bundle's own manifest, then imported by its REALPATH URL so the module
+    // instance is the same one a staged load produces.
+    const subpath = declaredModule === '@contexera/dsh-agent-team' ? '.'
+      : `./${declaredModule.slice('@contexera/dsh-agent-team/'.length)}`
+    const declaration = stagedManifest.exports?.[subpath]
+    const conditions = declaration !== null && typeof declaration === 'object' && !Array.isArray(declaration)
+      ? declaration as { default?: unknown; import?: unknown } : undefined
+    const target = typeof conditions?.default === 'string' ? conditions.default
+      : typeof conditions?.import === 'string' ? conditions.import : undefined
+    if (typeof target !== 'string') return { reason: `the staged manifest declares no runtime export for '${subpath}'` }
+    const file = join(process.env.N10_B35_ROOT ?? '', 'staged', '@contexera/dsh-agent-team', target)
+    try {
+      const realFile = await realpath(file)
+      const url = pathToFileURL(realFile).href
+      const namespace = await import(url)
+      const sha256 = createHash('sha256').update(await readFile(realFile)).digest('hex')
+      return { url, namespace, sha256 }
+    } catch (error) {
+      return { reason: String(error) }
+    }
+  }
+  for (const entry of entries) {
+    const row = declared.find(candidate => entry.id === candidate.id
+      || entry.id.endsWith(`:${candidate.id}`) || entry.id.endsWith(`/${candidate.id}`))
+    if (row === undefined) continue
+    const isTeamRow = row.name === '@contexera/dsh-agent-team' || row.name.startsWith('@contexera/dsh-agent-team/')
+    const record: {
+      entryId: unknown; declaredModule: unknown; isTeamRow: boolean
+      expectedUrl: unknown; actualUrl: unknown; namespaceMatches: unknown
+      stagedFileSha256?: unknown; importReason?: unknown
+    } = {
+      entryId: entry.id, declaredModule: row.name, isTeamRow,
+      expectedUrl: undefined, actualUrl: undefined, namespaceMatches: undefined,
+    }
+    if (isTeamRow) {
+      const loaded = await stagedImport(row.name)
+      record.expectedUrl = loaded.url ?? null
+      record.actualUrl = loaded.url ?? null
+      record.stagedFileSha256 = loaded.sha256 ?? null
+      record.namespaceMatches = loaded.namespace !== undefined && entry.moduleNamespace === loaded.namespace
+      record.importReason = loaded.reason ?? null
+    }
+    rows.push(record)
+  }
+  const verdict = teamEntryIdentityHolds(rows)
   return {
-    entryIds: teamEntries.map(entry => entry.id),
-    checked: teamEntries.length,
-    stagedModuleUrl: stagedUrl,
-    stagedNamespaceImported: importReason === undefined,
-    importReason,
-    currentNamespaceCorresponds: importReason === undefined && teamEntries.length > 0
-      && teamEntries.every(entry => entry.moduleNamespace === stagedNamespace),
+    ok: verdict.ok,
+    ...(verdict.ok ? { checked: verdict.checked, teamRows: verdict.teamRows } : { reasons: verdict.reasons }),
+    rows,
   }
+}
+
+/** Read the lane patch text (the rows live in the patch file the lane wrote). */
+function loadPatchRows(patchPath: string | undefined): unknown {
+  if (patchPath === undefined || patchPath === '') {
+    throw new Error('the lane patch path is missing from the environment')
+  }
+  // The patch is YAML; the child extracts `id:`/`name:` pairs textually — a
+  // full YAML parser is a dependency this lane deliberately avoids, and the
+  // pairs it needs are simple scalar lines.
+  const text = readFileSync(patchPath, 'utf8') as string
+  const rows: Array<Record<string, string>> = []
+  let currentId: string | undefined
+  for (const line of text.split('\n')) {
+    const idMatch = /^\s*-\s*id:\s*(\S+)\s*$/.exec(line) ?? /^\s*(?:-\s*)?id:\s*(\S+)\s*$/.exec(line)
+    if (idMatch !== null) { currentId = idMatch[1]!.trim(); continue }
+    const nameMatch = /^\s*name:\s*(\S+)\s*$/.exec(line)
+    if (nameMatch !== null && currentId !== undefined) {
+      rows.push({ id: currentId, name: nameMatch[1]!.trim().replace(/^['"]|['"]$/g, '') })
+      currentId = undefined
+    }
+  }
+  return rows
 }
 
 /**
@@ -482,6 +570,18 @@ function captureTargetLiveIndex(events: readonly { readonly type: string; readon
 
 /** Read the original two stores without booting a Host. */
 async function observe(): Promise<Record<string, unknown>> {
+  // N-I8-P2 (ar card message:403c6eea): the observer verifies its OWN reader
+  // identity BEFORE touching the original stores — the shipped public reader
+  // must resolve to the lane's mapped built file, or the read is refused
+  // without any store access at all.
+  const readerIdentity = await artifactIdentity()
+  if (readerIdentity.ok !== true) {
+    return {
+      ok: false,
+      reason: 'the observer refused to read the original stores: its reader identity is not qualified (see artifactIdentity)',
+      artifactIdentity: readerIdentity,
+    }
+  }
   const ledger = world.ledger
   const ledgerIdentity = await fileIdentity(ledger)
   if (ledgerIdentity === undefined) return { ok: false, reason: `missing original ledger: ${ledger}` }
@@ -520,9 +620,9 @@ async function observe(): Promise<Record<string, unknown>> {
   }
   return {
     ok: true, role, sqliteRead,
-    // N-I8: the observer records the same artifact identity — resolution
-    // facts only, no Host.
-    artifactIdentity: await artifactIdentity(),
+    // N-I8-P2: the identity was already gated BEFORE any store access above;
+    // the same verified facts ride the report (no second resolution).
+    artifactIdentity: readerIdentity,
     ledger: { path: ledger, ...ledgerIdentity, wal: walIdentity ?? null, tables },
     sessionStore: { root: world.sessions, files: records, logical },
   }
@@ -545,25 +645,43 @@ async function main(): Promise<void> {
   }
 
   stage(`${role}-before-runProfile`)
-  // N-I8: the child's own artifact identity is recorded on EVERY role, before
-  // any further work — pure resolution facts, no Host and no store access.
+  // N-I8-P2 (ar card message:403c6eea): the child's own artifact identity is a
+  // real gate — an unusable artifact map, a source-tree resolution, an
+  // unreadable file or a version mismatch REFUSES the run HERE, before any
+  // Host/Session exists, with a non-zero exit. It is never a report-only
+  // false.
   const identity = await artifactIdentity()
+  if (identity.ok !== true) {
+    process.stderr.write(`b35 source gate (pre-boot): the artifact identity is not qualified: ${JSON.stringify(identity)}\n`)
+    process.stdout.write(`${JSON.stringify({ role, mode, ok: false, refused: 'pre-boot artifact identity', artifactIdentity: identity })}\n`)
+    process.exit(1)
+  }
   const { ctx } = await runProfile({
     environment: loadLayeredEnv('dsh'),
     profile,
     patchFiles: [],
     args: [],
   })
+  // N-I8-P2: after the REAL Loader, the composition's own JSONL entry and
+  // every Team staged row are identity-gated BEFORE any Member is created,
+  // driven, or fault-injected. A refusal here exits non-zero — a source error
+  // is never merely a false field inside an otherwise-green report.
+  const jsonlCorr = jsonlProviderCorrespondence(ctx)
+  const entryCorr = await teamEntryCorrespondence(ctx)
+  if (jsonlCorr.currentNamespaceCorresponds !== true || entryCorr.ok !== true) {
+    process.stderr.write(`b35 source gate (post-Loader): jsonl=${JSON.stringify(jsonlCorr)} teamEntries=${JSON.stringify(entryCorr)}\n`)
+    process.stdout.write(`${JSON.stringify({ role, mode, ok: false, refused: 'post-Loader module identity', jsonlProviderCorrespondence: jsonlCorr, teamEntryCorrespondence: entryCorr })}\n`)
+    process.exit(1)
+  }
   const report: Record<string, unknown> = {
     role, mode, ok: true,
     artifactIdentity: identity,
     // N-I8: the loaded composition's jsonl entry must BE the official module
     // this child imported — checked against the real Loader's namespace.
-    jsonlProviderCorrespondence: jsonlProviderCorrespondence(ctx),
-    // N-I8-P1: the composition's Team rows must BE this world's staged build —
-    // the child imports the Team bundle through the lane's staged-lib mapping
-    // and compares identities with the real Loader's current entry.
-    teamBundleCorrespondence: await teamBundleCorrespondence(ctx),
+    jsonlProviderCorrespondence: jsonlCorr,
+    // N-I8-P2: the composition's Team rows are identity-gated PER ENTRY, each
+    // against its own staged public export.
+    teamEntryCorrespondence: entryCorr,
     home: world.home, sessions: world.sessions, ledger: world.ledger,
     ledgerSize: await size(world.ledger),
     sessionFiles: existsSync(world.sessions) ? (await walk(world.sessions)).length : -1,

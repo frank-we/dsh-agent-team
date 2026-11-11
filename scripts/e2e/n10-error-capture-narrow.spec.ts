@@ -1199,3 +1199,84 @@ test('the collector log records the SUFFIX detached and the prefix count stays a
   assert.equal(log.targetPrefixEventCount, 3)
 })
 
+
+// ---------------------------------------------------------------------------
+// N-I8-P2 (ar card message:403c6eea): the staged-source identity gate's pure
+// decision unit. All rows below are TEST-OWNED reconstructions of what the
+// child records — never a real loaded namespace.
+// ---------------------------------------------------------------------------
+
+import { teamEntryIdentityHolds, type TeamEntryIdentityRow } from './n10-b35-error-capture.ts'
+
+const identityRow = (over: Partial<TeamEntryIdentityRow>): TeamEntryIdentityRow => ({
+  entryId: 'include:contexera-agent-team-host',
+  declaredModule: '@contexera/dsh-agent-team/host',
+  isTeamRow: true,
+  expectedUrl: 'file:///staged/@contexera/dsh-agent-team/packages/agent-team/lib/index.js',
+  actualUrl: 'file:///staged/@contexera/dsh-agent-team/packages/agent-team/lib/index.js',
+  namespaceMatches: true,
+  ...over,
+})
+
+test('teamEntryIdentityHolds passes every Team row against its OWN staged export', () => {
+  const verdict = teamEntryIdentityHolds([
+    identityRow({ entryId: 'include:contexera-agent-team-host', declaredModule: '@contexera/dsh-agent-team/host' }),
+    identityRow({ entryId: 'include:contexera-agent-team-client', declaredModule: '@contexera/dsh-agent-team',
+      expectedUrl: 'file:///staged/@contexera/dsh-agent-team/packages/client-agent-team/lib/index.js',
+      actualUrl: 'file:///staged/@contexera/dsh-agent-team/packages/client-agent-team/lib/index.js' }),
+    // Non-Team rows (the scope/group builtin, a Harness preset module) are
+    // recorded and never demanded to be Team modules.
+    { entryId: 'include:contexera-agent-team-scope', declaredModule: 'cordis:group', isTeamRow: false,
+      expectedUrl: undefined, actualUrl: undefined, namespaceMatches: undefined },
+    { entryId: 'include:contexera-agent-team-preset-registry', declaredModule: '@deepseek-ai/dsh-agent-preset-registry', isTeamRow: false,
+      expectedUrl: undefined, actualUrl: undefined, namespaceMatches: undefined },
+  ])
+  assert.equal(verdict.ok, true)
+  if (verdict.ok) {
+    assert.equal(verdict.checked, 4)
+    assert.equal(verdict.teamRows, 2)
+  }
+})
+
+test('teamEntryIdentityHolds refuses a wrong namespace, a wrong staged URL and an unchecked identity', () => {
+  // Wrong namespace: the loaded namespace is NOT the staged export's.
+  const wrongNamespace = teamEntryIdentityHolds([
+    identityRow({ namespaceMatches: false }),
+  ])
+  assert.equal(wrongNamespace.ok, false)
+  assert.ok(wrongNamespace.ok === false && wrongNamespace.reasons.some(r => r.includes('does not correspond to its staged export')))
+  // The gate STOPS there: the refusal is explicit, never papered over.
+  assert.ok(wrongNamespace.ok === false && wrongNamespace.reasons.length > 0)
+  // Identity checked against the WRONG staged file (e.g. the root entry
+  // standing in for a subpath export).
+  const wrongStaged = teamEntryIdentityHolds([
+    identityRow({
+      expectedUrl: 'file:///staged/@contexera/dsh-agent-team/packages/agent-team/lib/index.js',
+      actualUrl: 'file:///staged/@contexera/dsh-agent-team/packages/client-agent-team/lib/index.js',
+    }),
+  ])
+  assert.equal(wrongStaged.ok, false)
+  assert.ok(wrongStaged.ok === false && wrongStaged.reasons.some(r => r.includes('not its staged export')))
+  // An identity check that never happened cannot hold.
+  const unchecked = teamEntryIdentityHolds([
+    identityRow({ namespaceMatches: undefined }),
+  ])
+  assert.equal(unchecked.ok, false)
+})
+
+test('teamEntryIdentityHolds refuses missing rows, a missing Team row and a missing staged URL', () => {
+  assert.equal(teamEntryIdentityHolds([]).ok, false)
+  // Only non-Team rows: no Team staged entry was verified at all.
+  const noTeam = teamEntryIdentityHolds([
+    { entryId: 'include:contexera-agent-team-scope', declaredModule: 'cordis:group', isTeamRow: false,
+      expectedUrl: undefined, actualUrl: undefined, namespaceMatches: undefined },
+  ])
+  assert.equal(noTeam.ok, false)
+  assert.ok(noTeam.ok === false && noTeam.reasons.some(r => r.includes('no Team staged entry')))
+  // A Team row without a staged export URL has nothing to compare against.
+  const noUrl = teamEntryIdentityHolds([
+    identityRow({ expectedUrl: undefined, actualUrl: undefined, namespaceMatches: undefined }),
+  ])
+  assert.equal(noUrl.ok, false)
+  assert.ok(noUrl.ok === false && noUrl.reasons.some(r => r.includes('no staged export URL')))
+})
