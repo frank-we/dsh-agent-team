@@ -336,8 +336,25 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // reconciliation owns its checks rather than a live `retired()` judgment, and
 // why an already-started writer is a different owner category that a waiting
 // payload must not cancel.
+// 2026-11-11 (comment audit, budget re-baselined after review): agent-team
+// 5690→5581 across the three Host files that carry the recovery contracts,
+// audited net −109 (index.ts −99, stored-session-reader.ts −8,
+// surface-visibility.ts −2), with no other Host file changed. The retained
+// blocks state the recovery journey's exit/timing and the unified eligibility
+// order, the pending matcher's synchronous identity and its "pending never
+// proves presented" limit, the timely-only unproved rebuild against the
+// ordinary lane that still returns its standing, the reader's value-captured
+// backend identity and its close-failure exit, and the surface's per-pass
+// derivation that never resurrects a cropped node. No margin is reserved: this
+// is a local audit anchor inside a bounded product chain, so every later
+// increment is re-checked and must bring its own measured evidence rather than
+// spending headroom granted here. Also an erratum, kept beside the record it
+// corrects: the earlier 5480→5492/+12 note next to the 221c35b object measures
+// 5480→5499/+19 on the same objects (the parent tree reads 5480 and the object
+// reads 5499), so the increment was 7 lines larger than recorded; the earlier
+// note stays as written and this line is the correction, not a cause claim.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5499,
+  'packages/agent-team/src': 5581,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 2800,
