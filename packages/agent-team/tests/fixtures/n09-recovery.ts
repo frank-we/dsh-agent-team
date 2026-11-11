@@ -45,8 +45,14 @@ async function main(): Promise<void> {
     }
     const originalRead = prototype.read
     prototype.read = async function (id: string) {
-      if (id === corruptReadFor) return { ok: false, failure: { kind: 'corrupt', sessionId: id, detail: 'recovery-process corrupt read (test seam)' } }
-      return originalRead.call(this, id)
+      // The real read first: the corrupt answer carries the backend identity
+      // this read actually captured, so the failure is on the live capability.
+      const result = await originalRead.call(this, id)
+      if (id === corruptReadFor) {
+        return { ok: false, persistedOn: (result as { persistedOn?: symbol }).persistedOn,
+          failure: { kind: 'corrupt', sessionId: id, detail: 'recovery-process corrupt read (test seam)' } }
+      }
+      return result
     }
     restoreRead = () => { prototype.read = originalRead }
   }

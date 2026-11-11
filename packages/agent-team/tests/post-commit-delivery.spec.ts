@@ -192,13 +192,20 @@ describe('post-commit delivery', () => {
       id: SessionId('session:post-commit-delivery'),
       session: Session.create(SessionId('session:post-commit-delivery')),
       status: 'idle',
+      // The fixture's own real active scope: the eligibility guard reads its
+      // liveness, exactly as it reads a live Agent's.
+      ctx,
       inbox: { nextTurn: [], nextStep: [], remove: () => {} },
       steer: () => { throw new Error('no wake in this test') },
       followup: () => { throw new Error('no wake in this test') },
     } as unknown as Agent
+    // The persistence capability's own stable identity: the flush review only
+    // runs against a composed capability, never a missing one.
+    const persistence = ctx.get('sessionPersistence') as { list: () => Promise<unknown>; identity?: symbol }
+    persistence.identity = Symbol('test persistence capability')
     ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
     const team = ctx.agentTeam as unknown as {
-      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { readonly scope: string; readonly causeText: string; readonly lane?: 'timely' | 'ordinary' }) => Promise<'applied' | 'superseded'>
+      verifyRecoveryDurability: (member: unknown, agent: unknown, context: { readonly scope: string; readonly causeText: string; readonly lane?: 'timely' | 'ordinary' }) => Promise<'confirmed' | 'stopped' | 'superseded'>
       notificationStops: Map<string, unknown>
     }
     const gates: Array<{ resolve: (value: boolean) => void }> = []
@@ -214,9 +221,9 @@ describe('post-commit delivery', () => {
     await new Promise(resolve => setTimeout(resolve, 5))
     expect(gates.length).toBe(2)
     gates[1]!.resolve(true)
-    expect(await ordinary).toBe('applied')
+    expect(await ordinary).toBe('confirmed')
     gates[0]!.resolve(false)
-    expect(await timely).toBe('applied')
+    expect(await timely).toBe('stopped')
     expect(team.notificationStops.has(member.memberId as never)).toBe(true)
     const detail = JSON.stringify(team.notificationStops.get(member.memberId as never))
     expect(detail).toContain('no durability listener')
@@ -225,7 +232,7 @@ describe('post-commit delivery', () => {
     const retry = team.verifyRecoveryDurability(member, agent, context('timely'))
     await new Promise(resolve => setTimeout(resolve, 5))
     gates[2]!.resolve(true)
-    expect(await retry).toBe('applied')
+    expect(await retry).toBe('confirmed')
     expect(team.notificationStops.has(member.memberId as never)).toBe(false)
   })
 
@@ -237,13 +244,19 @@ describe('post-commit delivery', () => {
       id: SessionId('session:post-commit-delivery'),
       session: Session.create(SessionId('session:post-commit-delivery')),
       status: 'idle',
+      ctx,
       inbox: { nextTurn: [], nextStep: [], remove: () => {} },
       steer: () => { throw new Error('no wake in this test') },
       followup: () => { throw new Error('no wake in this test') },
     } as unknown as Agent
+    // The persistence capability's own stable identity: every read this test
+    // answers goes through that same backend, and says so.
+    const persistence = ctx.get('sessionPersistence') as { list: () => Promise<unknown>; identity?: symbol }
+    const persistenceIdentity = Symbol('test persistence capability')
+    persistence.identity = persistenceIdentity
     ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
     const team = ctx.agentTeam as unknown as {
-      recoverNotificationBookkeeping: (member: unknown, agent: unknown) => Promise<'applied' | 'superseded'>
+      recoverNotificationBookkeeping: (member: unknown, agent: unknown) => Promise<{ readonly kind: 'confirmed' | 'blocked' } | 'superseded'>
       notificationStops: Map<string, unknown>
       sessionReader: { read: (id: unknown) => Promise<unknown> }
     }
@@ -259,15 +272,18 @@ describe('post-commit delivery', () => {
       const outcome = outcomes[index] ?? { ok: false }
       if (index === 1) return new Promise<unknown>(resolve => { answers.push(resolve) })
       return outcome.ok
-        ? { ok: true, inspection: { header: {}, inheritedEventCount: 0, events: [] } }
-        : { ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } }
+        ? { ok: true, persistedOn: persistenceIdentity,
+            inspection: { header: agent.session.header, inheritedEventCount: agent.session.inheritedEventCount, events: [] } }
+        : { ok: false, persistedOn: persistenceIdentity,
+            failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } }
     }
-    expect(await team.recoverNotificationBookkeeping(member, agent)).toBe('applied')
+    const first = await team.recoverNotificationBookkeeping(member, agent)
+    expect(typeof first === 'object' && first.kind).toBe('blocked')
     expect(team.notificationStops.has(member.memberId as never)).toBe(true)
     const older = team.recoverNotificationBookkeeping(member, agent) // hangs on the second read
     await new Promise(resolve => setTimeout(resolve, 5))
     const newer = team.recoverNotificationBookkeeping(member, agent)
-    expect(await newer).toBe('applied')
+    expect((await newer as { kind: string }).kind).toBe('confirmed')
     expect(team.notificationStops.has(member.memberId as never)).toBe(false)
     answers[0]!({ ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } })
     expect(await older).toBe('superseded')
