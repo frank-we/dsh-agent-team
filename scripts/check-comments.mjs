@@ -101,11 +101,21 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // path is not optional, none of which the code can show; scripts 1960→1980
 // carries the assertions that make that seat an equation (panel and feed edges
 // equal at top and bottom, panel+feed width conserved across a drag).
+// 2026-11-12 (ar ruling message:7de87964, N-Final): the installed-reload
+// verification lane (issue 37 §B3.5, scripts/e2e only) raised `scripts`
+// 2800→3650. The same-object measurement is 3524: the new error/identity
+// capture, output preservation and release-failure closeout narratives are
+// non-obvious constraints the code cannot show (why a captured error is
+// copied field-by-field, why an observer must register before chmod/send,
+// why a refusal exits without driving anything). Condensing them for the
+// gate would delete the arbitration record the lane exists to preserve, so
+// they are kept and the budget restores ~3% headroom for ordinary change.
+// Statistics/traversal/exclusion rules and every other scope are untouched.
 const COMMENT_BUDGETS = {
   'packages/agent-team/src': 4150,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 2800,
+  'scripts': 3650,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'

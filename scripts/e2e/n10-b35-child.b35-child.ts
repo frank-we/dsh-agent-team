@@ -738,7 +738,7 @@ async function main(): Promise<void> {
       // A planned restart of the Member runtime reads the original durable
       // Session; the shipped recovery operation is invoked through the same
       // group scope the Client's Remote call uses.
-      await scope.agentTeam.recoverMember({
+      report.memberRestartStatus = await scope.agentTeam.recoverMember({
         requestId: 'b35-recovery-recover' as never, memberId: foundMember.member.memberId as never,
         workspaceId: workspaceId as never,
       })
@@ -759,6 +759,28 @@ async function main(): Promise<void> {
   const agent = ctx.agents.get(sessionId)
   report.memberSession = String(sessionId)
   report.memberSessionLive = agent !== undefined
+
+  // N-Final (ar card message:7de87964): the I06 refusal path must fire BEFORE
+  // any Agent.ctx composition read — the exact I06 trigger is a corrupted
+  // original Session that the public recoverMember did not resume, so no
+  // Agent exists and reading `agent!.ctx` would crash the refusal branch with
+  // a TypeError. The exit reuses the ORIGINAL report (home/sessions/original
+  // Project/Member bindings), keeps ok=false with freshBatches=0, drives no
+  // new fact or model, fabricates no history, and exits 0 after the stdout
+  // flush. The public recoverMember's own return status rides the report for
+  // refusal-causality review; nothing is invented. A producer without its
+  // Agent still hard-fails below; a present Agent keeps the full composition
+  // gate, and a genuinely unqualified registry/source/composition still exits
+  // 1 — no gate refusal is laundered into an I06 pass.
+  if (recovery && agent === undefined) {
+    stage('recovery-no-agent-refused')
+    process.stdout.write(`${JSON.stringify({
+      ...report, ok: false,
+      reason: 'the fresh installed Host refused to rederive from an unreadable stored Session: no Member Session resumed',
+      freshBatches: 0,
+    })}\n`, () => process.exit(0))
+    return
+  }
 
   // N-I8-P2-3 (ar card message:5c2c6c4c): the Team preset's ACTUAL
   // composition is read at its first verifiable point — after the REAL Member
@@ -893,17 +915,8 @@ async function main(): Promise<void> {
 
   if (recovery) {
     stage('recovery-before-view')
-    // I06 negative: an unreadable stored Session must not be silently replaced
-    // by a fresh history. The product's own answer is that no Member Session
-    // resumed; report the refusal instead of driving a fabricated fresh turn.
-    if (agent === undefined) {
-      process.stdout.write(`${JSON.stringify({
-        ...report, ok: false,
-        reason: 'the fresh installed Host refused to rederive from an unreadable stored Session: no Member Session resumed',
-        freshBatches: 0,
-      })}\n`, () => process.exit(0))
-      return
-    }
+    // (The I06 no-Agent refusal now fires before the composition gate above;
+    // this block only runs with a live Member runtime.)
     // A fresh Host re-derives the lane from the original stores. A NEW external
     // fact must produce exactly one fresh batch, with no duplicate presentation
     // of the producer's settled batch.

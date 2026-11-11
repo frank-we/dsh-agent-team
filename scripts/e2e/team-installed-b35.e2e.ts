@@ -782,13 +782,19 @@ for (const window of WINDOWS) {
     }
     // N-I3: with both coordinates established as the same full log, the
     // frozen target index must point AT the target's own user/message event.
-    expect(targetIndex.index, 'the frozen target index is not a legal full-log position').toBeGreaterThanOrEqual(0)
-    const targetLiveEvent = live[targetIndex.index as number]
-    expect(targetLiveEvent, 'the frozen target index points outside the live log').toBeDefined()
-    expect(targetLiveEvent?.seq, 'the frozen target index does not resolve to the target seq')
-      .toBe(targetIndex.seq)
-    expect(targetLiveEvent?.type, 'the frozen target index does not resolve to the target user/message')
-      .toBe('user/message')
+    // The original N-I3 card scopes this block to window ② only
+    // (append-unflushed): the other windows have no target user/message to
+    // pin (claimed/commit carry none, omission is the notice set), and
+    // fabricating a "legal target" for them would invent an oracle.
+    if (window.mode === 'append-unflushed') {
+      expect(targetIndex.index, 'the frozen target index is not a legal full-log position').toBeGreaterThanOrEqual(0)
+      const targetLiveEvent = live[targetIndex.index as number]
+      expect(targetLiveEvent, 'the frozen target index points outside the live log').toBeDefined()
+      expect(targetLiveEvent?.seq, 'the frozen target index does not resolve to the target seq')
+        .toBe(targetIndex.seq)
+      expect(targetLiveEvent?.type, 'the frozen target index does not resolve to the target user/message')
+        .toBe('user/message')
+    }
     // Target identity across both planes, per window's expectation. The
     // target is the notice's OWN user/message event: the context projection
     // can carry the same Thread text, so the raw marker count is recorded
