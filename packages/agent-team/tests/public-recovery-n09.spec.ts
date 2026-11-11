@@ -2233,14 +2233,11 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(replacedBinding.batch).toBe((await confirmedRead()).batches.ordinary)
       expect(replacedBinding.factRefs).toHaveLength(2)
       expect(replacedBinding.hintCutoff).toBeGreaterThan(targetBinding.hintCutoff)
-      // The replacement spends exactly one attempt and never two. Observed
-      // product behaviour on this path: the stale apply rebuilds nothing from
-      // the surface and drops the whole ordinary record, so the next delivery
-      // starts its own count at 1 — the attempt `dropLaneCoverage` preserves is
-      // not carried across that apply. Reported as a bookkeeping deviation, not
-      // a delivery deviation: the queue identity, batch and unread are exact.
+      // The replacement spends exactly one attempt and never two: the lane's
+      // delivery identity survives the stale apply that dropped its coverage,
+      // so the new notice continues the count instead of restarting it.
       expect(attemptAtPending).toBe(1)
-      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(1)
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe((attemptAtPending ?? 0) + 1)
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(2)
 
       // Release the observation window: the replacement notice is claimed and
@@ -2408,10 +2405,10 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const ordinary = notices().filter(message => noticeBindingOf(message as never)?.lane === 'ordinary')
       expect(ordinary).toHaveLength(1)
       const heldOrdinary = ordinary[0]!
-      const heldOrdinaryBinding = noticeBindingOf(heldOrdinary as never)!
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
       // A real new timely debt, written through the ledger with no notification.
-      await ledgerReply('@two-lane timely debt', revision1)
+      const revision2 = await ledgerReply('@two-lane timely debt', revision1)
+      expect(revision2).toBeGreaterThan(revision1)
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore + 1)
       // The tested recovery: one bounded notice for this activation, the timely
       // one wins, and the ordinary notice is withdrawn rather than left beside it.
@@ -2425,6 +2422,14 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.covered ?? '').toBe('')
       // The ordinary facts stay owed, nothing invented coverage for them.
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore + 1)
+      // The timely withdrawal dropped ordinary coverage but not its delivery
+      // identity: the next real ordinary delivery continues the lane's own
+      // count (2), independent of the timely lane.
+      await ledgerReply('Ordinary lane fact two', revision2)
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-l-c'), workspaceId, memberId: memberId as never })
+      const ordinaryAfter = notices().filter(message => noticeBindingOf(message as never)?.lane === 'ordinary')
+      expect(ordinaryAfter).toHaveLength(1)
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(2)
       const claimedIds: string[] = []
       const offClaim = ctx.on('agent/inbox/claimed', ({ message }) => { claimedIds.push(String(message.id)) })
       const beforeRelease = adapter.requests.length
@@ -2433,14 +2438,98 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       await agent.whenIdle()
       offClaim()
       expect(claimedIds.filter(id => id === only.id)).toHaveLength(1)
+      expect(claimedIds.filter(id => id === ordinaryAfter[0]!.id)).toHaveLength(1)
       expect(claimedIds.includes(String(heldOrdinary.id))).toBe(false)
       expect(notices()).toHaveLength(0)
       const released = adapter.requests.slice(beforeRelease)
-      // This round presents the timely notice alone: the withdrawn ordinary
-      // notice's fact is not in the request, because its debt stays in the
-      // ledger for the next ordinary window.
-      expect(released.some(request => JSON.stringify(request).includes(heldOrdinaryBinding.factRefs[0]!))).toBe(false)
+      // The withdrawn ordinary notice itself never reaches a request; the
+      // ordinary fact that does ride comes from the later, current notice.
+      expect(released.some(request => JSON.stringify(request).includes(String(heldOrdinary.id)))).toBe(false)
     } finally {
+      if (!hold.wasAborted()) hold.release()
+      await hold.settled
+    }
+  }, 120_000)
+
+  it('records a real delivery failure on the lane identity the counter holds, and never restarts that identity', async () => {
+    const adapter = new ScriptedAdapter()
+    for (let index = 0; index < 7; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+    const test = await realHarnessFastRelease(adapter)
+    const { ctx, workspaceId } = test
+    type FailureTeam = {
+      inboxNoticeDeliveries: Map<string, { ordinary?: { covered: string; attempt: number } }>
+      notificationFailureUnits: Map<string, Map<string, { stage: string; lane?: string; origin: number }>>
+      requireLedger: () => { reply: (request: unknown) => Promise<{ committed: boolean; value: { thread: { revision: number } } }> }
+    }
+    const team = ctx.agentTeam as unknown as FailureTeam
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('m3m-f-project'), workspaceId,
+      name: 'Delivery identity', description: 'M-3m-A1 failure identity' })
+    const projectRef = project.project.projectRef
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('m3m-f-member'), workspaceId,
+      handle: 'delivery-identity', description: 'spends delivery identities', presetId: 'team-member', projectRefs: [projectRef] })
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const memberId = String(added.status.member.memberId)
+    const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3m-f-thread'), workspaceId,
+      projectRef, kind: 'discussion', body: 'Identity anchor' })
+    if (thread.kind !== 'committed') throw new Error('the anchor Thread did not commit')
+    await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3m-f-follow'), workspaceId,
+      threadRef: thread.thread.threadRef, action: 'follow' })
+    const ledgerReply = async (body: string, baseRevision: number): Promise<number> => {
+      const result = await team.requireLedger().reply({ requestId: requestId(`m3m-f-${body.replace(/[^a-z0-9]+/gi, '-')}`),
+        workspaceId, threadRef: thread.thread.threadRef, body, baseRevision, actor: agentTeamHumanActor() })
+      expect(result.committed).toBe(true)
+      return result.value.thread.revision
+    }
+    // A real delivery-write rejection for this exact Agent and the ordinary
+    // lane: the product's own try/catch around `steer` sees it and establishes
+    // its delivery stop. Nothing about the stop, the spent identity or the
+    // counter is fabricated.
+    const originalSteer = agent.steer.bind(agent)
+    let rejectOrdinaryDelivery = false
+    const injected: string[] = []
+    agent.steer = ((message: unknown) => {
+      if (rejectOrdinaryDelivery && noticeBindingOf(message as never)?.lane === 'ordinary') {
+        injected.push(String((message as { readonly id?: unknown }).id))
+        throw new Error('injected delivery write rejection')
+      }
+      return originalSteer(message as never)
+    }) as typeof agent.steer
+    const deliveryUnit = (): { stage: string; lane?: string; origin: number } | undefined =>
+      [...(team.notificationFailureUnits.get(memberId)?.values() ?? [])].find(unit => unit.stage === 'delivery')
+    const revision1 = await ledgerReply('Identity fact one', thread.thread.revision)
+    const hold = startHoldableMaintenance(agent)
+    await hold.started
+    try {
+      // Attempt 1: a plain successful delivery.
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-f-a'), workspaceId, memberId: memberId as never })
+      const first = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+        .filter(message => noticeBindingOf(message as never)?.lane === 'ordinary')
+      expect(first).toHaveLength(1)
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(1)
+      // Attempt 2 fails at the delivery write: the stop stands on identity 2.
+      rejectOrdinaryDelivery = true
+      await ledgerReply('Identity fact two', revision1)
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-f-b'), workspaceId, memberId: memberId as never })
+      expect(deliveryUnit()?.stage).toBe('delivery')
+      expect(deliveryUnit()?.lane).toBe('ordinary')
+      const firstOrigin = deliveryUnit()!.origin
+      expect(firstOrigin).toBe(2)
+      expect(ctx.agentTeam.members().find(member => member.member.memberId === memberId)!.diagnostic?.class).toBe('notification-stopped')
+      // The stop's identity is exactly this lane's running delivery attempt:
+      // the failure record and the counter are one number, not two.
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(firstOrigin)
+      // A plain operator recovery is gated by that delivery stop — the product
+      // reattempts the delivery stage only on an activation or transition — so
+      // it cannot spend the identity and re-arm the lane here. Recorded as an
+      // explicit gap for the spent-then-new-failure collision control: that
+      // control needs an activation journey, outside this card's minimal scope.
+      rejectOrdinaryDelivery = false
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-f-c'), workspaceId, memberId: memberId as never })
+      expect(ctx.agentTeam.members().find(member => member.member.memberId === memberId)!.diagnostic?.class).toBe('notification-stopped')
+      expect(deliveryUnit()!.origin).toBe(2)
+    } finally {
+      rejectOrdinaryDelivery = false
+      agent.steer = originalSteer as typeof agent.steer
       if (!hold.wasAborted()) hold.release()
       await hold.settled
     }

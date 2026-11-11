@@ -676,6 +676,8 @@ export default class AgentTeam extends TypertRemoteService {
    * A retry after a failed wake spends the next attempt over the same durable facts, never a second operation.
    */
   private readonly inboxNoticeDeliveries = new Map<AgentTeamMemberId, InboxNoticeDelivery>()
+  /** Per Member and lane, the running delivery identity: dropping coverage never resets it. */
+  private readonly deliveryAttempts = new Map<AgentTeamMemberId, { readonly timely?: number; readonly ordinary?: number }>()
   /**
    * Trusted batch digests a restarted process recovered from the Member's
    * Session prefix (N09), consumed once by the first post-activation
@@ -3487,7 +3489,6 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private verifyRecoveredCoverage(memberId: AgentTeamMemberId, batches: { readonly timely?: string; readonly ordinary?: string },
     sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } | undefined, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): { readonly timely: RecoveredLaneVerdict; readonly ordinary: RecoveredLaneVerdict } {
-    const previous = this.inboxNoticeDeliveries.get(memberId)
     // A fact the trusted source never rendered is debt, not coverage: the
     // thread holding it stays owed so the next signature re-attempts it
     // instead of treating the whole plan as answered. The timely lane
@@ -3540,7 +3541,7 @@ export default class AgentTeam extends TypertRemoteService {
       // changed material re-presents instead of trusting a stale record.
       if (plan.delivered === '' || deliveryBatchId(plan.delivered) !== batch) return { kind: 'stale' }
       return { kind: 'verified', state: {
-        covered: plan.delivered, attempt: previous?.[lane]?.attempt ?? 0,
+        covered: plan.delivered, attempt: this.laneAttempt(memberId, lane),
         undelivered: [...unpaidThreads(lane, sources?.[lane], material)],
         undeliveredMain: [...unpaidMain(lane, sources?.[lane], material)],
       } }
@@ -3595,7 +3596,6 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, agent: Agent): InboxNoticeDelivery | undefined {
     const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)
-    const standing = this.inboxNoticeDeliveries.get(memberId)
     // Whether the standing record still answers this lane against the CURRENT
     // visible surface, not against the old signature: every fact the lane now
     // owes must still carry its body in the Member's context; a moved digest
@@ -3749,7 +3749,7 @@ export default class AgentTeam extends TypertRemoteService {
             : presentedOrdinary(material)
         const current = this.inboxDeliveryPlan(claimable.threads, claimable.main)
         if (current.delivered === '') return undefined
-        return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
+        return { covered: current.delivered, attempt: this.laneAttempt(memberId, name), undelivered: [], undeliveredMain: [] }
       }
       // This read proved no settled batch for this lane, so the standing record
       // is not evidence about the context: the empty answer says nothing about
@@ -3761,7 +3761,7 @@ export default class AgentTeam extends TypertRemoteService {
       const presented = name === 'timely' ? presentedTimely(material) : presentedOrdinary(material)
       const current = this.inboxDeliveryPlan(presented.threads, presented.main)
       if (current.delivered === '') return undefined
-      return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
+      return { covered: current.delivered, attempt: this.laneAttempt(memberId, name), undelivered: [], undeliveredMain: [] }
     }
     const replaced: InboxNoticeDelivery = {
       ...(lane('timely', verdicts.timely) === undefined ? {} : { timely: lane('timely', verdicts.timely)! }),
@@ -5666,6 +5666,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   private clearMemberNotificationState(memberId: AgentTeamMemberId): void {
     this.inboxNoticeDeliveries.delete(memberId)
+    this.deliveryAttempts.delete(memberId)
     this.recoveredNotificationBatches.delete(memberId)
     this.notificationStops.delete(memberId)
     this.notificationFailureUnits.delete(memberId)
@@ -5689,10 +5690,22 @@ export default class AgentTeam extends TypertRemoteService {
   /** Spend one lane's delivery attempt and mark the facts it covers; the count rises first so a failed wake still reports the attempt it spent. */
   private beginLaneDelivery(memberId: AgentTeamMemberId, lane: NotificationLane, plan: InboxDeliveryPlan, undelivered: readonly AgentTeamThreadRef[]): number {
     const current = this.inboxNoticeDeliveries.get(memberId)
-    const attempt = (lane === 'timely' ? current?.timely?.attempt : current?.ordinary?.attempt) ?? 0
-    const next: LaneDeliveryState = { covered: plan.delivered, attempt: attempt + 1, undelivered }
-    this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: next })
-    return attempt + 1
+    const attempt = this.laneAttempt(memberId, lane)
+    const next = attempt + 1
+    this.deliveryAttempts.set(memberId, { ...this.deliveryAttempts.get(memberId), [lane]: next })
+    const state: LaneDeliveryState = { covered: plan.delivered, attempt: next, undelivered }
+    this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: state })
+    return next
+  }
+
+  private laneAttempt(memberId: AgentTeamMemberId, lane: NotificationLane): number {
+    const counter = this.deliveryAttempts.get(memberId)
+    const recorded = lane === 'timely' ? counter?.timely : counter?.ordinary
+    if (recorded !== undefined) return recorded
+    // A runtime written before this counter existed (a live upgrade) projects
+    // its current covered state once; the counter is authoritative after that.
+    const standing = this.inboxNoticeDeliveries.get(memberId)
+    return (lane === 'timely' ? standing?.timely?.attempt : standing?.ordinary?.attempt) ?? 0
   }
 
   /**
@@ -5704,7 +5717,7 @@ export default class AgentTeam extends TypertRemoteService {
     const current = this.inboxNoticeDeliveries.get(memberId)
     const previous = lane === 'timely' ? current?.timely : current?.ordinary
     if (previous !== undefined) {
-      this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: { covered: '', attempt: previous.attempt, undelivered: previous.undelivered } })
+      this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: { covered: '', attempt: this.laneAttempt(memberId, lane), undelivered: previous.undelivered } })
     }
   }
 
@@ -5713,8 +5726,8 @@ export default class AgentTeam extends TypertRemoteService {
     const current = this.inboxNoticeDeliveries.get(memberId)
     if (current === undefined) return
     this.inboxNoticeDeliveries.set(memberId, {
-      ...(current.timely === undefined ? {} : { timely: { ...current.timely, covered: '' } }),
-      ...(current.ordinary === undefined ? {} : { ordinary: { ...current.ordinary, covered: '' } }),
+      ...(current.timely === undefined ? {} : { timely: { ...current.timely, covered: '', attempt: this.laneAttempt(memberId, 'timely') } }),
+      ...(current.ordinary === undefined ? {} : { ordinary: { ...current.ordinary, covered: '', attempt: this.laneAttempt(memberId, 'ordinary') } }),
     })
   }
 
