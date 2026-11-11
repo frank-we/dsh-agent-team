@@ -123,7 +123,11 @@ const B35_HARNESS_EXPORT_KEYS = [
   // headless lane never activates and stay unmapped (disclosed).
   '@deepseek-ai/dsh-agent',
   '@deepseek-ai/dsh-api-gateway',
-  '@deepseek-ai/dsh-client-ui-primitives',
+  // '@deepseek-ai/dsh-client-ui-primitives' is deliberately NOT mapped: it is
+  // imported only by client chunks the headless lane never activates (the ②
+  // boot failure was dsh-storage alone), and its lib transitively imports a
+  // `.css` module that no Node process can load — a browser-only module, not
+  // part of this lane's runtime backend (disclosed).
   '@deepseek-ai/dsh-compaction-basic',
   '@deepseek-ai/dsh-home-paths',
   '@deepseek-ai/dsh-sandbox-policy',
