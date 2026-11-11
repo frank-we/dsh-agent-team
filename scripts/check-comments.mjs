@@ -101,8 +101,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // path is not optional, none of which the code can show; scripts 1960→1980
 // carries the assertions that make that seat an equation (panel and feed edges
 // equal at top and bottom, panel+feed width conserved across a drag).
-// 2026-11-12 (ar ruling message:7de87964, N-Final): the installed-reload
-// verification lane (issue 37 §B3.5, scripts/e2e only) raised `scripts`
+// 2026-11-12 (N-Final): the installed-reload verification lane (scripts/e2e
+// only) raised `scripts`
 // 2800→3650. The same-object measurement is 3524: the new error/identity
 // capture, output preservation and release-failure closeout narratives are
 // non-obvious constraints the code cannot show (why a captured error is

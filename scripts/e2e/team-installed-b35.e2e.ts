@@ -772,21 +772,21 @@ for (const window of WINDOWS) {
     // exactly its own array subscript. Anything else (an own-slice after an
     // inherited prefix, holes, reordering, duplicates, missing seq) fails the
     // window instead of being renumbered or back-filled.
-    for (const [index, liveEvent] of live.entries()) {
-      expect(liveEvent.seq, `the live prefix is not the 0-origin full log: item ${index} carries seq ${String(liveEvent?.seq)}`)
-        .toBe(index)
-    }
-    for (const [index, durableEvent] of durableEvents.entries()) {
-      expect(durableEvent.seq, `the durable prefix is not the 0-origin full log: item ${index} carries seq ${String(durableEvent.seq)}`)
-        .toBe(index)
-    }
-    // N-I3: with both coordinates established as the same full log, the
-    // frozen target index must point AT the target's own user/message event.
-    // The original N-I3 card scopes this block to window ② only
-    // (append-unflushed): the other windows have no target user/message to
-    // pin (claimed/commit carry none, omission is the notice set), and
-    // fabricating a "legal target" for them would invent an oracle.
+    // N-I3: the whole coordinate block — BOTH 0-origin self-checks and the
+    // frozen target reconciliation — is scoped to window ② only
+    // (append-unflushed) by the original N-I3 card: the other windows have no
+    // target user/message to pin (claimed/commit carry none, omission is the
+    // notice set), and fabricating a "legal target" for them would invent an
+    // oracle. Every assertion below is verbatim.
     if (window.mode === 'append-unflushed') {
+      for (const [index, liveEvent] of live.entries()) {
+        expect(liveEvent.seq, `the live prefix is not the 0-origin full log: item ${index} carries seq ${String(liveEvent?.seq)}`)
+          .toBe(index)
+      }
+      for (const [index, durableEvent] of durableEvents.entries()) {
+        expect(durableEvent.seq, `the durable prefix is not the 0-origin full log: item ${index} carries seq ${String(durableEvent.seq)}`)
+          .toBe(index)
+      }
       expect(targetIndex.index, 'the frozen target index is not a legal full-log position').toBeGreaterThanOrEqual(0)
       const targetLiveEvent = live[targetIndex.index as number]
       expect(targetLiveEvent, 'the frozen target index points outside the live log').toBeDefined()
