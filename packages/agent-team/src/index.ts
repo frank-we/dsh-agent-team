@@ -1724,13 +1724,11 @@ export default class AgentTeam extends TypertRemoteService {
       return Object.freeze({ status: this.memberStatus(member) })
     }
     // The operator recovery re-verifies what a stop names before anything
-    // re-arms: the stored-prefix read and the durability confirmation both
-    // have to succeed AND apply — a superseded outcome (unload, suspend, a
-    // newer verification, a generation that moved on) ends the recovery here,
-    // never falls through to a continuation. The whole journey, including the
-    // final guard and the steer itself, lives inside the Member's lifecycle
-    // chain — Host-tracked and drainable — so an unload that starts mid-way
-    // serializes behind it and the guards decide with the Host's own state.
+    // re-arms: the stored-prefix read and the durability confirmation must both
+    // succeed AND apply — a superseded outcome (unload, suspend, newer
+    // verification, moved generation) ends the recovery here. The journey,
+    // including the final guard and the steer, runs inside the Member's
+    // lifecycle chain, so an unload starting mid-way serializes behind it.
     let steered = false
     const resume = (): void => {
       this.steerResume(member, this.manualResumeText(), 'operator recovery')
