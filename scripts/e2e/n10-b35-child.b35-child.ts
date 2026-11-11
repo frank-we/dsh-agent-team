@@ -303,9 +303,22 @@ async function artifactIdentity(): Promise<Record<string, unknown>> {
       refusals.push(`${specifier}: mapped file unreadable (${String(error)})`)
     }
     if (typeof expected === 'string') {
-      const manifestPath = physical.replace(/\/lib\/.*$/, '/package.json')
+      // The owning manifest is the NEAREST package.json above the mapped
+      // file — for the staged Team bundle that is the staged root manifest,
+      // for a Harness package its own package root.
+      let manifestDir = physical
+      let manifestPath: string | undefined
+      for (;;) {
+        const parent = manifestDir.replace(/\/[^/]+$/, '')
+        if (parent === manifestDir) break
+        const candidate = `${parent}/package.json`
+        if (await readFile(candidate).then(() => true, () => false)) { manifestPath = candidate; break }
+        manifestDir = parent
+      }
       try {
+        if (manifestPath === undefined) throw new Error('no owning package.json above the mapped file')
         const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { name?: unknown; version?: unknown }
+        entry.owningManifest = manifestPath
         entry.loadedPackageName = manifest.name
         entry.loadedVersion = manifest.version
         if (manifest.name !== record.packageName || manifest.version !== record.version) {
