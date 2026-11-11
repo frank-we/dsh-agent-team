@@ -186,9 +186,12 @@ async function teamEntryCorrespondence(ctx: Awaited<ReturnType<typeof runProfile
   const entries = [...ctx.loader.entries()] as unknown as Array<{
     id: string; moduleNamespace?: unknown
   }>
-  // The lane's own patch declares every row: id → module name, at any depth.
+  // The rows the composition ACTUALLY mounts are declared by the STAGED
+  // bundle's own patch (the lane patch pins stores/model only, and carries no
+  // `name:` rows — the N-I8-P2 first attempt read that file and recorded no
+  // rows, which the hard stop correctly refused). Read the staged patch.
   const declared: Array<{ id: string; name: string }> = []
-  const patchPath = process.env.N10_B35_PATCH
+  const patchPath = join(process.env.N10_B35_ROOT ?? '', 'staged', '@contexera/dsh-agent-team', 'cordis.patch.yml')
   const visit = (value: unknown): void => {
     if (Array.isArray(value)) { for (const item of value) visit(item); return }
     if (value === null || typeof value !== 'object') return
@@ -271,7 +274,7 @@ async function teamEntryCorrespondence(ctx: Awaited<ReturnType<typeof runProfile
   }
 }
 
-/** Read the lane patch text (the rows live in the patch file the lane wrote). */
+/** Read the staged bundle patch text (the composition's real row declarations). */
 function loadPatchRows(patchPath: string | undefined): unknown {
   if (patchPath === undefined || patchPath === '') {
     throw new Error('the lane patch path is missing from the environment')
