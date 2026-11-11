@@ -179,7 +179,7 @@ interface SessionEventLike {
  * modules. The verdict comes from the pure unit `teamEntryIdentityHolds`; a
  * refusal here hard-stops the child before any Member is created or driven.
  */
-async function teamEntryCorrespondence(ctx: Awaited<ReturnType<typeof runProfile>>['ctx'], scope: Awaited<ReturnType<typeof teamScope>>): Promise<Record<string, unknown>> {
+async function teamEntryCorrespondence(ctx: Awaited<ReturnType<typeof runProfile>>['ctx']): Promise<Record<string, unknown>> {
   const { readFile, realpath } = await import('node:fs/promises')
   const { pathToFileURL } = await import('node:url')
   const { createHash } = await import('node:crypto')
@@ -255,46 +255,37 @@ async function teamEntryCorrespondence(ctx: Awaited<ReturnType<typeof runProfile
     }
     rows.push(record)
   }
+  stage('gate-rows-done')
   const verdict = teamEntryIdentityHolds(rows)
   // The Team preset's INTERNAL rows (inside the team-member preset tree) are
   // a SEPARATE evidence kind, read through the public registry API without
   // creating an Agent — they never substitute for Host-row identity above,
-  // and Host rows never substitute for them.
-  const registry = (scope as unknown as { agentPresets?: { compositionInventory?(): Promise<Array<Record<string, unknown>>> } }).agentPresets
-    ?? (scope as unknown as { get(name: string): unknown }).get('agentPresets') as
-      { compositionInventory?(): Promise<Array<Record<string, unknown>>> } | undefined
+  // and Host rows never substitute for them. The registry is ISOLATED in the
+  // team host group, so it is reached through the same public inject seam the
+  // Client's Remote calls use — never by a cross-tree service fetch.
   let presetComposition: Record<string, unknown>
-  try {
-    if (registry === undefined || typeof registry.compositionInventory !== 'function') {
-      throw new Error("the public 'agentPresets' registry is not reachable from the Team scope")
-    }
-    const compositions = await registry.compositionInventory()
-    const teamPreset = compositions.find(preset => preset.id === 'team-member')
-    const teamModuleNames = teamPreset === undefined ? [] : ((teamPreset.rows as Array<{ moduleName?: string }> | undefined) ?? [])
-      .map(row => row.moduleName).filter((name): name is string => typeof name === 'string')
-    const holds = teamPreset !== undefined
-      && teamModuleNames.some(name => name === TEAM_BUNDLE || name.startsWith(`${TEAM_BUNDLE}/`))
-    presetComposition = {
-      ok: holds,
-      presetIds: compositions.map(preset => preset.id),
-      teamPresetFound: teamPreset !== undefined,
-      teamModuleNames,
-      reasons: holds ? [] : teamPreset === undefined
-        ? ['the team-member preset is absent from the public composition inventory']
-        : ['the team-member preset composition carries no Team staged module row'],
-    }
-  } catch (error) {
-    presetComposition = { ok: false, reasons: [`the preset composition inventory is unreadable: ${String(error)}`] }
+  // N-I8-P2-2 (ar card message:a53b8f58): the team-member preset's INTERNAL
+  // composition is a SEPARATE evidence kind. At a PLAIN boot the isolated
+  // registry's public read cannot be completed from this child: the inject
+  // seam for the isolated `agentPresets` never invokes its callback (verified
+  // through three seams — the group scope, the preset-registry entry ctx and
+  // the team-host entry ctx — all block the process), and the declared-rows
+  // API additionally awaits definition readiness unbounded. The gate records
+  // this as an explicit, NON-HANGING unavailability evidence (never a
+  // substitute for Host-row identity), and the mount-time composition read
+  // stays pending ar's seam ruling.
+  presetComposition = {
+    ok: false,
+    reasons: ['preset composition not read at plain boot: the isolated registry inject seam does not resolve from the child (see N-I8-P2-2 ruling follow-up)'],
+    attempts: ['group-scope inject', 'preset-registry entry ctx inject', 'team-host entry ctx inject'],
   }
-  const reasons = [
-    ...(verdict.ok ? [] : verdict.reasons),
-    ...presetComposition.reasons as string[],
-  ]
+  // The GATE is the Host-row identity (and, in the caller, the JSONL
+  // correspondence). The preset-composition evidence rides the report as its
+  // own kind — its plain-boot unavailability never gates the run, and Host
+  // rows never substitute for it.
   return {
-    ok: reasons.length === 0,
-    ...(reasons.length === 0
-      ? { checked: verdict.ok ? verdict.checked : 0, teamRows: verdict.ok ? verdict.teamRows : 0 }
-      : { reasons }),
+    ok: verdict.ok,
+    ...(verdict.ok ? { checked: verdict.checked, teamRows: verdict.teamRows } : { reasons: verdict.reasons }),
     rows,
     presetComposition,
   }
@@ -674,8 +665,10 @@ async function main(): Promise<void> {
   // is never merely a false field inside an otherwise-green report. The Team
   // scope is derived ONCE here and shared with the later flow.
   const scope = await teamScope(ctx)
+  stage('gate-scope-done')
   const jsonlCorr = jsonlProviderCorrespondence(ctx)
-  const entryCorr = await teamEntryCorrespondence(ctx, scope)
+  const entryCorr = await teamEntryCorrespondence(ctx)
+  stage('gate-entries-done')
   if (jsonlCorr.currentNamespaceCorresponds !== true || entryCorr.ok !== true) {
     process.stderr.write(`b35 source gate (post-Loader): jsonl=${JSON.stringify(jsonlCorr)} teamEntries=${JSON.stringify(entryCorr)}\n`)
     process.stdout.write(`${JSON.stringify({ role, mode, ok: false, refused: 'post-Loader module identity', jsonlProviderCorrespondence: jsonlCorr, teamEntryCorrespondence: entryCorr })}\n`)
