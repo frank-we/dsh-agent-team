@@ -170,6 +170,43 @@ interface SessionEventLike {
 }
 
 /**
+ * N-I8-P1 (ar card message:ff2da16b): the composition's Team rows must come
+ * from THIS world's staged build. The check imports the Team bundle from the
+ * child through the lane's staged-lib mapping and compares the REAL Loader's
+ * current entry namespace against it — an identity of loaded module objects,
+ * not a package directory's existence and not one unconsumed namespace.
+ */
+async function teamBundleCorrespondence(ctx: Awaited<ReturnType<typeof runProfile>>['ctx']): Promise<Record<string, unknown>> {
+  const entries = [...ctx.loader.entries()] as unknown as Array<{
+    id: string; moduleNamespace?: unknown
+  }>
+  const teamEntries = entries.filter(entry => entry.id.includes('contexera-agent-team'))
+  let stagedNamespace: unknown
+  let importReason: string | undefined
+  try {
+    stagedNamespace = await import('@contexera/dsh-agent-team')
+  } catch (error) {
+    importReason = String(error)
+  }
+  let stagedUrl: unknown
+  try {
+    stagedUrl = import.meta.resolve('@contexera/dsh-agent-team')
+  } catch (error) {
+    stagedUrl = null
+    importReason = importReason ?? String(error)
+  }
+  return {
+    entryIds: teamEntries.map(entry => entry.id),
+    checked: teamEntries.length,
+    stagedModuleUrl: stagedUrl,
+    stagedNamespaceImported: importReason === undefined,
+    importReason,
+    currentNamespaceCorresponds: importReason === undefined && teamEntries.length > 0
+      && teamEntries.every(entry => entry.moduleNamespace === stagedNamespace),
+  }
+}
+
+/**
  * N-I8 (ar card message:71f1f552): after the REAL Loader has imported the
  * composition, check that the `session-persistence-jsonl` entry's CURRENT
  * module namespace IS the official module this child imported
@@ -195,62 +232,103 @@ function jsonlProviderCorrespondence(ctx: Awaited<ReturnType<typeof runProfile>>
 }
 
 /**
- * N-I8 (ar card message:71f1f552): the child's own artifact identity — the
- * public exports this child actually resolves, recorded as RESOLVED URLs
- * (never as `packageOf` directory existence) with the built file's byte
- * digest. Resolution only: no Host, no Session, no store access. The
- * self-guard refuses a `src/` resolution: a source tree is not the shipped
- * runtime this window exists to verify.
+ * N-I8-P1 (ar card message:ff2da16b): the child's own artifact identity — the
+ * public exports this child actually resolves, recorded as RESOLVED URLs with
+ * the export realpath, the owning package name/version and the file digest,
+ * each re-checked against the lane's own verbatim mapping records
+ * (`N10_B35_ARTIFACT_MAP`). Resolution only: no Host, no Session, no store
+ * access. The self-guard REFUSES: a non-file URL, any resolution that is not
+ * exactly the mapped built runtime file (a source tree, a declaration surface
+ * or a package root), an unreadable file, and a runtime package version
+ * mismatch. Physical paths are decoded with `fileURLToPath`, never
+ * `URL.pathname`.
  */
 async function artifactIdentity(): Promise<Record<string, unknown>> {
   const { createHash } = await import('node:crypto')
   const { readFile } = await import('node:fs/promises')
-  const publicExports = [
-    '@deepseek-ai/dsh/profile-boot',
-    '@deepseek-ai/dsh-app-boot',
-    '@deepseek-ai/dsh-session',
-    '@deepseek-ai/dsh-agent-loop',
-    '@deepseek-ai/dsh-session-persistence-jsonl',
-    '@deepseek-ai/dsh-host-plugin-inventory',
-    '@deepseek-ai/dsh-llm',
-    '@deepseek-ai/cordis',
-  ]
+  const { fileURLToPath } = await import('node:url')
+  const mapRaw = process.env.N10_B35_ARTIFACT_MAP
+  let map: { records?: Array<{ specifier?: unknown; packageName?: unknown; version?: unknown; file?: unknown; sha256?: unknown; staged?: unknown }> } = {}
+  try {
+    map = mapRaw === undefined ? {} : JSON.parse(mapRaw) as typeof map
+  } catch (error) {
+    return { ok: false, reason: `the lane artifact map is unreadable: ${String(error)}`, refusals: ['artifact map unreadable'] }
+  }
+  const records = Array.isArray(map.records) ? map.records : []
   const modules: Record<string, unknown> = {}
   const refusals: string[] = []
-  for (const specifier of publicExports) {
-    let url: string | undefined
+  for (const record of records) {
+    const specifier = typeof record.specifier === 'string' ? record.specifier : undefined
+    if (specifier === undefined) {
+      refusals.push('a mapping record carries no specifier')
+      continue
+    }
+    let resolved: string | undefined
     try {
-      url = import.meta.resolve(specifier)
+      resolved = import.meta.resolve(specifier)
     } catch (error) {
       modules[specifier] = { resolved: false, reason: String(error) }
       refusals.push(`${specifier}: unresolved (${String(error)})`)
       continue
     }
-    const filePath = url.startsWith('file:') ? new URL(url).pathname : url
-    const onLib = filePath.replaceAll('\\', '/').includes('/lib/')
-    const onSrc = filePath.replaceAll('\\', '/').includes('/src/')
-    const entry: Record<string, unknown> = { resolved: true, url, onLib, onSrc }
-    if (onSrc) refusals.push(`${specifier} resolved to a source tree (${url}), not a build output`)
+    if (!resolved.startsWith('file:')) {
+      modules[specifier] = { resolved: true, url: resolved, refusal: 'not a file URL' }
+      refusals.push(`${specifier}: resolved to a non-file URL (${resolved})`)
+      continue
+    }
+    const physical = fileURLToPath(resolved)
+    const expected = typeof record.file === 'string' ? record.file : undefined
+    const entry: Record<string, unknown> = {
+      resolved: true, url: resolved, physical, expectedFile: expected,
+      packageName: record.packageName, expectedVersion: record.version,
+      staged: record.staged === true,
+    }
+    if (expected !== undefined && physical !== expected) {
+      // A resolution that is not exactly the mapped built file — a source
+      // tree, a declaration surface or a package root — is refused, whatever
+      // its shape.
+      entry.refusal = 'resolved away from the mapped built runtime file'
+      refusals.push(`${specifier}: resolved to ${physical}, not the mapped built file ${expected}`)
+    }
     try {
-      const raw = await readFile(filePath)
+      const raw = await readFile(physical)
       entry.sha256 = createHash('sha256').update(raw).digest('hex')
       entry.size = raw.length
+      if (typeof record.sha256 === 'string' && entry.sha256 !== record.sha256) {
+        entry.refusal = 'the loaded file digest differs from the mapped record'
+        refusals.push(`${specifier}: file digest ${String(entry.sha256)} differs from the mapped record ${String(record.sha256)}`)
+      }
     } catch (error) {
-      entry.digestReason = String(error)
-      refusals.push(`${specifier} digest unreadable (${String(error)})`)
+      entry.refusal = 'the loaded file is unreadable'
+      refusals.push(`${specifier}: mapped file unreadable (${String(error)})`)
+    }
+    if (typeof expected === 'string') {
+      const manifestPath = physical.replace(/\/lib\/.*$/, '/package.json')
+      try {
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { name?: unknown; version?: unknown }
+        entry.loadedPackageName = manifest.name
+        entry.loadedVersion = manifest.version
+        if (manifest.name !== record.packageName || manifest.version !== record.version) {
+          entry.refusal = 'the runtime package name/version differs from the mapped record'
+          refusals.push(`${specifier}: runtime package ${String(manifest.name)}@${String(manifest.version)} differs from the mapped ${String(record.packageName)}@${String(record.version)}`)
+        }
+      } catch (error) {
+        entry.refusal = 'the owning package manifest is unreadable'
+        refusals.push(`${specifier}: owning package manifest unreadable (${String(error)})`)
+      }
     }
     modules[specifier] = entry
   }
-  // The shipped Session-format zstd frame scanner is a SOURCE-ONLY, pure
-  // physical-frames observer: its relative import records frame counts on the
-  // durable medium and is never evidence of which backend the RUNNING
-  // composition loaded (that is this table's job). It is listed for
-  // transparency and must not be read as the runtime writer's origin.
+  // The shipped Session-format zstd frame scanner stays the ONE disclosed
+  // source-only, pure physical-frames observer; the exact-key mapping above
+  // must not make it a runtime backend dependency and must not widen that
+  // exception. It is recorded for transparency only and is never evidence of
+  // which backend the RUNNING composition loaded (that is this table's job).
   return {
     policy: { tsconfig: process.env.TSX_TSCONFIG_PATH ?? process.env.N10_B35_TSX_TSCONFIG ?? null, tsxImport: process.env.N10_B35_TSX_IMPORT ?? null },
     modules,
-    scannerPurpose: 'source-only physical-frame observation; never the running backend',
-    ok: refusals.length === 0,
+    scannerPurpose: 'source-only physical-frame observation; never the running backend, never widened by the mapping',
+    ok: refusals.length === 0 && records.length > 0,
     refusals,
   }
 }
@@ -469,6 +547,10 @@ async function main(): Promise<void> {
     // N-I8: the loaded composition's jsonl entry must BE the official module
     // this child imported — checked against the real Loader's namespace.
     jsonlProviderCorrespondence: jsonlProviderCorrespondence(ctx),
+    // N-I8-P1: the composition's Team rows must BE this world's staged build —
+    // the child imports the Team bundle through the lane's staged-lib mapping
+    // and compares identities with the real Loader's current entry.
+    teamBundleCorrespondence: await teamBundleCorrespondence(ctx),
     home: world.home, sessions: world.sessions, ledger: world.ledger,
     ledgerSize: await size(world.ledger),
     sessionFiles: existsSync(world.sessions) ? (await walk(world.sessions)).length : -1,

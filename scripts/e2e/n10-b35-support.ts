@@ -20,9 +20,11 @@
  * trap the ruling names. Nothing here modifies the Harness repository or the
  * bundle's shipped rows: the profile is the lane's own document.
  */
-import { cp, mkdir, mkdtemp, rm, symlink, writeFile, readFile, stat } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile, stat } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
@@ -57,10 +59,17 @@ export interface B35World {
   /** The profile patch file both processes boot with. */
   readonly patch: string
   /**
-   * N-I8 (ar card message:71f1f552): the lane's own child-resolution tsconfig
-   * — written ONCE into this lane's own root, with NO extends/baseUrl/paths.
+   * N-I8-P1 (ar card message:ff2da16b): the lane's own child-resolution tsconfig
+   * — written ONCE into this lane's own root. No extends/baseUrl; its paths
+   * carry exact built-runtime mappings only.
    */
   readonly childTsconfig: string
+  /**
+   * N-I8-P1: the verbatim mapping records the child's artifact-identity
+   * self-guard re-checks at runtime (package/version/declared export/
+   * realpath/digest per key), preserved in this lane's own root.
+   */
+  readonly artifactMap: string
 }
 
 /** Names of every row the lane's patch pins, recorded so a run states what it changed. */
@@ -68,6 +77,132 @@ export interface B35PatchPins {
   readonly sessionRoot: string
   readonly provider: string
   readonly model: string
+}
+
+/**
+ * N-I8-P1 (ar card message:ff2da16b): one mapped public runtime export — the
+ * exact record of HOW a bare specifier was pinned to a built file. Located
+ * through the package's own manifest `exports` runtime condition (never a
+ * wildcard, a source tree, a declaration file, a package root, or a fallback
+ * array), never by hardcoding a machine-absolute path into shipped code.
+ */
+export interface B35ExportRecord {
+  readonly specifier: string
+  readonly packageName: string
+  readonly version: string
+  /** The manifest's declared export entry for the runtime condition. */
+  readonly declaredExport: unknown
+  /** Absolute realpath of the mapped built runtime file. */
+  readonly file: string
+  readonly sha256: string
+  readonly staged: boolean
+}
+
+/**
+ * N-I8-P1: the Harness public runtime exports the lane's child and its boot
+ * surface resolve. Each key maps to ONE exact built file, located through the
+ * package manifest. Extending this list follows the ruling's clause 2 only:
+ * an actually observed unresolvable bare import adds its exact key, disclosed.
+ */
+const B35_HARNESS_EXPORT_KEYS = [
+  '@deepseek-ai/dsh/profile-boot',
+  '@deepseek-ai/dsh-app-boot',
+  '@deepseek-ai/dsh-session',
+  '@deepseek-ai/dsh-agent-loop',
+  '@deepseek-ai/dsh-session-persistence-jsonl',
+  '@deepseek-ai/dsh-host-plugin-inventory',
+  '@deepseek-ai/dsh-llm',
+  '@deepseek-ai/cordis',
+] as const
+
+/** The Team bundle specifier the child itself must pin to THIS world's staged build. */
+const B35_TEAM_KEY = '@contexera/dsh-agent-team'
+
+/**
+ * N-I8-P1: build the lane's exact export mapping. Harness keys locate the
+ * package root through the Harness facade paths (a LOCATOR only — the mapped
+ * source path points at the package whose manifest is then read), then take
+ * the manifest `exports` runtime condition. The Team key reads the STAGED
+ * bundle's own manifest, so the child's own import pins to this world's
+ * staged build. Returns the paths object for the tsconfig plus the full
+ * records for the evidence sidecar.
+ */
+async function buildB35ExportMapping(harnessRoot: string, staged: string): Promise<{
+  paths: Record<string, string>
+  records: B35ExportRecord[]
+}> {
+  const facade = JSON.parse(await readFile(join(harnessRoot, 'tsconfig.base.json'), 'utf8')) as {
+    compilerOptions?: { paths?: Record<string, string[]> }
+  }
+  const facadePaths = facade.compilerOptions?.paths ?? {}
+  const records: B35ExportRecord[] = []
+  const paths: Record<string, string> = {}
+
+  const resolveRecord = async (
+    specifier: string, packageDir: string, exportSubpath: string, stagedBundle: boolean,
+  ): Promise<void> => {
+    const manifestPath = join(packageDir, 'package.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+      name?: string; version?: string; exports?: Record<string, unknown>
+    }
+    const declaration = manifest.exports?.[exportSubpath]
+    if (declaration === undefined || declaration === null || typeof declaration !== 'object'
+      || Array.isArray(declaration)) {
+      throw new Error(`the manifest of ${manifest.name ?? packageDir} declares no object export for '${exportSubpath}'`)
+    }
+    const target = (declaration as { default?: unknown }).default
+    if (typeof target !== 'string') {
+      throw new Error(`the manifest export '${exportSubpath}' of ${manifest.name ?? packageDir} declares no runtime default condition`)
+    }
+    if (target.includes('*')) throw new Error(`the mapped export '${exportSubpath}' is a wildcard pattern`)
+    if (target.endsWith('.d.ts') || target.includes('/types/')) {
+      throw new Error(`the mapped export '${exportSubpath}' is a declaration surface, not a runtime file`)
+    }
+    const file = await realpath(join(packageDir, target))
+    const normalized = file.replaceAll('\\', '/')
+    if (!normalized.includes('/lib/')) {
+      throw new Error(`the mapped export '${exportSubpath}' of ${manifest.name ?? packageDir} does not land on a build output: ${file}`)
+    }
+    const digest = createHash('sha256').update(await readFile(file)).digest('hex')
+    const record: B35ExportRecord = {
+      specifier, packageName: manifest.name ?? '', version: manifest.version ?? '',
+      declaredExport: declaration, file, sha256: digest, staged: stagedBundle,
+    }
+    records.push(record)
+    paths[specifier] = file
+  }
+
+  for (const specifier of B35_HARNESS_EXPORT_KEYS) {
+    // Locate the package root through the facade (locator only), then verify
+    // the manifest name actually matches the specifier's package.
+    const mapped = facadePaths[specifier] ?? facadePaths[specifier.split('/').slice(0, 2).join('/')]
+    if (mapped === undefined || mapped.length !== 1) {
+      throw new Error(`no single facade path locates the package of '${specifier}'`)
+    }
+    const expectedName = specifier.startsWith('@deepseek-ai/dsh/') ? '@deepseek-ai/dsh'
+      : specifier.split('/').slice(0, 2).join('/')
+    let current = join(harnessRoot, mapped[0]!)
+    for (;;) {
+      const parent = dirname(current)
+      if (parent === current) throw new Error(`no package root found for '${specifier}' above ${mapped[0]}`)
+      const manifestPath = join(parent, 'package.json')
+      let name: string | undefined
+      try {
+        name = (JSON.parse(await readFile(manifestPath, 'utf8')) as { name?: string }).name
+      } catch {
+        current = parent
+        continue
+      }
+      if (name === expectedName) { current = parent; break }
+      current = parent
+    }
+    const subpath = specifier === expectedName ? '.' : `./${specifier.slice(expectedName.length + 1)}`
+    await resolveRecord(specifier, current, subpath, false)
+  }
+  // The Team bundle: read the STAGED manifest so the mapping pins to THIS
+  // world's staged build, never the main tree or a source tree.
+  await resolveRecord(B35_TEAM_KEY, staged, '.', true)
+  return { paths, records }
 }
 
 /**
@@ -149,16 +284,17 @@ export async function stageB35World(): Promise<B35World> {
     '    compressionThresholdBytes: 1024',
     '',
   ].join('\n'))
-  // N-I8 (ar card message:71f1f552): the lane's own child-resolution config,
-  // written ONCE into THIS lane's own root. The first candidate run resolved
-  // the shipped writer to `…/session-persistence-jsonl/src/index.ts`: the child
-  // is spawned through tsx, which read the Harness workspace tsconfig's
-  // `paths` facade and mapped the bare `@deepseek-ai/*` imports onto the
-  // SOURCE trees. This config carries NO extends/baseUrl/paths — only the TS
-  // transform options the child needs — so bare specifier resolution stays
-  // Node's own (package `exports` → the built `lib/` outputs). It borrows no
-  // Harness or Team source facade, and it owns no cleanup authority: it is
-  // removed with the rest of the lane root by the existing owner.
+  // N-I8-P1 (ar card message:ff2da16b): the lane's own artifact-resolution
+  // config — written ONCE into THIS lane's own root, at the single write site
+  // the previous card named. It carries NO extends/baseUrl and borrows NO
+  // source facade; its `paths` map each public bare import to ONE exact
+  // built runtime file (manifest `exports` runtime condition; no wildcard,
+  // no src, no declaration surface, no package root, no fallback array).
+  // Each mapped record (package/version/declared export/realpath/digest) is
+  // preserved verbatim in the sidecar the child's self-guard checks against,
+  // so no machine-absolute path is hardcoded anywhere else.
+  const harnessRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+  const mapping = await buildB35ExportMapping(harnessRoot, staged)
   const childTsconfig = join(root, 'tsconfig.b35-child.json')
   await writeFile(childTsconfig, JSON.stringify({
     compilerOptions: {
@@ -167,12 +303,19 @@ export async function stageB35World(): Promise<B35World> {
       moduleResolution: 'NodeNext',
       esModuleInterop: true,
       skipLibCheck: true,
+      paths: { ...mapping.paths },
     },
+  }, undefined, 2) + '\n')
+  const artifactMap = join(root, 'tsconfig.b35-child.map.json')
+  await writeFile(artifactMap, JSON.stringify({
+    tsconfig: childTsconfig,
+    harnessRoot,
+    records: mapping.records,
   }, undefined, 2) + '\n')
   return {
     root, staged, home, workspace, profileDir, sessions,
     ledger: join(home, 'storages', 'agent_team.sqlite'),
-    patch, childTsconfig,
+    patch, childTsconfig, artifactMap,
   }
 }
 
@@ -212,10 +355,12 @@ export function b35Env(world: B35World, extra: Record<string, string> = {}): Rec
     N10_B35_SESSIONS: world.sessions,
     N10_B35_LEDGER: world.ledger,
     // The lane's own resolution policy, stated for the child's self-guard and
-    // for every report: the tsconfig tsx must read, and the import specifier
-    // the parent wires.
+    // for every report: the tsconfig tsx must read, the import specifier the
+    // parent wires, and the verbatim mapping records the child re-checks its
+    // own resolutions against.
     N10_B35_TSX_TSCONFIG: world.childTsconfig,
     N10_B35_TSX_IMPORT: 'tsx/esm',
+    N10_B35_ARTIFACT_MAP: readFileSync(world.artifactMap, 'utf8'),
     TSX_TSCONFIG_PATH: world.childTsconfig,
     ...extra,
   }
