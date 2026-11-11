@@ -383,11 +383,9 @@ interface NotificationRecoveryReadBase {
  * fold from this Session's durable prefix — pending identities and bindings,
  * claimed-never-admitted ids, admitted notices, and the newest notice's
  * `presented`/`settled` outcome per lane. A durable pending notice never proves
- * the same notice is still pending when this result is applied, and `settled`
- * may be a legitimate pending notice or an admitted notice whose own turn
- * completed; the arrays keep those apart instead of being re-guessed from a
- * batch digest, so a consumer that judged this read confirmed needs no optional
- * fallback.
+ * the same notice is still pending when applied, and `settled` may be a
+ * legitimate pending notice or an admitted notice whose own turn completed; the
+ * arrays keep those apart rather than re-guessing from a batch digest.
  */
 interface NotificationRecoveryReadConfirmed extends NotificationRecoveryReadBase {
   readonly kind: 'confirmed'
@@ -1422,12 +1420,12 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Route one Member's model submission to its durable target — the same
-   * submission logic the edit entry uses. A legacy entry carries no requestId
-   * and no expected version, so none is invented: the Host mints the durable
-   * record's own identity and submits without a fence, and same-value
-   * suppression keeps repeats from moving the version. `applied` stays false
-   * because no real ordinary request has proven the route.
+   * Route one Member's model submission to its durable target, using the same
+   * submission logic as the edit entry. A legacy entry carries no requestId or
+   * expected version, so none is invented: the Host mints the record's identity
+   * and submits without a fence, and same-value suppression keeps repeats from
+   * moving the version. `applied` stays false — no real ordinary request has
+   * proven the route.
    *
    * @param request - the original submission request, carried through unchanged.
    * @param memberId - the Member the binding proved.
@@ -3450,16 +3448,15 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Match this read's durable pending notices against the Agent's REAL queue as
-   * one synchronous snapshot: a candidate matches only while an Inbox notice
-   * with the same message id and the same immutable delivery contract — lane,
-   * batch, hintCutoff, factRefs, omissions, arrays in order — sits in this
-   * exact Agent's `nextStep`/`nextTurn` now. That match proves only the queued
-   * identity at this instant, never admission, the notice's own completed turn,
-   * bodies on the surface, an explicit read, or a whole answered lane; the
-   * caller must re-ask after its last eligibility check. A poisoned fold's
-   * diagnostic arrays never restore credibility, and a notice queued newer than
-   * this read's prefix is left untouched.
+   * Match durable pending notices against the Agent's REAL queue as one
+   * synchronous snapshot: a candidate matches only while an Inbox notice with
+   * the same message id and immutable contract (lane, batch, hintCutoff,
+   * factRefs, omissions, arrays in order) sits in this Agent's
+   * `nextStep`/`nextTurn` now. That proves only the queued identity — never
+   * admission, its completed turn, bodies on the surface, an explicit read or a
+   * whole answered lane — so the caller re-asks after its last eligibility
+   * check. A poisoned fold's diagnostics never restore credibility; a notice
+   * queued newer than this read's prefix is left untouched.
    */
   private matchDurablePending(read: NotificationRecoveryReadConfirmed, agent: Agent, lane: NotificationLane): readonly PersistedNotice[] {
     // The read and the queue must describe the SAME Session: this read's Session
@@ -3593,15 +3590,13 @@ export default class AgentTeam extends TypertRemoteService {
 
   /**
    * Apply the operator recovery's OWN read, once, replacing standing coverage
-   * with what this round proved — judged against the CURRENT surface for every
-   * verdict, because a record or a digest is never evidence about the context.
-   * A verified lane keeps the range this read established while the surface
-   * still answers it and loses it once the body is gone. An unproved TIMELY
-   * lane is rebuilt from the surface and its empty result never borrows old
-   * coverage; an unproved ordinary lane still returns its standing until its
-   * own contract proves otherwise. A read that cannot be trusted changes
-   * nothing, and only a recovery whose read and flush both confirmed reaches
-   * here.
+   * with what this round proved, judged against the CURRENT surface: a record
+   * or digest is never evidence about the context. A verified lane keeps the
+   * range this read established while the surface answers it and loses it once
+   * the body is gone; an unproved TIMELY lane is rebuilt from the surface and
+   * its empty result never borrows old coverage, while an unproved ordinary
+   * lane still returns its standing until its own contract proves otherwise.
+   * Only a recovery whose read and flush both confirmed reaches here.
    */
   private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean, agent: Agent): InboxNoticeDelivery | undefined {
     const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)
