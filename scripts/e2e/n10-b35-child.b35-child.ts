@@ -30,6 +30,7 @@ import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { readFile, readdir, stat, chmod } from 'node:fs/promises'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -791,9 +792,11 @@ async function main(): Promise<void> {
         row.moduleName === '@contexera/dsh-agent-team' || row.moduleName.startsWith('@contexera/dsh-agent-team/'))
       const stagedRoot = realpathSync(join(process.env.N10_B35_ROOT ?? '', 'staged', '@contexera/dsh-agent-team'))
       const resolutionReasons: string[] = []
+      const worldRootReal = realpathSync(process.env.N10_B35_ROOT ?? '')
       for (const row of teamModules) {
         const subpath = row.moduleName === '@contexera/dsh-agent-team' ? '.'
           : `./${row.moduleName.slice('@contexera/dsh-agent-team/'.length)}`
+        // The runtime file the STAGED manifest declares for this subpath.
         const declaration = stagedManifestForGate()?.exports?.[subpath]
         const conditions = declaration !== null && typeof declaration === 'object' && !Array.isArray(declaration)
           ? declaration as { default?: unknown; import?: unknown } : undefined
@@ -803,8 +806,55 @@ async function main(): Promise<void> {
           resolutionReasons.push(`${row.moduleName}: the staged manifest declares no runtime export for '${subpath}'`)
           continue
         }
-        if (row.baseUrl !== undefined && !row.baseUrl.replaceAll('\\', '/').includes(stagedRoot.replaceAll('\\', '/'))) {
-          resolutionReasons.push(`${row.moduleName}: its reported base ${row.baseUrl} is outside this world's staged build`)
+        // N-I8-P2-4 (ar card message:b635e475): the base check verifies the
+        // ACTUAL RESOLUTION, not a path-string containment — decode the
+        // reported file-URL base, require it to belong to this world, resolve
+        // the subpath export from THAT base through the public package
+        // exports, take the realpath, and require it to EQUAL the staged
+        // manifest's corresponding runtime file. The profile's bundle symlink
+        // is evidence only through this per-export resolution, never by a
+        // root-symlink shortcut.
+        if (row.baseUrl === undefined) {
+          resolutionReasons.push(`${row.moduleName}: no reported base to resolve from`)
+          continue
+        }
+        let baseDir: string
+        try {
+          baseDir = fileURLToPath(row.baseUrl)
+        } catch {
+          resolutionReasons.push(`${row.moduleName}: its reported base ${row.baseUrl} is not a decodable file URL`)
+          continue
+        }
+        let baseReal: string
+        try {
+          baseReal = realpathSync(baseDir)
+        } catch {
+          resolutionReasons.push(`${row.moduleName}: its reported base ${row.baseUrl} does not exist`)
+          continue
+        }
+        if (baseReal !== worldRootReal && !baseReal.startsWith(worldRootReal + '/')) {
+          resolutionReasons.push(`${row.moduleName}: its reported base ${row.baseUrl} is outside this world`)
+          continue
+        }
+        try {
+          const resolvedManifestPath = join(baseReal, 'node_modules', '@contexera/dsh-agent-team', 'package.json')
+          const resolvedManifest = JSON.parse(readFileSync(resolvedManifestPath, 'utf8')) as { exports?: Record<string, unknown> }
+          const resolvedDeclaration = resolvedManifest.exports?.[subpath]
+          const resolvedConditions = resolvedDeclaration !== null && typeof resolvedDeclaration === 'object' && !Array.isArray(resolvedDeclaration)
+            ? resolvedDeclaration as { default?: unknown; import?: unknown } : undefined
+          const resolvedTarget = typeof resolvedConditions?.default === 'string' ? resolvedConditions.default
+            : typeof resolvedConditions?.import === 'string' ? resolvedConditions.import : undefined
+          if (typeof resolvedTarget !== 'string') {
+            resolutionReasons.push(`${row.moduleName}: the manifest at its reported base declares no runtime export for '${subpath}'`)
+            continue
+          }
+          const resolvedFile = realpathSync(join(baseReal, 'node_modules', '@contexera/dsh-agent-team', resolvedTarget))
+          const stagedFile = realpathSync(join(stagedRoot, target))
+          if (resolvedFile !== stagedFile) {
+            resolutionReasons.push(`${row.moduleName}: resolved from its base to ${resolvedFile}, not this world's staged runtime file ${stagedFile}`)
+          }
+        } catch (error) {
+          resolutionReasons.push(`${row.moduleName}: resolution from its reported base failed (${String(error)})`)
         }
       }
       const holds = revision === 'team-member' && own !== undefined
