@@ -2458,6 +2458,9 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const { ctx, workspaceId } = test
     type FailureTeam = {
       inboxNoticeDeliveries: Map<string, { ordinary?: { covered: string; attempt: number } }>
+      deliveryAttempts: Map<string, { timely?: number; ordinary?: number }>
+      notificationStops: Map<string, unknown>
+      notificationVerifications?: Map<string, unknown>
       notificationFailureUnits: Map<string, Map<string, { stage: string; lane?: string; origin: number }>>
       requireLedger: () => { reply: (request: unknown) => Promise<{ committed: boolean; value: { thread: { revision: number } } }> }
     }
@@ -2508,7 +2511,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(1)
       // Attempt 2 fails at the delivery write: the stop stands on identity 2.
       rejectOrdinaryDelivery = true
-      await ledgerReply('Identity fact two', revision1)
+      const revision2 = await ledgerReply('Identity fact two', revision1)
       await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-f-b'), workspaceId, memberId: memberId as never })
       expect(deliveryUnit()?.stage).toBe('delivery')
       expect(deliveryUnit()?.lane).toBe('ordinary')
@@ -2518,15 +2521,77 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // The stop's identity is exactly this lane's running delivery attempt:
       // the failure record and the counter are one number, not two.
       expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(firstOrigin)
-      // A plain operator recovery is gated by that delivery stop — the product
-      // reattempts the delivery stage only on an activation or transition — so
-      // it cannot spend the identity and re-arm the lane here. Recorded as an
-      // explicit gap for the spent-then-new-failure collision control: that
-      // control needs an activation journey, outside this card's minimal scope.
+      // A plain operator recovery is gated by that delivery stop: the product
+      // reattempts the delivery stage only on an activation or transition.
       rejectOrdinaryDelivery = false
       await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-f-c'), workspaceId, memberId: memberId as never })
       expect(ctx.agentTeam.members().find(member => member.member.memberId === memberId)!.diagnostic?.class).toBe('notification-stopped')
       expect(deliveryUnit()!.origin).toBe(2)
+      const oldInjectedBeforeSuspend = injected.length
+      // Leave the observation window, drain this Agent, and take the test's own
+      // write rejection down before the public lifecycle journey.
+      hold.release()
+      expect((await hold.settled).ok).toBe(true)
+      await agent.whenIdle()
+      agent.steer = originalSteer as typeof agent.steer
+      // A second Member keeps its own non-empty counter across A's lifecycle.
+      const second = await ctx.agentTeam.addMember({ requestId: requestId('m3m-f-member-b'), workspaceId,
+        handle: 'delivery-identity-b', description: 'second delivery runtime', presetId: 'team-member', projectRefs: [projectRef] })
+      const agentB = ctx.agents.get(second.status.member.sessionId)!
+      const memberBId = String(second.status.member.memberId)
+      const threadB = await ctx.agentTeam.startThread({ requestId: requestId('m3m-f-thread-b'), workspaceId,
+        projectRef, kind: 'discussion', body: 'Identity anchor B' })
+      if (threadB.kind !== 'committed') throw new Error('the second anchor Thread did not commit')
+      await ctx.agentTeam.changeAttentionForAgent(agentB, { requestId: requestId('m3m-f-follow-b'), workspaceId,
+        threadRef: threadB.thread.threadRef, action: 'follow' })
+      await team.requireLedger().reply({ requestId: requestId('m3m-f-fact-b'), workspaceId,
+        threadRef: threadB.thread.threadRef, body: 'Identity fact B', baseRevision: threadB.thread.revision,
+        actor: agentTeamHumanActor() })
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-f-b-recover'), workspaceId, memberId: memberBId as never })
+      expect(team.deliveryAttempts.get(memberBId)?.ordinary).toBe(1)
+      // Before the lifecycle, the domain being cleaned is non-empty: a real
+      // counter, a real stop and a real failure unit for this exact Agent.
+      expect(team.deliveryAttempts.get(memberId)?.ordinary).toBe(2)
+      expect(team.notificationStops.get(memberId)).toBeDefined()
+      expect(deliveryUnit()).toBeDefined()
+      // Public suspend: the whole notification runtime of A is released with
+      // its identity domain, and no other Member's counter moves.
+      await ctx.agentTeam.suspendMember({ requestId: requestId('m3m-f-suspend'), memberId: memberId as never })
+      expect(team.deliveryAttempts.get(memberId)).toBeUndefined()
+      expect(team.notificationStops.get(memberId)).toBeUndefined()
+      expect(team.notificationFailureUnits.get(memberId)).toBeUndefined()
+      expect([...(team.notificationVerifications?.keys?.() ?? [])].filter(key => String(key).startsWith(`${memberId}:`))).toHaveLength(0)
+      expect(team.deliveryAttempts.get(memberBId)?.ordinary).toBe(1)
+      expect(ctx.agents.get(agent.session.id)).not.toBe(agent)
+      // Public resume: a NEW Agent object for the same Session, and a real new
+      // delivery on it establishes a stop whose origin is the new counter.
+      await ctx.agentTeam.resumeMember({ requestId: requestId('m3m-f-resume'), memberId: memberId as never })
+      const revived = ctx.agents.get(agent.session.id)!
+      expect(revived).toBeDefined()
+      expect(revived).not.toBe(agent)
+      const revivedSteer = revived.steer.bind(revived)
+      let rejectRevivedDelivery = false
+      const revivedRejected: string[] = []
+      revived.steer = ((message: unknown) => {
+        if (rejectRevivedDelivery && noticeBindingOf(message as never)?.lane === 'ordinary') {
+          revivedRejected.push(String((message as { readonly id?: unknown }).id))
+          throw new Error('injected delivery write rejection on the revived runtime')
+        }
+        return revivedSteer(message as never)
+      }) as typeof revived.steer
+      await agent.whenIdle()
+      const attemptAfterResume = team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt ?? 0
+      expect(attemptAfterResume).toBeGreaterThanOrEqual(1)
+      rejectRevivedDelivery = true
+      const revision3 = await ledgerReply('Identity fact four', revision2)
+      expect(revision3).toBeGreaterThan(revision2)
+      await ctx.agentTeam.recoverMember({ requestId: requestId('m3m-f-e'), workspaceId, memberId: memberId as never })
+      expect(revivedRejected.length).toBeGreaterThan(0)
+      expect(deliveryUnit()!.origin).toBe(attemptAfterResume + 1)
+      expect(ctx.agentTeam.members().find(member => member.member.memberId === memberId)!.diagnostic?.class).toBe('notification-stopped')
+      // The retired Agent wrote nothing into the new runtime.
+      expect(injected.length).toBe(oldInjectedBeforeSuspend)
+      rejectRevivedDelivery = false
     } finally {
       rejectOrdinaryDelivery = false
       agent.steer = originalSteer as typeof agent.steer

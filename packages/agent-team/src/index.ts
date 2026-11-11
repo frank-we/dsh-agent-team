@@ -5684,7 +5684,7 @@ export default class AgentTeam extends TypertRemoteService {
   private coverLaneFacts(memberId: AgentTeamMemberId, lane: NotificationLane, plan: InboxDeliveryPlan): void {
     const current = this.inboxNoticeDeliveries.get(memberId)
     const previous = lane === 'timely' ? current?.timely : current?.ordinary
-    this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: { covered: plan.delivered, attempt: previous?.attempt ?? 0, undelivered: previous?.undelivered ?? [] } })
+    this.inboxNoticeDeliveries.set(memberId, { ...current, [lane]: { covered: plan.delivered, attempt: this.laneAttempt(memberId, lane), undelivered: previous?.undelivered ?? [] } })
   }
 
   /** Spend one lane's delivery attempt and mark the facts it covers; the count rises first so a failed wake still reports the attempt it spent. */
@@ -5700,12 +5700,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   private laneAttempt(memberId: AgentTeamMemberId, lane: NotificationLane): number {
     const counter = this.deliveryAttempts.get(memberId)
-    const recorded = lane === 'timely' ? counter?.timely : counter?.ordinary
-    if (recorded !== undefined) return recorded
-    // A runtime written before this counter existed (a live upgrade) projects
-    // its current covered state once; the counter is authoritative after that.
-    const standing = this.inboxNoticeDeliveries.get(memberId)
-    return (lane === 'timely' ? standing?.timely?.attempt : standing?.ordinary?.attempt) ?? 0
+    return (lane === 'timely' ? counter?.timely : counter?.ordinary) ?? 0
   }
 
   /**
