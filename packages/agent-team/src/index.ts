@@ -3759,6 +3759,25 @@ export default class AgentTeam extends TypertRemoteService {
       })
     const answeredOnSurface = (name: 'timely' | 'ordinary', material: LaneMaterial): boolean =>
       name === 'timely' ? timelyOnSurface(material) : ordinaryOnSurface(material)
+    /**
+     * The timely lane's own presented subset: the same surface this apply read,
+     * through the same per-item criteria, selects the original facts, reminders
+     * and Main entries it currently carries in full — order and identity kept,
+     * only the un-presented items dropped. Used wherever this method rebuilds
+     * coverage from what the context proves NOW, never from a record.
+     */
+    const presentedTimely = (material: LaneMaterial): LaneMaterial => ({
+      threads: material.threads.flatMap(({ item, facts, reminders }) => {
+        const presentedFacts = facts.filter(fact => isFactOnSurface(surface, fact, item.thread.threadRef))
+        const presentedReminders = reminders.filter(reminderOnSurface)
+        return presentedFacts.length === 0 && presentedReminders.length === 0
+          ? [] : [{ item, facts: presentedFacts, reminders: presentedReminders }]
+      }),
+      main: material.main.flatMap(({ project, entries }) => {
+        const presented = entries.filter(entry => isMainEntryOnSurface(surface, entry, project.projectRef))
+        return presented.length === 0 ? [] : [{ project, entries: presented }]
+      }),
+    })
     // Every verdict is judged against the current surface, not only `stale`: a
     // digest that verifies can still name a body this generation cropped away,
     // so `verified` keeps its record only while the surface still answers the
@@ -3808,18 +3827,7 @@ export default class AgentTeam extends TypertRemoteService {
         // routes: its contract is one counted line per route, so a route holds
         // only with its whole counted set and a half line keeps it owed.
         const claimable = name === 'timely'
-          ? {
-            threads: material.threads.flatMap(({ item, facts, reminders }) => {
-              const presentedFacts = facts.filter(fact => isFactOnSurface(surface, fact, item.thread.threadRef))
-              const presentedReminders = reminders.filter(reminderOnSurface)
-              return presentedFacts.length === 0 && presentedReminders.length === 0
-                ? [] : [{ item, facts: presentedFacts, reminders: presentedReminders }]
-            }),
-            main: material.main.flatMap(({ project, entries }) => {
-              const presented = entries.filter(entry => isMainEntryOnSurface(surface, entry, project.projectRef))
-              return presented.length === 0 ? [] : [{ project, entries: presented }]
-            }),
-          } satisfies LaneMaterial
+          ? presentedTimely(material)
           : answeredOnSurface(name, material)
             ? material
             // One original Thread/Task item or Project Main item is one route,
@@ -3835,6 +3843,19 @@ export default class AgentTeam extends TypertRemoteService {
                 route.entries.length > 0 && ordinaryOnSurface({ threads: [], main: [route] })),
             } satisfies LaneMaterial
         const current = this.inboxDeliveryPlan(claimable.threads, claimable.main)
+        if (current.delivered === '') return undefined
+        return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
+      }
+      if (name === 'timely' && verdict.kind === 'unproved') {
+        // This read proved no settled timely batch, so the standing record is
+        // not evidence about the context: `trustedEmpty` only says the prefix
+        // reached this apply's cut, never that the old coverage is still
+        // present. Rebuild from the surface: the presented original objects
+        // enter the ORIGINAL planner, and only a non-empty delivered range is
+        // claimed. Nothing presented — or nothing the planner can deliver —
+        // leaves the lane unkept, even when the old record was non-empty.
+        const presented = presentedTimely(material)
+        const current = this.inboxDeliveryPlan(presented.threads, presented.main)
         if (current.delivered === '') return undefined
         return { covered: current.delivered, attempt: standing?.[name]?.attempt ?? 0, undelivered: [], undeliveredMain: [] }
       }
