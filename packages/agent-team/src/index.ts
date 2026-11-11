@@ -379,16 +379,12 @@ interface NotificationRecoveryReadBase {
 }
 
 /**
- * A read that qualified: it names a real backend, and it carries the whole
- * two-lane fold it produced from this Session's durable prefix — the pending
- * notices with their identities and bindings, the claimed-never-admitted ids,
- * the admitted notices, and the newest notice's `presented`/`settled` outcome
- * per lane. A durable pending notice is not proof that a notice is still
- * pending when this result is applied, and `settled` means either a legitimate
- * pending notice or a newest admitted notice whose own turn completed — the
- * arrays are what tell those apart, so they travel with the result instead of
- * being re-guessed from a batch digest. The field is required, so a consumer
- * that has judged this read confirmed never needs an optional fallback.
+ * A read that qualified: it names a real backend and carries the whole two-lane
+ * fold from this Session's durable prefix — pending identities and bindings,
+ * claimed-never-admitted ids, admitted notices, and the newest notice's
+ * `presented`/`settled` outcome per lane. The arrays tell a legitimate pending
+ * notice apart from a settled one, so they travel with the result; a consumer
+ * that judged this read confirmed needs no optional fallback.
  */
 interface NotificationRecoveryReadConfirmed extends NotificationRecoveryReadBase {
   readonly kind: 'confirmed'
@@ -1035,15 +1031,12 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Writes one migration decision into the current namespace and reports
-   * whether anything went out. Every field of the row is volatile, so the
-   * settings write is also what makes the value live; nothing else may write
-   * the running config.
-   *
-   * The name still passes the Remote's own judgement: adopting a display name a
-   * live Member handle already claims would make the Human unaddressable. That
-   * drops only the name — the operational settings in the same plan are
-   * independent of it.
+   * Write one migration decision into the current namespace and report whether
+   * anything went out; every field of the row is volatile, so this settings
+   * write is what makes the value live. The name still passes the Remote's own
+   * judgement — adopting a display name a live Member handle claims would make
+   * the Human unaddressable — and that drops only the name, never the
+   * operational settings in the same plan.
    */
   private async writeHostRowValues(plan: HostRowWrite): Promise<boolean> {
     const settings = this.ctx.get('settings')
@@ -1072,21 +1065,14 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Carries the whole Host row across the `@wowyuarm` → `@contexera` row rename.
-   *
-   * The settings namespace IS the Host row id, so the rename left every value
-   * the row stored — the Human's name and avatar reference AND the operational
-   * settings this Host runs with — under an id that no loader entry answers to
-   * any more: the composition skips that patch, and the row restarts from
-   * schema defaults. That is a silent behaviour reset, not only a cosmetic one:
-   * an operator who switched Member compaction off would silently get it back
-   * on. The stored values survive only in the profile's own patch document, so
-   * this reads them there and writes every field the current namespace stores
-   * nothing for.
-   *
-   * Fields that hold a Cordis expression are not carried: the loader would
-   * evaluate them in the row's own context, and this runs outside it, so their
-   * source text must never be written back as the value.
+   * Carry the whole Host row across the `@wowyuarm` → `@contexera` row rename.
+   * The settings namespace IS the row id, so the rename stranded every stored
+   * value under an id no loader entry answers: the patch is skipped and the row
+   * silently restarts from schema defaults (e.g. Member compaction switched
+   * back on). The values survive in the profile's patch document, so they are
+   * read there and written for every field the current namespace stores nothing
+   * for. Fields holding a Cordis expression are not carried: the loader would
+   * evaluate them in the row's own context, which this runs outside of.
    */
   private async migrateRenamedHostRowNow(): Promise<void> {
     const profile = this.ctx.get('profileContext')
@@ -1397,12 +1383,10 @@ export default class AgentTeam extends TypertRemoteService {
 
   /**
    * Decide whether one Session model-selection submission belongs to a current
-   * Team Member.
-   *
-   * Only a durable Member binding *and* a live Agent on exactly that Session
-   * count. A handle that happens to match, an older generation's Session, or a
-   * Session that merely runs the Team preset are not current bindings, and an
-   * unresolvable ledger leaves no trustworthy verdict.
+   * Team Member: only a durable Member binding AND a live Agent on exactly that
+   * Session count — a matching handle, an older generation's Session, or a
+   * Session merely running the Team preset are not bindings, and an
+   * unresolvable ledger yields no verdict.
    *
    * @param submission - the Session and the carrier-reported principal.
    * @returns the verdict; `refused` rather than a guess when nothing is proven.
@@ -1435,15 +1419,12 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Route one Team Member's model submission to the Member's durable target —
-   * the same submission logic the edit entry uses.
-   *
-   * A legacy entry carries no requestId and no expected version, so none is
-   * invented for it: the Host mints the durable record's own identity and
-   * submits without a fence, and same-value suppression keeps repeats from
-   * moving the version. The returned shape is the one the original control
-   * already consumes, now backed by a durable acceptance; `applied` stays
-   * false because no real ordinary request has proven the route.
+   * Route one Member's model submission to its durable target — the same
+   * submission logic the edit entry uses. A legacy entry carries no requestId
+   * and no expected version, so none is invented: the Host mints the durable
+   * record's own identity and submits without a fence, and same-value
+   * suppression keeps repeats from moving the version. `applied` stays false
+   * because no real ordinary request has proven the route.
    *
    * @param request - the original submission request, carried through unchanged.
    * @param memberId - the Member the binding proved.
@@ -1741,16 +1722,6 @@ export default class AgentTeam extends TypertRemoteService {
       await this.reactivateMember(request.memberId)
       return Object.freeze({ status: this.memberStatus(member) })
     }
-    // The operator recovery re-verifies what a stop names before anything
-    // re-arms: the stored-prefix read and the durability confirmation both
-    // have to succeed AND apply — a superseded outcome (unload, suspend, a
-    // newer verification, a generation that moved on) ends the recovery here,
-    // never falls through to a continuation. The verification runs inside the
-    // Member's lifecycle chain — Host-tracked and drainable — and every await
-    // returns through the same guards. A still-failing stage keeps or
-    // re-establishes its stop with the precise reason — the automatic path
-    // stays stopped — while the continuation itself still steers the
-    // unchanged generation, because the operator asked for it.
     // The operator recovery re-verifies what a stop names before anything
     // re-arms: the stored-prefix read and the durability confirmation both
     // have to succeed AND apply — a superseded outcome (unload, suspend, a
@@ -2425,12 +2396,6 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  /**
-   * Derive how an accepted target has been applied. Only a real ordinary
-   * request proves `applied`: the route its assembly captured must be the
-   * target's. An echo or a selection read never does, and M04 reaches neither
-   * `preparing` nor `paused` — safe admission is a later package.
-   */
   /**
    * Derive how an accepted target has been applied. Only a real ordinary
    * request proves `applied`: the durable request header the request appended
@@ -3278,14 +3243,10 @@ export default class AgentTeam extends TypertRemoteService {
 
   /**
    * Replay the carried input a generation swap left on the previous Session
-   * (§18.11). The replay is a successor of this activation: it awaits a stored
-   * read and then delivers into the Agent it owns, so the lease this
-   * activation runs under is rechecked at each of those points — after the
-   * read settles, and again before every delivery. A Member suspended,
-   * disabled or re-bound while the previous Session was being read receives
-   * none of its input: delivering it would hand a revoked Member's inbox to a
-   * scope that no longer runs it, and the outer postcheck after this call is
-   * far too late to prevent that.
+   * (§18.11). The replay awaits a stored read and then delivers, so the lease
+   * is rechecked after the read settles and again before every delivery: a
+   * Member suspended, disabled or re-bound meanwhile receives none of its
+   * input, which the outer postcheck would be far too late to prevent.
    */
   private async replayCarriedInput(member: AgentTeamAgentMember, agent: Agent, generationStarted: boolean, leaseHeld?: () => boolean): Promise<number> {
     const transition = this.requireLedger().lastTransitionForMember(member.memberId)
@@ -3335,27 +3296,6 @@ export default class AgentTeam extends TypertRemoteService {
     return redelivered
   }
 
-  /**
-   * Rederive the two lanes' delivery bookkeeping for a fresh process from the
-   * Member's trusted Session prefix. The fold yields the batch digest the
-   * newest queued-or-admitted notice binds per lane; the first rederivation
-   * after activation verifies it against a live `planInboxDelivery` run before
-   * anything stands down — a covered record is never copied from the dead
-   * process. An admitted notice's timestamp anchors the ordinary cooldown the
-   * dead process would have kept, and claimed-never-admitted notices leave one
-   * precise diagnostic: queue evidence is not presentation, so no coverage is
-   * invented for them. A failed stored-Session read is conservative: the
-   * bookkeeping stays empty and every durable unread fact rederives on the
-   * next wake, which is the pre-recovery behavior, never a skipped delivery.
-   *
-   * The audience decides who may apply the result. A startup rederivation
-   * stages it in the Member's own bookkeeping, because its delivery is a later
-   * wake that consumes it there. The operator recovery applies this call's
-   * result itself, so it holds the value locally with the read's epoch and
-   * Session: an unconfirmed result is never staged where an ordinary wake
-   * could consume what its own gates never saw, and a newer read cannot
-   * silently replace what this one proved while the flush is still awaited.
-   */
   /** The persistence capability's identity right now, or undefined when it can no longer be resolved: an absent or replaced service is never the captured one. */
   private currentPersistenceIdentity(): symbol | undefined {
     try {
@@ -3365,6 +3305,12 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
+  /**
+   * Rederive both lanes' bookkeeping from the trusted Session prefix. A covered
+   * record is never copied from a dead process; claimed-never-admitted notices
+   * leave one diagnostic. A startup stages its result for a later wake; the
+   * operator applies this call's result locally under its epoch and Session.
+   */
   private async recoverNotificationBookkeeping(member: AgentTeamAgentMember, agent: Agent, audience: 'startup' | 'operator'): Promise<NotificationRecoveryRead | 'superseded'> {
     // A read epoch the application guards check: a newer re-verification on
     // the same Member supersedes an older one, so a late failure cannot
@@ -3507,21 +3453,16 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Match this read's durable pending notices against the Agent's REAL queue,
-   * as one synchronous snapshot: a candidate from `fold[lane].pending` matches
-   * only while an Inbox notice with the same message id and the same immutable
-   * delivery contract — lane, batch, hintCutoff, factRefs and omissions, arrays
-   * in order — sits in this exact Agent's `nextStep`/`nextTurn` right now.
-   *
-   * What a match proves is only that: the same queued identity with the same
-   * source range at this instant. It proves nothing about admission, about the
-   * notice's own turn having completed, about bodies still on the surface,
-   * about an explicit read, or about a whole lane being answered — and the
-   * caller must re-ask after its last eligibility check rather than keep a
-   * snapshot across awaits. A poisoned fold has withdrawn its batch and settled
-   * flags, so its diagnostic arrays never restore credibility. A notice that is
-   * queued but newer than this read's prefix is not this read's pending: it is
-   * left untouched, never re-inserted and never cancelled.
+   * Match this read's durable pending notices against the Agent's REAL queue as
+   * one synchronous snapshot: a candidate matches only while an Inbox notice
+   * with the same message id and the same immutable delivery contract — lane,
+   * batch, hintCutoff, factRefs, omissions, arrays in order — sits in this
+   * exact Agent's `nextStep`/`nextTurn` now. That match proves only the queued
+   * identity at this instant, never admission, the notice's own completed turn,
+   * bodies on the surface, an explicit read, or a whole answered lane; the
+   * caller must re-ask after its last eligibility check. A poisoned fold's
+   * diagnostic arrays never restore credibility, and a notice queued newer than
+   * this read's prefix is left untouched.
    */
   private matchDurablePending(read: NotificationRecoveryReadConfirmed, agent: Agent, lane: NotificationLane): readonly PersistedNotice[] {
     // The read and the queue must describe the SAME Session: this read's Session
@@ -3657,47 +3598,35 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Apply the operator recovery's OWN read, once, replacing the standing
-   * coverage with what this round proved — judged against the CURRENT surface
-   * for every verdict, because a record or a digest is never evidence about
-   * the context. A lane whose digest verifies keeps the covered record this
-   * read established while the surface still answers it, and loses it once the
-   * body it stands for is gone; a lane the read verified nothing for loses the
-   * coverage it held when the empty answer is trusted. A read that cannot be
-   * trusted (another lineage, another backend, a durable tail behind the live
-   * next-sequence) changes nothing. A caller that made no read never comes
-   * here, because only a recovery whose read and flush both confirmed does.
+   * Apply the operator recovery's OWN read, once, replacing standing coverage
+   * with what this round proved — judged against the CURRENT surface for every
+   * verdict, because a record or a digest is never evidence about the context.
+   * A verified lane keeps the range this read established while the surface
+   * still answers it and loses it once the body is gone; an unproved lane is
+   * rebuilt from the surface and its empty result never borrows old coverage.
+   * A read that cannot be trusted changes nothing, and only a recovery whose
+   * read and flush both confirmed reaches here.
    */
   private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead, lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, trustedEmpty: boolean, agent: Agent): InboxNoticeDelivery | undefined {
     const verdicts = this.verifyRecoveredCoverage(memberId, read.batches, read.sources, lanes)
     const standing = this.inboxNoticeDeliveries.get(memberId)
     // Whether the standing record still answers this lane against the CURRENT
     // visible surface, not against the old signature: every fact the lane now
-    // owes must still carry its body in the Member's context. A digest that no
-    // longer matches proves only that the material moved — it says nothing
-    // about whether this generation already answered it — and a record is not
-    // evidence about the context, so the surface is read directly. A fact whose
-    // body is no longer on the surface (cropped, or the notice never rendered
-    // it) stays owed and may be re-presented by this recovery's bounded notice;
-    // a fact still on the surface keeps its precise range, and a live pending
-    // notice is never stacked on top of.
+    // owes must still carry its body in the Member's context; a moved digest
+    // proves only that the material moved, never what this generation answered.
+    // A body no longer on the surface (cropped or never rendered) stays owed and
+    // may be re-presented; a live pending notice is never stacked on top.
     const surface = visibleTeamSurface(agent)
     // Whether the CURRENT surface still carries what this lane's own contract
-    // says a presented notice must carry. The timely lane presents fact-level
-    // detail, so a direct fact whose body is no longer in the context stays
-    // owed — cropped away or never rendered — and this recovery's bounded
-    // notice may re-present it. The ordinary lane presents one counted line per
-    // route, not bodies, so it is judged on its own terms: a route is answered
-    // when ONE current notice still carries that line verbatim and binds that
-    // same notice's whole counted range. Neither lane is judged by the other's
-    // contract.
-    // A reminder is presented by the notice that carried it: the same identity
-    // the renderer binds (`reminder:<taskRef>:<kind>:<baselineSequence>`) must be
-    // in the CURRENT still-valid notice's rendered refs, out of its omissions,
-    // and covered by that notice's cutoff. A body-level check does not apply to
-    // a reminder, so its notice's own text digest and this precise range are
-    // what attest it — and an empty reminder list passes only because there is
-    // nothing to present, never by ignoring a non-empty one.
+    // says a presented notice must carry: timely judges fact-level detail (a
+    // cropped or never-rendered body stays owed and may re-present), ordinary
+    // judges one counted line per route that ONE current notice carries
+    // verbatim with its whole bound range. A reminder is attested only by the
+    // notice that carried its renderer identity
+    // (`reminder:<taskRef>:<kind>:<baselineSequence>`) in its refs, out of its
+    // omissions and under its cutoff; an empty list passes because nothing is
+    // owed, never by ignoring a non-empty one. Neither lane is judged by the
+    // other's contract.
     const reminderOnSurface = (reminder: AgentTeamInboxReminder): boolean => surface.some(entry => {
       // Only a surface that carries a whole timely delivery record can attest a
       // reminder: a half-copied source binds none, so it proves nothing.
@@ -3813,19 +3742,13 @@ export default class AgentTeam extends TypertRemoteService {
       }
       if (verdict.kind === 'stale') {
         // The digest names material that moved, so the standing record says
-        // nothing about what the context carries now. When every fact this lane
-        // owes is present on the surface, the CURRENT plan's own delivered
-        // record is this lane's coverage: rebasing onto it is what lets the next
-        // plan stand down instead of re-presenting ranges already in context.
-        //
-        // A timely lane the surface answers only in part still has a precise
-        // range to claim: the same surface, through the same per-item criteria,
-        // selects the original objects it does present, and the ORIGINAL planner
-        // over exactly those objects yields that range. The whole material still
-        // enters the next planner, so the presented objects fold to an identity
-        // while the rest stay owed. The ordinary lane's partial form is whole
-        // routes: its contract is one counted line per route, so a route holds
-        // only with its whole counted set and a half line keeps it owed.
+        // nothing about what the context carries now. The CURRENT plan's own
+        // delivered record over what the surface answers is this lane's
+        // coverage: timely keeps the presented subset through the same
+        // per-item criteria; ordinary keeps whole routes only, since its
+        // contract is one counted line per route and a half line stays owed.
+        // The whole material still enters the next planner, so presented
+        // objects fold to an identity while the rest stay owed.
         const claimable = name === 'timely'
           ? presentedTimely(material)
           : answeredOnSurface(name, material)
@@ -5184,16 +5107,13 @@ export default class AgentTeam extends TypertRemoteService {
       this.ordinaryScheduler.noteWake(member.memberId, Date.now())
       this.ordinaryScheduler.consume(member.memberId)
     }
-    // A queued notice is delivery intent, not durability: on the recovery
-    // entries this card owns — an activation or a session transition's
-    // rederivation — confirm the Session medium actually took the notice.
-    // Every outcome that leaves the notice not durable stops this Member's
-    // automatic notification retry with the flush stage named: a rejected
-    // listener, a flush with no durability listener at all, and a composition
-    // with no durability capability to confirm against (the notice would be
-    // lost to a crash either way, so nothing further may ride on it until an
-    // explicit recovery re-arms the path). The verification is a Host-tracked
-    // promise: the shutdown drain awaits it, its result carries the exact
+    // A queued notice is delivery intent, not durability: confirm the Session
+    // medium took it on activation and session-transition rederivations. Any
+    // outcome that leaves it non-durable — a rejected listener, a flush with no
+    // durability participant, or no durability capability at all — stops this
+    // Member's automatic retry at the flush stage, because a crash would lose
+    // the notice; only an explicit recovery re-arms the path. The verification
+    // is a Host-tracked promise: the drain awaits it, its result carries the
     // generation and lifecycle guards, and a newer verification supersedes it.
     // The in-process commit, release and recovery-reissue deliveries keep
     // N07's shape — a failed steer there already stops the retry.
