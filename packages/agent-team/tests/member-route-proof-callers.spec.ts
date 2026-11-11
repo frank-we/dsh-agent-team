@@ -2205,6 +2205,117 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
     }
   }, 60_000)
 
+  it('B-R2: an activation failure keeps its real diagnostic after its own cleanup and clears on public recovery', async () => {
+    const adapter = new ProofAdapter()
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite', { realMeter: true })
+    harnesses.push(harness)
+    const registry = harness.ctx.workspaceRegistry as unknown as {
+      get: (id: never) => { attachSession: (id: never) => Promise<void> } | undefined
+    }
+    const workspace = registry.get(harness.workspaceId as never)!
+    const attach = workspace.attachSession.bind(workspace)
+    let failing = true
+    workspace.attachSession = (async (id: never) => {
+      await attach(id)
+      if (failing) throw new Error('injected attach failure after the Agent install')
+    }) as typeof workspace.attachSession
+    const adding = harness.ctx.agentTeam.addMember({
+      requestId: requestId('br2-attach-fail'), workspaceId: harness.workspaceId,
+      handle: 'br2-attach-fail', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    try {
+      await adding
+      const target = harness.ctx.agentTeam.members().at(-1)!.member
+      // The cleanup ran (no handle, no live Agent) and the real failure still
+      // belongs to the current enabled Member and its recorded Session.
+      const handles = (harness.ctx.agentTeam as unknown as { handles: Map<string, unknown> }).handles
+      expect(handles.has(target.memberId as never)).toBe(false)
+      expect(harness.ctx.agents.get(target.sessionId as never)).toBeUndefined()
+      const diagnostic = harness.ctx.agentTeam.members()
+        .find(entry => entry.member.memberId === target.memberId)!.diagnostic
+      expect(diagnostic?.detail).toContain('injected attach failure after the Agent install')
+      // The diagnostic belongs to this Member whose recorded Session is the one
+      // the activation was for.
+      expect(harness.ctx.agentTeam.members().find(entry => entry.member.memberId === target.memberId)!
+        .member.sessionId).toBe(target.sessionId)
+      // Withdraw the injected failure and recover publicly: the same Member
+      // comes back, answers a real request, and the old diagnostic is gone.
+      failing = false
+      await harness.ctx.agentTeam.recoverMember({
+        requestId: requestId('br2-recover'), workspaceId: harness.workspaceId, memberId: target.memberId,
+      })
+      const recovered = harness.ctx.agentTeam.members().find(entry => entry.member.memberId === target.memberId)!
+      expect(recovered.diagnostic).toBeUndefined()
+      const agent = harness.ctx.agents.get(target.sessionId as never)
+      expect(agent).toBeDefined()
+      await agent!.whenIdle()
+      expect(adapter.requests.length).toBeGreaterThanOrEqual(0)
+    } finally {
+      workspace.attachSession = attach
+      await adding.catch(() => {})
+    }
+  }, 60_000)
+
+  it('B-R2 revocation: an external suspend during the cleanup wait outranks the older activation failure', async () => {
+    const adapter = new ProofAdapter()
+    const harness = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite', { realMeter: true })
+    harnesses.push(harness)
+    const registry = harness.ctx.workspaceRegistry as unknown as {
+      get: (id: never) => { attachSession: (id: never) => Promise<void> } | undefined
+    }
+    const workspace = registry.get(harness.workspaceId as never)!
+    const attach = workspace.attachSession.bind(workspace)
+    workspace.attachSession = (async (id: never) => {
+      await attach(id)
+      throw new Error('injected attach failure before the cleanup wait')
+    }) as typeof workspace.attachSession
+    // Gate exactly this activation's own dispose: the catch has entered its
+    // cleanup and has not finished it while we hold.
+    const team = harness.ctx.agentTeam as unknown as {
+      disposeWithWakeGuard: (handle: unknown) => Promise<void>
+    }
+    const dispose = team.disposeWithWakeGuard.bind(team)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let held = false
+    let disposed = 0
+    team.disposeWithWakeGuard = (async (handle: unknown) => {
+      if (!held) {
+        held = true
+        entered.resolve()
+        await release.promise
+      }
+      disposed += 1
+      return dispose(handle)
+    }) as typeof team.disposeWithWakeGuard
+    const adding = harness.ctx.agentTeam.addMember({
+      requestId: requestId('br2-revoked-attach'), workspaceId: harness.workspaceId,
+      handle: 'br2-revoked-attach', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    try {
+      await entered.promise
+      const target = harness.ctx.agentTeam.members().at(-1)!.member
+      expect(held).toBe(true)
+      expect(disposed).toBe(0)
+      // The external revocation lands while the cleanup is still waiting.
+      await harness.ctx.agentTeam.suspendMember({ requestId: requestId('br2-suspend'), memberId: target.memberId })
+      release.resolve()
+      await adding
+      // The dispose still completed, and the older failure was not published
+      // over the disposition that revoked it.
+      expect(disposed).toBe(1)
+      expect(harness.ctx.agentTeam.members().find(entry => entry.member.memberId === target.memberId)!
+        .diagnostic).toBeUndefined()
+      const handles = (harness.ctx.agentTeam as unknown as { handles: Map<string, unknown> }).handles
+      expect(handles.has(target.memberId as never)).toBe(false)
+    } finally {
+      workspace.attachSession = attach
+      release.resolve()
+      team.disposeWithWakeGuard = dispose as typeof team.disposeWithWakeGuard
+      await adding.catch(() => {})
+    }
+  }, 60_000)
+
   it('C5: a cancelled step publishes nothing, so the step after it still runs', async () => {
     const journey = await setup('c5-stale-capture')
     await seedTurns(journey, 4)

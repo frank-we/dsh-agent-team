@@ -4310,7 +4310,17 @@ export default class AgentTeam extends TypertRemoteService {
       // that already published its gate, its selection or its capability mount
       // is a different owner, and clearing it would strand the live one.
       this.abandonActivation(member, created, setupAdmission, selected, toolPolicyScope)
-      if (!revoked) {
+      // The awaited cleanup can outlive this activation's ownership: re-decide
+      // on the facts as they are NOW (durable binding, this Host, the exact
+      // Agent created; a same-name handle is not identity) so an older failure
+      // never outlives the disposition that revoked it.
+      const currentMember = this.requireLedger().getMember(member.memberId)
+      const liveHandle = this.handles.get(member.memberId)
+      const stillOwned = this.accepting
+        && currentMember !== undefined && currentMember.state === 'enabled'
+        && currentMember.sessionId === member.sessionId
+        && (liveHandle === undefined || liveHandle === created)
+      if (!revoked && stillOwned) {
         const message = error instanceof Error ? error.message : String(error)
         this.ctx.logger.warn(`agent-team: activation failed for member '${this.memberLabel(member.memberId)}': ${message}`)
         this.setActivationDiagnostic(member.memberId, this.activationDiagnosticOf(error, member.sessionId))
