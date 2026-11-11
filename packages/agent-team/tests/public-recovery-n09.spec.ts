@@ -4161,10 +4161,15 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const expected = team.inboxDeliveryPlan([aMaterial], [])
       expect(expected.delivered).not.toBe('')
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      const attemptBeforeApply = (team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
+        .deliveryAttempts.get(memberId)?.ordinary ?? 0
       team.inboxNoticeDeliveries.set(memberId, standing)
       const state = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(state.ordinary?.covered).toBe(expected.delivered)
-      expect(state.ordinary?.attempt).toBe(standing.ordinary?.attempt ?? 0)
+      // The projection is the runtime's counter, and this apply never advances it.
+      expect(state.ordinary?.attempt).toBe(attemptBeforeApply)
+      expect((team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
+        .deliveryAttempts.get(memberId)?.ordinary ?? 0).toBe(attemptBeforeApply)
       expect(state.ordinary?.undelivered).toEqual([])
       expect(state.ordinary?.undeliveredMain).toEqual([])
       expect(state.timely).toBeUndefined()
@@ -4177,11 +4182,14 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
 
-      // Without a standing record the same partial range is claimed with attempt 0.
+      // Without a standing record the same partial range is claimed.
       team.inboxNoticeDeliveries.delete(memberId)
       const noStanding = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(noStanding.ordinary?.covered).toBe(expected.delivered)
-      expect(noStanding.ordinary?.attempt).toBe(0)
+      // The projection is the runtime's counter: deleting the record never
+      // fabricates a zero the runtime itself did not spend.
+      expect(noStanding.ordinary?.attempt).toBe((team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
+        .deliveryAttempts.get(memberId)?.ordinary ?? 0)
 
       // A current line whose OWN record omits one counted ref is not a complete route.
       cropNode(agent, aNotice!.sequence)
@@ -4300,6 +4308,219 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // Nothing of this lane presented: no partial range is claimed.
       cropSurface(agent)
       expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.ordinary?.covered ?? '').toBe('')
+    }, 180_000)
+
+    it('does not count a Main route containing a real Thread card as complete presentation', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 8; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const counted = await ctx.agentTeam.createProject({ requestId: requestId('m3n-counted'), workspaceId,
+        name: 'Counted route', description: 'M-3n countable neighbour' })
+      const mixed = await ctx.agentTeam.createProject({ requestId: requestId('m3n-mixed'), workspaceId,
+        name: 'Mixed route', description: 'M-3n card-bearing route' })
+      const countedRef = counted.project.projectRef
+      const mixedRef = mixed.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3n-member'), workspaceId,
+        handle: 'mixed-main-reader', description: 'reads a card-bearing Main route', presetId: 'team-member',
+        projectRefs: [countedRef, mixedRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      for (const ref of [countedRef, mixedRef]) {
+        await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId(`m3n-follow-${ref}`), workspaceId,
+          projectRef: ref, action: 'follow' })
+      }
+      for (const [projectRef, index] of [[countedRef, 1], [countedRef, 2], [mixedRef, 1], [mixedRef, 2]] as const) {
+        await ctx.agentTeam.postMainMessage({ requestId: requestId(`m3n-main-${projectRef}-${index}`), workspaceId,
+          projectRef, body: `Mixed Main update ${index}` })
+      }
+      // A real discussion Thread card rides the SAME Project Main route as the
+      // countable messages: the route is mixed, never a countable line.
+      const cardThread = await ctx.agentTeam.startThread({ requestId: requestId('m3n-card-thread'), workspaceId,
+        projectRef: mixedRef, kind: 'discussion', body: 'Mixed card anchor' })
+      if (cardThread.kind !== 'committed') throw new Error('the card Thread did not commit')
+      await waitForSection(agent, section => section.startsWith('Main stream:') && section.includes(mixedRef))
+      const before = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      const mixedMaterial = before.ordinary.main.find(entry => entry.project.projectRef === mixedRef)!
+      expect(mixedMaterial.entries.some(entry => entry.kind === 'thread-card')).toBe(true)
+      const mixedCount = countedMain(mixedMaterial.entries)
+      expect(mixedCount.refs).toHaveLength(2)
+      const countedMaterial = before.ordinary.main.find(entry => entry.project.projectRef === countedRef)!
+      const countedCount = countedMain(countedMaterial.entries)
+      expect(countedCount.refs).toHaveLength(2)
+      // The lane is admitted and its own turn completed: a real verified batch,
+      // no pending fallback.
+      const { read } = await confirmedRead(team, test, agent, memberId)
+      expect((read as { fold: { ordinary: { pending: readonly unknown[] } } }).fold.ordinary.pending).toHaveLength(0)
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.ordinary?.covered ?? '').not.toBe('')
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      // The SAME real notice carries the mixed route's complete current count
+      // line and the card's own Thread ref; every countable ref, in order, with
+      // the notice's cutoff over them.
+      const mixedLine = mainLine(mixedRef, mixedCount.refs.length, mixedCount.newest)
+      const notice = noticeWithLine(agent, mixedLine)
+      expect(notice).toBeDefined()
+      const noticeBinding = noticeSourceOf(notice!)!
+      expect(noticeBinding.lane).toBe('ordinary')
+      expect(notice!.text).toContain(cardThread.thread.threadRef)
+      expect(noticeBinding.factRefs).toEqual(expect.arrayContaining(mixedCount.refs))
+      expect(noticeBinding.hintCutoff).toBeGreaterThanOrEqual(Math.max(...mixedCount.sequences))
+      // A real ledger Main fact moves the plan (test-owned stage control, no
+      // Host commit edge): the old batch is stale, the mixed count line stays
+      // complete on the surface, and the card is still in the current Main.
+      const ledger = (ctx.agentTeam as unknown as { ['ledger']: { postMainMessage: (request: unknown) => Promise<{ committed: boolean }> } })['ledger']
+      const moved = await ledger.postMainMessage({ requestId: requestId('m3n-mixed-3'), workspaceId,
+        projectRef: mixedRef, body: 'Mixed Main update three', actor: agentTeamHumanActor() })
+      expect(moved.committed).toBe(true)
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(lanes.ordinary.main.find(entry => entry.project.projectRef === mixedRef)!
+        .entries.some(entry => entry.kind === 'thread-card')).toBe(true)
+      expect(laneVerdict(team, memberId, read, lanes, 'ordinary')).toBe('stale')
+      expect(noticeWithLine(agent, mixedLine)).toBeDefined()
+      // Only the pure countable neighbour route may be claimed, by its own
+      // original complete item; the mixed Project is never granted a sub-range.
+      const expected = team.inboxDeliveryPlan([], [countedMaterial])
+      expect(expected.delivered).not.toBe('')
+      const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const state = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
+      expect(state.ordinary?.covered).toBe(expected.delivered)
+      const held = JSON.parse(state.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
+      expect(held.some(range => range[0] === mixedRef)).toBe(false)
+      expect(held.find(range => range[0] === countedRef)!.slice(1)).toEqual(countedCount.sequences)
+      expect(team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main,
+        { covered: state.ordinary!.covered, undelivered: [], undeliveredMain: [] }).trigger).toBeDefined()
+      expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
+      expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+      expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(standing.ordinary!.attempt)
+    }, 180_000)
+
+    it('keeps card-bearing Main debt unproved unless the exact durable pending still carries it', async () => {
+      const adapter = new ScriptedAdapter()
+      for (let index = 0; index < 8; index += 1) adapter.enqueue(textResponse(`Noted ${index}.`))
+      const test = await realHarnessFastRelease(adapter)
+      const { ctx, workspaceId } = test
+      const team = ctx.agentTeam as unknown as OrdinaryTeam
+      const counted = await ctx.agentTeam.createProject({ requestId: requestId('m3n-u-counted'), workspaceId,
+        name: 'Counted unproved', description: 'M-3n countable neighbour' })
+      const mixed = await ctx.agentTeam.createProject({ requestId: requestId('m3n-u-mixed'), workspaceId,
+        name: 'Mixed unproved', description: 'M-3n card-bearing route' })
+      const countedRef = counted.project.projectRef
+      const mixedRef = mixed.project.projectRef
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('m3n-u-member'), workspaceId,
+        handle: 'unproved-card-reader', description: 'reads an unproved card route', presetId: 'team-member',
+        projectRefs: [countedRef, mixedRef] })
+      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const memberId = String(added.status.member.memberId)
+      for (const ref of [countedRef, mixedRef]) {
+        await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId(`m3n-u-follow-${ref}`), workspaceId,
+          projectRef: ref, action: 'follow' })
+      }
+      for (const [projectRef, index] of [[countedRef, 1], [mixedRef, 1]] as const) {
+        await ctx.agentTeam.postMainMessage({ requestId: requestId(`m3n-u-main-${projectRef}-${index}`), workspaceId,
+          projectRef, body: `Unproved Main update ${index}` })
+      }
+      const cardThread = await ctx.agentTeam.startThread({ requestId: requestId('m3n-u-card-thread'), workspaceId,
+        projectRef: mixedRef, kind: 'discussion', body: 'Unproved card anchor' })
+      if (cardThread.kind !== 'committed') throw new Error('the card Thread did not commit')
+      // The notice is ADMITTED into a real turn, and that turn fails: the fold
+      // says presented, never settled, and the lane has no batch.
+      adapter.failWith = new Error('the admitted turn fails after the notice reached the request')
+      await waitForSection(agent, section => section.startsWith('Main stream:') && section.includes(mixedRef))
+      await agent.whenIdle()
+      adapter.failWith = undefined
+      const before = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      const mixedMaterial = before.ordinary.main.find(entry => entry.project.projectRef === mixedRef)!
+      expect(mixedMaterial.entries.some(entry => entry.kind === 'thread-card')).toBe(true)
+      const countedMaterial = before.ordinary.main.find(entry => entry.project.projectRef === countedRef)!
+      const countedCount = countedMain(countedMaterial.entries)
+      // A plain operator read: this lane settled no batch, so the settled-batch
+      // helper is not the right door (and would refuse by design).
+      expect(await ctx.sessions.flush(agent.session)).toBe(true)
+      const readUnknown = await team.recoverNotificationBookkeeping(
+        team.members().find(entry => entry.member.memberId === memberId)!.member, agent, 'operator')
+      if (readUnknown === 'superseded' || readUnknown.kind !== 'confirmed') throw new Error('the unproved read was not confirmed')
+      const read = readUnknown as unknown as { fold: { ordinary: { pending: readonly unknown[]; presented: boolean; settled: boolean } }
+        batches: { ordinary?: string } }
+      expect(read.fold.ordinary.presented).toBe(true)
+      expect(read.fold.ordinary.settled).toBe(false)
+      expect(read.batches.ordinary).toBeUndefined()
+      const standing = team.inboxNoticeDeliveries.get(memberId)!
+      expect(standing.ordinary?.covered ?? '').not.toBe('')
+      const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+      expect(laneVerdict(team, memberId, read, lanes, 'ordinary')).toBe('unproved')
+      // The complete current count line does not keep the card-bearing route;
+      // the pure countable neighbour is rebuilt from its own complete line.
+      const mixedCount = countedMain(mixedMaterial.entries)
+      expect(noticeWithLine(agent, mainLine(mixedRef, mixedCount.refs.length, mixedCount.newest))).toBeDefined()
+      const expected = team.inboxDeliveryPlan([], [countedMaterial])
+      expect(expected.delivered).not.toBe('')
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      const unproved = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
+      expect(unproved.ordinary?.covered).toBe(expected.delivered)
+      const unprovedHeld = JSON.parse(unproved.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
+      expect(unprovedHeld.some(range => range[0] === mixedRef)).toBe(false)
+      expect(unprovedHeld.find(range => range[0] === countedRef)!.slice(1)).toEqual(countedCount.sequences)
+      // With no current count presented at all, the mixed route is not kept and
+      // nothing of this lane is claimed.
+      cropSurface(agent)
+      team.inboxNoticeDeliveries.set(memberId, standing)
+      expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.ordinary?.covered ?? '').toBe('')
+      // A real unheld Host reissue pending, observed inside a maintenance window:
+      // the durable pending is non-empty, never presented, settled, and the
+      // matcher names exactly it.
+      const hold = startHoldableMaintenance(agent)
+      await hold.started
+      try {
+        await ctx.agentTeam.recoverMember({ requestId: requestId('m3n-u-reissue'), workspaceId, memberId: memberId as never })
+        const queued = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)
+        expect(queued).toHaveLength(1)
+        const pendingNotice = queued[0]!
+        const pendingBinding = noticeBindingOf(pendingNotice as never)!
+        expect(pendingBinding.lane).toBe('ordinary')
+        expect(queued.filter(message => String(message.id) === String(pendingNotice.id))).toHaveLength(1)
+        expect(agent.session.ownEvents().some(event => event.type === 'user/message'
+          && (event.data as { readonly id?: unknown }).id === pendingNotice.id)).toBe(false)
+        expect(await ctx.sessions.flush(agent.session)).toBe(true)
+        const pendingRead = await team.recoverNotificationBookkeeping(
+          team.members().find(entry => entry.member.memberId === memberId)!.member, agent, 'operator')
+        if (pendingRead === 'superseded' || pendingRead.kind !== 'confirmed') throw new Error('the pending read was not confirmed')
+        const pendingConfirmed = pendingRead as unknown as {
+          fold: { ordinary: { pending: readonly { messageId: string }[]; presented: boolean; settled: boolean } }
+          batches: { ordinary?: string }
+        }
+        expect(pendingConfirmed.fold.ordinary.pending.some(notice => notice.messageId === pendingNotice.id)).toBe(true)
+        expect(pendingConfirmed.fold.ordinary.presented).toBe(false)
+        expect(pendingConfirmed.fold.ordinary.settled).toBe(true)
+        expect(pendingConfirmed.batches.ordinary).toBe(pendingBinding.batch)
+        expect((team as unknown as { matchDurablePending: (r: unknown, a: unknown, l: string) => readonly { messageId: string }[] })
+          .matchDurablePending(pendingRead, agent, 'ordinary').map(entry => entry.messageId)).toContain(pendingNotice.id)
+        // The exact durable pending still carrying this batch is the only reason
+        // the lane's verified state may stand: the notice awaits delivery, the
+        // card is not thereby presented.
+        const pendingStanding = team.inboxNoticeDeliveries.get(memberId)
+        const attemptBefore = pendingStanding?.ordinary?.attempt
+        const pendingLanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
+        team.inboxNoticeDeliveries.set(memberId, pendingStanding!)
+        const pendingState = team.applyRecoveredCoverage(memberId, pendingRead, pendingLanes, agent)!
+        expect(pendingState.ordinary?.covered).not.toBe('')
+        expect(noticeBindingOf([...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+          .find(message => String(message.id) === String(pendingNotice.id)) as never)).toEqual(pendingBinding)
+        expect(team.inboxNoticeDeliveries.get(memberId)?.ordinary?.attempt).toBe(attemptBefore)
+        // Withdrawing the pending removes the only evidence: the same read no
+        // longer keeps the lane, and nothing is re-inserted.
+        agent.inbox.remove(pendingNotice.id)
+        team.inboxNoticeDeliveries.set(memberId, pendingStanding!)
+        expect(team.applyRecoveredCoverage(memberId, pendingRead, pendingLanes, agent)?.ordinary?.covered ?? '').toBe('')
+        expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
+        expect((team as unknown as { matchDurablePending: (r: unknown, a: unknown, l: string) => readonly { messageId: string }[] })
+          .matchDurablePending(pendingRead, agent, 'ordinary')).toHaveLength(0)
+      } finally {
+        if (!hold.wasAborted()) hold.release()
+        await hold.settled
+      }
     }, 180_000)
 
     it('does not keep a stale ordinary Task route whose Activity detail is no longer presented', async () => {
@@ -4610,10 +4831,15 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
       // Complete current presentation: the rebuild claims the CURRENT whole plan, and the
       // verified timely neighbour keeps its own covered record and attempt untouched.
+      const attemptBeforeRebuild = (team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
+        .deliveryAttempts.get(memberId)?.ordinary ?? 0
       team.inboxNoticeDeliveries.set(memberId, standing)
       const full = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(full.ordinary?.covered).toBe(plan.delivered)
-      expect(full.ordinary?.attempt).toBe(standing.ordinary?.attempt ?? 0)
+      // The projection is the runtime's counter, and this rebuild never advances it.
+      expect(full.ordinary?.attempt).toBe(attemptBeforeRebuild)
+      expect((team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
+        .deliveryAttempts.get(memberId)?.ordinary ?? 0).toBe(attemptBeforeRebuild)
       expect(full.ordinary?.undelivered).toEqual([])
       expect(full.ordinary?.undeliveredMain).toEqual([])
       expect(full.timely?.covered ?? '').not.toBe('')
@@ -4658,11 +4884,14 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       bindNotice(agent, taskLine(task.task!.taskRef, bCount.refs.length + 1, bCount.newest), bSource, bBodies)
       team.inboxNoticeDeliveries.set(memberId, standing)
       expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.ordinary?.covered).toBe(aOnly.delivered)
-      // Without any standing record the same route is claimed with attempt 0.
+      // Without any standing record the same route is claimed.
       team.inboxNoticeDeliveries.delete(memberId)
       const noStanding = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(noStanding.ordinary?.covered).toBe(aOnly.delivered)
-      expect(noStanding.ordinary?.attempt).toBe(0)
+      // The projection is the runtime's counter: deleting the record never
+      // fabricates a zero the runtime itself did not spend.
+      expect(noStanding.ordinary?.attempt).toBe((team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
+        .deliveryAttempts.get(memberId)?.ordinary ?? 0)
       // Nothing above acknowledged, queued or re-read anything: the read, the fold and the
       // ledger are untouched by the claim.
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
