@@ -8,6 +8,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import AgentTeam from '../src/index.ts'
+import { MemberOptionalTools } from '../src/member-optional-tools.ts'
 import { bootMemberHarness, ScriptedAdapter, GatedAdapter, textResponse, requestId, type MemberBootResult } from './helpers/member-boot.ts'
 import type { AgentTeamMemberId, AgentTeamToolChoice, AgentTeamToolSelectionVersion } from '../src/types.ts'
 
@@ -53,6 +54,28 @@ async function choose(team: ReturnType<typeof owner>, memberId: AgentTeamMemberI
 }
 
 describe('Member optional global tools', () => {
+  it('leaves an empty optional selection outside the Agent idle and maintenance phases', async () => {
+    const { harness, agent, memberId } = await boot()
+    await agent.whenIdle()
+    const member = harness.ctx.agentTeam.members().find(status => status.member.memberId === memberId)!.member
+    const idle = vi.spyOn(agent, 'whenIdle')
+    const maintenance = vi.spyOn(agent, 'runMaintenance')
+    try {
+      for (const toolSelection of [undefined, { version: selectionVersion(1), grants: [] }]) {
+        const tools = new MemberOptionalTools({ ctx: harness.ctx, member: () => ({ ...member, toolSelection }),
+          agent: () => agent, accepting: () => true, forbidden: () => new Set(), changed: () => {} })
+        try {
+          tools.schedule(memberId)
+          expect(idle).not.toHaveBeenCalled()
+          expect(maintenance).not.toHaveBeenCalled()
+        } finally { await tools.dispose() }
+      }
+    } finally {
+      idle.mockRestore()
+      maintenance.mockRestore()
+    }
+  })
+
   it('saves and applies only to the exact Member, then revokes new calls without waking a model', async () => {
     const { harness, adapter, agent, memberId, calls, team } = await boot()
     expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'optional_probe')).toBe(false)
@@ -89,6 +112,28 @@ describe('Member optional global tools', () => {
     expect(await guest.submitMemberToolSelection(request)).toEqual({ kind: 'rejected', reason: 'unauthorized' })
     expect(await harness.ctx.agents.withInitiator(agent, () => team.submitMemberToolSelection(request)))
       .toEqual({ kind: 'rejected', reason: 'unauthorized' })
+  })
+
+  it('does not report an applied selection after its exact Agent wrapper is replaced', async () => {
+    const { harness, agent, memberId, team, definition, calls } = await boot()
+    await team.submitMemberToolSelection({ requestId: requestId('wrapper-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: await choose(team, memberId) })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    const wrapper = harness.ctx.tools.get('optional_probe', agent)!
+    const replacement = { ...definition, description: 'Unapproved Agent wrapper replacement' }
+    const originalGet = harness.ctx.tools.get.bind(harness.ctx.tools)
+    const lookup = vi.spyOn(harness.ctx.tools, 'get')
+    lookup.mockImplementation((name, scope) => {
+      const found = originalGet(name, scope)
+      return scope === agent && found === wrapper ? replacement : found
+    })
+    try {
+      const options = await team.memberToolOptions({ memberId })
+      expect(options.saved.grants).toHaveLength(1)
+      expect(options.effective).toEqual({ kind: 'known', grants: [] })
+      expect(options.application.kind).toBe('pending')
+      expect(calls).toHaveLength(0)
+    } finally { lookup.mockRestore() }
   })
 
   it('rejects a replaced original after an around-dispatch wait and requires a new explicit grant', async () => {

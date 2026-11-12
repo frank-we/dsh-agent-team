@@ -131,10 +131,16 @@ export class MemberOptionalTools {
       const proof = this.grants.get(grant.grantRef)
       return proof === undefined || !this.sourceCurrent(proof)
     })
+    // `applied` claims the saved set is the surface in force, so it needs the same per-binding proof `effective`
+    // uses: a wrapper replaced or shadowed inside the Agent scope leaves the intent applied in name only.
+    const mounted = mount !== undefined && mount.active && mount.agent === agent && mount.version === saved.version
+      && saved.grants.every(grant => {
+        const binding = mount.bindings.get(grant.name)
+        return binding !== undefined && binding.grant.grantRef === grant.grantRef && this.bindingCurrent(member.memberId, mount, binding)
+      })
     const application = failure !== undefined ? { kind: 'failed' as const, detail: failure }
       : confirmation ? { kind: 'confirmation-required' as const }
-        : agent !== undefined && (saved.grants.length === 0 && mount === undefined
-          || mount?.active && mount.agent === agent && mount.version === saved.version) ? { kind: 'applied' as const }
+        : agent !== undefined && (saved.grants.length === 0 && mount === undefined || mounted) ? { kind: 'applied' as const }
           : { kind: 'pending' as const }
     return { saved, options, effective, application }
   }
@@ -217,6 +223,9 @@ export class MemberOptionalTools {
       const agent = this.deps.agent(memberId)
       const member = this.deps.member(memberId)
       if (agent === undefined || member?.state !== 'enabled') return
+      // Empty intent with no owned effects must not take idle away from activation's compaction work.
+      if ((member.toolSelection?.grants.length ?? 0) === 0 && !this.mounts.has(memberId)
+        && !this.ownedScopes.has(memberId) && !this.unknown.has(memberId) && !this.failures.has(memberId)) return
       await Promise.race([agent.whenIdle(), this.stopped.promise])
       if (this.stop.signal.aborted || this.deps.agent(memberId) !== agent) return
       if (agent.status !== 'idle') continue
