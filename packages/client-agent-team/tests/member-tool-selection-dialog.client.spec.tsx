@@ -295,4 +295,26 @@ describe('edit-Agent optional tool selection', () => {
     expect(request.selected).toEqual([{ kind: 'grant', token: 'tool-token:timer_agent' }])
     await b.runtime.dispose()
   })
+
+  it('states a checked new tool that vanished from the directory and holds the draft instead of a silent save', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
+    // The Human drafts a new grant, and the directory re-read no longer carries that tool at all.
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent_run'))
+    b.seedToolOptions([{ name: 'timer_agent', description: '定时任务：查询、创建与管理定时器', available: true }])
+    b.publishWorkspaceUpdate()
+    await waitFor(() => { expect(b.memberToolOptions.mock.calls.length).toBeGreaterThan(1) })
+    // The vanished selection stays a visible, removable draft row with its own sentence — never a silent gate.
+    const missing = await within(region).findByText('所选工具当前不在可授目录中，不能授予：timer_agent_run')
+    expect(missing).toBeTruthy()
+    // The save button is explicitly held back while an ungrantable name is checked.
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    // Unchecking the vanished name removes it from the draft and the dialog becomes submittable again.
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent_run'))
+    await waitFor(() => { expect(within(region).queryByText('所选工具当前不在可授目录中，不能授予：timer_agent_run')).toBeNull() })
+    await b.runtime.dispose()
+  })
 })
