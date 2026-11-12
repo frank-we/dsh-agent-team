@@ -1038,6 +1038,7 @@ async function main(): Promise<void> {
       let originalDebt: unknown
       let newFact: Record<string, unknown> | undefined
       let sessionEventsAfter: unknown
+      let finalFlushBounded: unknown
       let convergence: Record<string, unknown> = { completed: false, reason: deviceFailed ?? 'not run' }
       if (deviceFailed === undefined) {
         routeApplication = (scope.agentTeam.memberModelTarget({
@@ -1112,7 +1113,7 @@ async function main(): Promise<void> {
         adapterRequestsBefore: adapterBefore, adapterRequestsAfter: adapter.requests,
         admissionsBefore: before, admissionsAfter: noticeAdmissionsFinal,
         sessionEventsAfter,
-        convergence,
+        convergence, finalFlushBounded,
         ledgerPath: world.ledger, sessionsPath: world.sessions,
       }
       // R1: the rows travel as RAW operations; the verifier does the only decode. The report is the completion point.
@@ -1121,8 +1122,8 @@ async function main(): Promise<void> {
       // The tail flush is part of THIS device run: bounded by the same deadline, outcome recorded.
       try {
         await bounded('the final evidence flush', () => ctx.sessions.flush(agent!.session))
-        report.finalFlushBounded = deviceFailed === undefined
-      } catch (error) { report.finalFlushBounded = `failed: ${String(error)}` }
+        finalFlushBounded = deviceFailed === undefined
+      } catch (error) { finalFlushBounded = `failed: ${String(error)}` }
       process.stdout.write(`${JSON.stringify(report)}\n`, () => process.exit(0))
       return
     }
