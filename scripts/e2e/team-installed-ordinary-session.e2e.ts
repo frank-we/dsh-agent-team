@@ -52,7 +52,9 @@ class DeterministicAdapter extends LlmAdapter {
   }
 
   override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-    return Promise.resolve({ provider, id: model, name: model, contextWindow: 128_000 })
+    // Capacity rides resolveModel's nested context only: the Host's route
+    // admission reads `context.contextWindow` and drops a top-level field.
+    return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 128_000 } })
   }
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {

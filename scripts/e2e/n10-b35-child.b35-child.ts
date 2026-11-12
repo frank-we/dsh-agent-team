@@ -43,6 +43,10 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 // own convention for `__external-agent-team-n10-b35-support.ts`); the
 // helpers' logic carries its own minimal unit test beside this file.
 import { B35TargetCollector, errorBarrierHolds, recordAgentError, teamEntryIdentityHolds } from './__external-agent-team-n10-b35-error-capture.ts'
+// The safe-stop oracle's raw ledger decode (dated 2026-11-12 replacement
+// card): the child only collects rows and facts; the ONE judge lives beside
+// the parent's import of the same module.
+import { ROUTE_PAUSED_FRESH_FACT_REQUEST_ID } from './__external-agent-team-n10-b35-route-paused.ts'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 // The shipped Session-format zstd frame scanner is resolved by relative path:
 // this package is a workspace source of the Harness checkout the rendered
@@ -67,6 +71,30 @@ const TEAM_NOTICE_SUMMARY = 'Team Inbox has unread work.'
 const NOTIFICATION_TRUNCATION_MARKER = '[Message body truncated; use team_thread read for the full Message.]'
 /** The shipped per-message notice body budget, in UTF-16 characters. */
 const NOTIFICATION_BODY_MAX_CHARACTERS = 8 * 1024
+/**
+ * The three windows whose declared recovery outcome is the accurate safe stop
+ * (dated 2026-11-12 replacement card §3): a static branch by window mode,
+ * never selected from a measured result. Their producer barriers are
+ * unchanged; only the recovery expectation is replaced.
+ */
+const PAUSED_WINDOWS: ReadonlySet<string> = new Set(['append', 'append-cold', 'append-unflushed'])
+
+/**
+ * Read the ledger's operation rows read-only and decode each operation raw.
+ * A read-only open cannot recover WAL state alone, so a failure is recorded
+ * as a refusal, never as empty rows.
+ */
+function readLedgerOperations(path: string): { ok: true; rows: ReadonlyArray<unknown> } | { ok: false; reason: string } {
+  try {
+    const db = new DatabaseSync(path, { readOnly: true })
+    const records = db.prepare('SELECT value FROM u_agent_team_operations ORDER BY rowid').all() as Array<{ value: string }>
+    db.close()
+    // R1: rows travel as RAW decoded operations; the ONE verifier does the only projection — this reader never flattens or drops fields.
+    return { ok: true, rows: records.map(record => JSON.parse(record.value) as unknown) }
+  } catch (error) {
+    return { ok: false, reason: String(error) }
+  }
+}
 
 /** A scripted adapter: text answers from the lane's script file, optionally holding one stream. */
 class DeterministicAdapter extends LlmAdapter {
@@ -78,7 +106,9 @@ class DeterministicAdapter extends LlmAdapter {
     return Promise.resolve([{ provider, id: MODEL, name: 'B35 deterministic model', contextWindow: 128_000 }])
   }
   override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-    return Promise.resolve({ provider, id: model, name: model, contextWindow: 128_000 })
+    // Capacity rides resolveModel's nested context only: the Host's route
+    // admission reads `context.contextWindow` and drops a top-level field.
+    return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 128_000 } })
   }
   override async *stream(): AsyncIterable<StreamChunk> {
     this.requests += 1
@@ -610,8 +640,11 @@ async function observe(): Promise<Record<string, unknown>> {
     ? { ok: false, reason: 'no member session id was provided for the shipped-reader read' }
     : await readOriginalSession(memberSession, targetMarker)
   // The ledger's tables are read-only here: a fresh observer must not write
-  // or activate anything. WAL is read from its own file identity.
+  // or activate anything. WAL is read from its own file identity. The
+  // safe-stop oracle needs the ORIGINAL rows as the observer saw them, so the
+  // operation records are decoded read-only alongside the table counts.
   let tables: Record<string, number> = {}
+  let operations: ReturnType<typeof readLedgerOperations> = { ok: false, reason: 'not read' }
   let sqliteRead: string = 'ok'
   try {
     const db = new DatabaseSync(ledger, { readOnly: true })
@@ -620,17 +653,19 @@ async function observe(): Promise<Record<string, unknown>> {
       tables[table.name] = (db.prepare(`SELECT count(*) AS n FROM "${table.name}"`).get() as { n: number }).n
     }
     db.close()
+    operations = readLedgerOperations(ledger)
   } catch (error) {
     // A SIGKILL can leave WAL state a read-only open cannot recover without
     // writing a -shm file. Record the limit rather than pretending the read.
     sqliteRead = `read-only open: ${String(error)}`
+    operations = { ok: false, reason: sqliteRead }
   }
   return {
     ok: true, role, sqliteRead,
     // N-I8-P2: the identity was already gated BEFORE any store access above;
     // the same verified facts ride the report (no second resolution).
     artifactIdentity: readerIdentity,
-    ledger: { path: ledger, ...ledgerIdentity, wal: walIdentity ?? null, tables },
+    ledger: { path: ledger, ...ledgerIdentity, wal: walIdentity ?? null, tables, operations },
     sessionStore: { root: world.sessions, files: records, logical },
   }
 }
@@ -721,6 +756,7 @@ async function main(): Promise<void> {
   // Only a producer creates them.
   let projectRef: string
   let sessionId: string
+  let memberId: string
   if (recovery) {
     const projects = scope.agentTeam.view({ workspaceId: workspaceId as never }).projects as ReadonlyArray<{ projectRef: string }>
     const foundProject = projects[0]
@@ -732,6 +768,7 @@ async function main(): Promise<void> {
     const foundMember = statuses.find(status => status.member.sessionId !== undefined)
     if (foundMember === undefined) throw new Error('the original Member is missing from the ledger')
     sessionId = foundMember.member.sessionId
+    memberId = String(foundMember.member.memberId)
     report.reusedOriginalProject = projectRef
     report.reusedOriginalMember = String(sessionId)
     if (ctx.agents.get(sessionId as never) === undefined) {
@@ -755,9 +792,12 @@ async function main(): Promise<void> {
       handle: 'b35-worker', description: `B35 ${role} ${mode} worker`, presetId: 'team-member',
     })
     sessionId = member.status.member.sessionId
+    memberId = String(member.status.member.memberId)
   }
   const agent = ctx.agents.get(sessionId)
   report.memberSession = String(sessionId)
+  report.memberId = memberId
+  report.projectRef = String(projectRef)
   report.memberSessionLive = agent !== undefined
 
   // N-Final (ar card message:7de87964): the I06 refusal path must fire BEFORE
@@ -916,19 +956,199 @@ async function main(): Promise<void> {
   if (recovery) {
     stage('recovery-before-view')
     // (The I06 no-Agent refusal now fires before the composition gate above;
-    // this block only runs with a live Member runtime.)
-    // A fresh Host re-derives the lane from the original stores. A NEW external
-    // fact must produce exactly one fresh batch, with no duplicate presentation
-    // of the producer's settled batch.
+    // this block only runs with a live Member runtime.) The outcome is
+    // declared per window by PAUSED_WINDOWS (dated replacement card §3): the
+    // resumed windows wait for one fresh batch; the stopped windows wait for the accurate safe stop.
     stage('recovery-before-fresh-fact')
     const before = noticeAdmissions()
+    const adapterBefore = adapter.requests
+    // R4: the evidence boundary, frozen BEFORE the fresh fact.
+    const boundarySeq = Math.max(-1, ...events().map(event => event.seq ?? -1))
     const freshFact = await scope.agentTeam.startThread({
-      requestId: 'b35-recovery-fact' as never, workspaceId: workspaceId as never,
+      requestId: ROUTE_PAUSED_FRESH_FACT_REQUEST_ID as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: '@b35-worker the post-recovery external fact',
     })
+    if (PAUSED_WINDOWS.has(mode)) {
+      // Safe-stop branch (R1–R6): ONE absolute deadline covers pause wait, idle,
+      // Host drain and convergence; any timeout/refusal is a DEVICE FAILURE.
+      const deadline = Date.now() + 30_000
+      let deviceFailed: string | undefined
+      let operations: ReturnType<typeof readLedgerOperations> = readLedgerOperations(world.ledger)
+      const hasPauseRow = (read: ReturnType<typeof readLedgerOperations>): boolean => read.ok === true
+        && read.rows.some(row => (row as { kind?: unknown }).kind === 'team/route-admission-paused')
+      while (!hasPauseRow(operations)) {
+        if (Date.now() > deadline) {
+          deviceFailed = 'the durable route pause was not observable within the shared budget'
+          break
+        }
+        await new Promise(resolve => setTimeout(resolve, 250))
+        operations = readLedgerOperations(world.ledger)
+      }
+      // One helper: every remaining step races the SAME shared deadline; a hang is a device timeout.
+      const bounded = async (what: string, step: () => Promise<void>): Promise<void> => {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) { deviceFailed = `${what} exceeded the shared budget`; return }
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            step(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} timed out`)), remaining) }),
+          ])
+        } catch (error) { deviceFailed = `${what} failed: ${String(error)}` }
+        finally { if (timer !== undefined) clearTimeout(timer) }
+      }
+      if (deviceFailed === undefined) {
+        stage('recovery-route-paused-observed')
+        await bounded('the Agent idle wait', () => agent!.whenIdle())
+        if (deviceFailed === undefined) {
+            await bounded('the route writer drain', () =>
+            (scope.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters())
+        }
+        if (deviceFailed === undefined) {
+              const sample = (): { admissions: number; adapter: number; ledgerRows: number } | string => {
+            const current = readLedgerOperations(world.ledger)
+            return current.ok === true
+              ? { admissions: noticeAdmissions(), adapter: adapter.requests, ledgerRows: current.rows.length }
+              : `the ledger read failed during convergence: ${current.reason}`
+          }
+          const firstSample = sample()
+          if (typeof firstSample === 'string') deviceFailed = firstSample
+          else {
+            let previous = firstSample
+            let stableSamples = 0
+            while (stableSamples < 3 && deviceFailed === undefined) {
+              if (Date.now() > deadline) {
+                deviceFailed = 'the observation did not converge within the shared budget'
+                break
+              }
+              await new Promise(resolve => setTimeout(resolve, 500))
+              const current = sample()
+              if (typeof current === 'string') { deviceFailed = current; break }
+              stableSamples = current.admissions === previous.admissions
+                && current.adapter === previous.adapter && current.ledgerRows === previous.ledgerRows
+                ? stableSamples + 1 : 0
+              previous = current
+            }
+          }
+        }
+      }
+      const finalOperations = deviceFailed === undefined ? readLedgerOperations(world.ledger) : operations
+      let routeApplication: unknown
+      let memberDiagnostics: unknown
+      let originalDebt: unknown
+      let newFact: Record<string, unknown> | undefined
+      let sessionEventsAfter: unknown
+      let finalFlushBounded: unknown
+      let convergence: Record<string, unknown> = { completed: false, reason: deviceFailed ?? 'not run' }
+      if (deviceFailed === undefined) {
+        routeApplication = (scope.agentTeam.memberModelTarget({
+          memberId: memberId as never, workspaceId: workspaceId as never,
+        }) as { application?: unknown }).application
+        memberDiagnostics = (scope.agentTeam.members({ workspaceId: workspaceId as never }) as ReadonlyArray<{
+          member: { sessionId?: string }; diagnostic?: unknown
+        }>).map(entry => ({
+          sessionId: entry.member.sessionId === undefined ? null : String(entry.member.sessionId),
+          diagnostic: entry.diagnostic ?? null,
+        }))
+        const inbox = scope.agentTeam.inboxForAgent(agent!, { workspaceId: workspaceId as never }) as {
+          items?: ReadonlyArray<{ thread?: { threadRef?: unknown }; unreadCount?: unknown }>
+        }
+        const frozenDebtThreadRef = process.env.N10_B35_DEBT_THREAD_REF ?? ''
+        const targetMarker = process.env.N10_B35_TARGET_MARKER ?? ''
+        const debtItem = inbox.items?.find(item => frozenDebtThreadRef !== ''
+          && item.thread?.threadRef === frozenDebtThreadRef)
+        const factThreadRef = String((freshFact as { thread?: { threadRef?: string } }).thread?.threadRef ?? '')
+        const factItem = inbox.items?.find(item => item.thread?.threadRef === factThreadRef)
+        const debtAnchorRow = debtItem === undefined || operations.ok !== true ? undefined : operations.rows
+          .find(row => (row as { kind?: unknown }).kind === 'team/thread-started'
+            && (row as { data?: { thread?: { threadRef?: unknown } } }).data?.thread?.threadRef === debtItem.thread?.threadRef)
+        const debtAnchorRef = debtAnchorRow === undefined ? ''
+          : String((debtAnchorRow as { data?: { anchor?: { messageRef?: unknown } } }).data?.anchor?.messageRef ?? '')
+        originalDebt = debtItem === undefined
+          ? { found: false, threadRef: null, messageRef: null, unreadCount: 0 }
+          : {
+              found: true,
+              threadRef: String(debtItem.thread?.threadRef ?? ''),
+              messageRef: debtAnchorRef,
+              unreadCount: debtItem.unreadCount,
+            }
+        newFact = {
+          found: factItem !== undefined,
+          threadRef: factThreadRef,
+          messageRef: String((freshFact as { message?: { messageRef?: string } }).message?.messageRef ?? ''),
+          unreadCount: factItem === undefined ? 0 : factItem.unreadCount,
+          workspaceId: String(workspaceId),
+          projectRef: String(projectRef),
+          requestId: ROUTE_PAUSED_FRESH_FACT_REQUEST_ID,
+        }
+        const allEvents = events()
+        sessionEventsAfter = allEvents
+          .filter(event => (event.seq ?? 0) > boundarySeq)
+          .map(event => ({ seq: event.seq ?? null, type: event.type }))
+        convergence = { completed: true }
+      }
+      if (deviceFailed !== undefined) {
+        stage('recovery-safe-stop-device-failed')
+        process.stdout.write(`${JSON.stringify({
+          ...report, ok: false,
+          reason: deviceFailed,
+          convergence,
+          adapterRequestsBefore: adapterBefore, adapterRequestsAfter: adapter.requests,
+          admissionsBefore: before, admissionsAfter: noticeAdmissions(),
+          ledgerOperations: finalOperations,
+        })}\n`, () => process.exit(0))
+        return
+      }
+      // The tail flush: same deadline, BEFORE the final report, real return recorded.
+      let flushReturnValue: unknown
+      try {
+        await bounded('the final evidence flush', async () => {
+          flushReturnValue = await ctx.sessions.flush(agent!.session)
+        })
+      } catch (error) { finalFlushBounded = `failed: ${String(error)}` }
+      if (deviceFailed === undefined) {
+        finalFlushBounded = flushReturnValue === true || `the final flush returned ${String(flushReturnValue)}, not true`
+        if (finalFlushBounded !== true) deviceFailed = String(finalFlushBounded)
+      }
+      if (deviceFailed !== undefined) {
+        stage('recovery-safe-stop-device-failed')
+        process.stdout.write(`${JSON.stringify({
+          ...report, ok: false,
+          reason: deviceFailed,
+          convergence, finalFlushBounded,
+          adapterRequestsBefore: adapterBefore, adapterRequestsAfter: adapter.requests,
+          admissionsBefore: before, admissionsAfter: noticeAdmissions(),
+          ledgerOperations: finalOperations,
+        })}\n`, () => process.exit(0))
+        return
+      }
+      const noticeAdmissionsFinal = noticeAdmissions()
+      report.admissionsBefore = before
+      report.admissionsAfter = noticeAdmissionsFinal
+      report.outcome = 'route-paused'
+      report.routePaused = {
+        memberSession: String(sessionId), memberId,
+        freshFactRef: newFact!.threadRef, freshFactMessageRef: newFact!.messageRef,
+        freshFactWorkspaceId: newFact!.workspaceId, freshFactProjectRef: newFact!.projectRef,
+        originalDebt,
+        newFactUnread: newFact!.unreadCount,
+        routeApplication, memberDiagnostics,
+        adapterRequestsBefore: adapterBefore, adapterRequestsAfter: adapter.requests,
+        admissionsBefore: before, admissionsAfter: noticeAdmissionsFinal,
+        sessionEventsAfter,
+        convergence, finalFlushBounded,
+        ledgerPath: world.ledger, sessionsPath: world.sessions,
+      }
+      // R1: the rows travel as RAW operations; the verifier does the only decode. The report is the completion point.
+      report.ledgerOperations = { ok: true, rows: (finalOperations as { rows: ReadonlyArray<unknown> }).rows }
+      report.freshBatches = noticeAdmissionsFinal - before
+      process.stdout.write(`${JSON.stringify(report)}\n`, () => process.exit(0))
+      return
+    }
     await waitFor('the fresh notice admitted after recovery', () => noticeAdmissions() > before)
     stage('recovery-fresh-notice-admitted')
     await agent!.whenIdle()
+    report.outcome = 'resumed'
     report.admissionsBefore = before
     report.admissionsAfter = noticeAdmissions()
     report.freshBatches = noticeAdmissions() - before
@@ -1125,10 +1345,14 @@ async function main(): Promise<void> {
       checkpointFlushCompletions += 1
       return undefined
     })
-    await scope.agentTeam.startThread({
+    const coldTarget = await scope.agentTeam.startThread({
       requestId: 'b35-append-cold-thread' as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: `@b35-worker the append-cold window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
+    report.originalTarget = {
+      threadRef: String((coldTarget as { thread?: { threadRef?: unknown } }).thread?.threadRef ?? ''),
+      messageRef: String((coldTarget as { message?: { messageRef?: unknown } }).message?.messageRef ?? ''),
+    }
     await waitFor('the checkpoint hold to be entered after the intake append', () => checkpointHoldEntered)
     report.adapterRequests = adapter.requests
     report.claimed = claimedCold
@@ -1210,10 +1434,14 @@ async function main(): Promise<void> {
         reason: 'external fault injection, disclosed: the shipped writer\'s next durable append fails with EACCES' }
       return next()
     })
-    await scope.agentTeam.startThread({
+    const unflushedTarget = await scope.agentTeam.startThread({
       requestId: 'b35-append-unflushed-thread' as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: `@b35-worker the append-unflushed window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
+    report.originalTarget = {
+      threadRef: String((unflushedTarget as { thread?: { threadRef?: unknown } }).thread?.threadRef ?? ''),
+      messageRef: String((unflushedTarget as { message?: { messageRef?: unknown } }).message?.messageRef ?? ''),
+    }
     // N-1 barrier (ar 6350) + N-I1 identity barrier + N-I2 (ar card
     // message:88919ba5): report only when the target live input exists, the
     // adapter stayed cold, the unique target user/message is observed, the
@@ -1424,10 +1652,14 @@ async function main(): Promise<void> {
     // user append with no request / not persisted: the notice is appended as a
     // user message, the adapter's stream is held in flight, so no completed
     // request and no flush settle before the kill.
-    await scope.agentTeam.startThread({
+    const target = await scope.agentTeam.startThread({
       requestId: 'b35-append-thread' as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: `@b35-worker the append window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
+    report.originalTarget = {
+      threadRef: String((target as { thread?: { threadRef?: unknown } }).thread?.threadRef ?? ''),
+      messageRef: String((target as { message?: { messageRef?: unknown } }).message?.messageRef ?? ''),
+    }
     await waitFor('the appended user message with its request held in flight',
       () => adapter.requests > 0 && noticeAdmissions() > 0)
     report.adapterRequests = adapter.requests
