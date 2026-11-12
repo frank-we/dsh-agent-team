@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { verifyRoutePaused, type RoutePausedEvidence, type RoutePausedExpectation } from './helpers/n09-route-paused-verifier.ts'
 
+const attempt = {
+  attemptId: 'attempt:1', memberId: 'member:1', sessionId: 'session:1',
+  targetVersion: 2, receiptRef: 'receipt:1', intent: { provider: 'p', model: 'm' },
+  route: { provider: 'p', model: 'm' },
+} as const
+
 const expectation: RoutePausedExpectation = {
   window: 'verifier-negative',
   outcome: 'route-paused',
-  reasonIncludes: 'was prepared and never closed',
+  memberId: 'member:1',
+  sessionId: 'session:1',
+  declaredReason: 'was prepared and never closed',
+  originalDebt: { threadRef: 'thread:debt', messageRef: 'message:debt' },
   noticeQueuedBefore: 1,
   oldInputStillQueued: true,
 }
@@ -13,17 +22,21 @@ const REASON = "the route admission 'attempt:1' was prepared and never closed; t
 
 /** One evidence bundle that fits the declared window; each control below breaks one fact. */
 const valid = (): RoutePausedEvidence => ({
-  window: expectation.window,
   actor: { memberId: 'member:1', sessionId: 'session:1' },
-  prepared: { sequence: 5, attemptId: 'attempt:1', sessionId: 'session:1', memberId: 'member:1', phase: 'first', turn: 1, step: 1 },
-  pause: { sequence: 7, attemptId: 'attempt:1', stage: 'commit-unknown', detail: REASON },
+  prepared: {
+    sequence: 5, attemptId: 'attempt:1', sessionId: 'session:1', memberId: 'member:1',
+    phase: 'first', turn: 1, step: 1, sessionCutoffSeq: 4, pendingMessageIds: ['notice:1'],
+    attempt,
+  },
+  pause: { sequence: 7, attemptId: 'attempt:1', sessionId: 'session:1', memberId: 'member:1', stage: 'commit-unknown', detail: REASON, attempt },
   application: { kind: 'paused', code: 'preparation-failed', detail: REASON },
   stops: [{ kind: 'migration-unsafe', detail: REASON }],
   diagnosticClass: null,
   requests: { before: 2, after: 2 },
   admission: { preparedRowsAfter: 0, userMessagesBefore: 4, userMessagesAfter: 4 },
   input: { noticeId: 'notice:1', noticeQueuedBefore: 1, noticeQueuedAfter: 1, oldBodyRequested: false, oldBodyStillQueued: true },
-  freshFact: { threadRef: 'thread:1', sequence: 8, commitKind: 'committed', unread: 1 },
+  originalDebt: { threadRef: 'thread:debt', messageRef: 'message:debt', unreadCount: 1 },
+  freshFact: { threadRef: 'thread:1', ledgerThreadRef: 'thread:1', sequence: 8, commitKind: 'committed', unread: 1 },
   session: { settlementsBefore: [30], settlementsAfter: [30], headersBefore: [12], headersAfter: [12] },
   store: { ledger: '/tmp/n09-ledger.sqlite', sessions: '/tmp/n09-sessions', witness: true },
 })
@@ -33,30 +46,144 @@ describe('N09 stopped-window verifier — the declared outcome is the only accep
     expect(() => verifyRoutePaused(valid(), expectation)).not.toThrow()
   })
 
+  it('accepts a live-latch window whose exact fault detail the parent froze before the heal', () => {
+    const liveReason = 'the route association could not be recorded (flush listener rejected (test seam)); the Session stops admitting new normals'
+    const live: RoutePausedExpectation = {
+      ...expectation,
+      declaredReason: 'the route association could not be recorded',
+      declaredPauseDetail: liveReason,
+      originalDebt: { ...expectation.originalDebt, unreadCount: 2 },
+    }
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      pause: { ...valid().pause!, detail: liveReason },
+      application: { kind: 'paused', detail: liveReason },
+      stops: [{ kind: 'migration-unsafe', detail: liveReason }],
+      originalDebt: { ...valid().originalDebt!, unreadCount: 2 },
+    }, live)).not.toThrow()
+  })
+
   it('refuses a resumed window posing as paused: a fresh request was spent', () => {
     expect(() => verifyRoutePaused({ ...valid(), requests: { before: 2, after: 3 } }, expectation)).toThrow(/new Adapter request/)
   })
 
   it('refuses a pause that belongs to another attempt', () => {
-    expect(() => verifyRoutePaused({ ...valid(), pause: { ...valid().pause!, attemptId: 'attempt:2' } }, expectation)).toThrow(/not the prepared attempt/)
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      pause: { ...valid().pause!, attemptId: 'attempt:2', attempt: { ...attempt, attemptId: 'attempt:2' } },
+    }, expectation)).toThrow(/not the prepared attempt/)
   })
 
-  it('refuses evidence from another Session', () => {
-    expect(() => verifyRoutePaused({ ...valid(), prepared: { ...valid().prepared!, sessionId: 'session:2' } }, expectation)).toThrow(/belongs to Session/)
+  it('refuses evidence from another Session even when the evidence agrees with itself', () => {
+    const swapped = { sessionId: 'session:2', memberId: 'member:2' }
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      actor: { memberId: swapped.memberId, sessionId: swapped.sessionId },
+      prepared: { ...valid().prepared!, sessionId: swapped.sessionId, memberId: swapped.memberId, attempt: { ...attempt, ...swapped } },
+      pause: { ...valid().pause!, sessionId: swapped.sessionId, memberId: swapped.memberId, attempt: { ...attempt, ...swapped } },
+    }, expectation)).toThrow(/not the frozen Member/)
+  })
+
+  it('refuses an actor that does not match the frozen Member', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      actor: { memberId: 'member:9', sessionId: 'session:1' },
+    }, expectation)).toThrow(/not the frozen Member/)
   })
 
   it('refuses a pause whose stage is not the declared one', () => {
     expect(() => verifyRoutePaused({ ...valid(), pause: { ...valid().pause!, stage: 'normal-capacity' } }, expectation)).toThrow(/not commit-unknown/)
   })
 
-  it('refuses another window\'s reason', () => {
+  it('refuses the same attempt carrying another window\'s reason', () => {
     const other = 'the route association could not be recorded (flush listener rejected (test seam)); the Session stops admitting new normals'
     expect(() => verifyRoutePaused({
       ...valid(),
       pause: { ...valid().pause!, detail: other },
       application: { kind: 'paused', detail: other },
       stops: [{ kind: 'migration-unsafe', detail: other }],
-    }, expectation)).toThrow(/does not name the declared reason/)
+    }, expectation)).toThrow(/does not carry the declared reason/)
+  })
+
+  it('refuses a reason superset in the application projection: the detail must be verbatim the durable pause detail', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      application: { kind: 'paused', detail: `${REASON} (and something else went wrong)` },
+    }, expectation)).toThrow(/not verbatim the durable pause detail/)
+  })
+
+  it('refuses a reworded typed stop that merely contains the declared phrase', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      stops: [{ kind: 'migration-unsafe', detail: `${REASON}; also the adapter was slow` }],
+    }, expectation)).toThrow(/typed stop's detail is not verbatim/)
+  })
+
+  it('refuses a cold pause detail that does not name this run\'s prepared attempt', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      pause: { ...valid().pause!, detail: 'the route admission was prepared and never closed; the Session stays stopped' },
+    }, expectation)).toThrow(/does not name this run's prepared attempt/)
+  })
+
+  it('refuses a live-latch window whose pause detail drifted from the frozen fault fact', () => {
+    const live: RoutePausedExpectation = {
+      ...expectation,
+      declaredReason: 'the route association could not be recorded',
+      declaredPauseDetail: 'the route association could not be recorded (flush listener rejected (test seam)); the Session stops admitting new normals',
+    }
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      pause: { ...valid().pause!, detail: 'the route association could not be recorded (flush listener rejected (OTHER seam)); the Session stops admitting new normals' },
+    }, live)).toThrow(/not the frozen fault fact/)
+  })
+
+  it('refuses a pause row whose durable attempt tuple differs from the prepared one', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      pause: { ...valid().pause!, attempt: { ...attempt, targetVersion: 3 } },
+    }, expectation)).toThrow(/attempt tuple differs/)
+  })
+
+  it('refuses a prepared attempt without a valid target version', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      prepared: { ...valid().prepared!, attempt: { ...attempt, targetVersion: -1 } },
+    }, expectation)).toThrow(/targetVersion/)
+  })
+
+  it('refuses a prepared attempt with no resolved route', () => {
+    const routeless = { ...attempt, route: undefined } as unknown as typeof attempt
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      prepared: { ...valid().prepared!, attempt: routeless },
+      pause: { ...valid().pause!, attempt: routeless },
+    }, expectation)).toThrow(/no resolved route/)
+  })
+
+  it('refuses a prepared attempt missing its durable attempt facts', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      prepared: { sequence: 5, attemptId: 'attempt:1', sessionId: 'session:1', memberId: 'member:1', phase: 'first', turn: 1, step: 1, sessionCutoffSeq: 4, pendingMessageIds: ['notice:1'] },
+    }, expectation)).toThrow(/no durable attempt facts/)
+  })
+
+  it('refuses a prepared attempt missing its session cutoff', () => {
+    const { sessionCutoffSeq: _dropped, ...preparedWithoutCutoff } = valid().prepared!
+    expect(() => verifyRoutePaused({ ...valid(), prepared: preparedWithoutCutoff }, expectation)).toThrow(/session cutoff/)
+  })
+
+  it('refuses a fresh fact whose durable ledger row carries another thread', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      freshFact: { ...valid().freshFact, ledgerThreadRef: 'thread:forged' },
+    }, expectation)).toThrow(/durable ledger row carries thread/)
+  })
+
+  it('refuses a fresh fact with no ledger thread binding at all', () => {
+    const { ledgerThreadRef: _dropped, ...freshFactWithoutLedger } = valid().freshFact
+    expect(() => verifyRoutePaused({ ...valid(), freshFact: freshFactWithoutLedger }, expectation))
+      .toThrow(/durable ledger row carries thread/)
   })
 
   it('refuses a new route admission prepared after the pause', () => {
@@ -79,8 +206,61 @@ describe('N09 stopped-window verifier — the declared outcome is the only accep
     expect(() => verifyRoutePaused({ ...valid(), freshFact: { ...valid().freshFact, sequence: 6 } }, expectation)).toThrow(/does not follow the pause/)
   })
 
+  it('refuses an original debt that lost its frozen thread identity', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      originalDebt: { threadRef: 'thread:other', messageRef: 'message:debt', unreadCount: 1 },
+    }, expectation)).toThrow(/not the frozen/)
+  })
+
+  it('refuses an original debt whose unread count drifted from the frozen one', () => {
+    const frozenUnread: RoutePausedExpectation = {
+      ...expectation,
+      originalDebt: { ...expectation.originalDebt, unreadCount: 2 },
+    }
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      originalDebt: { ...valid().originalDebt!, unreadCount: 3 },
+    }, frozenUnread)).toThrow(/unread count/)
+  })
+
+  it('refuses a consumed original debt: unread zero is not discoverable', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      originalDebt: { ...valid().originalDebt!, unreadCount: 0 },
+    }, expectation)).toThrow(/not discoverable as unread/)
+  })
+
+  it('refuses a non-safe-integer unread count on the original debt', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      originalDebt: { ...valid().originalDebt!, unreadCount: 1.5 },
+    }, expectation)).toThrow(/not discoverable as unread/)
+  })
+
+  it('refuses equal-but-impossible adapter request counts (no safe-integer gap)', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      requests: { before: 1.5, after: 1.5 },
+    }, expectation)).toThrow(/safe non-negative integers/)
+  })
+
+  it('refuses equal-but-negative adapter request counts', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      requests: { before: -1, after: -1 },
+    }, expectation)).toThrow(/safe non-negative integers/)
+  })
+
+  it('refuses a missing freshFact block with a readable reason, not a TypeError', () => {
+    const broken = { ...valid() } as Record<string, unknown>
+    delete broken.freshFact
+    expect(() => verifyRoutePaused(broken as unknown as RoutePausedEvidence, expectation))
+      .toThrow(/no freshFact evidence block/)
+  })
+
   it('refuses a fabricated association row', () => {
-    expect(() => verifyRoutePaused({ ...valid(), association: { sequence: 9, attemptId: 'attempt:1' } }, expectation)).toThrow(/association row/)
+    expect(() => verifyRoutePaused({ ...valid(), association: { sequence: 9, attemptId: 'attempt:1' } }, expectation)).toThrow(/fabricated/)
   })
 
   it('refuses a fabricated settlement the Session does not hold', () => {

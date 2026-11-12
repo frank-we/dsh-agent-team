@@ -89,6 +89,7 @@ async function main(): Promise<void> {
         const attempt = operation.data.attempt as { attemptId?: string; sessionId?: string; memberId?: string; route?: unknown } | undefined
         return {
           sequence: operation.sequence, kind: operation.kind,
+          ...(attempt === undefined ? {} : { attempt }),
           ...(attempt?.attemptId === undefined ? {} : { attemptId: attempt.attemptId }),
           ...(attempt?.sessionId === undefined ? {} : { sessionId: attempt.sessionId }),
           ...(attempt?.memberId === undefined ? {} : { memberId: attempt.memberId }),
@@ -96,6 +97,8 @@ async function main(): Promise<void> {
           ...(operation.data.phase === undefined ? {} : { phase: operation.data.phase }),
           ...(operation.data.turn === undefined ? {} : { turn: operation.data.turn }),
           ...(operation.data.step === undefined ? {} : { step: operation.data.step }),
+          ...(operation.data.sessionCutoffSeq === undefined ? {} : { sessionCutoffSeq: operation.data.sessionCutoffSeq }),
+          ...(operation.data.pendingMessageIds === undefined ? {} : { pendingMessageIds: operation.data.pendingMessageIds }),
           ...(operation.data.stage === undefined ? {} : { stage: operation.data.stage }),
           ...(operation.data.detail === undefined ? {} : { detail: operation.data.detail }),
           ...(operation.data.settlementType === undefined ? {} : { settlementType: operation.data.settlementType }),
@@ -260,19 +263,35 @@ async function main(): Promise<void> {
       const sessionAfterFact = sessionCounts()
       const freshFactUnread = boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId }).items
         .find(item => item.thread.threadRef === started.thread.threadRef)?.unreadCount ?? 0
+      // The original debt's own discoverability, bound to the identity the
+      // parent froze for this window: its exact unread count comes from the
+      // same public inbox projection the window's recovery rederives.
+      const debtThreadRef = process.env.N09_DEBT_THREAD ?? null
+      const debtMessageRef = process.env.N09_DEBT_MESSAGE ?? null
+      const debtUnread = debtThreadRef === null ? undefined
+        : boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId }).items
+          .find(item => item.thread.threadRef === debtThreadRef)?.unreadCount ?? 0
       stoppedWindow = {
         actor: { memberId: process.env.N09_MEMBER ?? null, sessionId },
         prepared: preparedRow === undefined ? undefined : {
           sequence: preparedRow.sequence, attemptId: preparedRow.attemptId, sessionId: preparedRow.sessionId,
           memberId: preparedRow.memberId, phase: preparedRow.phase, turn: preparedRow.turn, step: preparedRow.step,
+          attempt: preparedRow.attempt as Record<string, unknown> | undefined,
+          ...(preparedRow.sessionCutoffSeq === undefined ? {} : { sessionCutoffSeq: Number(preparedRow.sessionCutoffSeq) }),
+          ...(preparedRow.pendingMessageIds === undefined ? {} : { pendingMessageIds: preparedRow.pendingMessageIds as readonly string[] }),
         },
         pause: pauseRow === undefined ? undefined : {
-          sequence: pauseRow.sequence, attemptId: pauseRow.attemptId, stage: pauseRow.stage, detail: pauseRow.detail,
+          sequence: pauseRow.sequence, attemptId: pauseRow.attemptId, sessionId: pauseRow.sessionId,
+          memberId: pauseRow.memberId, stage: pauseRow.stage, detail: pauseRow.detail,
+          attempt: pauseRow.attempt as Record<string, unknown> | undefined,
         },
         association: associationRow === undefined ? undefined : { sequence: associationRow.sequence, attemptId: associationRow.attemptId },
         committed: committedRow === undefined ? undefined : { sequence: committedRow.sequence },
         ledgerAtActivation: routeRowsAtActivation,
         ledgerAfterFact: routeRows,
+        ...(debtThreadRef === null || debtMessageRef === null || debtUnread === undefined ? {} : {
+          originalDebt: { threadRef: debtThreadRef, messageRef: debtMessageRef, unreadCount: debtUnread },
+        }),
         application,
         stops: routeStops,
         diagnosticClass: status?.diagnostic?.class ?? null,
@@ -290,7 +309,11 @@ async function main(): Promise<void> {
           oldBodyRequested: oldBodyRequestedBefore,
           oldBodyStillQueued,
         },
-        freshFact: { threadRef: started.thread.threadRef, sequence: freshFactRow?.sequence, commitKind: started.kind, unread: freshFactUnread },
+        freshFact: {
+          threadRef: started.thread.threadRef,
+          ledgerThreadRef: (freshFactRow?.data.thread as { threadRef?: string } | undefined)?.threadRef,
+          sequence: freshFactRow?.sequence, commitKind: started.kind, unread: freshFactUnread,
+        },
         session: {
           settlementsBefore: settlementsAtActivation,
           settlementsAfter: events.filter(event => event.type === 'assistant/message').map(event => event.seq),

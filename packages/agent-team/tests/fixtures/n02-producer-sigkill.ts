@@ -53,6 +53,7 @@ async function main(): Promise<void> {
       memberId: barrier.memberId,
       sessionId: barrier.sessionId,
       targetMessageRef: barrier.targetMessageRef,
+      debtThreadRef: barrier.threadRef,
       noticeId: barrier.noticeId,
       liveOperationCount: barrier.liveOperationCount,
       liveEventCount: barrier.liveEventTypes.length,

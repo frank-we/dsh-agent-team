@@ -152,7 +152,10 @@ const readOperations = (harness: unknown): Array<{ sequence: number; kind: strin
     .sort((left, right) => left.sequence - right.sequence)
 }
 
-const readRouteRows = (harness: unknown): Array<RoutePauseRow & { kind: string; sessionId?: string; memberId?: string; phase?: string; turn?: number; step?: number }> =>
+const readRouteRows = (harness: unknown): Array<RoutePauseRow & {
+  kind: string; sessionId?: string; memberId?: string; phase?: string; turn?: number; step?: number
+  attempt?: Record<string, unknown>; sessionCutoffSeq?: number; pendingMessageIds?: readonly string[]
+}> =>
   readOperations(harness)
     .filter(operation => operation.kind.startsWith('team/route-'))
     .map(operation => {
@@ -160,12 +163,15 @@ const readRouteRows = (harness: unknown): Array<RoutePauseRow & { kind: string; 
       const optional = (value: unknown): value is string | number => typeof value === 'string' || typeof value === 'number'
       return {
         sequence: operation.sequence, kind: operation.kind,
+        ...(operation.data.attempt === undefined ? {} : { attempt: operation.data.attempt as Record<string, unknown> }),
         ...(optional(attempt?.attemptId) ? { attemptId: attempt!.attemptId as string } : {}),
         ...(optional(attempt?.sessionId) ? { sessionId: attempt!.sessionId as string } : {}),
         ...(optional(attempt?.memberId) ? { memberId: attempt!.memberId as string } : {}),
         ...(optional(operation.data.phase) ? { phase: operation.data.phase as string } : {}),
         ...(optional(operation.data.turn) ? { turn: operation.data.turn as number } : {}),
         ...(optional(operation.data.step) ? { step: operation.data.step as number } : {}),
+        ...(optional(operation.data.sessionCutoffSeq) ? { sessionCutoffSeq: operation.data.sessionCutoffSeq as number } : {}),
+        ...(Array.isArray(operation.data.pendingMessageIds) ? { pendingMessageIds: operation.data.pendingMessageIds as readonly string[] } : {}),
         ...(optional(operation.data.stage) ? { stage: operation.data.stage as string } : {}),
         ...(optional(operation.data.detail) ? { detail: operation.data.detail as string } : {}),
       }
@@ -192,6 +198,8 @@ async function observeStoppedFreshFact(args: {
   readonly noticeId: string | null
   readonly noticeQueuedBefore: number
   readonly oldBody: string
+  /** The original debt's frozen identity; the window reports its own real unread count for it. */
+  readonly originalDebt: { readonly threadRef: string; readonly messageRef: string }
 }): Promise<RoutePausedEvidence> {
   const { harness, agent, adapter } = args
   const requestsBefore = adapter.requests.length
@@ -226,20 +234,25 @@ async function observeStoppedFreshFact(args: {
   const application = harness.ctx.agentTeam.memberModelTarget({ memberId: args.memberId as never, workspaceId: harness.workspaceId }).application
   const diagnosticClass = harness.ctx.agentTeam.members().find(member => member.member.memberId === args.memberId)?.diagnostic?.class ?? null
   type LedgerRow = ReturnType<typeof readRouteRows>[number]
-  const attemptFields = (row: LedgerRow, sequence: number): RouteAttemptRow & { stage?: string; detail?: string } => ({
-    sequence,
-    ...(row.attemptId === undefined ? {} : { attemptId: row.attemptId }),
-    ...(row.sessionId === undefined ? {} : { sessionId: row.sessionId }),
-    ...(row.memberId === undefined ? {} : { memberId: row.memberId }),
-    ...(row.phase === undefined ? {} : { phase: row.phase }),
-    ...(row.turn === undefined ? {} : { turn: row.turn }),
-    ...(row.step === undefined ? {} : { step: row.step }),
-    ...('stage' in row && row.stage !== undefined ? { stage: row.stage } : {}),
-    ...('detail' in row && row.detail !== undefined ? { detail: row.detail } : {}),
-  })
+  const attemptFields = (row: LedgerRow, sequence: number): RouteAttemptRow & { stage?: string; detail?: string } => {
+    const fields = { sequence } as { -readonly [K in keyof RouteAttemptRow]: RouteAttemptRow[K] } & { stage?: string; detail?: string }
+    if (row.attempt !== undefined) (fields as { attempt?: RouteAttemptRow['attempt'] | undefined }).attempt = row.attempt as RouteAttemptRow['attempt']
+    if (row.attemptId !== undefined) fields.attemptId = row.attemptId
+    if (row.sessionId !== undefined) fields.sessionId = row.sessionId
+    if (row.memberId !== undefined) fields.memberId = row.memberId
+    if (row.phase !== undefined) fields.phase = row.phase
+    if (row.turn !== undefined) fields.turn = row.turn
+    if (row.step !== undefined) fields.step = row.step
+    if (row.sessionCutoffSeq !== undefined) fields.sessionCutoffSeq = row.sessionCutoffSeq
+    if (row.pendingMessageIds !== undefined) fields.pendingMessageIds = row.pendingMessageIds
+    if ('stage' in row && row.stage !== undefined) fields.stage = row.stage
+    if ('detail' in row && row.detail !== undefined) fields.detail = row.detail
+    return fields
+  }
   const rawApplication = application as { kind: string; code?: string; detail?: string }
+  const debtUnread = harness.ctx.agentTeam.inboxForAgent(agent, { workspaceId: harness.workspaceId }).items
+    .find(item => item.thread.threadRef === args.originalDebt.threadRef)?.unreadCount ?? 0
   return {
-    window: args.requestId,
     actor: { memberId: args.memberId, sessionId: String(agent.session.id) },
     ...(preparedRow === undefined ? {} : { prepared: attemptFields(preparedRow, preparedRow.sequence) }),
     ...(pauseRow === undefined ? {} : { pause: attemptFields(pauseRow, pauseRow.sequence) }),
@@ -266,7 +279,17 @@ async function observeStoppedFreshFact(args: {
       oldBodyRequested: adapter.requests.slice(requestsBefore).some(request => JSON.stringify(request).includes(args.oldBody)),
       oldBodyStillQueued: queuedBefore.length > 0 && [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => JSON.stringify(message).includes(args.oldBody)),
     },
-    freshFact: { threadRef: started.thread.threadRef, ...(freshFactRow === undefined ? {} : { sequence: freshFactRow.sequence }), commitKind: started.kind, unread },
+    originalDebt: {
+      threadRef: args.originalDebt.threadRef,
+      messageRef: args.originalDebt.messageRef,
+      unreadCount: debtUnread,
+    },
+    freshFact: {
+      threadRef: started.thread.threadRef,
+      ...(freshFactRow === undefined || (freshFactRow.data.thread as { threadRef?: string } | undefined)?.threadRef === undefined
+        ? {} : { ledgerThreadRef: (freshFactRow.data.thread as { threadRef?: string }).threadRef }),
+      ...(freshFactRow === undefined ? {} : { sequence: freshFactRow.sequence }), commitKind: started.kind, unread,
+    },
     session: {
       settlementsBefore, settlementsAfter: sessionSeqs(agent, 'assistant/message'),
       headersBefore, headersAfter: sessionSeqs(agent, 'request/header'),
@@ -378,6 +401,8 @@ describe('N09 F02 — a pending splice rederives without stacking', () => {
       targetAdapterRequests: number
       setupAdapterRequests: number
       flushAllTrue: boolean
+      targetMessageRef: string
+      debtThreadRef: string
     }
     try {
       expect(barrier.ok).toBe(true)
@@ -392,6 +417,8 @@ describe('N09 F02 — a pending splice rederives without stacking', () => {
         N09_PROJECT: barrier.projectRef,
         N09_MEMBER: barrier.memberId,
         N09_OLD_NOTICE: barrier.noticeId,
+        N09_DEBT_THREAD: barrier.debtThreadRef,
+        N09_DEBT_MESSAGE: barrier.targetMessageRef,
         N09_HANDLE: 'pending-worker',
         N09_OLD_BODY: 'pending target body',
         N09_ASSERT: 'new-fact',
@@ -415,7 +442,10 @@ describe('N09 F02 — a pending splice rederives without stacking', () => {
       verifyRoutePaused(stopped!, {
         window: 'N09 F02 pending splice',
         outcome: 'route-paused',
-        reasonIncludes: 'was prepared and never closed',
+        memberId: barrier.memberId,
+        sessionId: barrier.sessionId,
+        declaredReason: 'was prepared and never closed',
+        originalDebt: { threadRef: barrier.debtThreadRef, messageRef: barrier.targetMessageRef },
         noticeQueuedBefore: 1,
         oldInputStillQueued: true,
       })
@@ -723,12 +753,17 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
       handle: barrier.handle, requestId: 'f09-armed', body: 'mention after the heal',
       attemptId: attemptBeforeHeal.attemptId!, noticeId: barrier.noticeId ?? null,
       noticeQueuedBefore: noticeQueuedBeforeFact, oldBody: 'rejected target body',
+      originalDebt: { threadRef: barrier.threadRef, messageRef: barrier.mentionRef },
     })
     const frozen = { ...evidence, settlement: { seq: settlementSeqBeforeHeal, headerSeq: headerSeqBeforeHeal, type: 'assistant/message' as const } }
     verifyRoutePaused(frozen, {
       window: 'N09 F09a rejected flush listener',
       outcome: 'route-paused',
-      reasonIncludes: 'the route association could not be recorded',
+      memberId: barrier.memberId,
+      sessionId: barrier.sessionId,
+      declaredReason: 'the route association could not be recorded',
+      declaredPauseDetail: String((appliedBeforeHeal as { detail?: string }).detail),
+      originalDebt: { threadRef: barrier.threadRef, messageRef: barrier.mentionRef, unreadCount: debtUnreadBeforeHeal },
       noticeQueuedBefore: noticeQueuedBeforeFact,
       oldInputStillQueued: false,
     })
@@ -818,12 +853,17 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
       handle: barrier.handle, requestId: 'f09b-armed', body: 'mention after the heal',
       attemptId: attemptBeforeHeal.attemptId!, noticeId: barrier.noticeId ?? null,
       noticeQueuedBefore: noticeQueuedBeforeFact, oldBody: 'rejected target body',
+      originalDebt: { threadRef: barrier.threadRef, messageRef: barrier.mentionRef },
     })
     const frozen = { ...evidence, settlement: { seq: settlementSeqBeforeHeal, headerSeq: headerSeqBeforeHeal, type: 'assistant/message' as const } }
     verifyRoutePaused(frozen, {
       window: 'N09 F09b no durability participant',
       outcome: 'route-paused',
-      reasonIncludes: 'the route association could not be recorded',
+      memberId: barrier.memberId,
+      sessionId: barrier.sessionId,
+      declaredReason: 'the route association could not be recorded',
+      declaredPauseDetail: String((appliedBeforeHeal as { detail?: string }).detail),
+      originalDebt: { threadRef: barrier.threadRef, messageRef: barrier.mentionRef, unreadCount: debtUnreadBeforeHeal },
       noticeQueuedBefore: noticeQueuedBeforeFact,
       oldInputStillQueued: false,
     })

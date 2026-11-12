@@ -41,6 +41,7 @@ export interface PendingBarrier {
   readonly memberId: string
   readonly sessionId: string
   readonly targetMessageRef: string
+  readonly threadRef: string
   readonly noticeId: string | undefined
   readonly liveEventTypes: string[]
   readonly liveOperationCount: number
@@ -119,7 +120,8 @@ export async function drivePendingBarrier(boot: MemberBootResult, adapter: Gated
   offFlush()
 
   return {
-    projectRef, memberId: String(member.status.member.memberId), sessionId, targetMessageRef, noticeId,
+    projectRef, memberId: String(member.status.member.memberId), sessionId, targetMessageRef,
+    threadRef: thread.thread.threadRef, noticeId,
     liveEventTypes: typesOf(liveEvents), liveOperationCount, livePending: livePending && !!noticeId, liveUserMessage,
     targetAdapterRequests, setupAdapterRequests: setupCount, flushAllTrue, flushParticipants,
   }
