@@ -590,7 +590,6 @@ for (const window of WINDOWS) {
       pid: producer.child.pid,
       report: '未取得', reportObtained: false,
       memberSession: '未取得', memberSessionObtained: false,
-    memberId: '未取得', memberIdObtained: false,
       memberId: '未取得', memberIdObtained: false,
       verdict: '未取得', verdictObtained: false,
       saved: false,

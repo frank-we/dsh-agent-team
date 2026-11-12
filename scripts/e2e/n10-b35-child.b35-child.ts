@@ -1042,12 +1042,18 @@ async function main(): Promise<void> {
         const debtItem = inbox.items?.find(item => targetMarker !== '' && threadBody(item.thread?.threadRef).includes(targetMarker))
         const factThreadRef = String((freshFact as { thread?: { threadRef?: string } }).thread?.threadRef ?? '')
         const factItem = inbox.items?.find(item => item.thread?.threadRef === factThreadRef)
+        // The debt's REAL message identity: its thread's ledger anchor — derived, never invented.
+        const debtAnchorRow = debtItem === undefined || operations.ok !== true ? undefined : operations.rows
+          .find(row => (row as { kind?: unknown }).kind === 'team/thread-started'
+            && (row as { data?: { thread?: { threadRef?: unknown } } }).data?.thread?.threadRef === debtItem.thread?.threadRef)
+        const debtAnchorRef = debtAnchorRow === undefined ? ''
+          : String((debtAnchorRow as { data?: { anchor?: { messageRef?: unknown } } }).data?.anchor?.messageRef ?? '')
         originalDebt = debtItem === undefined
           ? { found: false, threadRef: null, messageRef: null, unreadCount: 0 }
           : {
               found: true,
               threadRef: String(debtItem.thread?.threadRef ?? ''),
-              messageRef: null,
+              messageRef: debtAnchorRef,
               unreadCount: debtItem.unreadCount,
             }
         newFact = {
@@ -1098,10 +1104,9 @@ async function main(): Promise<void> {
         convergence,
         ledgerPath: world.ledger, sessionsPath: world.sessions,
       }
-      // R1: the rows travel as RAW operations; the ONE verifier does the only decode.
+      // R1: the rows travel as RAW operations; the verifier does the only decode. The report is the completion point.
       report.ledgerOperations = { ok: true, rows: (finalOperations as { rows: ReadonlyArray<unknown> }).rows }
       report.freshBatches = noticeAdmissionsFinal - before
-      // A recovery Host owns long-lived handles; the report is the completion point, so exit with it flushed.
       await ctx.sessions.flush(agent!.session)
       process.stdout.write(`${JSON.stringify(report)}\n`, () => process.exit(0))
       return
