@@ -79,6 +79,8 @@ interface ProducerRun {
   reportObtained: boolean
   memberSession: unknown
   memberSessionObtained: boolean
+  memberId: unknown
+  memberIdObtained: boolean
   verdict: unknown
   verdictObtained: boolean
   saved: boolean
@@ -588,6 +590,8 @@ for (const window of WINDOWS) {
       pid: producer.child.pid,
       report: '未取得', reportObtained: false,
       memberSession: '未取得', memberSessionObtained: false,
+    memberId: '未取得', memberIdObtained: false,
+      memberId: '未取得', memberIdObtained: false,
       verdict: '未取得', verdictObtained: false,
       saved: false,
     }
@@ -597,6 +601,8 @@ for (const window of WINDOWS) {
     producerRun.reportObtained = true
     producerRun.memberSession = barrier.memberSession
     producerRun.memberSessionObtained = true
+    producerRun.memberId = (barrier as { memberId?: unknown }).memberId
+    producerRun.memberIdObtained = true
     console.log(`PROBE_B35_PRODUCER_${window.mode.toUpperCase()}`, JSON.stringify(barrier))
     expect(barrier.ok, 'the producer failed before the barrier').toBe(true)
     expect(barrier.agentTeamMounted, 'the Team Host did not mount on the producer').toBe(true)
@@ -894,8 +900,10 @@ for (const window of WINDOWS) {
         report: recovered,
         expectation: {
           memberSession,
+          memberId: producerRun.memberIdObtained === true ? String(producerRun.memberId) : '',
           expectRecoveryBefore: window.expectRecoveryBefore,
-          observerRows: ((observed.ledger as { operations?: { ok?: unknown; rows?: unknown } })
+          // R1: RAW observer operations — the ONE verifier decodes both sides.
+          observerOperations: ((observed.ledger as { operations?: { ok?: unknown; rows?: unknown } })
             .operations?.rows ?? []) as ReadonlyArray<unknown>,
           observerReadOk: ((observed.ledger as { operations?: { ok?: unknown } }).operations?.ok) === true,
         },
@@ -1006,6 +1014,7 @@ it('B3.5 I06 negative: an unreadable original Session store makes the fresh reco
     worldRoot: world.root, pid: producer.child.pid,
     report: '未取得', reportObtained: false,
     memberSession: '未取得', memberSessionObtained: false,
+    memberId: '未取得', memberIdObtained: false,
     verdict: '未取得', verdictObtained: false,
     saved: false,
   }
@@ -1015,6 +1024,8 @@ it('B3.5 I06 negative: an unreadable original Session store makes the fresh reco
   i06Run.reportObtained = true
   i06Run.memberSession = barrier.memberSession
   i06Run.memberSessionObtained = true
+  i06Run.memberId = (barrier as { memberId?: unknown }).memberId
+  i06Run.memberIdObtained = true
   expect(barrier.ok, 'the producer failed before the barrier').toBe(true)
   const killed = await killWithSigkill(producer.child)
   expect(killed.signal, 'the producer was not killed by SIGKILL').toBe('SIGKILL')

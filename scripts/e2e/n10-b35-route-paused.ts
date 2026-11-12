@@ -1,73 +1,93 @@
 /**
- * The B3.5 safe-stop oracle's ONE judge (dated 2026-11-12 replacement card):
- * the three stopped windows (append / append-cold / append-unflushed) declare
- * `route-paused` statically, and this module is the only place that decides
- * whether a recovery report satisfies that declared outcome. The parent adds
- * no second criterion; the child only collects. The ledger decode is raw —
- * it reads operation fields, it never computes a second admission or
- * recovery truth. Explicit route clearing (M06) is NOT delivered and is not
- * part of this oracle.
+ * The B3.5 safe-stop oracle's ONE judge (dated 2026-11-12 replacement card,
+ * contract repair R1–R6): the three stopped windows declare `route-paused`
+ * statically and this module alone decides whether a report satisfies it —
+ * the parent adds no criterion, the child only collects. child/observer hand
+ * over RAW ledger operations, decoded here ONCE; a pre-flattened substitute
+ * loses every identity field and is refused, never repaired. Missing or
+ * foreign evidence fails; explicit route clearing (M06) is NOT delivered.
  */
 /** The requestId the recovery child posts its new external fact under. */
 export const ROUTE_PAUSED_FRESH_FACT_REQUEST_ID = 'b35-recovery-fact'
 
-/** One ledger operation row, decoded raw. Absent fields stay null, never guessed. */
+/** One row, decoded once from the RAW operation; a field the operation lacks stays null and fails the verdict where required. */
 export interface RoutePausedLedgerRow {
   readonly sequence: number | null
   readonly kind: string
   readonly requestId: string | null
+  readonly actorIsHost: boolean
   readonly attemptId: string | null
   readonly sessionId: string | null
   readonly memberId: string | null
+  readonly targetVersion: number | null
+  readonly intent: unknown
+  readonly route: unknown
+  readonly receiptRef: string | null
+  readonly phase: string | null
+  readonly turn: number | null
+  readonly step: string | null
+  readonly sessionCutoffSeq: number | null
+  readonly pendingMessageIds: readonly string[] | null
+  readonly workspaceId: string | null
   readonly stage: string | null
   readonly detail: string | null
   readonly threadRef: string | null
-  readonly targetVersion: number | null
+  readonly anchorMessageRef: string | null
+  readonly mentions: readonly string[] | null
 }
 
-/** Decode one operation record into the raw row view. Pure; computes nothing. */
+/** Decode one RAW ledger operation. Pure; exactly ONE accepted shape — the operation's own fields. */
 export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerRow {
   const source = (operation ?? {}) as {
     sequence?: unknown
     kind?: unknown
     requestId?: unknown
-    attemptId?: unknown
-    sessionId?: unknown
-    memberId?: unknown
-    stage?: unknown
-    detail?: unknown
-    threadRef?: unknown
-    targetVersion?: unknown
+    actor?: unknown
     data?: {
-      attempt?: { attemptId?: unknown; sessionId?: unknown; memberId?: unknown; targetVersion?: unknown }
+      attempt?: {
+        attemptId?: unknown; sessionId?: unknown; memberId?: unknown; targetVersion?: unknown
+        intent?: unknown; route?: unknown; receiptRef?: unknown
+      }
+      workspaceId?: unknown
+      phase?: unknown
+      turn?: unknown
+      step?: unknown
+      sessionCutoffSeq?: unknown
+      pendingMessageIds?: unknown
       stage?: unknown
       detail?: unknown
       thread?: { threadRef?: unknown }
+      anchor?: { messageRef?: unknown }
+      mentions?: unknown
     }
   }
-  // The field carries EITHER a raw ledger operation (`data.attempt…`) OR a
-  // flat row the child already decoded once. A second decode of an already
-  // flat row must not lose the identity (ar 9217 ②), so both shapes resolve
-  // through the same view.
   const attempt = source.data?.attempt
-    ?? (source.attemptId === undefined ? undefined : {
-      attemptId: source.attemptId, sessionId: source.sessionId,
-      memberId: source.memberId, targetVersion: source.targetVersion,
-    })
+  const stringList = (value: unknown): readonly string[] | null =>
+    Array.isArray(value) && value.every(item => typeof item === 'string') ? value : null
   return {
     sequence: typeof source.sequence === 'number' ? source.sequence : null,
     kind: typeof source.kind === 'string' ? source.kind : '',
     requestId: typeof source.requestId === 'string' ? source.requestId : null,
+    actorIsHost: typeof source.actor === 'object' && source.actor !== null
+      && (source.actor as { kind?: unknown }).kind === 'host',
     attemptId: typeof attempt?.attemptId === 'string' ? attempt.attemptId : null,
     sessionId: typeof attempt?.sessionId === 'string' ? attempt.sessionId : null,
     memberId: typeof attempt?.memberId === 'string' ? attempt.memberId : null,
-    stage: typeof source.data?.stage === 'string' ? source.data.stage
-      : typeof source.stage === 'string' ? source.stage : null,
-    detail: typeof source.data?.detail === 'string' ? source.data.detail
-      : typeof source.detail === 'string' ? source.detail : null,
-    threadRef: typeof source.data?.thread?.threadRef === 'string' ? source.data.thread.threadRef
-      : typeof source.threadRef === 'string' ? source.threadRef : null,
     targetVersion: typeof attempt?.targetVersion === 'number' ? attempt.targetVersion : null,
+    intent: attempt?.intent ?? null,
+    route: attempt?.route ?? null,
+    receiptRef: typeof attempt?.receiptRef === 'string' ? attempt.receiptRef : null,
+    phase: typeof source.data?.phase === 'string' ? source.data.phase : null,
+    turn: typeof source.data?.turn === 'number' ? source.data.turn : null,
+    step: typeof source.data?.step === 'string' ? source.data.step : null,
+    sessionCutoffSeq: typeof source.data?.sessionCutoffSeq === 'number' ? source.data.sessionCutoffSeq : null,
+    pendingMessageIds: stringList(source.data?.pendingMessageIds),
+    workspaceId: typeof source.data?.workspaceId === 'string' ? source.data.workspaceId : null,
+    stage: typeof source.data?.stage === 'string' ? source.data.stage : null,
+    detail: typeof source.data?.detail === 'string' ? source.data.detail : null,
+    threadRef: typeof source.data?.thread?.threadRef === 'string' ? source.data.thread.threadRef : null,
+    anchorMessageRef: typeof source.data?.anchor?.messageRef === 'string' ? source.data.anchor.messageRef : null,
+    mentions: stringList(source.data?.mentions),
   }
 }
 
@@ -77,6 +97,9 @@ export interface RoutePausedEvidence {
   readonly memberId?: unknown
   readonly freshFactRef?: unknown
   readonly freshFactMessageRef?: unknown
+  readonly freshFactWorkspaceId?: unknown
+  readonly freshFactProjectRef?: unknown
+  readonly originalDebt?: unknown
   readonly newFactUnread?: unknown
   readonly routeApplication?: unknown
   readonly memberDiagnostics?: unknown
@@ -84,28 +107,35 @@ export interface RoutePausedEvidence {
   readonly adapterRequestsAfter?: unknown
   readonly admissionsBefore?: unknown
   readonly admissionsAfter?: unknown
+  readonly sessionEventsAfter?: unknown
+  readonly convergence?: unknown
   readonly ledgerPath?: unknown
   readonly sessionsPath?: unknown
 }
 
-/** What the parent fixes before reading the report: the pre-declared identity and counts. */
+/** The parent's pre-frozen expectation: identity, counts, the observer's RAW rows. */
 export interface RoutePausedExpectation {
   readonly memberSession: string
+  readonly memberId: string
   readonly expectRecoveryBefore: number
-  /** The observer's decoded original-ledger rows, read before the recovery booted. */
-  readonly observerRows: readonly RoutePausedLedgerRow[]
+  /** The observer's RAW original-ledger operations; the verifier decodes them here, once, by the same contract. */
+  readonly observerOperations: readonly unknown[]
   readonly observerReadOk: boolean
 }
 
 const PREPARED = 'team/route-admission-prepared'
 const PAUSED = 'team/route-admission-paused'
 const ASSOCIATED = 'team/route-request-associated'
+const STOPPED = 'team/route-admission-stopped'
+const MIGRATION_COMMITTED = 'team/route-migration-committed'
 const THREAD_STARTED = 'team/thread-started'
 /** The cold reconcile's stage for a prepared attempt whose outcome cannot be proven. */
 const COMMIT_UNKNOWN = 'commit-unknown'
 
-const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value)
+const isSafeInteger = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value)
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 
 /** Judge one recovery report against the statically declared safe-stop outcome. */
 export function verifyRoutePausedOutcome(input: {
@@ -117,6 +147,8 @@ export function verifyRoutePausedOutcome(input: {
   const report = (input.report ?? {}) as {
     ok?: unknown
     outcome?: unknown
+    admissionsBefore?: unknown
+    admissionsAfter?: unknown
     ledgerOperations?: { ok?: unknown; reason?: unknown; rows?: unknown }
     routePaused?: RoutePausedEvidence
   }
@@ -128,26 +160,60 @@ export function verifyRoutePausedOutcome(input: {
     return { ok: false, reasons }
   }
   const { expectation } = input
+  // R1: top-level and block admission counts come from ONE measurement; a divergent copy is a report defect.
+  if (paused.admissionsBefore !== report.admissionsBefore
+    || paused.admissionsAfter !== report.admissionsAfter) {
+    refuse('the top-level and routePaused admission counts disagree')
+  }
   if (paused.memberSession !== expectation.memberSession) {
     refuse(`the paused report names a different Member Session: ${String(paused.memberSession)}`)
   }
-  if (!isText(paused.memberId)) refuse('the paused report names no Member')
+  if (paused.memberId !== expectation.memberId) {
+    refuse(`the paused report names a different Member: ${String(paused.memberId)}`)
+  }
   if (!isText(paused.ledgerPath) || !isText(paused.sessionsPath)) {
     refuse('the paused report is missing its original store witness paths')
   }
+  // R3: BOTH identities, one snapshot, each unread; newFactUnread alone never stands in for the original debt.
+  const originalDebt = (paused.originalDebt ?? {}) as {
+    found?: unknown; threadRef?: unknown; messageRef?: unknown; unreadCount?: unknown
+  }
+  if (originalDebt.found !== true || !isText(originalDebt.threadRef) || !isText(originalDebt.messageRef)) {
+    refuse('the report does not bind the ORIGINAL debt thread/message identity')
+  }
+  if (!isSafeInteger(originalDebt.unreadCount) || originalDebt.unreadCount <= 0) {
+    refuse('the original debt is not discoverable as unread')
+  }
   if (!isText(paused.freshFactRef)) refuse('the fresh fact committed no thread reference')
-  if (!isNumber(paused.newFactUnread) || paused.newFactUnread <= 0) {
+  if (!isText(paused.freshFactMessageRef)) refuse('the fresh fact committed no message reference')
+  if (!isText(paused.freshFactWorkspaceId) && !isText(paused.freshFactProjectRef)) {
+    refuse('the fresh fact carries no Workspace/Project binding')
+  }
+  if (!isSafeInteger(paused.newFactUnread) || paused.newFactUnread <= 0) {
     refuse('the fresh fact is not discoverable as unread')
   }
-  for (const [label, before, after] of [
-    ['admissions', paused.admissionsBefore, paused.admissionsAfter],
-    ['adapter requests', paused.adapterRequestsBefore, paused.adapterRequestsAfter],
-  ] as const) {
-    if (!isNumber(before) || !isNumber(after)) refuse(`the ${label} counts are not numbers`)
-    else if (after !== before) refuse(`the stopped window ran new ${label}: ${before} → ${after}`)
+  // R4: the WHOLE recovery ran zero adapter requests — cumulative 0/0, not merely unchanged.
+  if (paused.adapterRequestsBefore !== 0 || paused.adapterRequestsAfter !== 0) {
+    refuse(`the recovery adapter ran ${String(paused.adapterRequestsBefore)}→${String(paused.adapterRequestsAfter)} requests; a stopped window must be 0/0`)
   }
-  if (paused.admissionsBefore !== expectation.expectRecoveryBefore) {
+  if (!isSafeInteger(paused.admissionsBefore) || !isSafeInteger(paused.admissionsAfter)) {
+    refuse('the admission counts are missing or not safe integers')
+  } else if (paused.admissionsAfter !== paused.admissionsBefore) {
+    refuse(`the stopped window admitted new notices: ${String(paused.admissionsBefore)} → ${String(paused.admissionsAfter)}`)
+  } else if (paused.admissionsBefore !== expectation.expectRecoveryBefore) {
     refuse(`the original durable admissions are ${String(paused.admissionsBefore)}, expected ${expectation.expectRecoveryBefore}`)
+  }
+  // R4: no NON-notice ordinary user/message may enter after the fresh fact — the notice filter is not the only guard.
+  if (!Array.isArray(paused.sessionEventsAfter)) {
+    refuse('the report carries no post-fact Session event boundary evidence')
+  } else if ((paused.sessionEventsAfter as ReadonlyArray<{ type?: unknown }>)
+    .some(event => event.type === 'user/message')) {
+    refuse('an ordinary user/message entered the Session after the fresh fact')
+  }
+  // R5: convergence must have COMPLETED inside the shared budget — a timed-out break that still ships the normal report is a device failure.
+  const convergence = (paused.convergence ?? {}) as { completed?: unknown; reason?: unknown }
+  if (convergence.completed !== true) {
+    refuse(`the observation did not converge within the shared budget: ${String(convergence.reason ?? 'no convergence record')}`)
   }
   const application = (paused.routeApplication ?? {}) as { kind?: unknown }
   if (application.kind !== 'paused') refuse(`the member model target application is not paused: ${String(application.kind)}`)
@@ -166,34 +232,92 @@ export function verifyRoutePausedOutcome(input: {
   if (pause === undefined || bound === undefined) {
     refuse('the paused attempt does not bind to a prepared attempt identity')
   } else {
+    // R2: the FULL frozen tuple binds — identity, target, route, plan, and the Host actor that wrote both records.
+    if (!pause.actorIsHost) refuse(`the pause record was not written by the Host actor: ${JSON.stringify(pause.actorIsHost)}`)
+    if (!bound.actorIsHost) refuse('the prepared record was not written by the Host actor')
+    if (pause.memberId !== expectation.memberId || bound.memberId !== expectation.memberId) {
+      refuse(`the attempt tuple names another Member (pause ${String(pause.memberId)}, prepared ${String(bound.memberId)})`)
+    }
+    if (pause.sessionId !== expectation.memberSession || bound.sessionId !== expectation.memberSession) {
+      refuse(`the attempt tuple names another Session (pause ${String(pause.sessionId)}, prepared ${String(bound.sessionId)})`)
+    }
+    if (pause.targetVersion !== bound.targetVersion) {
+      refuse(`the pause targetVersion ${String(pause.targetVersion)} differs from the prepared ${String(bound.targetVersion)}`)
+    }
+    if (!sameValue(pause.intent, bound.intent) || !sameValue(pause.route, bound.route)
+      || pause.receiptRef !== bound.receiptRef) {
+      refuse('the frozen intent/route/receiptRef differ between prepared and pause')
+    }
+    if (bound.phase === null || bound.workspaceId === null || bound.turn === null
+      || bound.step === null || bound.sessionCutoffSeq === null || bound.pendingMessageIds === null) {
+      refuse('the prepared attempt is missing its workspace/phase/turn/step/cutoff/pendingMessageIds plan fields')
+    }
     if (pause.stage !== COMMIT_UNKNOWN) refuse(`the pause stage is not ${COMMIT_UNKNOWN}: ${String(pause.stage)}`)
     if (!isText(pause.detail)) refuse('the pause carries no diagnostic detail')
-    if (pause.sessionId !== null && pause.sessionId !== expectation.memberSession) {
-      refuse(`the paused attempt belongs to another Session: ${pause.sessionId}`)
-    }
-    if (bound.sequence === null || pause.sequence === null || pause.sequence <= bound.sequence) {
+    // R2.4: sequences are REQUIRED safe integers, ordered prepared < pause < fresh fact; NaN or missing never passes.
+    if (!isSafeInteger(bound.sequence) || !isSafeInteger(pause.sequence)) {
+      refuse('the prepared/pause sequences are missing or not safe integers')
+    } else if (pause.sequence <= bound.sequence) {
       refuse(`the pause did not land after its prepared attempt (${String(bound.sequence)} → ${String(pause.sequence)})`)
     }
-    if (!isNumber(bound.targetVersion)) refuse('the prepared attempt froze no target version')
-    if (rows.some(row => row.kind === ASSOCIATED && row.attemptId === pause.attemptId)) {
-      refuse(`the stopped attempt carries a fabricated ${ASSOCIATED} record`)
+    // R2.6: no contradictory closing record exists for THIS attempt — settlement/stop/migration must be absent.
+    const contradictions = rows.filter(row =>
+      (row.kind === ASSOCIATED || row.kind === STOPPED || row.kind === MIGRATION_COMMITTED)
+      && row.attemptId === pause.attemptId)
+    if (contradictions.length > 0) {
+      refuse(`the stopped attempt carries contradictory closing records: ${contradictions.map(row => row.kind).join(', ')}`)
     }
     const freshStart = rows.find(row => row.kind === THREAD_STARTED && row.requestId === ROUTE_PAUSED_FRESH_FACT_REQUEST_ID)
+    // R2.5: the fresh fact binds fully — request, thread, anchor, workspace — and lands strictly after the pause.
     if (freshStart === undefined) {
       refuse(`the ledger carries no ${THREAD_STARTED} row for the new fact's request`)
-    } else if (freshStart.threadRef !== null && freshStart.threadRef !== paused.freshFactRef) {
-      refuse(`the new fact's ledger thread is ${freshStart.threadRef}, not the reported ${String(paused.freshFactRef)}`)
-    } else if (pause.sequence !== null && freshStart.sequence !== null && freshStart.sequence <= pause.sequence) {
-      refuse(`the fresh fact committed before the pause (${String(freshStart.sequence)} ≤ ${String(pause.sequence)})`)
+    } else {
+      if (freshStart.threadRef === null || freshStart.threadRef !== paused.freshFactRef) {
+        refuse(`the new fact's ledger thread is ${String(freshStart.threadRef)}, not the reported ${String(paused.freshFactRef)}`)
+      }
+      if (freshStart.anchorMessageRef === null || freshStart.anchorMessageRef !== paused.freshFactMessageRef) {
+        refuse(`the new fact's ledger anchor is ${String(freshStart.anchorMessageRef)}, not the reported ${String(paused.freshFactMessageRef)}`)
+      }
+      if (freshStart.workspaceId === null || freshStart.workspaceId !== paused.freshFactWorkspaceId) {
+        refuse(`the new fact's ledger Workspace is ${String(freshStart.workspaceId)}, not the reported ${String(paused.freshFactWorkspaceId)}`)
+      }
+      if (!isSafeInteger(freshStart.sequence)) {
+        refuse('the fresh fact ledger row carries no sequence')
+      } else if (isSafeInteger(pause.sequence) && freshStart.sequence <= pause.sequence) {
+        refuse(`the fresh fact committed before the pause (${String(freshStart.sequence)} ≤ ${String(pause.sequence)})`)
+      }
     }
   }
+  // R2.6 + observer: the observer saw THIS exact prepared operation and NO pause before the recovery ran.
   if (expectation.observerReadOk !== true) {
     refuse('the observer could not read the original ledger operations')
-  } else if (expectation.observerRows.some(row => row.kind === PAUSED)) {
-    refuse('the observer already saw a pause before the recovery ran: the pause is not this run’s cold reconcile')
-  } else if (pause?.attemptId !== undefined && pause?.attemptId !== null
-    && !expectation.observerRows.some(row => row.kind === PREPARED && row.attemptId === pause.attemptId)) {
-    refuse(`the observer never saw the original prepared attempt ${pause.attemptId}`)
+  } else {
+    const observerRows = expectation.observerOperations.map(row => decodeLedgerOperationRow(row))
+    if (observerRows.some(row => row.kind === PAUSED)) {
+      refuse('the observer already saw a pause before the recovery ran: the pause is not this run’s cold reconcile')
+    }
+    if (pause?.attemptId !== undefined && pause?.attemptId !== null) {
+      const observerPrepared = observerRows.find(row => row.kind === PREPARED && row.attemptId === pause.attemptId)
+      if (observerPrepared === undefined) {
+        refuse(`the observer never saw the original prepared attempt ${pause.attemptId}`)
+      } else if (!sameValue(
+        {
+          attemptId: observerPrepared.attemptId, sessionId: observerPrepared.sessionId, memberId: observerPrepared.memberId,
+          targetVersion: observerPrepared.targetVersion, intent: observerPrepared.intent, route: observerPrepared.route,
+          receiptRef: observerPrepared.receiptRef, phase: observerPrepared.phase, turn: observerPrepared.turn,
+          step: observerPrepared.step, sessionCutoffSeq: observerPrepared.sessionCutoffSeq,
+          pendingMessageIds: observerPrepared.pendingMessageIds, workspaceId: observerPrepared.workspaceId,
+        },
+        {
+          attemptId: bound?.attemptId, sessionId: bound?.sessionId, memberId: bound?.memberId,
+          targetVersion: bound?.targetVersion, intent: bound?.intent, route: bound?.route,
+          receiptRef: bound?.receiptRef, phase: bound?.phase, turn: bound?.turn,
+          step: bound?.step, sessionCutoffSeq: bound?.sessionCutoffSeq,
+          pendingMessageIds: bound?.pendingMessageIds, workspaceId: bound?.workspaceId,
+        })) {
+        refuse('the prepared tuple differs from the observer\'s original prepared operation')
+      }
+    }
   }
   return { ok: reasons.length === 0, reasons }
 }
