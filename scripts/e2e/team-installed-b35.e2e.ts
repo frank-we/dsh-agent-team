@@ -23,6 +23,10 @@ import {
 // second judgment and re-derives no criterion.
 import { verifyTargetErrorEvidence, type TargetErrorReport, type TargetEvidenceInput, type TargetLiveIndex }
   from './__external-agent-team-n10-b35-error-capture.ts'
+// The safe-stop oracle's ONE judge (dated 2026-11-12 replacement card §3):
+// the three stopped windows' declared `route-paused` outcome is judged here
+// and nowhere else; the parent adds no second criterion.
+import { verifyRoutePausedOutcome } from './__external-agent-team-n10-b35-route-paused.ts'
 // N-4c (ar card message:90c078fd + corrections): the ONE suite-level release
 // latch — the parent's real afterEach and its per-test guard call this
 // production object; the narrow spec unit-tests the same criteria.
@@ -430,6 +434,14 @@ interface WindowCase {
   readonly expectTargetHitsDurable?: number
   /** Overrides the generic producer-admissions failure text when the window's honest count reads differently. */
   readonly expectProducerAdmissionsNote?: string
+  /**
+   * The statically declared recovery outcome (dated 2026-11-12 replacement
+   * card §3): `resumed` for the four reachable windows, `route-paused` for
+   * the three safe-stop windows. Declared per window, never selected from a
+   * measured result; a report whose outcome differs fails even when the rest
+   * of its evidence would fit the other branch.
+   */
+  readonly expectOutcome: 'resumed' | 'route-paused'
   /** The window freezes the notice's own binding (omissions/factRefs) and crop state instead of a single target message. */
   readonly omitIdentity?: boolean
   /** The window's producer froze the target notice's live index (the 1a/1b rebuild's per-event identity); the legacy F-windows carry no unique target marker in their bodies. */
@@ -441,6 +453,7 @@ const WINDOWS: readonly WindowCase[] = [
     mode: 'admitted', label: 'trusted admitted-unread/omission (F01)',
     producerScript: text('acknowledged'), expectProducerAdmissions: 1,
     expectProducerPhase: 'trusted-admitted-unread',
+    expectOutcome: 'resumed',
     expectRecoveryBefore: 1, expectFreshBatches: 1,
     oracle: 'the trusted admitted batch is not re-presented; the new fact yields exactly one fresh batch',
     durable: { present: ['user/message', 'request/header', 'assistant/message', 'turn/end'], absent: [] },
@@ -450,6 +463,7 @@ const WINDOWS: readonly WindowCase[] = [
     mode: 'claimed', label: 'claimed-before-admission (F13)',
     producerScript: text('never reached'), expectProducerAdmissions: 0,
     expectProducerPhase: 'claimed-before-admission',
+    expectOutcome: 'resumed',
     expectRecoveryBefore: 0, expectFreshBatches: 2,
     oracle: 'the claimed-but-unadmitted debt is re-presented once, plus the new fact once',
     durable: { present: ['turn/start'], absent: ['user/message', 'request/header', 'turn/end'] },
@@ -459,6 +473,7 @@ const WINDOWS: readonly WindowCase[] = [
     mode: 'commit', label: 'commit-before-enqueue (F12)',
     producerScript: text('acknowledged'), expectProducerAdmissions: 0,
     expectProducerPhase: 'commit-before-enqueue',
+    expectOutcome: 'resumed',
     expectRecoveryBefore: 0, expectFreshBatches: 1,
     oracle: 'no notice was ever enqueued; only the new fact yields a batch',
     durable: { present: [], absent: ['agent/inbox/spliced', 'user/message', 'turn/start'] },
@@ -468,8 +483,15 @@ const WINDOWS: readonly WindowCase[] = [
     mode: 'append', label: 'user append with a request started but unsettled (§6 contrast A: entered request, no settled outcome)',
     producerScript: [{ hold: true }, ...text('never completed')], expectProducerAdmissions: 1,
     expectProducerPhase: 'user-append-no-request',
+    expectOutcome: 'route-paused',
     expectRecoveryBefore: 1, expectFreshBatches: 2,
-    oracle: 'the persisted append whose request never settled is re-presented once, plus the new fact once',
+    // Dated 2026-11-12 replacement card §3: the original "re-presented once,
+    // plus the new fact once" auto-resumption expectation is unreachable
+    // under the current route stop contract and is replaced by the accurate
+    // safe stop; the original expectation and its measured red stay in the
+    // dated obsolete-assertion table. Explicit route clearing (M06) is NOT
+    // delivered by this window.
+    oracle: 'the unsettled append stops accurately: the prepared attempt stays prepared with no accurate settlement, the cold reconcile pauses it, and no new request or admission runs while the original input and the new fact stay committed and unread',
     durable: { present: ['user/message', 'request/header'], absent: ['assistant/message', 'turn/end'] },
     expectTargetHitsDurable: 1,
   },
@@ -479,8 +501,12 @@ const WINDOWS: readonly WindowCase[] = [
     producerScript: text('never sent'), expectProducerAdmissions: 1,
     expectProducerAdmissionsNote: 'the intake user/message is admitted live and durable; only the dispatch is held: admissions=1, adapter=0',
     expectProducerPhase: 'append-durable-adapter-cold',
+    expectOutcome: 'route-paused',
     expectRecoveryBefore: 1, expectFreshBatches: 2,
-    oracle: 'the durable input whose request never started is re-presented once, plus the new fact once',
+    // Dated 2026-11-12 replacement card §3 (see the append window note): the
+    // cold window's safe stop keeps the durable intake held without treating
+    // its header as a success.
+    oracle: 'the durable intake whose request never started stops accurately: the prepared attempt stays open, the cold reconcile pauses it without treating the header as a settlement, and no new request or admission runs while the original input and the new fact stay committed and unread',
     // The checkpoint's own flush persisted the intake BEFORE the hold, so the
     // original log carries the target user/message and the request header,
     // while no assistant/turn end ever reached it.
@@ -492,6 +518,7 @@ const WINDOWS: readonly WindowCase[] = [
     producerScript: text('Acknowledged the omission window.'), expectProducerAdmissions: 2,
     expectProducerAdmissionsNote: 'unexpected notice count (two settled timelies: the first carries the oversized direct body, the second renders the remaining mentions and records the omission debt)',
     expectProducerPhase: 'admitted-omission-crop',
+    expectOutcome: 'resumed',
     expectRecoveryBefore: 2, expectFreshBatches: 2,
     expectFreshBatchesNote: 'two recovery-window batches, each bound to its cause: the boot-window debt re-derivation, and the new fact; the duplicate-delivery discriminator is the rendered-body binding below, never this count',
     oracle: 'the settled admitted batch is not re-presented; the new fact yields exactly one fresh batch while the omission debt stays discoverable',
@@ -505,8 +532,12 @@ const WINDOWS: readonly WindowCase[] = [
     producerScript: text('never sent'), expectProducerAdmissions: 1,
     expectProducerAdmissionsNote: 'the intake user/message is live-only: the checkpoint flush failed on the disclosed read-only fault, admissions=1 live',
     expectProducerPhase: 'append-live-unpersisted',
+    expectOutcome: 'route-paused',
     expectRecoveryBefore: 0, expectFreshBatches: 2,
-    oracle: 'the claimed-but-never-durable debt is re-presented once, plus the new fact once',
+    // Dated 2026-11-12 replacement card §3 (see the append window note): the
+    // write-refused window's safe stop preserves the prepared attempt while
+    // the original prefix keeps lacking the target body.
+    oracle: 'the write-refused window stops accurately: the prepared attempt survives without a settlement, the cold reconcile pauses it, and no new request or admission runs while the prefix still lacks the target body and the new fact stays committed and unread',
     // The disclosed external fault (the session log turning read-only) makes
     // the request checkpoint's flush fail AFTER the pre-step flush persisted
     // the turn boundary: the readable original prefix stops before the intake.
@@ -845,12 +876,37 @@ for (const window of WINDOWS) {
     expect(recovered.sessions, 'the recovery used a different Session store').toBe(world.sessions)
     expect(recovered.ledger, 'the recovery used a different ledger').toBe(world.ledger)
     expect(recovered.agentTeamMounted, 'the Team Host did not mount on the recovery').toBe(true)
-    // Mode-specific oracle (ar 4341): a settled batch must NOT be duplicated;
-    // an unsettled debt must be re-presented exactly once, and the NEW fact
-    // exactly once. Both counts are read from the original durable log.
+    // Mode-specific oracle (ar 4341; dated 2026-11-12 replacement card §3):
+    // the outcome is the window's pre-declared one — `resumed` windows keep
+    // the settled-batch/no-duplicate counts, the three safe-stop windows are
+    // judged by the ONE shared route-paused verifier. Both counts are read
+    // from the original durable log.
+    expect(recovered.outcome, `the recovery outcome for ${window.mode} is not the pre-declared one`)
+      .toBe(window.expectOutcome)
     expect(recovered.admissionsBefore, `the original durable admissions for ${window.mode}`)
       .toBe(window.expectRecoveryBefore)
-    expect(recovered.freshBatches, window.expectFreshBatchesNote ?? window.oracle).toBe(window.expectFreshBatches)
+    if (window.expectOutcome === 'route-paused') {
+      const admissionsAfter = Number(recovered.routePaused === undefined
+        ? NaN : (recovered.routePaused as { admissionsAfter?: unknown }).admissionsAfter)
+      expect(admissionsAfter, 'the stopped window admitted a fresh notice after the recovery')
+        .toBe(Number(recovered.admissionsBefore))
+      const verdict = verifyRoutePausedOutcome({
+        report: recovered,
+        expectation: {
+          memberSession,
+          expectRecoveryBefore: window.expectRecoveryBefore,
+          observerRows: ((observed.ledger as { operations?: { ok?: unknown; rows?: unknown } })
+            .operations?.rows ?? []) as ReadonlyArray<unknown>,
+          observerReadOk: ((observed.ledger as { operations?: { ok?: unknown } }).operations?.ok) === true,
+        },
+      })
+      console.log(`PROBE_B35_SAFE_STOP_VERDICT_${window.mode.toUpperCase()}`, JSON.stringify(verdict))
+      expect(verdict.ok, verdict.ok
+        ? 'the safe-stop report passed the shared route-paused verifier'
+        : `the safe-stop report failed the shared route-paused verifier: ${verdict.reasons.join(' | ')}`).toBe(true)
+    } else {
+      expect(recovered.freshBatches, window.expectFreshBatchesNote ?? window.oracle).toBe(window.expectFreshBatches)
+    }
     // Recovery-side identity chain (re 5682/5686): the count alone never
     // decides — each fresh batch is bound to its cause, and the
     // duplicate-delivery discriminator is the rendered-body binding

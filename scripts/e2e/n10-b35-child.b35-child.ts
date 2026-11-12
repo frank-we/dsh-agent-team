@@ -43,6 +43,10 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 // own convention for `__external-agent-team-n10-b35-support.ts`); the
 // helpers' logic carries its own minimal unit test beside this file.
 import { B35TargetCollector, errorBarrierHolds, recordAgentError, teamEntryIdentityHolds } from './__external-agent-team-n10-b35-error-capture.ts'
+// The safe-stop oracle's raw ledger decode (dated 2026-11-12 replacement
+// card): the child only collects rows and facts; the ONE judge lives beside
+// the parent's import of the same module.
+import { decodeLedgerOperationRow, ROUTE_PAUSED_FRESH_FACT_REQUEST_ID } from './__external-agent-team-n10-b35-route-paused.ts'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 // The shipped Session-format zstd frame scanner is resolved by relative path:
 // this package is a workspace source of the Harness checkout the rendered
@@ -67,6 +71,29 @@ const TEAM_NOTICE_SUMMARY = 'Team Inbox has unread work.'
 const NOTIFICATION_TRUNCATION_MARKER = '[Message body truncated; use team_thread read for the full Message.]'
 /** The shipped per-message notice body budget, in UTF-16 characters. */
 const NOTIFICATION_BODY_MAX_CHARACTERS = 8 * 1024
+/**
+ * The three windows whose declared recovery outcome is the accurate safe stop
+ * (dated 2026-11-12 replacement card §3): a static branch by window mode,
+ * never selected from a measured result. Their producer barriers are
+ * unchanged; only the recovery expectation is replaced.
+ */
+const PAUSED_WINDOWS: ReadonlySet<string> = new Set(['append', 'append-cold', 'append-unflushed'])
+
+/**
+ * Read the ledger's operation rows read-only and decode each operation raw.
+ * A read-only open cannot recover WAL state alone, so a failure is recorded
+ * as a refusal, never as empty rows.
+ */
+function readLedgerOperations(path: string): { ok: true; rows: ReturnType<typeof decodeLedgerOperationRow>[] } | { ok: false; reason: string } {
+  try {
+    const db = new DatabaseSync(path, { readOnly: true })
+    const records = db.prepare('SELECT value FROM u_agent_team_operations ORDER BY rowid').all() as Array<{ value: string }>
+    db.close()
+    return { ok: true, rows: records.map(record => decodeLedgerOperationRow(JSON.parse(record.value))) }
+  } catch (error) {
+    return { ok: false, reason: String(error) }
+  }
+}
 
 /** A scripted adapter: text answers from the lane's script file, optionally holding one stream. */
 class DeterministicAdapter extends LlmAdapter {
@@ -612,8 +639,11 @@ async function observe(): Promise<Record<string, unknown>> {
     ? { ok: false, reason: 'no member session id was provided for the shipped-reader read' }
     : await readOriginalSession(memberSession, targetMarker)
   // The ledger's tables are read-only here: a fresh observer must not write
-  // or activate anything. WAL is read from its own file identity.
+  // or activate anything. WAL is read from its own file identity. The
+  // safe-stop oracle needs the ORIGINAL rows as the observer saw them, so the
+  // operation records are decoded read-only alongside the table counts.
   let tables: Record<string, number> = {}
+  let operations: ReturnType<typeof readLedgerOperations> = { ok: false, reason: 'not read' }
   let sqliteRead: string = 'ok'
   try {
     const db = new DatabaseSync(ledger, { readOnly: true })
@@ -622,17 +652,19 @@ async function observe(): Promise<Record<string, unknown>> {
       tables[table.name] = (db.prepare(`SELECT count(*) AS n FROM "${table.name}"`).get() as { n: number }).n
     }
     db.close()
+    operations = readLedgerOperations(ledger)
   } catch (error) {
     // A SIGKILL can leave WAL state a read-only open cannot recover without
     // writing a -shm file. Record the limit rather than pretending the read.
     sqliteRead = `read-only open: ${String(error)}`
+    operations = { ok: false, reason: sqliteRead }
   }
   return {
     ok: true, role, sqliteRead,
     // N-I8-P2: the identity was already gated BEFORE any store access above;
     // the same verified facts ride the report (no second resolution).
     artifactIdentity: readerIdentity,
-    ledger: { path: ledger, ...ledgerIdentity, wal: walIdentity ?? null, tables },
+    ledger: { path: ledger, ...ledgerIdentity, wal: walIdentity ?? null, tables, operations },
     sessionStore: { root: world.sessions, files: records, logical },
   }
 }
@@ -723,6 +755,7 @@ async function main(): Promise<void> {
   // Only a producer creates them.
   let projectRef: string
   let sessionId: string
+  let memberId: string
   if (recovery) {
     const projects = scope.agentTeam.view({ workspaceId: workspaceId as never }).projects as ReadonlyArray<{ projectRef: string }>
     const foundProject = projects[0]
@@ -734,6 +767,7 @@ async function main(): Promise<void> {
     const foundMember = statuses.find(status => status.member.sessionId !== undefined)
     if (foundMember === undefined) throw new Error('the original Member is missing from the ledger')
     sessionId = foundMember.member.sessionId
+    memberId = String(foundMember.member.memberId)
     report.reusedOriginalProject = projectRef
     report.reusedOriginalMember = String(sessionId)
     if (ctx.agents.get(sessionId as never) === undefined) {
@@ -757,6 +791,7 @@ async function main(): Promise<void> {
       handle: 'b35-worker', description: `B35 ${role} ${mode} worker`, presetId: 'team-member',
     })
     sessionId = member.status.member.sessionId
+    memberId = String(member.status.member.memberId)
   }
   const agent = ctx.agents.get(sessionId)
   report.memberSession = String(sessionId)
@@ -919,18 +954,102 @@ async function main(): Promise<void> {
     stage('recovery-before-view')
     // (The I06 no-Agent refusal now fires before the composition gate above;
     // this block only runs with a live Member runtime.)
-    // A fresh Host re-derives the lane from the original stores. A NEW external
-    // fact must produce exactly one fresh batch, with no duplicate presentation
-    // of the producer's settled batch.
+    // A fresh Host re-derives the lane from the original stores. The outcome
+    // is declared per window by PAUSED_WINDOWS (dated 2026-11-12 replacement
+    // card §3): the resumed windows wait for exactly one fresh batch; the
+    // three stopped windows wait for the accurate safe stop instead — auto
+    // resumption is unreachable there, and explicit route clearing (M06) is
+    // not delivered.
     stage('recovery-before-fresh-fact')
     const before = noticeAdmissions()
+    const adapterBefore = adapter.requests
     const freshFact = await scope.agentTeam.startThread({
-      requestId: 'b35-recovery-fact' as never, workspaceId: workspaceId as never,
+      requestId: ROUTE_PAUSED_FRESH_FACT_REQUEST_ID as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: '@b35-worker the post-recovery external fact',
     })
+    if (PAUSED_WINDOWS.has(mode)) {
+      // Safe-stop branch. Wait for the DURABLE accurate pause — a
+      // route-admission-paused row this run's cold reconcile wrote — bound
+      // later by the ONE verifier against the observer's original prepared
+      // row. Same evidence budget as the resumed wait; evidence missing at
+      // the deadline reports ok:false, never a success.
+      const pauseDeadline = Date.now() + 30_000
+      let operations = readLedgerOperations(world.ledger)
+      while (!(operations.ok === true && operations.rows.some(row => row.kind === 'team/route-admission-paused'))) {
+        if (Date.now() > pauseDeadline) {
+          stage('recovery-safe-stop-evidence-missing')
+          process.stdout.write(`${JSON.stringify({
+            ...report, ok: false,
+            reason: 'the accurate route pause was not observable within the budget; missing evidence is a failure',
+            adapterRequestsBefore: adapterBefore, adapterRequestsAfter: adapter.requests,
+            admissionsBefore: before, admissionsAfter: noticeAdmissions(),
+            ledgerOperations: operations,
+          })}\n`, () => process.exit(0))
+          return
+        }
+        await new Promise(resolve => setTimeout(resolve, 250))
+        operations = readLedgerOperations(world.ledger)
+      }
+      stage('recovery-route-paused-observed')
+      await agent!.whenIdle()
+      // Bounded convergence: the pause is durable; wait until the observable
+      // surface (admissions, adapter requests, ledger rows) settles, so the
+      // evidence read below is a settled snapshot. This bounds the current
+      // observation; it never proves nothing will ever fire.
+      const sample = (): { admissions: number; adapter: number; ledgerRows: number } => {
+        const current = readLedgerOperations(world.ledger)
+        return { admissions: noticeAdmissions(), adapter: adapter.requests, ledgerRows: current.ok === true ? current.rows.length : -1 }
+      }
+      let previous = sample()
+      let stableSamples = 0
+      const convergeDeadline = Date.now() + 15_000
+      while (stableSamples < 3) {
+        if (Date.now() > convergeDeadline) break
+        await new Promise(resolve => setTimeout(resolve, 500))
+        const current = sample()
+        stableSamples = current.admissions === previous.admissions
+          && current.adapter === previous.adapter && current.ledgerRows === previous.ledgerRows
+          ? stableSamples + 1 : 0
+        previous = current
+      }
+      const finalOperations = readLedgerOperations(world.ledger)
+      const routeApplication = (scope.agentTeam.memberModelTarget({
+        memberId: memberId as never, workspaceId: workspaceId as never,
+      }) as { application?: unknown }).application
+      const memberDiagnostics = (scope.agentTeam.members({ workspaceId: workspaceId as never }) as ReadonlyArray<{
+        member: { sessionId?: string }; diagnostic?: unknown
+      }>).map(entry => ({
+        sessionId: entry.member.sessionId === undefined ? null : String(entry.member.sessionId),
+        diagnostic: entry.diagnostic ?? null,
+      }))
+      const freshFactRef = String((freshFact as { thread?: { threadRef?: string } }).thread?.threadRef ?? '')
+      const freshFactMessageRef = String((freshFact as { message?: { messageRef?: string } }).message?.messageRef ?? '')
+      const inbox = scope.agentTeam.inboxForAgent(agent!, { workspaceId: workspaceId as never }) as {
+        items?: ReadonlyArray<{ thread?: { threadRef?: unknown }; unreadCount?: unknown }>
+      }
+      const newFactUnread = inbox.items?.find(item => item.thread?.threadRef === freshFactRef)?.unreadCount ?? 0
+      const noticeAdmissionsFinal = noticeAdmissions()
+      report.outcome = 'route-paused'
+      report.routePaused = {
+        memberSession: String(sessionId), memberId,
+        freshFactRef, freshFactMessageRef, newFactUnread,
+        routeApplication, memberDiagnostics,
+        adapterRequestsBefore: adapterBefore, adapterRequestsAfter: adapter.requests,
+        admissionsBefore: before, admissionsAfter: noticeAdmissionsFinal,
+        ledgerPath: world.ledger, sessionsPath: world.sessions,
+      }
+      report.ledgerOperations = finalOperations
+      report.freshBatches = noticeAdmissionsFinal - before
+      // A recovery Host owns long-lived handles (server, ledger, timers); the
+      // report is the completion point, so exit with it flushed.
+      await ctx.sessions.flush(agent!.session)
+      process.stdout.write(`${JSON.stringify(report)}\n`, () => process.exit(0))
+      return
+    }
     await waitFor('the fresh notice admitted after recovery', () => noticeAdmissions() > before)
     stage('recovery-fresh-notice-admitted')
     await agent!.whenIdle()
+    report.outcome = 'resumed'
     report.admissionsBefore = before
     report.admissionsAfter = noticeAdmissions()
     report.freshBatches = noticeAdmissions() - before
