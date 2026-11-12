@@ -116,6 +116,7 @@ export interface RoutePausedEvidence {
   readonly admissionsBefore?: unknown
   readonly admissionsAfter?: unknown
   readonly sessionEventsAfter?: unknown
+  readonly finalFlushBounded?: unknown
   readonly convergence?: unknown
   readonly ledgerPath?: unknown
   readonly sessionsPath?: unknown
