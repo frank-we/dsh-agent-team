@@ -32,7 +32,7 @@ const PREPARED = {
   actor: { kind: 'host' },
   data: {
     attempt: { attemptId: ATTEMPT, sessionId: SESSION, memberId: MEMBER, targetVersion: 2,
-      intent: { provider: 'p', model: 'm' }, route: { provider: 'p', model: 'm' } },
+      intent: { provider: 'p', model: 'm' }, route: { provider: 'p', model: 'm' }, receiptRef: 'receipt:n10-narrow' },
     workspaceId: WORKSPACE, phase: 'user-append-no-request', sessionCutoffSeq: 4,
     turn: 1, step: 1, pendingMessageIds: ['msg-1'],
   },
@@ -55,7 +55,8 @@ const routePaused = (overrides: Record<string, unknown> = {}) => ({
   freshFactWorkspaceId: WORKSPACE, freshFactProjectRef: 'project:1',
   originalDebt: { found: true, threadRef: DEBT_THREAD, messageRef: DEBT_MESSAGE, unreadCount: 1 },
   newFactUnread: 1,
-  routeApplication: { kind: 'paused', detail: 'prepared and never closed' },
+  routeApplication: { kind: 'paused', detail: `attempt ${ATTEMPT} was prepared and never closed` },
+  memberDiagnostics: [{ sessionId: SESSION, diagnostic: { class: 'route-admission-paused', detail: `attempt ${ATTEMPT}` } }],
   adapterRequestsBefore: 0, adapterRequestsAfter: 0,
   admissionsBefore: 1, admissionsAfter: 1,
   sessionEventsAfter: [{ seq: 9, type: 'turn/end' }],
@@ -65,11 +66,11 @@ const routePaused = (overrides: Record<string, unknown> = {}) => ({
 })
 
 /** R1: the report travels through real JSON before the production verifier. */
-const ship = (report: Record<string, unknown>, operations: readonly unknown[]): unknown =>
+const ship = (report: Record<string, unknown>, operations: readonly unknown[], withDebtRow = true): unknown =>
   JSON.parse(JSON.stringify({
     ok: true, outcome: 'route-paused',
     admissionsBefore: 1, admissionsAfter: 1,
-    ledgerOperations: { ok: true, rows: [DEBT_THREAD_STARTED, ...operations] },
+    ledgerOperations: { ok: true, rows: withDebtRow ? [DEBT_THREAD_STARTED, ...operations] : operations },
     routePaused: routePaused(),
     ...report,
   }))
@@ -276,6 +277,62 @@ test('a failed observer read is refused (R2.6)', () => {
   const verdict = verifyRoutePausedOutcome({ report: ship({}, [PREPARED, PAUSED, FACT_STARTED]), expectation: expectation([PREPARED], false) })
   assert.equal(verdict.ok, false)
   assert.ok(verdict.reasons.some(reason => reason.includes('observer could not read')))
+})
+
+
+test('R3: the original debt ledger row removed is refused (ar #1)', () => {
+  const verdict = verifyRoutePausedOutcome({ report: ship({}, [PREPARED, PAUSED, FACT_STARTED], false), expectation: expectation() })
+  assert.equal(verdict.ok, false)
+  assert.ok(verdict.reasons.some(reason => reason.includes('no anchor')))
+})
+
+test('R3: a fresh fact with empty mentions is refused (ar #2)', () => {
+  const noMentions = { ...FACT_STARTED, data: { ...FACT_STARTED.data, mentions: [] } }
+  const verdict = verifyRoutePausedOutcome({ report: ship({}, [DEBT_THREAD_STARTED, PREPARED, PAUSED, noMentions]), expectation: expectation() })
+  assert.equal(verdict.ok, false)
+  assert.ok(verdict.reasons.some(reason => reason.includes('does not mention')))
+})
+
+test('R3: a fresh fact moved to another Workspace is refused (ar #3)', () => {
+  const foreign = { ...FACT_STARTED, data: { ...FACT_STARTED.data, workspaceId: 'workspace:other' } }
+  const verdict = verifyRoutePausedOutcome({
+    report: ship({ routePaused: routePaused({ freshFactWorkspaceId: 'workspace:other' }) },
+      [DEBT_THREAD_STARTED, PREPARED, PAUSED, foreign]), expectation: expectation() })
+  assert.equal(verdict.ok, false)
+  assert.ok(verdict.reasons.some(reason => reason.includes('Workspace')))
+})
+
+test('R2: a paused application with a foreign cause is refused (ar #4)', () => {
+  const verdict = verifyRoutePausedOutcome({
+    report: ship({ routePaused: routePaused({
+      routeApplication: { kind: 'paused', detail: 'capacity unknown for this window' },
+      memberDiagnostics: [{ sessionId: SESSION, diagnostic: { class: 'route-admission-paused', detail: 'capacity unknown' } }] }) },
+      [DEBT_THREAD_STARTED, PREPARED, PAUSED, FACT_STARTED]), expectation: expectation() })
+  assert.equal(verdict.ok, false)
+  assert.ok(verdict.reasons.some(reason => reason.includes('does not name this attempt')))
+})
+
+test('R2: missing intent/targetVersion/route is not a legal null (ar #5)', () => {
+  const stripped = { ...PREPARED, data: { ...PREPARED.data,
+    attempt: { ...PREPARED.data.attempt, intent: undefined, targetVersion: undefined, route: undefined } } }
+  const verdict = verifyRoutePausedOutcome({ report: ship({}, [DEBT_THREAD_STARTED, stripped, PAUSED, FACT_STARTED]), expectation: expectation() })
+  assert.equal(verdict.ok, false)
+  assert.ok(verdict.reasons.some(reason => reason.includes('legal null') || reason.includes('targetVersion')))
+})
+
+test('R2: an illegal phase or negative turn/cutoff is refused (ar #6)', () => {
+  const illegal = { ...PREPARED, data: { ...PREPARED.data, phase: 42, turn: -1 } }
+  const verdict = verifyRoutePausedOutcome({ report: ship({}, [DEBT_THREAD_STARTED, illegal, PAUSED, FACT_STARTED]), expectation: expectation() })
+  assert.equal(verdict.ok, false)
+  assert.ok(verdict.reasons.some(reason => reason.includes('illegal turn/cutoff') || reason.includes('plan fields')))
+})
+
+test('R2: a differing fromRoute between prepared and pause is refused (ar #7)', () => {
+  const drifted = { ...PAUSED, data: { ...PAUSED.data,
+    attempt: { ...PREPARED.data.attempt, fromRoute: { provider: 'other' } } } }
+  const verdict = verifyRoutePausedOutcome({ report: ship({}, [DEBT_THREAD_STARTED, PREPARED, drifted, FACT_STARTED]), expectation: expectation() })
+  assert.equal(verdict.ok, false)
+  assert.ok(verdict.reasons.some(reason => reason.includes('fromRoute')))
 })
 
 test('decodeLedgerOperationRow reads raw fields and leaves absent ones null', () => {

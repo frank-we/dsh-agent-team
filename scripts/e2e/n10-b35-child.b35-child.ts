@@ -962,9 +962,7 @@ async function main(): Promise<void> {
     stage('recovery-before-fresh-fact')
     const before = noticeAdmissions()
     const adapterBefore = adapter.requests
-    // R4: the Session boundary the stopped-window evidence is judged against —
-    // frozen BEFORE the fresh fact is posted, so later splices cannot hide a
-    // non-notice user/message that arrived first.
+    // R4: the evidence boundary — frozen BEFORE the fresh fact is posted.
     const boundarySeq = Math.max(-1, ...events().map(event => event.seq ?? -1))
     const freshFact = await scope.agentTeam.startThread({
       requestId: ROUTE_PAUSED_FRESH_FACT_REQUEST_ID as never, workspaceId: workspaceId as never,
@@ -972,8 +970,7 @@ async function main(): Promise<void> {
     })
     if (PAUSED_WINDOWS.has(mode)) {
       // Safe-stop branch (R1–R6): ONE absolute deadline covers pause wait, idle,
-      // Host drain and convergence; any timeout/refusal is a DEVICE FAILURE
-      // (ok:false). The child only collects raw facts.
+      // Host drain and convergence; any timeout/refusal is a DEVICE FAILURE.
       const deadline = Date.now() + 30_000
       let deviceFailed: string | undefined
       let operations: ReturnType<typeof readLedgerOperations> = readLedgerOperations(world.ledger)
@@ -987,8 +984,7 @@ async function main(): Promise<void> {
         await new Promise(resolve => setTimeout(resolve, 250))
         operations = readLedgerOperations(world.ledger)
       }
-      // One helper: every remaining step races the SAME shared deadline, so a
-      // hang fails as a device timeout instead of running to the outer watchdog.
+      // One helper: every remaining step races the SAME shared deadline; a hang is a device timeout.
       const bounded = async (what: string, step: () => Promise<void>): Promise<void> => {
         const remaining = deadline - Date.now()
         if (remaining <= 0) { deviceFailed = `${what} exceeded the shared budget`; return }
@@ -1005,33 +1001,37 @@ async function main(): Promise<void> {
         stage('recovery-route-paused-observed')
         await bounded('the Agent idle wait', () => agent!.whenIdle())
         if (deviceFailed === undefined) {
-          // Host drain: awaits in-flight route-writer chains only; it reconciles nothing, clears no latch, adds no association.
-          await bounded('the route writer drain', () =>
+            await bounded('the route writer drain', () =>
             (scope.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters())
         }
         if (deviceFailed === undefined) {
-          // Bounded convergence over the SAME remaining budget: incomplete convergence stays a device failure.
-          const sample = (): { admissions: number; adapter: number; ledgerRows: number } => {
+              const sample = (): { admissions: number; adapter: number; ledgerRows: number } | string => {
             const current = readLedgerOperations(world.ledger)
-            return { admissions: noticeAdmissions(), adapter: adapter.requests, ledgerRows: current.ok === true ? current.rows.length : -1 }
+            return current.ok === true
+              ? { admissions: noticeAdmissions(), adapter: adapter.requests, ledgerRows: current.rows.length }
+              : `the ledger read failed during convergence: ${current.reason}`
           }
-          let previous = sample()
-          let stableSamples = 0
-          while (stableSamples < 3) {
-            if (Date.now() > deadline) {
-              deviceFailed = 'the observation did not converge within the shared budget'
-              break
+          const firstSample = sample()
+          if (typeof firstSample === 'string') deviceFailed = firstSample
+          else {
+            let previous = firstSample
+            let stableSamples = 0
+            while (stableSamples < 3 && deviceFailed === undefined) {
+              if (Date.now() > deadline) {
+                deviceFailed = 'the observation did not converge within the shared budget'
+                break
+              }
+              await new Promise(resolve => setTimeout(resolve, 500))
+              const current = sample()
+              if (typeof current === 'string') { deviceFailed = current; break }
+              stableSamples = current.admissions === previous.admissions
+                && current.adapter === previous.adapter && current.ledgerRows === previous.ledgerRows
+                ? stableSamples + 1 : 0
+              previous = current
             }
-            await new Promise(resolve => setTimeout(resolve, 500))
-            const current = sample()
-            stableSamples = current.admissions === previous.admissions
-              && current.adapter === previous.adapter && current.ledgerRows === previous.ledgerRows
-              ? stableSamples + 1 : 0
-            previous = current
           }
         }
       }
-      // The snapshot is taken ONLY after the waits succeed; a device failure ships already-read rows only.
       const finalOperations = deviceFailed === undefined ? readLedgerOperations(world.ledger) : operations
       let routeApplication: unknown
       let memberDiagnostics: unknown
@@ -1049,20 +1049,15 @@ async function main(): Promise<void> {
           sessionId: entry.member.sessionId === undefined ? null : String(entry.member.sessionId),
           diagnostic: entry.diagnostic ?? null,
         }))
-        // R3: ONE inbox snapshot carries BOTH identities; no read call runs.
         const inbox = scope.agentTeam.inboxForAgent(agent!, { workspaceId: workspaceId as never }) as {
           items?: ReadonlyArray<{ thread?: { threadRef?: unknown }; unreadCount?: unknown }>
         }
-        // ar 9419: the debt item is located by the PARENT-FROZEN threadRef
-        // (env), never by a body-keyword guess; the marker stays as a
-        // disclosure-only fallback record.
         const frozenDebtThreadRef = process.env.N10_B35_DEBT_THREAD_REF ?? ''
         const targetMarker = process.env.N10_B35_TARGET_MARKER ?? ''
         const debtItem = inbox.items?.find(item => frozenDebtThreadRef !== ''
           && item.thread?.threadRef === frozenDebtThreadRef)
         const factThreadRef = String((freshFact as { thread?: { threadRef?: string } }).thread?.threadRef ?? '')
         const factItem = inbox.items?.find(item => item.thread?.threadRef === factThreadRef)
-        // The debt's REAL message identity: its thread's ledger anchor — derived, never invented.
         const debtAnchorRow = debtItem === undefined || operations.ok !== true ? undefined : operations.rows
           .find(row => (row as { kind?: unknown }).kind === 'team/thread-started'
             && (row as { data?: { thread?: { threadRef?: unknown } } }).data?.thread?.threadRef === debtItem.thread?.threadRef)
@@ -1085,8 +1080,6 @@ async function main(): Promise<void> {
           projectRef: String(projectRef),
           requestId: ROUTE_PAUSED_FRESH_FACT_REQUEST_ID,
         }
-        // R4: no ordinary user/message AFTER the frozen pre-fact boundary — the
-        // notice filter is not the only guard.
         const allEvents = events()
         sessionEventsAfter = allEvents
           .filter(event => (event.seq ?? 0) > boundarySeq)
@@ -1106,7 +1099,6 @@ async function main(): Promise<void> {
         return
       }
       const noticeAdmissionsFinal = noticeAdmissions()
-      // Top-level counts follow the ar-4341 parent wiring; the block carries the same one-shot values.
       report.admissionsBefore = before
       report.admissionsAfter = noticeAdmissionsFinal
       report.outcome = 'route-paused'
@@ -1126,7 +1118,11 @@ async function main(): Promise<void> {
       // R1: the rows travel as RAW operations; the verifier does the only decode. The report is the completion point.
       report.ledgerOperations = { ok: true, rows: (finalOperations as { rows: ReadonlyArray<unknown> }).rows }
       report.freshBatches = noticeAdmissionsFinal - before
-      await ctx.sessions.flush(agent!.session)
+      // The tail flush is part of THIS device run: bounded by the same deadline, outcome recorded.
+      try {
+        await bounded('the final evidence flush', () => ctx.sessions.flush(agent!.session))
+        report.finalFlushBounded = deviceFailed === undefined
+      } catch (error) { report.finalFlushBounded = `failed: ${String(error)}` }
       process.stdout.write(`${JSON.stringify(report)}\n`, () => process.exit(0))
       return
     }
