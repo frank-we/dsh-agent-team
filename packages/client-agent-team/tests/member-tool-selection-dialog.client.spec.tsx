@@ -317,4 +317,21 @@ describe('edit-Agent optional tool selection', () => {
     await waitFor(() => { expect(within(region).queryByText('所选工具当前不在可授目录中，不能授予：timer_agent_run')).toBeNull() })
     await b.runtime.dispose()
   })
+
+  it('re-reads the directory on a presence wake while the dialog stands open', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
+    // The Host reports tool invalidation on the presence scope (proof failure -> reportChanged), not workspace.
+    const readsBefore = b.memberToolOptions.mock.calls.length
+    b.seedToolOptions([])
+    b.publishPresence()
+    await waitFor(() => { expect(b.memberToolOptions.mock.calls.length).toBeGreaterThan(readsBefore) })
+    // The re-read carries the new directory: the empty-directory sentence replaces the rows, so an open dialog
+    // never keeps showing the uninstalled tool as grantable.
+    await waitFor(() => { expect(region.textContent).toContain('当前没有可分配的全局工具') })
+    expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull()
+    await b.runtime.dispose()
+  })
 })

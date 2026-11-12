@@ -70,8 +70,14 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   }, [memberToolOptions, memberId])
   useEffect(() => { void read() }, [read])
   // The directory, saved intent, and application states move with the Workspace-scope invalidation stream and carry no
-  // payload, so a wake means re-read. An unreadable stream is the dialog's shared notice, not this field's.
+  // payload, so a wake means re-read. Tool invalidation itself rides the presence scope (a proof failure emits
+  // `reportChanged` through the presence epoch, never a workspace commit), so the same re-read also follows a
+  // presence wake — an uninstall must reach an open dialog instead of waiting for the next reopen. An unreadable
+  // stream is the dialog's shared notice, not this field's.
   useEffect(() => subscribeChanges({ kind: 'workspace', workspaceId }, update => {
+    if (update.type !== 'failed') void read()
+  }), [subscribeChanges, read, workspaceId])
+  useEffect(() => subscribeChanges({ kind: 'presence', workspaceId }, update => {
     if (update.type !== 'failed') void read()
   }), [subscribeChanges, read, workspaceId])
   // Only a read retires a draft: the checkboxes follow the saved selection until the Human edits them, and follow
