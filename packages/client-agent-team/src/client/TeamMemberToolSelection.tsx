@@ -17,7 +17,6 @@ import {
   toolSubmitFeedback,
   type ToolSubmitFeedback,
 } from './member-tool-selection-state.ts'
-import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
 import createCss from './create.module.css'
 import css from './sidebar.module.css'
@@ -85,6 +84,11 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   }, [projection, touched])
 
   const readyValue = projection.kind === 'ready' ? projection.value : undefined
+  /** Checked names that are neither saved nor currently in the directory: grantable nothing. The draft keeps them
+   * visible instead of silently dropping them, and the dialog holds the save while any of them is checked. */
+  const unavailableChecked = readyValue === undefined ? [] : checked.filter(name =>
+    !readyValue.saved.grants.some(grant => grant.name === name)
+    && !readyValue.options.some(option => option.name === name && option.availability.kind === 'available'))
   const dirty = touched && readyValue !== undefined
     && (!sameSelection(checked, savedNames(readyValue)) || reconfirmations.size > 0)
   /**
@@ -190,11 +194,12 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
     reconfirmSelected,
     reconfirmAvailable,
     reconfirmPending: reconfirmations.size > 0,
+    unavailableChecked,
   }
 }
 
 /** The optional-tools rows and their three facts; the states above them belong to the dialog's shared region. */
-export function ToolSelectionField({ projection, checked, toggle, disabled, feedback, retry, onReconfirm, reconfirmAvailable, reconfirmPending, t }: {
+export function ToolSelectionField({ projection, checked, toggle, disabled, feedback, retry, onReconfirm, reconfirmAvailable, reconfirmPending, unavailableChecked, t }: {
   readonly projection: ToolSelectionProjection
   readonly checked: readonly string[]
   readonly toggle: (name: string, next: boolean) => void
@@ -205,6 +210,8 @@ export function ToolSelectionField({ projection, checked, toggle, disabled, feed
   readonly onReconfirm: () => void
   readonly reconfirmAvailable: boolean
   readonly reconfirmPending: boolean
+  /** Checked names the current directory can no longer grant; each renders its own row and sentence. */
+  readonly unavailableChecked: readonly string[]
   readonly t: TeamSidebarProps['t']
 }) {
   return (
@@ -245,6 +252,21 @@ export function ToolSelectionField({ projection, checked, toggle, disabled, feed
                 </label>
               )
             })}
+            {unavailableChecked.map(name => (
+              <label key={`unavailable:${name}`} className={createCss.toolOption!}>
+                <input
+                  type="checkbox"
+                  checked
+                  disabled={disabled}
+                  aria-label={name}
+                  onChange={event => { toggle(name, event.currentTarget.checked) }}
+                />
+                <span>
+                  {name}
+                  <small>{t('toolsCheckedMissing', { name })}</small>
+                </span>
+              </label>
+            ))}
           </div>
           <small className={css.editHint}>{t(value.saved.grants.length === 0 ? 'toolsSavedNone' : 'toolsSavedCount', { count: value.saved.grants.length })}</small>
           <small className={css.editHint}>{t(effective.key, effective.count === undefined ? {} : { count: effective.count })}</small>

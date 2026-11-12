@@ -310,7 +310,9 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
   // A model change with no readable version has nothing to fence with, so it is not submittable while the read stands failed.
   const targetUnavailable = modelDirty && projection.kind !== 'ready'
   // Same for a tool draft: the narrow submission fences on `saved.version` and needs this read's tokens.
-  const toolsUnavailable = tools.dirty && !tools.ready
+  // A checked name the directory can no longer grant holds the whole tools submission: the button stays off
+  // and the row says why, instead of an enabled button whose click does nothing.
+  const toolsUnavailable = (tools.dirty && !tools.ready) || tools.unavailableChecked.length > 0
   const dirty = fieldsDirty || modelDirty || tools.dirty
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -392,7 +394,7 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
           and an empty set restores the tool defaults. The three facts inside — saved, effective, application — render
           as three; `unknown` and `no-live-session` never read as an empty applied set.
         */}
-        <ToolSelectionField projection={tools.projection} checked={tools.checked} toggle={tools.toggle} disabled={saving} feedback={tools.feedback} retry={tools.retry} onReconfirm={tools.reconfirmSelected} reconfirmAvailable={tools.reconfirmAvailable} reconfirmPending={tools.reconfirmPending} t={t} />
+        <ToolSelectionField projection={tools.projection} checked={tools.checked} toggle={tools.toggle} disabled={saving} feedback={tools.feedback} retry={tools.retry} onReconfirm={tools.reconfirmSelected} reconfirmAvailable={tools.reconfirmAvailable} reconfirmPending={tools.reconfirmPending} unavailableChecked={tools.unavailableChecked} t={t} />
         {/*
           The target's own states, under the picker. `saved`, `echoed onto the current Session binding`, and `applied`
           are three different facts and are rendered as three: the echo is about the Session, not about the pending
