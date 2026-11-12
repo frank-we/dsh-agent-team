@@ -54,6 +54,11 @@ async function main(): Promise<void> {
       sessionId: barrier.sessionId,
       targetMessageRef: barrier.targetMessageRef,
       debtThreadRef: barrier.threadRef,
+      // The real prepared row's attempt facts and plan, read from the durable
+      // ledger BEFORE the kill — the parent freezes its expectation from these,
+      // never from the recovery-side evidence.
+      preparedAttempt: barrier.preparedAttempt,
+      preparedPlan: barrier.preparedPlan,
       noticeId: barrier.noticeId,
       liveOperationCount: barrier.liveOperationCount,
       liveEventCount: barrier.liveEventTypes.length,

@@ -122,8 +122,28 @@ export interface RoutePausedExpectation {
   readonly sessionId: string
   /** This window's own contract-stable reason phrase (cold reconcile vs live latch — never shared). */
   readonly declaredReason: string
-  /** The exact durable fault detail frozen from THIS run's fault facts, when the parent holds it. */
-  readonly declaredPauseDetail?: string
+  /**
+   * The exact durable pause detail this window must carry, composed from the
+   * parent's frozen facts: the run's frozen attempt id for the cold template,
+   * or the fault detail frozen before the heal for a live latch. Never read
+   * back from the evidence being judged.
+   */
+  readonly declaredPauseDetail: string
+  /**
+   * The parent-frozen attempt facts, read from a real prepared row BEFORE the
+   * window ran (the producer's occupancy admission, or the live window's
+   * pre-heal row) — never from the evidence under judgment. Both the prepared
+   * and the pause row must carry exactly these facts.
+   */
+  readonly frozenAttempt: RouteAttemptFacts
+  /** The parent-frozen admission plan, frozen from the same real prepared row. */
+  readonly frozenPlan: {
+    readonly phase: string
+    readonly turn: number
+    readonly step: number
+    readonly sessionCutoffSeq: number
+    readonly pendingMessageIds: readonly string[]
+  }
   /** The original debt's identity, frozen on the parent's side; an exact unread count when the parent holds one. */
   readonly originalDebt: {
     readonly threadRef: string
@@ -137,7 +157,21 @@ export interface RoutePausedExpectation {
 const safeNonNegative = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
-const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+/** Deep equality that ignores property order: two rows decoded from the same ledger carry the same facts in any key order. */
+const sameValue = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null
+    || Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, index) => sameValue(item, b[index]))
+  }
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  const leftKeys = Object.keys(left).sort()
+  const rightKeys = Object.keys(right).sort()
+  if (leftKeys.length !== rightKeys.length || leftKeys.some((key, index) => key !== rightKeys[index])) return false
+  return leftKeys.every(key => sameValue(left[key], right[key]))
+}
 
 function fail(window: string, message: string): never {
   throw new Error(`[${window}] ${message}`)
@@ -180,19 +214,17 @@ export function verifyRoutePaused(evidence: RoutePausedEvidence, expectation: Ro
     fail(window, `the pause belongs to Session '${String(pause.sessionId)}', not the frozen one '${expectation.sessionId}'`)
   }
   if (pause.stage !== 'commit-unknown') fail(window, `the pause stage is '${String(pause.stage)}', not commit-unknown`)
-  // The reason is the ONE latched detail: the durable pause row carries it, and
-  // the application and typed stop projections must be verbatim equal to it —
-  // a superset or reworded reason is a different reason, not this stop.
+  // The reason is the ONE latched detail, declared from the parent's frozen
+  // facts (the cold template with the run's frozen attempt id, or the fault
+  // detail frozen before the heal): the durable pause row, the application,
+  // and the typed stop must all carry it verbatim — a superset, a rewording,
+  // or another attempt's reason is not this stop.
   if (typeof pause.detail !== 'string' || pause.detail === '') fail(window, 'the pause carries no diagnostic detail')
   if (!pause.detail.includes(expectation.declaredReason)) {
     fail(window, `the pause detail does not carry the declared reason: ${String(pause.detail)}`)
   }
-  if (expectation.declaredPauseDetail !== undefined) {
-    if (pause.detail !== expectation.declaredPauseDetail) {
-      fail(window, `the pause detail is not the frozen fault fact: ${String(pause.detail)}`)
-    }
-  } else if (!pause.detail.includes(String(prepared.attemptId))) {
-    fail(window, `the cold pause detail does not name this run's prepared attempt '${String(prepared.attemptId)}': ${String(pause.detail)}`)
+  if (pause.detail !== expectation.declaredPauseDetail) {
+    fail(window, `the pause detail is not the declared exact template: ${String(pause.detail)}`)
   }
   if (applicationDetail(evidence) !== pause.detail) {
     fail(window, `the model application's detail is not verbatim the durable pause detail: ${String(applicationDetail(evidence))}`)
@@ -203,6 +235,12 @@ export function verifyRoutePaused(evidence: RoutePausedEvidence, expectation: Ro
   }
   if (evidence.stops[0]!.detail !== pause.detail) {
     fail(window, `the typed stop's detail is not verbatim the durable pause detail: ${String(evidence.stops[0]!.detail)}`)
+  }
+  if (!safeNonNegative(prepared.sequence)) {
+    fail(window, `the prepared row sequence is missing or not a safe non-negative integer: ${String(prepared.sequence)}`)
+  }
+  if (!safeNonNegative(pause.sequence)) {
+    fail(window, `the pause row sequence is missing or not a safe non-negative integer: ${String(pause.sequence)}`)
   }
   if (!(pause.sequence > prepared.sequence)) {
     fail(window, `the pause (sequence ${pause.sequence}) does not follow the prepared attempt (sequence ${prepared.sequence})`)
@@ -233,16 +271,37 @@ export function verifyRoutePaused(evidence: RoutePausedEvidence, expectation: Ro
   // from-route. A present-but-changed field is a different attempt's pause.
   if (prepared.attempt === undefined) fail(window, 'the prepared row carries no durable attempt facts')
   if (pause.attempt === undefined) fail(window, 'the pause row carries no durable attempt facts')
-  if (!sameValue(prepared.attempt, pause.attempt)) {
-    fail(window, `the frozen attempt tuple differs between prepared and pause: ${JSON.stringify(prepared.attempt)} vs ${JSON.stringify(pause.attempt)}`)
+  // The parent froze the attempt from a real prepared row BEFORE the window
+  // ran: each row must carry exactly those facts — the two rows agreeing with
+  // each other is never sufficient.
+  if (!sameValue(prepared.attempt, expectation.frozenAttempt)) {
+    fail(window, `the prepared attempt is not the parent-frozen attempt: ${JSON.stringify(prepared.attempt)} vs ${JSON.stringify(expectation.frozenAttempt)}`)
+  }
+  if (!sameValue(pause.attempt, expectation.frozenAttempt)) {
+    fail(window, `the pause attempt is not the parent-frozen attempt: ${JSON.stringify(pause.attempt)} vs ${JSON.stringify(expectation.frozenAttempt)}`)
   }
   if (!safeNonNegative(prepared.attempt.targetVersion)) {
     fail(window, `the prepared attempt carries no valid non-negative targetVersion: ${String(prepared.attempt.targetVersion)}`)
   }
   if (prepared.attempt.intent === undefined) fail(window, 'the prepared attempt carries no intent field at all')
   if (prepared.attempt.route === undefined) fail(window, 'the prepared attempt carries no resolved route')
-  // The prepared attempt's own plan fields: the admission schema's plan, read
-  // from the durable row, not from the report's word.
+  // The parent froze the admission plan from the same real prepared row: each
+  // plan dimension of the prepared row must match it exactly.
+  if (prepared.phase !== expectation.frozenPlan.phase) {
+    fail(window, `the prepared plan's phase is '${String(prepared.phase)}', not the frozen '${expectation.frozenPlan.phase}'`)
+  }
+  if (prepared.turn !== expectation.frozenPlan.turn) {
+    fail(window, `the prepared plan's turn is ${String(prepared.turn)}, not the frozen ${String(expectation.frozenPlan.turn)}`)
+  }
+  if (prepared.step !== expectation.frozenPlan.step) {
+    fail(window, `the prepared plan's step is ${String(prepared.step)}, not the frozen ${String(expectation.frozenPlan.step)}`)
+  }
+  if (prepared.sessionCutoffSeq !== expectation.frozenPlan.sessionCutoffSeq) {
+    fail(window, `the prepared plan's sessionCutoffSeq is ${String(prepared.sessionCutoffSeq)}, not the frozen ${String(expectation.frozenPlan.sessionCutoffSeq)}`)
+  }
+  if (!sameValue(prepared.pendingMessageIds, expectation.frozenPlan.pendingMessageIds)) {
+    fail(window, `the prepared plan's pendingMessageIds are not the frozen ones: ${JSON.stringify(prepared.pendingMessageIds)} vs ${JSON.stringify(expectation.frozenPlan.pendingMessageIds)}`)
+  }
   if (typeof prepared.phase !== 'string' || prepared.phase === '') fail(window, 'the prepared attempt carries no phase')
   if (!safeNonNegative(prepared.turn)) fail(window, `the prepared attempt carries no valid turn: ${String(prepared.turn)}`)
   if (!safeNonNegative(prepared.step)) fail(window, `the prepared attempt carries no valid step: ${String(prepared.step)}`)

@@ -51,6 +51,16 @@ export interface PendingBarrier {
   readonly setupAdapterRequests: number
   readonly flushAllTrue: boolean
   readonly flushParticipants: number
+  /** The real prepared row's attempt facts, read before the barrier — the parent's freeze source. */
+  readonly preparedAttempt?: Record<string, unknown>
+  /** The real prepared row's admission plan, read before the barrier. */
+  readonly preparedPlan?: {
+    readonly phase: string
+    readonly turn: number
+    readonly step: number
+    readonly sessionCutoffSeq: number
+    readonly pendingMessageIds: readonly string[]
+  }
 }
 
 export interface ClaimedRejectBarrier {
@@ -112,7 +122,23 @@ export async function drivePendingBarrier(boot: MemberBootResult, adapter: Gated
   const liveUserMessage = noticeId !== undefined && hasUserMessage(liveEvents, noticeId)
   const targetAdapterRequests = adapter.requests.filter(request => JSON.stringify(request).includes(targetBody)).length
   const setupCount = adapter.requests.length - targetAdapterRequests
-  const liveOperationCount = [...boot.storageDomain.get('agent_team')!.table('operations').entries()].length
+  const operations = [...boot.storageDomain.get('agent_team')!.table('operations').entries()]
+    .map(([, value]) => value as unknown as { sequence: number; kind: string; data: Record<string, unknown> })
+    .sort((left, right) => left.sequence - right.sequence)
+  const liveOperationCount = operations.length
+  // The real prepared row the occupancy request wrote before this barrier: the
+  // parent freezes the attempt facts and the admission plan from THIS row, so
+  // the recovery-side evidence can be judged against facts that predate it.
+  const preparedOperation = [...operations].reverse()
+    .find(operation => operation.kind === 'team/route-admission-prepared')
+  const preparedAttempt = preparedOperation?.data.attempt as Record<string, unknown> | undefined
+  const preparedPlan = preparedOperation === undefined ? undefined : {
+    phase: String(preparedOperation.data.phase),
+    turn: Number(preparedOperation.data.turn),
+    step: Number(preparedOperation.data.step),
+    sessionCutoffSeq: Number(preparedOperation.data.sessionCutoffSeq),
+    pendingMessageIds: [...(preparedOperation.data.pendingMessageIds as readonly string[])],
+  }
 
   let flushParticipants = 0
   const offFlush = ctx.on('session/flush', () => { flushParticipants += 1 })
@@ -124,6 +150,7 @@ export async function drivePendingBarrier(boot: MemberBootResult, adapter: Gated
     threadRef: thread.thread.threadRef, noticeId,
     liveEventTypes: typesOf(liveEvents), liveOperationCount, livePending: livePending && !!noticeId, liveUserMessage,
     targetAdapterRequests, setupAdapterRequests: setupCount, flushAllTrue, flushParticipants,
+    ...(preparedAttempt === undefined || preparedPlan === undefined ? {} : { preparedAttempt, preparedPlan }),
   }
 }
 

@@ -7,18 +7,22 @@ const attempt = {
   route: { provider: 'p', model: 'm' },
 } as const
 
+const REASON = "the route admission 'attempt:1' was prepared and never closed; the Session stays stopped"
+
 const expectation: RoutePausedExpectation = {
   window: 'verifier-negative',
   outcome: 'route-paused',
   memberId: 'member:1',
   sessionId: 'session:1',
   declaredReason: 'was prepared and never closed',
+  declaredPauseDetail: REASON,
+  frozenAttempt: attempt,
+  frozenPlan: { phase: 'first', turn: 1, step: 1, sessionCutoffSeq: 4, pendingMessageIds: ['notice:1'] },
   originalDebt: { threadRef: 'thread:debt', messageRef: 'message:debt' },
   noticeQueuedBefore: 1,
   oldInputStillQueued: true,
 }
 
-const REASON = "the route admission 'attempt:1' was prepared and never closed; the Session stays stopped"
 
 /** One evidence bundle that fits the declared window; each control below breaks one fact. */
 const valid = (): RoutePausedEvidence => ({
@@ -123,7 +127,7 @@ describe('N09 stopped-window verifier — the declared outcome is the only accep
     expect(() => verifyRoutePaused({
       ...valid(),
       pause: { ...valid().pause!, detail: 'the route admission was prepared and never closed; the Session stays stopped' },
-    }, expectation)).toThrow(/does not name this run's prepared attempt/)
+    }, expectation)).toThrow(/not the declared exact template/)
   })
 
   it('refuses a live-latch window whose pause detail drifted from the frozen fault fact', () => {
@@ -135,14 +139,14 @@ describe('N09 stopped-window verifier — the declared outcome is the only accep
     expect(() => verifyRoutePaused({
       ...valid(),
       pause: { ...valid().pause!, detail: 'the route association could not be recorded (flush listener rejected (OTHER seam)); the Session stops admitting new normals' },
-    }, live)).toThrow(/not the frozen fault fact/)
+    }, live)).toThrow(/not the declared exact template/)
   })
 
-  it('refuses a pause row whose durable attempt tuple differs from the prepared one', () => {
+  it('refuses a pause row whose durable attempt tuple differs from the parent-frozen one', () => {
     expect(() => verifyRoutePaused({
       ...valid(),
       pause: { ...valid().pause!, attempt: { ...attempt, targetVersion: 3 } },
-    }, expectation)).toThrow(/attempt tuple differs/)
+    }, expectation)).toThrow(/pause attempt is not the parent-frozen attempt/)
   })
 
   it('refuses a prepared attempt without a valid target version', () => {
@@ -158,7 +162,7 @@ describe('N09 stopped-window verifier — the declared outcome is the only accep
       ...valid(),
       prepared: { ...valid().prepared!, attempt: routeless },
       pause: { ...valid().pause!, attempt: routeless },
-    }, expectation)).toThrow(/no resolved route/)
+    }, expectation)).toThrow(/prepared attempt is not the parent-frozen attempt/)
   })
 
   it('refuses a prepared attempt missing its durable attempt facts', () => {
@@ -170,7 +174,76 @@ describe('N09 stopped-window verifier — the declared outcome is the only accep
 
   it('refuses a prepared attempt missing its session cutoff', () => {
     const { sessionCutoffSeq: _dropped, ...preparedWithoutCutoff } = valid().prepared!
-    expect(() => verifyRoutePaused({ ...valid(), prepared: preparedWithoutCutoff }, expectation)).toThrow(/session cutoff/)
+    expect(() => verifyRoutePaused({ ...valid(), prepared: preparedWithoutCutoff }, expectation)).toThrow(/sessionCutoffSeq/)
+  })
+
+  // Both rows drifting together to the same legal values must still fail: the
+  // judgment anchors to the parent-frozen attempt, not to the rows' own
+  // agreement.
+  for (const [field, value] of [
+    ['targetVersion', 999],
+    ['receiptRef', 'receipt:mutated'],
+    ['intent', { provider: 'other-provider', model: 'other-model' }],
+    ['route', { provider: 'other-provider', model: 'other-model' }],
+    ['fromRoute', { provider: 'other-provider', model: 'other-model' }],
+  ] as const) {
+    it(`refuses both attempt rows carrying another ${field}`, () => {
+      const drifted = { ...attempt, [field]: value } as typeof attempt
+      expect(() => verifyRoutePaused({
+        ...valid(),
+        prepared: { ...valid().prepared!, attempt: drifted },
+        pause: { ...valid().pause!, attempt: drifted },
+      }, expectation)).toThrow(/parent-frozen attempt/)
+    })
+  }
+
+  for (const [field, value] of [
+    ['phase', 'migration'],
+    ['turn', 999],
+    ['step', 999],
+    ['sessionCutoffSeq', 999],
+    ['pendingMessageIds', ['not-the-original-notice']],
+  ] as const) {
+    it(`refuses the prepared plan carrying another ${field}`, () => {
+      expect(() => verifyRoutePaused({
+        ...valid(),
+        prepared: { ...valid().prepared!, [field]: value },
+      }, expectation)).toThrow(new RegExp(field))
+    })
+  }
+
+  it('refuses a cold reason that gains an unrelated suffix in all three projections', () => {
+    const expanded = `${REASON}; an unrelated fault`
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      pause: { ...valid().pause!, detail: expanded },
+      application: { kind: 'paused', detail: expanded },
+      stops: [{ kind: 'migration-unsafe', detail: expanded }],
+    }, expectation)).toThrow(/not the declared exact template/)
+  })
+
+  it('refuses a cold reason naming another attempt of the same shape', () => {
+    const wrong = REASON.replace('attempt:1', 'attempt:999999')
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      pause: { ...valid().pause!, detail: wrong },
+      application: { kind: 'paused', detail: wrong },
+      stops: [{ kind: 'migration-unsafe', detail: wrong }],
+    }, expectation)).toThrow(/not the declared exact template/)
+  })
+
+  it('refuses a negative prepared row sequence', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      prepared: { ...valid().prepared!, sequence: -1 },
+    }, expectation)).toThrow(/prepared row sequence/)
+  })
+
+  it('refuses a fractional pause row sequence', () => {
+    expect(() => verifyRoutePaused({
+      ...valid(),
+      pause: { ...valid().pause!, sequence: 0.5 },
+    }, expectation)).toThrow(/pause row sequence/)
   })
 
   it('refuses a fresh fact whose durable ledger row carries another thread', () => {

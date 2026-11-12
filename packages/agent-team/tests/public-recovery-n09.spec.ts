@@ -403,6 +403,8 @@ describe('N09 F02 — a pending splice rederives without stacking', () => {
       flushAllTrue: boolean
       targetMessageRef: string
       debtThreadRef: string
+      preparedAttempt: Record<string, unknown>
+      preparedPlan: { phase: string; turn: number; step: number; sessionCutoffSeq: number; pendingMessageIds: readonly string[] }
     }
     try {
       expect(barrier.ok).toBe(true)
@@ -436,15 +438,21 @@ describe('N09 F02 — a pending splice rederives without stacking', () => {
       expect(recovery.oldBodyRequested).toBe(false)
       // Scope change (2026-11-12): this window stops instead of resuming. The
       // expected outcome is declared here, statically; the verifier refuses a
-      // resumed window, any other stop reason, and every missing witness.
+      // resumed window, any other stop reason, and every missing witness. The
+      // attempt, plan, and exact reason template are frozen from the producer's
+      // real prepared row — read BEFORE the kill, never from the evidence.
       const stopped = recovery.stoppedWindow
       expect(stopped).toBeDefined()
+      const frozenAttemptId = String((barrier.preparedAttempt as { attemptId?: string }).attemptId)
       verifyRoutePaused(stopped!, {
         window: 'N09 F02 pending splice',
         outcome: 'route-paused',
         memberId: barrier.memberId,
         sessionId: barrier.sessionId,
         declaredReason: 'was prepared and never closed',
+        declaredPauseDetail: `the route admission '${frozenAttemptId}' was prepared and never closed, and this Session cannot prove its outcome; the Session stays stopped for explicit recovery`,
+        frozenAttempt: barrier.preparedAttempt,
+        frozenPlan: barrier.preparedPlan,
         originalDebt: { threadRef: barrier.debtThreadRef, messageRef: barrier.targetMessageRef },
         noticeQueuedBefore: 1,
         oldInputStillQueued: true,
@@ -763,6 +771,14 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
       sessionId: barrier.sessionId,
       declaredReason: 'the route association could not be recorded',
       declaredPauseDetail: String((appliedBeforeHeal as { detail?: string }).detail),
+      frozenAttempt: attemptBeforeHeal.attempt!,
+      frozenPlan: {
+        phase: attemptBeforeHeal.phase!,
+        turn: attemptBeforeHeal.turn!,
+        step: attemptBeforeHeal.step!,
+        sessionCutoffSeq: attemptBeforeHeal.sessionCutoffSeq!,
+        pendingMessageIds: attemptBeforeHeal.pendingMessageIds!,
+      },
       originalDebt: { threadRef: barrier.threadRef, messageRef: barrier.mentionRef, unreadCount: debtUnreadBeforeHeal },
       noticeQueuedBefore: noticeQueuedBeforeFact,
       oldInputStillQueued: false,
@@ -863,6 +879,14 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
       sessionId: barrier.sessionId,
       declaredReason: 'the route association could not be recorded',
       declaredPauseDetail: String((appliedBeforeHeal as { detail?: string }).detail),
+      frozenAttempt: attemptBeforeHeal.attempt!,
+      frozenPlan: {
+        phase: attemptBeforeHeal.phase!,
+        turn: attemptBeforeHeal.turn!,
+        step: attemptBeforeHeal.step!,
+        sessionCutoffSeq: attemptBeforeHeal.sessionCutoffSeq!,
+        pendingMessageIds: attemptBeforeHeal.pendingMessageIds!,
+      },
       originalDebt: { threadRef: barrier.threadRef, messageRef: barrier.mentionRef, unreadCount: debtUnreadBeforeHeal },
       noticeQueuedBefore: noticeQueuedBeforeFact,
       oldInputStillQueued: false,
