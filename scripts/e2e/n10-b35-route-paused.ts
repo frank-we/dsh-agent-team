@@ -31,6 +31,13 @@ export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerR
     sequence?: unknown
     kind?: unknown
     requestId?: unknown
+    attemptId?: unknown
+    sessionId?: unknown
+    memberId?: unknown
+    stage?: unknown
+    detail?: unknown
+    threadRef?: unknown
+    targetVersion?: unknown
     data?: {
       attempt?: { attemptId?: unknown; sessionId?: unknown; memberId?: unknown; targetVersion?: unknown }
       stage?: unknown
@@ -38,17 +45,29 @@ export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerR
       thread?: { threadRef?: unknown }
     }
   }
+  // The field carries EITHER a raw ledger operation (`data.attempt…`) OR a
+  // flat row the child already decoded once. A second decode of an already
+  // flat row must not lose the identity (ar 9217 ②), so both shapes resolve
+  // through the same view.
+  const attempt = source.data?.attempt
+    ?? (source.attemptId === undefined ? undefined : {
+      attemptId: source.attemptId, sessionId: source.sessionId,
+      memberId: source.memberId, targetVersion: source.targetVersion,
+    })
   return {
     sequence: typeof source.sequence === 'number' ? source.sequence : null,
     kind: typeof source.kind === 'string' ? source.kind : '',
     requestId: typeof source.requestId === 'string' ? source.requestId : null,
-    attemptId: typeof source.data?.attempt?.attemptId === 'string' ? source.data.attempt.attemptId : null,
-    sessionId: typeof source.data?.attempt?.sessionId === 'string' ? source.data.attempt.sessionId : null,
-    memberId: typeof source.data?.attempt?.memberId === 'string' ? source.data.attempt.memberId : null,
-    stage: typeof source.data?.stage === 'string' ? source.data.stage : null,
-    detail: typeof source.data?.detail === 'string' ? source.data.detail : null,
-    threadRef: typeof source.data?.thread?.threadRef === 'string' ? source.data.thread.threadRef : null,
-    targetVersion: typeof source.data?.attempt?.targetVersion === 'number' ? source.data.attempt.targetVersion : null,
+    attemptId: typeof attempt?.attemptId === 'string' ? attempt.attemptId : null,
+    sessionId: typeof attempt?.sessionId === 'string' ? attempt.sessionId : null,
+    memberId: typeof attempt?.memberId === 'string' ? attempt.memberId : null,
+    stage: typeof source.data?.stage === 'string' ? source.data.stage
+      : typeof source.stage === 'string' ? source.stage : null,
+    detail: typeof source.data?.detail === 'string' ? source.data.detail
+      : typeof source.detail === 'string' ? source.detail : null,
+    threadRef: typeof source.data?.thread?.threadRef === 'string' ? source.data.thread.threadRef
+      : typeof source.threadRef === 'string' ? source.threadRef : null,
+    targetVersion: typeof attempt?.targetVersion === 'number' ? attempt.targetVersion : null,
   }
 }
 

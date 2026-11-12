@@ -1029,6 +1029,11 @@ async function main(): Promise<void> {
       }
       const newFactUnread = inbox.items?.find(item => item.thread?.threadRef === freshFactRef)?.unreadCount ?? 0
       const noticeAdmissionsFinal = noticeAdmissions()
+      // The parent reads the admission counts at the report TOP LEVEL on every
+      // window (the original ar-4341 wiring), so the safe-stop branch
+      // publishes the same top-level fields beside the routePaused block.
+      report.admissionsBefore = before
+      report.admissionsAfter = noticeAdmissionsFinal
       report.outcome = 'route-paused'
       report.routePaused = {
         memberSession: String(sessionId), memberId,

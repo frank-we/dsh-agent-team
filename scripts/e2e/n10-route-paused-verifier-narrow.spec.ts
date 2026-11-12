@@ -57,6 +57,13 @@ test('an accurate safe stop passes the shared verifier', () => {
   assert.equal(verdict.ok, true, verdict.reasons.join(' | '))
 })
 
+test('the REAL report wiring passes: rows already flat-decoded by the child keep identity (ar 9217 ②)', () => {
+  const flat = [PREPARED, PAUSED, FACT_STARTED].map(row => decodeLedgerOperationRow(row))
+  assert.notEqual(flat[0]!.attemptId, null, 'the flat decode lost the prepared identity')
+  const verdict = verifyRoutePausedOutcome({ report: report({ rows: flat }), expectation: observer() })
+  assert.equal(verdict.ok, true, verdict.reasons.join(' | '))
+})
+
 test('decodeLedgerOperationRow reads raw fields and leaves absent ones null', () => {
   const row = decodeLedgerOperationRow(PAUSED)
   assert.equal(row.sequence, 7)
