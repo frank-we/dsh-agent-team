@@ -602,6 +602,12 @@ for (const window of WINDOWS) {
     producerRun.memberSessionObtained = true
     producerRun.memberId = (barrier as { memberId?: unknown }).memberId
     producerRun.memberIdObtained = true
+    // ar 9419: the producer froze the ORIGINAL target's thread/message identity
+    // at its own startThread return; the parent carries it into the verifier
+    // expectation and the recovery child's env — never the recovery report.
+    const originalTarget = (barrier as { originalTarget?: { threadRef?: unknown; messageRef?: unknown } }).originalTarget
+    const frozenDebtThreadRef = String(originalTarget?.threadRef ?? '')
+    const frozenDebtMessageRef = String(originalTarget?.messageRef ?? '')
     console.log(`PROBE_B35_PRODUCER_${window.mode.toUpperCase()}`, JSON.stringify(barrier))
     expect(barrier.ok, 'the producer failed before the barrier').toBe(true)
     expect(barrier.agentTeamMounted, 'the Team Host did not mount on the producer').toBe(true)
@@ -870,6 +876,7 @@ for (const window of WINDOWS) {
     const recovery = spawnB35(b35ChildPath(CHILD),
       b35Env(world, {
         N10_B35_ROLE: 'recovery', N10_B35_MODE: window.mode, N10_B35_SCRIPT: recoveryScript,
+        N10_B35_DEBT_THREAD_REF: frozenDebtThreadRef,
       }), b35RenderedDir())
     spawnedChildren.push(recovery)
     const recovered = await boundedReport(recovery, 'recovery')
@@ -901,6 +908,8 @@ for (const window of WINDOWS) {
           memberSession,
           memberId: producerRun.memberIdObtained === true ? String(producerRun.memberId) : '',
           expectRecoveryBefore: window.expectRecoveryBefore,
+          originalDebtThreadRef: frozenDebtThreadRef,
+          originalDebtMessageRef: frozenDebtMessageRef,
           // R1: RAW observer operations — the ONE verifier decodes both sides.
           observerOperations: ((observed.ledger as { operations?: { ok?: unknown; rows?: unknown } })
             .operations?.rows ?? []) as ReadonlyArray<unknown>,

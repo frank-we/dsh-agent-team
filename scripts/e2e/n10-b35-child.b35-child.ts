@@ -977,7 +977,9 @@ async function main(): Promise<void> {
       const deadline = Date.now() + 30_000
       let deviceFailed: string | undefined
       let operations: ReturnType<typeof readLedgerOperations> = readLedgerOperations(world.ledger)
-      while (!(operations.ok === true && operations.rows.some(row => row.kind === 'team/route-admission-paused'))) {
+      const hasPauseRow = (read: ReturnType<typeof readLedgerOperations>): boolean => read.ok === true
+        && read.rows.some(row => (row as { kind?: unknown }).kind === 'team/route-admission-paused')
+      while (!hasPauseRow(operations)) {
         if (Date.now() > deadline) {
           deviceFailed = 'the durable route pause was not observable within the shared budget'
           break
@@ -1051,12 +1053,13 @@ async function main(): Promise<void> {
         const inbox = scope.agentTeam.inboxForAgent(agent!, { workspaceId: workspaceId as never }) as {
           items?: ReadonlyArray<{ thread?: { threadRef?: unknown }; unreadCount?: unknown }>
         }
+        // ar 9419: the debt item is located by the PARENT-FROZEN threadRef
+        // (env), never by a body-keyword guess; the marker stays as a
+        // disclosure-only fallback record.
+        const frozenDebtThreadRef = process.env.N10_B35_DEBT_THREAD_REF ?? ''
         const targetMarker = process.env.N10_B35_TARGET_MARKER ?? ''
-        const splicedBodies = events().filter(event => event.type === 'agent/inbox/spliced')
-          .map(event => JSON.stringify(event.data ?? {}))
-        const threadBody = (threadRef: unknown): string =>
-          splicedBodies.filter(body => body.includes(String(threadRef ?? ''))).join('\n')
-        const debtItem = inbox.items?.find(item => targetMarker !== '' && threadBody(item.thread?.threadRef).includes(targetMarker))
+        const debtItem = inbox.items?.find(item => frozenDebtThreadRef !== ''
+          && item.thread?.threadRef === frozenDebtThreadRef)
         const factThreadRef = String((freshFact as { thread?: { threadRef?: string } }).thread?.threadRef ?? '')
         const factItem = inbox.items?.find(item => item.thread?.threadRef === factThreadRef)
         // The debt's REAL message identity: its thread's ledger anchor — derived, never invented.
@@ -1327,10 +1330,14 @@ async function main(): Promise<void> {
       checkpointFlushCompletions += 1
       return undefined
     })
-    await scope.agentTeam.startThread({
+    const coldTarget = await scope.agentTeam.startThread({
       requestId: 'b35-append-cold-thread' as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: `@b35-worker the append-cold window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
+    report.originalTarget = {
+      threadRef: String((coldTarget as { thread?: { threadRef?: unknown } }).thread?.threadRef ?? ''),
+      messageRef: String((coldTarget as { message?: { messageRef?: unknown } }).message?.messageRef ?? ''),
+    }
     await waitFor('the checkpoint hold to be entered after the intake append', () => checkpointHoldEntered)
     report.adapterRequests = adapter.requests
     report.claimed = claimedCold
@@ -1412,10 +1419,14 @@ async function main(): Promise<void> {
         reason: 'external fault injection, disclosed: the shipped writer\'s next durable append fails with EACCES' }
       return next()
     })
-    await scope.agentTeam.startThread({
+    const unflushedTarget = await scope.agentTeam.startThread({
       requestId: 'b35-append-unflushed-thread' as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: `@b35-worker the append-unflushed window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
+    report.originalTarget = {
+      threadRef: String((unflushedTarget as { thread?: { threadRef?: unknown } }).thread?.threadRef ?? ''),
+      messageRef: String((unflushedTarget as { message?: { messageRef?: unknown } }).message?.messageRef ?? ''),
+    }
     // N-1 barrier (ar 6350) + N-I1 identity barrier + N-I2 (ar card
     // message:88919ba5): report only when the target live input exists, the
     // adapter stayed cold, the unique target user/message is observed, the
@@ -1626,10 +1637,14 @@ async function main(): Promise<void> {
     // user append with no request / not persisted: the notice is appended as a
     // user message, the adapter's stream is held in flight, so no completed
     // request and no flush settle before the kill.
-    await scope.agentTeam.startThread({
+    const target = await scope.agentTeam.startThread({
       requestId: 'b35-append-thread' as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: `@b35-worker the append window body ${process.env.N10_B35_TARGET_MARKER ?? ''}`,
     })
+    report.originalTarget = {
+      threadRef: String((target as { thread?: { threadRef?: unknown } }).thread?.threadRef ?? ''),
+      messageRef: String((target as { message?: { messageRef?: unknown } }).message?.messageRef ?? ''),
+    }
     await waitFor('the appended user message with its request held in flight',
       () => adapter.requests > 0 && noticeAdmissions() > 0)
     report.adapterRequests = adapter.requests
