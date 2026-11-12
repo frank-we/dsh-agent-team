@@ -38,7 +38,7 @@ const PREPARED = {
 const PAUSED = {
   sequence: 7, kind: 'team/route-admission-paused', requestId: 'route-paused:1',
   actor: { kind: 'host' },
-  data: { attempt: PREPARED.data.attempt, stage: 'commit-unknown', detail: 'prepared and never closed; cannot prove its outcome' },
+  data: { attempt: PREPARED.data.attempt, stage: 'commit-unknown', detail: `the route admission '${ATTEMPT}' was prepared and never closed, and this Session cannot prove its outcome` },
 }
 const FACT_STARTED = {
   sequence: 8, kind: 'team/thread-started', requestId: FACT_REQUEST,
@@ -53,8 +53,8 @@ const routePaused = (overrides: Record<string, unknown> = {}) => ({
   freshFactWorkspaceId: WORKSPACE, freshFactProjectRef: 'project:1',
   originalDebt: { found: true, threadRef: DEBT_THREAD, messageRef: DEBT_MESSAGE, unreadCount: 1 },
   newFactUnread: 1,
-  routeApplication: { kind: 'paused', detail: `attempt ${ATTEMPT} was prepared and never closed` },
-  memberDiagnostics: [{ sessionId: SESSION, diagnostic: { class: 'route-admission-paused', detail: `attempt ${ATTEMPT} was prepared and never closed; the Session stays stopped` } }],
+  routeApplication: { kind: 'paused', detail: PAUSED.data.detail },
+  memberDiagnostics: [{ sessionId: SESSION, diagnostic: { class: 'route-admission-paused', detail: PAUSED.data.detail } }],
   adapterRequestsBefore: 0, adapterRequestsAfter: 0,
   admissionsBefore: 1, admissionsAfter: 1,
   sessionEventsAfter: [{ seq: 9, type: 'turn/end' }],
@@ -278,7 +278,7 @@ test('a failed observer read is refused (R2.6)', () => {
 })
 
 
-test('R3: the debt ledger row removed is refused (ar #1)', () => {
+test('R3: the debt ledger row removed is refused', () => {
   const verdict = verifyRoutePausedOutcome({ report: ship({}, [PREPARED, PAUSED, FACT_STARTED], false), expectation: expectation() })
   assert.equal(verdict.ok, false)
   assert.ok(verdict.reasons.some(reason => reason.includes('no anchor')))
@@ -300,7 +300,7 @@ test('R3: a fresh fact moved to another Workspace is refused (ar #3)', () => {
   assert.ok(verdict.reasons.some(reason => reason.includes('Workspace')))
 })
 
-test('R2: a paused application with a foreign cause is refused (ar #4)', () => {
+test('R2: a paused application with a foreign cause is refused', () => {
   const verdict = verifyRoutePausedOutcome({
     report: ship({ routePaused: routePaused({
       routeApplication: { kind: 'paused', detail: 'capacity unknown for this window' },

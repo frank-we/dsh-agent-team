@@ -1099,6 +1099,29 @@ async function main(): Promise<void> {
         })}\n`, () => process.exit(0))
         return
       }
+      // The tail flush: same deadline, BEFORE the final report, real return recorded.
+      let flushReturnValue: unknown
+      try {
+        await bounded('the final evidence flush', async () => {
+          flushReturnValue = await ctx.sessions.flush(agent!.session)
+        })
+      } catch (error) { finalFlushBounded = `failed: ${String(error)}` }
+      if (deviceFailed === undefined) {
+        finalFlushBounded = flushReturnValue === true || `the final flush returned ${String(flushReturnValue)}, not true`
+        if (finalFlushBounded !== true) deviceFailed = String(finalFlushBounded)
+      }
+      if (deviceFailed !== undefined) {
+        stage('recovery-safe-stop-device-failed')
+        process.stdout.write(`${JSON.stringify({
+          ...report, ok: false,
+          reason: deviceFailed,
+          convergence, finalFlushBounded,
+          adapterRequestsBefore: adapterBefore, adapterRequestsAfter: adapter.requests,
+          admissionsBefore: before, admissionsAfter: noticeAdmissions(),
+          ledgerOperations: finalOperations,
+        })}\n`, () => process.exit(0))
+        return
+      }
       const noticeAdmissionsFinal = noticeAdmissions()
       report.admissionsBefore = before
       report.admissionsAfter = noticeAdmissionsFinal
@@ -1119,11 +1142,6 @@ async function main(): Promise<void> {
       // R1: the rows travel as RAW operations; the verifier does the only decode. The report is the completion point.
       report.ledgerOperations = { ok: true, rows: (finalOperations as { rows: ReadonlyArray<unknown> }).rows }
       report.freshBatches = noticeAdmissionsFinal - before
-      // The tail flush is part of THIS device run: bounded by the same deadline, outcome recorded.
-      try {
-        await bounded('the final evidence flush', () => ctx.sessions.flush(agent!.session))
-        finalFlushBounded = deviceFailed === undefined
-      } catch (error) { finalFlushBounded = `failed: ${String(error)}` }
       process.stdout.write(`${JSON.stringify(report)}\n`, () => process.exit(0))
       return
     }

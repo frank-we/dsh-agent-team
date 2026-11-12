@@ -195,7 +195,7 @@ export function verifyRoutePausedOutcome(input: {
   if (originalDebt.found !== true || !isText(originalDebt.threadRef) || !isText(originalDebt.messageRef)) {
     refuse('the report does not bind the ORIGINAL debt thread/message identity')
   }
-  // The debt identity is the PARENT'S frozen one — a self-selected substitute fails.
+  // The debt identity is the PARENT'S frozen one.
   if (originalDebt.threadRef !== expectation.originalDebtThreadRef
     || originalDebt.messageRef !== expectation.originalDebtMessageRef) {
     refuse(`the reported original debt (${String(originalDebt.threadRef)}/${String(originalDebt.messageRef)}) is not the frozen original (${expectation.originalDebtThreadRef}/${expectation.originalDebtMessageRef})`)
@@ -212,6 +212,10 @@ export function verifyRoutePausedOutcome(input: {
     .find(row => row.kind === THREAD_STARTED && row.threadRef === expectation.originalDebtThreadRef)
   if (observerDebtRow === undefined || (observerDebtRow.workspaceId ?? null) !== expectation.originalWorkspaceId) {
     refuse(`the observer's debt thread lives in ${String(observerDebtRow?.workspaceId)}, not the frozen original ${expectation.originalWorkspaceId}`)
+  }
+  // re 9594: the observer's debt row also carries the FROZEN project.
+  if (observerDebtRow !== undefined && (observerDebtRow.projectRef ?? null) !== expectation.originalProjectRef) {
+    refuse(`the observer's debt thread carries Project ${String(observerDebtRow?.projectRef)}, not the frozen original ${expectation.originalProjectRef}`)
   }
   if (!isText(paused.freshFactWorkspaceId) || paused.freshFactWorkspaceId === null) {
     refuse('the fresh fact carries no Workspace binding')
@@ -250,13 +254,11 @@ export function verifyRoutePausedOutcome(input: {
   if (convergence.completed !== true) {
     refuse(`the observation did not converge within the shared budget: ${String(convergence.reason ?? 'no convergence record')}`)
   }
-  // R5: the tail flush is part of the same budget — its failure is a verdict input, not a footnote.
   if (paused.finalFlushBounded !== true) {
     refuse(`the final evidence flush did not complete within the shared budget: ${String(paused.finalFlushBounded)}`)
   }
   const application = (paused.routeApplication ?? {}) as { kind?: unknown; code?: unknown; detail?: unknown }
   if (application.kind !== 'paused') refuse(`the member model target application is not paused: ${String(application.kind)}`)
-  // R2: a bare paused label proves nothing; the attempt binding is judged after the ledger decode.
   const diagnostics = Array.isArray(paused.memberDiagnostics) ? paused.memberDiagnostics : undefined
   if (diagnostics === undefined) {
     refuse('the report carries no member diagnostics projection')
@@ -288,6 +290,10 @@ export function verifyRoutePausedOutcome(input: {
   }
   if (recoveryAnchor === undefined || recoveryAnchor.workspaceId !== expectation.originalWorkspaceId) {
     refuse(`the recovery's debt thread lives in ${String(recoveryAnchor?.workspaceId)}, not the frozen original ${expectation.originalWorkspaceId}`)
+  }
+  // re 9594 ③: the recovery's debt row must also carry the FROZEN project.
+  if (recoveryAnchor !== undefined && recoveryAnchor.projectRef !== expectation.originalProjectRef) {
+    refuse(`the recovery's debt thread carries Project ${String(recoveryAnchor.projectRef)}, not the frozen original ${expectation.originalProjectRef}`)
   }
   const preparedRows = rows.filter(row => row.kind === PREPARED)
   const pausedRows = rows.filter(row => row.kind === PAUSED)
@@ -341,25 +347,25 @@ export function verifyRoutePausedOutcome(input: {
     if (!isText(application.detail) || !application.detail.includes(pause.attemptId ?? '')) {
       refuse(`the paused application's reason does not name this attempt (${String(pause.attemptId)}): ${String(application.detail)}`)
     }
-    // ar 9573 ⑥: the id alone is not the cause — the accurate route-admission reason must ride alongside.
-    if (!/prepared and never closed|cannot prove its outcome|route admission/i.test(application.detail)) {
-      refuse(`the paused application's reason is not the accurate route-admission stop cause: ${String(application.detail)}`)
-    }
+    // re 9594: the projection must carry THIS attempt's durable pause detail verbatim.
     const ownRow = diagnostics?.find(entry =>
       String((entry as { sessionId?: unknown }).sessionId ?? '') === expectation.memberSession)
     const ownDiagnostic = ownRow === undefined ? undefined
       : (ownRow as { diagnostic?: { class?: unknown; detail?: unknown } | null }).diagnostic ?? undefined
-    if (ownDiagnostic !== null && ownDiagnostic !== undefined
-      && (!isText(ownDiagnostic.detail) || !String(ownDiagnostic.detail).includes(pause.attemptId ?? '')
-        || !/prepared and never closed|cannot prove its outcome|route admission/i.test(String(ownDiagnostic.detail)))) {
-      refuse(`the member diagnostic's detail is not this attempt's accurate route-admission cause (${String(pause.attemptId)})`)
-    }
     // The version-0 contract: receiptRef absent exactly when version is 0.
     if ((bound.targetVersion === 0) !== (bound.receiptRef === null)) {
       refuse(`the prepared attempt's receiptRef/receiptless state disagrees with targetVersion ${String(bound.targetVersion)}`)
     }
     if (pause.stage !== COMMIT_UNKNOWN) refuse(`the pause stage is not ${COMMIT_UNKNOWN}: ${String(pause.stage)}`)
     if (!isText(pause.detail)) refuse('the pause carries no diagnostic detail')
+    // re 9594: both projections equal the pause row's real detail — no id/keyword shortcut.
+    if (application.detail !== pause.detail) {
+      refuse(`the paused application's detail differs from the durable pause detail (${String(application.detail)})`)
+    }
+    if (ownDiagnostic !== null && ownDiagnostic !== undefined
+      && ownDiagnostic.detail !== pause.detail) {
+      refuse(`the member diagnostic's detail differs from the durable pause detail (${String(ownDiagnostic.detail)})`)
+    }
     // R2.4: sequences are REQUIRED safe integers, ordered prepared < pause < fresh fact; NaN or missing never passes.
     if (!isSafeInteger(bound.sequence) || !isSafeInteger(pause.sequence)) {
       refuse('the prepared/pause sequences are missing or not safe integers')
@@ -387,13 +393,16 @@ export function verifyRoutePausedOutcome(input: {
       if (freshStart.workspaceId === null || freshStart.workspaceId !== paused.freshFactWorkspaceId) {
         refuse(`the new fact's ledger Workspace is ${String(freshStart.workspaceId)}, not the reported ${String(paused.freshFactWorkspaceId)}`)
       }
-      // R3: the SAME workspace AND project as the original debt's anchor row —
-      // a joint swap to a foreign workspace/project still fails.
+      // R3: the SAME workspace AND project as the original debt's anchor row.
       if (recoveryAnchor !== undefined && freshStart.workspaceId !== recoveryAnchor.workspaceId) {
         refuse(`the fresh fact's Workspace ${String(freshStart.workspaceId)} differs from the original ledger's ${String(recoveryAnchor.workspaceId)}`)
       }
       if (paused.freshFactProjectRef !== expectation.originalProjectRef) {
         refuse(`the fresh fact's Project ${String(paused.freshFactProjectRef)} is not the frozen original ${expectation.originalProjectRef}`)
+      }
+      // re 9594: the fresh fact's project is the PARENT'S frozen value.
+      if (freshStart.projectRef !== expectation.originalProjectRef) {
+        refuse(`the fresh fact's Project ${String(freshStart.projectRef)} is not the frozen original ${expectation.originalProjectRef}`)
       }
       if (recoveryAnchor !== undefined && freshStart.projectRef !== recoveryAnchor.projectRef) {
         refuse(`the fresh fact's Project ${String(freshStart.projectRef)} differs from the original ledger's ${String(recoveryAnchor.projectRef)}`)
