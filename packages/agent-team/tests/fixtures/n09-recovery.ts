@@ -78,6 +78,42 @@ async function main(): Promise<void> {
     await agent.whenIdle()
 
     const status = boot.ctx.agentTeam.members().find(entry => entry.member.memberId === (process.env.N09_MEMBER ?? ''))!
+    // Read-only witness of the durable route ledger: the rows exactly as the
+    // operations table holds them, ordered by sequence. Nothing here derives a
+    // second admission truth; the assertions decide what the rows mean.
+    const readRouteRows = (): Array<Record<string, unknown>> => [...boot.storageDomain.get('agent_team')!.table('operations').entries()]
+      .map(([, value]) => value as unknown as { sequence: number; kind: string; data: Record<string, unknown> })
+      .filter(operation => operation.kind.startsWith('team/route-'))
+      .sort((left, right) => left.sequence - right.sequence)
+      .map(operation => {
+        const attempt = operation.data.attempt as { attemptId?: string; sessionId?: string; memberId?: string; route?: unknown } | undefined
+        return {
+          sequence: operation.sequence, kind: operation.kind,
+          ...(attempt?.attemptId === undefined ? {} : { attemptId: attempt.attemptId }),
+          ...(attempt?.sessionId === undefined ? {} : { sessionId: attempt.sessionId }),
+          ...(attempt?.memberId === undefined ? {} : { memberId: attempt.memberId }),
+          ...(attempt?.route === undefined ? {} : { route: attempt.route }),
+          ...(operation.data.phase === undefined ? {} : { phase: operation.data.phase }),
+          ...(operation.data.turn === undefined ? {} : { turn: operation.data.turn }),
+          ...(operation.data.step === undefined ? {} : { step: operation.data.step }),
+          ...(operation.data.stage === undefined ? {} : { stage: operation.data.stage }),
+          ...(operation.data.detail === undefined ? {} : { detail: operation.data.detail }),
+          ...(operation.data.settlementType === undefined ? {} : { settlementType: operation.data.settlementType }),
+          ...(operation.data.settlementSeq === undefined ? {} : { settlementSeq: operation.data.settlementSeq }),
+          ...(operation.data.headerSeq === undefined ? {} : { headerSeq: operation.data.headerSeq }),
+        }
+      })
+    const sessionCounts = (): { headers: number; userMessages: number; assistantMessages: number; turnEnds: number } => {
+      const events = agent.session.ownEvents() as unknown as ReadonlyArray<{ type?: string }>
+      const count = (type: string): number => events.filter(event => event.type === type).length
+      return { headers: count('request/header'), userMessages: count('user/message'), assistantMessages: count('assistant/message'), turnEnds: count('turn/end') }
+    }
+    const sessionAtActivation = sessionCounts()
+    const routeRowsAtActivation = readRouteRows()
+    const eventSeqs = (type: string): number[] => (agent.session.ownEvents() as unknown as ReadonlyArray<{ type?: string; seq?: number }>)
+      .filter(event => event.type === type).map(event => Number(event.seq))
+    const settlementsAtActivation = eventSeqs('assistant/message')
+    const headersAtActivation = eventSeqs('request/header')
     // F15: the write fence across the recovery window. The stored notice's
     // bodies were cropped before the kill, so an active Member write is
     // refused until an explicit read lands — the fence holds through the
@@ -165,13 +201,25 @@ async function main(): Promise<void> {
     let newRequestSummaries: Array<{ hasOldBody: boolean; hasNewBody: boolean; noticeHead?: string }> = []
     let repairedState: { stopClassBeforeRepair: string | null; stopCleared: boolean; repairedRequests: number; repairedBodyPresented: boolean } | undefined
     let omittedFooter: string | null = null
+    let stoppedWindow: Record<string, unknown> | undefined
     if (assertNewFact) {
+      // Observe the typed stops this new fact's own automatic path throws; the
+      // listener never constructs one. It is registered before the fact so a
+      // refusal during that delivery is the window's evidence, not a replay.
+      const routeStops: Array<{ kind: string; detail?: string }> = []
+      const offStop = boot.ctx.on('agent/error', payload => {
+        if (payload.agent !== agent) return
+        const stop = (payload.error as { stop?: { kind?: unknown; detail?: unknown } }).stop
+        if (stop === undefined) return
+        routeStops.push({ kind: String(stop.kind), ...(typeof stop.detail === 'string' ? { detail: stop.detail } : {}) })
+      })
       const started = await boot.ctx.agentTeam.startThread({
         requestId: requestId('n09-recovery-new-thread'), workspaceId: boot.workspaceId, projectRef: projectRef as never,
         kind: 'discussion', body: `@${handle} ${NEW_BODY}`,
       })
       if (started.kind !== 'committed') throw new Error(`new-fact Thread did not commit: ${JSON.stringify(started)}`)
       await agent.whenIdle()
+      offStop()
       newBodyRequested = adapter.requests.slice(requestsBefore).some(request => JSON.stringify(request).includes(NEW_BODY))
       oldBodyStillQueued = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
         .some(message => JSON.stringify(message).includes(oldBody))
@@ -189,6 +237,69 @@ async function main(): Promise<void> {
         .map(message => message.content?.map(part => part.text ?? '').join('\n') ?? '')
       const footer = freshNotices.map(text => /Direct Team signals? not expanded: (\d+)/.exec(text)?.[1]).find(match => match !== undefined)
       omittedFooter = footer ?? null
+      // The stopped window's own evidence: its public projection, its typed
+      // stops, its read-only ledger rows, its original Session and the fresh
+      // fact's own durable row. Nothing below derives a second admission truth.
+      const memberId = process.env.N09_MEMBER
+      const application = memberId === undefined || memberId === '' ? undefined
+        : boot.ctx.agentTeam.memberModelTarget({ memberId: memberId as never, workspaceId: boot.workspaceId }).application
+      const queuedAfter = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => message.id)
+      const queuedTextsAfter = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => JSON.stringify(message.content))
+      const events = agent.session.ownEvents() as unknown as ReadonlyArray<{ type?: string; seq?: number; data?: unknown }>
+      const freshFactRow = [...boot.storageDomain.get('agent_team')!.table('operations').entries()]
+        .map(([, value]) => value as unknown as { sequence: number; kind: string; data: { thread?: { threadRef?: string } } })
+        .find(operation => operation.kind === 'team/thread-started'
+          && operation.data.thread?.threadRef === started.thread.threadRef)
+      const routeRows = readRouteRows()
+      const newest = (kind: string): Record<string, unknown> | undefined => routeRows.filter(row => row.kind === kind).at(-1)
+      const preparedRow = newest('team/route-admission-prepared')
+      const pauseRow = newest('team/route-admission-paused')
+      const associationRow = newest('team/route-request-associated')
+      const committedRow = newest('team/route-migration-committed')
+      const pauseSequence = Number(pauseRow?.sequence ?? Number.POSITIVE_INFINITY)
+      const sessionAfterFact = sessionCounts()
+      const freshFactUnread = boot.ctx.agentTeam.inboxForAgent(agent, { workspaceId: boot.workspaceId }).items
+        .find(item => item.thread.threadRef === started.thread.threadRef)?.unreadCount ?? 0
+      stoppedWindow = {
+        actor: { memberId: process.env.N09_MEMBER ?? null, sessionId },
+        prepared: preparedRow === undefined ? undefined : {
+          sequence: preparedRow.sequence, attemptId: preparedRow.attemptId, sessionId: preparedRow.sessionId,
+          memberId: preparedRow.memberId, phase: preparedRow.phase, turn: preparedRow.turn, step: preparedRow.step,
+        },
+        pause: pauseRow === undefined ? undefined : {
+          sequence: pauseRow.sequence, attemptId: pauseRow.attemptId, stage: pauseRow.stage, detail: pauseRow.detail,
+        },
+        association: associationRow === undefined ? undefined : { sequence: associationRow.sequence, attemptId: associationRow.attemptId },
+        committed: committedRow === undefined ? undefined : { sequence: committedRow.sequence },
+        ledgerAtActivation: routeRowsAtActivation,
+        ledgerAfterFact: routeRows,
+        application,
+        stops: routeStops,
+        diagnosticClass: status?.diagnostic?.class ?? null,
+        requests: { before: requestsBefore, after: adapter.requests.length },
+        admission: {
+          preparedRowsAfter: routeRows.filter(row => row.kind === 'team/route-admission-prepared' && Number(row.sequence) > pauseSequence).length,
+          userMessagesBefore: sessionAtActivation.userMessages,
+          userMessagesAfter: sessionAfterFact.userMessages,
+        },
+        input: {
+          noticeId: process.env.N09_OLD_NOTICE ?? null,
+          noticeQueuedBefore: process.env.N09_OLD_NOTICE === undefined ? -1 : queuedBefore.filter(id => id === process.env.N09_OLD_NOTICE).length,
+          noticeQueuedAfter: process.env.N09_OLD_NOTICE === undefined ? -1 : queuedAfter.filter(id => id === process.env.N09_OLD_NOTICE).length,
+          queuedBefore, queuedAfter,
+          oldBodyRequested: oldBodyRequestedBefore,
+          oldBodyStillQueued,
+        },
+        freshFact: { threadRef: started.thread.threadRef, sequence: freshFactRow?.sequence, commitKind: started.kind, unread: freshFactUnread },
+        session: {
+          settlementsBefore: settlementsAtActivation,
+          settlementsAfter: events.filter(event => event.type === 'assistant/message').map(event => event.seq),
+          headersBefore: headersAtActivation,
+          headersAfter: events.filter(event => event.type === 'request/header').map(event => event.seq),
+          turnEndsAfter: events.filter(event => event.type === 'turn/end').map(event => ({ seq: event.seq, reason: (event.data as { reason?: unknown } | undefined)?.reason })),
+        },
+        store: { ledger: boot.ledgerSqlitePath, sessions: `${boot.root}/sessions`, witness: boot.ledgerSqlitePath !== undefined },
+      }
     }
 
     // The fault-keeping window: a brand-new external fact arrives while the
@@ -236,7 +347,7 @@ async function main(): Promise<void> {
       oldBodyRequested: oldBodyRequestedBefore,
       recoveryNotices: recoveryNotice,
       control,
-      ...(assertNewFact ? { newBodyRequested, oldBodyStillQueued, newRequestCount: adapter.requests.length - requestsBefore, newRequestSummaries, omittedFooter } : {}),
+      ...(assertNewFact ? { newBodyRequested, oldBodyStillQueued, newRequestCount: adapter.requests.length - requestsBefore, newRequestSummaries, omittedFooter, stoppedWindow } : {}),
       ...(fence === undefined ? {} : { fence }),
     }
     process.stdout.write(JSON.stringify(report) + '\n')

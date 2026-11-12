@@ -59,6 +59,7 @@ async function main(): Promise<void> {
       livePending: barrier.livePending,
       liveUserMessage: barrier.liveUserMessage,
       targetAdapterRequests: barrier.targetAdapterRequests,
+      setupAdapterRequests: barrier.setupAdapterRequests,
       flushAllTrue: barrier.flushAllTrue,
       flushParticipants: barrier.flushParticipants,
     }

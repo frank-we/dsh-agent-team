@@ -38,6 +38,7 @@ import { formatTeamTimestamp } from '../src/time-format.ts'
 import { GatedAdapter, ScriptedAdapter, requestId, textResponse } from './helpers/member-boot.ts'
 import { realHarness, realHarnessFastRelease, waitFor } from './helpers/member-harness.ts'
 import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-scenario.ts'
+import { verifyRoutePaused, type RouteAttemptRow, type RoutePauseRow, type RoutePausedEvidence, type RoutePausedExpectation } from './helpers/n09-route-paused-verifier.ts'
 import { startHoldableMaintenance } from './helpers/n03-admission.ts'
 import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
 import type { AgentTeamMainTimelineEntry } from '../src/types/requests-results.ts'
@@ -113,6 +114,7 @@ interface N09RecoveryReport {
   newBodyRequested?: boolean
   oldBodyStillQueued?: boolean
   newRequestCount?: number
+  stoppedWindow?: RoutePausedEvidence
 }
 
 interface N09ControlBarrier extends N09Barrier {
@@ -136,6 +138,141 @@ async function runRecovery(env: Record<string, string>): Promise<N09RecoveryRepo
   const exit = await boundedWait(spawned.exit, 30_000, 'n09 recovery exit')
   if (exit.code !== 0) throw new Error(`recovery exited code=${String(exit.code)} signal=${String(exit.signal)}\nreport: ${JSON.stringify(report)}\nstderr:\n${spawned.stderr()}`)
   return report as unknown as N09RecoveryReport
+}
+
+// Read-only witness of the durable ledger, decoded from the operations table
+// the composition actually writes to. Nothing here derives a second truth.
+type LedgerView = { readonly storageDomain: { get: (name: string) => { table: (name: string) => { entries: () => Iterable<[string, unknown]> } } | undefined } }
+
+const readOperations = (harness: unknown): Array<{ sequence: number; kind: string; data: Record<string, unknown> }> => {
+  const domain = (harness as LedgerView).storageDomain.get('agent_team')
+  if (domain === undefined) throw new Error('the agent_team storage domain is not composed')
+  return [...domain.table('operations').entries()]
+    .map(([, value]) => value as unknown as { sequence: number; kind: string; data: Record<string, unknown> })
+    .sort((left, right) => left.sequence - right.sequence)
+}
+
+const readRouteRows = (harness: unknown): Array<RoutePauseRow & { kind: string; sessionId?: string; memberId?: string; phase?: string; turn?: number; step?: number }> =>
+  readOperations(harness)
+    .filter(operation => operation.kind.startsWith('team/route-'))
+    .map(operation => {
+      const attempt = operation.data.attempt as { attemptId?: string; sessionId?: string; memberId?: string } | undefined
+      const optional = (value: unknown): value is string | number => typeof value === 'string' || typeof value === 'number'
+      return {
+        sequence: operation.sequence, kind: operation.kind,
+        ...(optional(attempt?.attemptId) ? { attemptId: attempt!.attemptId as string } : {}),
+        ...(optional(attempt?.sessionId) ? { sessionId: attempt!.sessionId as string } : {}),
+        ...(optional(attempt?.memberId) ? { memberId: attempt!.memberId as string } : {}),
+        ...(optional(operation.data.phase) ? { phase: operation.data.phase as string } : {}),
+        ...(optional(operation.data.turn) ? { turn: operation.data.turn as number } : {}),
+        ...(optional(operation.data.step) ? { step: operation.data.step as number } : {}),
+        ...(optional(operation.data.stage) ? { stage: operation.data.stage as string } : {}),
+        ...(optional(operation.data.detail) ? { detail: operation.data.detail as string } : {}),
+      }
+    })
+
+const sessionSeqs = (agent: Agent, type: string): number[] =>
+  (agent.session.ownEvents() as unknown as ReadonlyArray<{ type?: string; seq?: number }>)
+    .filter(event => event.type === type).map(event => Number(event.seq))
+
+/**
+ * Drive one fresh external fact after a stopped window and collect the evidence
+ * the verifier reads. The typed stops are observed, never constructed.
+ */
+async function observeStoppedFreshFact(args: {
+  readonly harness: Awaited<ReturnType<typeof realHarness>>
+  readonly adapter: { readonly requests: ReadonlyArray<unknown> }
+  readonly agent: Agent
+  readonly projectRef: string
+  readonly memberId: string
+  readonly handle: string
+  readonly requestId: string
+  readonly body: string
+  readonly attemptId: string
+  readonly noticeId: string | null
+  readonly noticeQueuedBefore: number
+  readonly oldBody: string
+}): Promise<RoutePausedEvidence> {
+  const { harness, agent, adapter } = args
+  const requestsBefore = adapter.requests.length
+  const headersBefore = sessionSeqs(agent, 'request/header')
+  const settlementsBefore = sessionSeqs(agent, 'assistant/message')
+  const userMessagesBefore = sessionSeqs(agent, 'user/message').length
+  const queuedBefore = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => message.id)
+  const stops: Array<{ kind: string; detail?: string }> = []
+  const offStop = harness.ctx.on('agent/error', payload => {
+    if (payload.agent !== agent) return
+    const stop = (payload.error as { stop?: { kind?: unknown; detail?: unknown } }).stop
+    if (stop === undefined) return
+    stops.push({ kind: String(stop.kind), ...(typeof stop.detail === 'string' ? { detail: stop.detail } : {}) })
+  })
+  const started = await harness.ctx.agentTeam.startThread({
+    requestId: requestId(args.requestId), workspaceId: harness.workspaceId, projectRef: args.projectRef as never,
+    kind: 'discussion', body: `@${args.handle} ${args.body}`,
+  })
+  if (started.kind !== 'committed') throw new Error(`the fresh fact did not commit: ${JSON.stringify(started)}`)
+  await agent.whenIdle()
+  offStop()
+  const rows = readRouteRows(harness)
+  const attemptRows = rows.filter(row => row.attemptId === args.attemptId)
+  const preparedRow = attemptRows.find(row => row.kind === 'team/route-admission-prepared')
+  const pauseRow = attemptRows.filter(row => row.kind === 'team/route-admission-paused').at(-1)
+  const associationRow = attemptRows.find(row => row.kind === 'team/route-request-associated')
+  const freshFactRow = readOperations(harness).find(operation => operation.kind === 'team/thread-started'
+    && (operation.data.thread as { threadRef?: string } | undefined)?.threadRef === started.thread.threadRef)
+  const queuedAfter = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(message => message.id)
+  const unread = harness.ctx.agentTeam.inboxForAgent(agent, { workspaceId: harness.workspaceId }).items
+    .find(item => item.thread.threadRef === started.thread.threadRef)?.unreadCount ?? 0
+  const application = harness.ctx.agentTeam.memberModelTarget({ memberId: args.memberId as never, workspaceId: harness.workspaceId }).application
+  const diagnosticClass = harness.ctx.agentTeam.members().find(member => member.member.memberId === args.memberId)?.diagnostic?.class ?? null
+  type LedgerRow = ReturnType<typeof readRouteRows>[number]
+  const attemptFields = (row: LedgerRow, sequence: number): RouteAttemptRow & { stage?: string; detail?: string } => ({
+    sequence,
+    ...(row.attemptId === undefined ? {} : { attemptId: row.attemptId }),
+    ...(row.sessionId === undefined ? {} : { sessionId: row.sessionId }),
+    ...(row.memberId === undefined ? {} : { memberId: row.memberId }),
+    ...(row.phase === undefined ? {} : { phase: row.phase }),
+    ...(row.turn === undefined ? {} : { turn: row.turn }),
+    ...(row.step === undefined ? {} : { step: row.step }),
+    ...('stage' in row && row.stage !== undefined ? { stage: row.stage } : {}),
+    ...('detail' in row && row.detail !== undefined ? { detail: row.detail } : {}),
+  })
+  const rawApplication = application as { kind: string; code?: string; detail?: string }
+  return {
+    window: args.requestId,
+    actor: { memberId: args.memberId, sessionId: String(agent.session.id) },
+    ...(preparedRow === undefined ? {} : { prepared: attemptFields(preparedRow, preparedRow.sequence) }),
+    ...(pauseRow === undefined ? {} : { pause: attemptFields(pauseRow, pauseRow.sequence) }),
+    ...(associationRow === undefined ? {} : {
+      association: { sequence: associationRow.sequence, ...(associationRow.attemptId === undefined ? {} : { attemptId: associationRow.attemptId }) },
+    }),
+    application: {
+      kind: rawApplication.kind,
+      ...(rawApplication.code === undefined ? {} : { code: rawApplication.code }),
+      ...(rawApplication.detail === undefined ? {} : { detail: rawApplication.detail }),
+    },
+    stops,
+    diagnosticClass,
+    requests: { before: requestsBefore, after: adapter.requests.length },
+    admission: {
+      preparedRowsAfter: pauseRow === undefined ? 0 : rows.filter(row => row.kind === 'team/route-admission-prepared' && row.sequence > pauseRow.sequence).length,
+      userMessagesBefore,
+      userMessagesAfter: sessionSeqs(agent, 'user/message').length,
+    },
+    input: {
+      noticeId: args.noticeId,
+      noticeQueuedBefore: args.noticeQueuedBefore,
+      noticeQueuedAfter: args.noticeId === null ? args.noticeQueuedBefore : queuedAfter.filter(id => id === args.noticeId).length,
+      oldBodyRequested: adapter.requests.slice(requestsBefore).some(request => JSON.stringify(request).includes(args.oldBody)),
+      oldBodyStillQueued: queuedBefore.length > 0 && [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => JSON.stringify(message).includes(args.oldBody)),
+    },
+    freshFact: { threadRef: started.thread.threadRef, ...(freshFactRow === undefined ? {} : { sequence: freshFactRow.sequence }), commitKind: started.kind, unread },
+    session: {
+      settlementsBefore, settlementsAfter: sessionSeqs(agent, 'assistant/message'),
+      headersBefore, headersAfter: sessionSeqs(agent, 'request/header'),
+    },
+    store: { ledger: harness.ledgerSqlitePath ?? '', sessions: join(harness.root, 'sessions'), witness: harness.ledgerSqlitePath !== undefined },
+  }
 }
 
 describe('N09 F01 — trusted admitted cutoff stands a restart down', () => {
@@ -234,9 +371,12 @@ describe('N09 F02 — a pending splice rederives without stacking', () => {
       ledgerSqlitePath: string
       sessionId: string
       projectRef: string
+      memberId: string
+      noticeId: string
       livePending: boolean
       liveUserMessage: boolean
       targetAdapterRequests: number
+      setupAdapterRequests: number
       flushAllTrue: boolean
     }
     try {
@@ -250,21 +390,44 @@ describe('N09 F02 — a pending splice rederives without stacking', () => {
         N09_ROOT: barrier.root,
         N09_SESSION: barrier.sessionId,
         N09_PROJECT: barrier.projectRef,
+        N09_MEMBER: barrier.memberId,
+        N09_OLD_NOTICE: barrier.noticeId,
         N09_HANDLE: 'pending-worker',
         N09_OLD_BODY: 'pending target body',
         N09_ASSERT: 'new-fact',
       })
       expect(recovery.ok).toBe(true)
-      // The pending notice survived the kill and still rides: queued exactly
-      // once, never presented by the fresh process.
+      // The producer's own occupancy request really entered the gated adapter
+      // (the prepared attempt this window pauses), while the pending target
+      // itself never became a request or a user message.
+      expect(barrier.setupAdapterRequests).toBe(1)
+      expect(barrier.targetAdapterRequests).toBe(0)
+      // The recovery activation spent nothing and presented nothing: the
+      // pending notice still rides exactly once, its body never re-requested.
       expect(recovery.queuedBefore).toBe(1)
       expect(recovery.adapterRequestsBefore).toBe(0)
       expect(recovery.oldBodyRequested).toBe(false)
-      // The new fact replaced it with exactly one fresh batch; the stale body
-      // is neither requested again nor left queued.
-      expect(recovery.newBodyRequested).toBe(true)
-      expect(recovery.newRequestCount).toBe(1)
-      expect(recovery.oldBodyStillQueued).toBe(false)
+      // Scope change (2026-11-12): this window stops instead of resuming. The
+      // expected outcome is declared here, statically; the verifier refuses a
+      // resumed window, any other stop reason, and every missing witness.
+      const stopped = recovery.stoppedWindow
+      expect(stopped).toBeDefined()
+      verifyRoutePaused(stopped!, {
+        window: 'N09 F02 pending splice',
+        outcome: 'route-paused',
+        reasonIncludes: 'was prepared and never closed',
+        noticeQueuedBefore: 1,
+        oldInputStillQueued: true,
+      })
+      // The original Session prefix is the one the kill left: one real request
+      // header from the occupancy request, no assistant settlement anywhere.
+      expect(stopped!.session.headersBefore).toHaveLength(1)
+      expect(stopped!.session.settlementsAfter).toHaveLength(0)
+      // The fresh fact committed but no request was spent on it; the stale body
+      // did not replace anything.
+      expect(recovery.newBodyRequested).toBe(false)
+      expect(recovery.newRequestCount).toBe(0)
+      expect(recovery.oldBodyStillQueued).toBe(true)
     } finally {
       if (held.child.exitCode === null && held.child.signalCode === null) held.child.kill('SIGKILL')
     }
@@ -517,22 +680,66 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
     await agent.whenIdle()
     expect(adapter.requests.length).toBe(afterRecovery)
 
-    // The fault is removed: the next explicit recovery re-verifies
-    // successfully, releases the stop, and the automatic path re-arms — the
-    // next commit delivers normally.
+    // Freeze the live tuple this window's association writer could not record:
+    // the attempt it prepared, the real settlement the adapter produced, the
+    // header in force at that settlement, and the durable route actual. The
+    // writers are drained first, so this read sees every record that started
+    // rather than a race.
+    await test.ctx.agentTeam.drainRouteWriters()
+    const rowsBeforeHeal = readRouteRows(test as unknown as LedgerView)
+    const attemptBeforeHeal = rowsBeforeHeal.filter(row => row.kind === 'team/route-admission-prepared').at(-1)!
+    expect(attemptBeforeHeal).toBeDefined()
+    expect(rowsBeforeHeal.some(row => row.kind === 'team/route-request-associated' && row.attemptId === attemptBeforeHeal.attemptId)).toBe(false)
+    const settlementsBeforeHeal = sessionSeqs(agent, 'assistant/message')
+    const settlementSeqBeforeHeal = settlementsBeforeHeal.at(-1)!
+    const headerSeqBeforeHeal = sessionSeqs(agent, 'request/header').filter(seq => seq < settlementSeqBeforeHeal).at(-1)!
+    const appliedBeforeHeal = test.ctx.agentTeam.memberModelTarget({ memberId: barrier.memberId as never, workspaceId: test.workspaceId }).application
+    expect(appliedBeforeHeal.kind).toBe('paused')
+    expect((appliedBeforeHeal as { detail?: string }).detail).toContain('the route association could not be recorded')
+    const lastActualBeforeHeal = test.ctx.agentTeam.memberModelTarget({ memberId: barrier.memberId as never, workspaceId: test.workspaceId }).lastActual
+    const unreadOfDebt = (): number => test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).items
+      .find(item => item.thread.threadRef === barrier.threadRef)?.unreadCount ?? 0
+    const debtUnreadBeforeHeal = unreadOfDebt()
+    expect(debtUnreadBeforeHeal).toBeGreaterThan(0)
+    const noticeQueuedBeforeFact = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(message => message.id === barrier.noticeId).length
+
+    // The fault is removed: the next explicit recovery re-verifies the
+    // NOTIFICATION domain successfully and releases that stop. It does not
+    // reconcile the route: the paused application and every route row stay.
     offBrokenFlush()
     adapter.enqueue(textResponse('Acknowledged.'))
     await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09-recover-healed'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
     const healedStatus = test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!
     expect(healedStatus.diagnostic).toBeUndefined()
-    adapter.enqueue(textResponse('Acknowledged.'))
-    const armed = await test.ctx.agentTeam.startThread({
-      requestId: requestId('f09-armed'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
-      kind: 'discussion', body: `@${barrier.handle} mention after the heal`,
+    expect(test.ctx.agentTeam.memberModelTarget({ memberId: barrier.memberId as never, workspaceId: test.workspaceId }).application).toEqual(appliedBeforeHeal)
+    expect(readRouteRows(test as unknown as LedgerView)).toEqual(rowsBeforeHeal)
+    expect(test.ctx.agentTeam.memberModelTarget({ memberId: barrier.memberId as never, workspaceId: test.workspaceId }).lastActual).toEqual(lastActualBeforeHeal)
+    expect(unreadOfDebt()).toBe(debtUnreadBeforeHeal)
+
+    // A fresh fact after the heal commits but spends no request: the route
+    // latch still stops it, and the stopped outcome is the declared one.
+    const evidence = await observeStoppedFreshFact({
+      harness: test, adapter, agent, projectRef: barrier.projectRef, memberId: barrier.memberId,
+      handle: barrier.handle, requestId: 'f09-armed', body: 'mention after the heal',
+      attemptId: attemptBeforeHeal.attemptId!, noticeId: barrier.noticeId ?? null,
+      noticeQueuedBefore: noticeQueuedBeforeFact, oldBody: 'rejected target body',
     })
-    expect(armed.kind).toBe('committed')
-    await agent.whenIdle()
-    expect(adapter.requests.length).toBeGreaterThan(before)
+    const frozen = { ...evidence, settlement: { seq: settlementSeqBeforeHeal, headerSeq: headerSeqBeforeHeal, type: 'assistant/message' as const } }
+    verifyRoutePaused(frozen, {
+      window: 'N09 F09a rejected flush listener',
+      outcome: 'route-paused',
+      reasonIncludes: 'the route association could not be recorded',
+      noticeQueuedBefore: noticeQueuedBeforeFact,
+      oldInputStillQueued: false,
+    })
+    // The accurate failure this window froze: a real rejected flush listener,
+    // not merely "some error stopped it".
+    expect(frozen.pause!.detail).toContain('flush listener rejected (test seam)')
+    // The notification heal and the route stop stay separate facts: the first
+    // cleared, the second did not, and the debt is still owed.
+    expect(healedStatus.diagnostic).toBeUndefined()
+    expect(frozen.application!.kind).toBe('paused')
+    expect(unreadOfDebt()).toBeGreaterThan(0)
   })
 
   it('a flush with no durability participant conservatively stops the Member, same as a rejected listener, and heals the same way', async () => {
@@ -571,20 +778,60 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
     await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09b-recover-faulted'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
     expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic?.class).toBe('notification-stopped')
 
-    // Heal: the flush participates again, the re-verification succeeds, and
-    // the automatic path re-arms.
+    // Freeze the tuple this window's association writer could not record: the
+    // prepared attempt, the real settlement and header, and the durable route
+    // actual. The writers are drained first so the ledger read is not a race.
+    await test.ctx.agentTeam.drainRouteWriters()
+    const rowsBeforeHeal = readRouteRows(test as unknown as LedgerView)
+    const attemptBeforeHeal = rowsBeforeHeal.filter(row => row.kind === 'team/route-admission-prepared').at(-1)!
+    expect(attemptBeforeHeal).toBeDefined()
+    expect(rowsBeforeHeal.some(row => row.kind === 'team/route-request-associated' && row.attemptId === attemptBeforeHeal.attemptId)).toBe(false)
+    const settlementsBeforeHeal = sessionSeqs(agent, 'assistant/message')
+    const settlementSeqBeforeHeal = settlementsBeforeHeal.at(-1)!
+    const headerSeqBeforeHeal = sessionSeqs(agent, 'request/header').filter(seq => seq < settlementSeqBeforeHeal).at(-1)!
+    const appliedBeforeHeal = test.ctx.agentTeam.memberModelTarget({ memberId: barrier.memberId as never, workspaceId: test.workspaceId }).application
+    expect(appliedBeforeHeal.kind).toBe('paused')
+    expect((appliedBeforeHeal as { detail?: string }).detail).toContain('the route association could not be recorded')
+    const lastActualBeforeHeal = test.ctx.agentTeam.memberModelTarget({ memberId: barrier.memberId as never, workspaceId: test.workspaceId }).lastActual
+    const unreadOfDebt = (): number => test.ctx.agentTeam.inboxForAgent(agent, { workspaceId: test.workspaceId }).items
+      .find(item => item.thread.threadRef === barrier.threadRef)?.unreadCount ?? 0
+    const debtUnreadBeforeHeal = unreadOfDebt()
+    expect(debtUnreadBeforeHeal).toBeGreaterThan(0)
+    const noticeQueuedBeforeFact = [...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(message => message.id === barrier.noticeId).length
+
+    // Heal: the flush participates again and the NOTIFICATION re-verification
+    // succeeds. The route domain is not reconciled: the paused application and
+    // every route row stay exactly where the failed writer left them.
     store.flush = realFlush
     adapter.enqueue(textResponse('Acknowledged.'))
     await test.ctx.agentTeam.recoverMember({ requestId: requestId('f09b-recover-healed'), workspaceId: test.workspaceId, memberId: barrier.memberId as never })
     expect(test.ctx.agentTeam.members().find(member => member.member.memberId === barrier.memberId)!.diagnostic).toBeUndefined()
-    adapter.enqueue(textResponse('Acknowledged.'))
-    const armed = await test.ctx.agentTeam.startThread({
-      requestId: requestId('f09b-armed'), workspaceId: test.workspaceId, projectRef: barrier.projectRef as never,
-      kind: 'discussion', body: `@${barrier.handle} mention after the heal`,
+    expect(test.ctx.agentTeam.memberModelTarget({ memberId: barrier.memberId as never, workspaceId: test.workspaceId }).application).toEqual(appliedBeforeHeal)
+    expect(readRouteRows(test as unknown as LedgerView)).toEqual(rowsBeforeHeal)
+    expect(test.ctx.agentTeam.memberModelTarget({ memberId: barrier.memberId as never, workspaceId: test.workspaceId }).lastActual).toEqual(lastActualBeforeHeal)
+    expect(unreadOfDebt()).toBe(debtUnreadBeforeHeal)
+
+    // A fresh fact after the heal commits but spends no request: the route
+    // latch still stops it, and the stopped outcome is the declared one.
+    const evidence = await observeStoppedFreshFact({
+      harness: test, adapter, agent, projectRef: barrier.projectRef, memberId: barrier.memberId,
+      handle: barrier.handle, requestId: 'f09b-armed', body: 'mention after the heal',
+      attemptId: attemptBeforeHeal.attemptId!, noticeId: barrier.noticeId ?? null,
+      noticeQueuedBefore: noticeQueuedBeforeFact, oldBody: 'rejected target body',
     })
-    expect(armed.kind).toBe('committed')
-    await agent.whenIdle()
-    expect(adapter.requests.length).toBeGreaterThan(before)
+    const frozen = { ...evidence, settlement: { seq: settlementSeqBeforeHeal, headerSeq: headerSeqBeforeHeal, type: 'assistant/message' as const } }
+    verifyRoutePaused(frozen, {
+      window: 'N09 F09b no durability participant',
+      outcome: 'route-paused',
+      reasonIncludes: 'the route association could not be recorded',
+      noticeQueuedBefore: noticeQueuedBeforeFact,
+      oldInputStillQueued: false,
+    })
+    // The accurate reason this window froze: the flush joined no persistence
+    // listener, not merely "some error stopped the Member".
+    expect(frozen.pause!.detail).toContain('joined no persistence listener')
+    expect(frozen.application!.kind).toBe('paused')
+    expect(unreadOfDebt()).toBeGreaterThan(0)
   })
 })
   it('a Member whose Host composes no durability capability stops the recovery path with the typed flush stop, and heals through explicit recovery when the capability exists', async () => {

@@ -57,6 +57,7 @@ export interface ClaimedRejectBarrier {
   readonly memberId: string
   readonly sessionId: string
   readonly targetMessageRef: string
+  readonly threadRef: string
   readonly noticeId: string | undefined
   readonly liveEventTypes: string[]
   readonly liveOperationCount: number
@@ -202,7 +203,7 @@ export async function driveClaimedRejectBarrier(boot: MemberBootResult, tag: str
   offClaim()
 
   return {
-    projectRef, memberId: String(member.status.member.memberId), sessionId, targetMessageRef, noticeId,
+    projectRef, memberId: String(member.status.member.memberId), sessionId, targetMessageRef, threadRef: thread.thread.threadRef, noticeId,
     liveEventTypes: typesOf(liveEvents), liveOperationCount, claimedObserved, liveUserMessage, liveBlockedTurnEnd, flushAllTrue, flushParticipants,
   }
 }
