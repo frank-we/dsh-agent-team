@@ -96,6 +96,12 @@ async function main(): Promise<void> {
     const adapterDuringStall = hasBody(adapter, targetBody) // expect 0: policy blocked before Adapter
     gate.release()
     await waitFor(() => (hasBody(adapter, targetBody) > 0 ? true : undefined), 30_000)
+    // The high-water below must be the kill-time truth, not a mid-flight read:
+    // let the Member's turn and its in-flight ledger writers settle BEFORE the
+    // count is taken (the release already let the request checkpoint flush
+    // through, so the remaining chains are the response's own settlement).
+    await agent.whenIdle()
+    await (boot.ctx.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
     const liveEvents = agent.session.ownEvents() as unknown as Array<{ type: string }>
     const noticeId = noticeIdForRef(liveEvents as never, targetMessageRef)
     reportLine({

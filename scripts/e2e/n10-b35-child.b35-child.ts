@@ -1054,7 +1054,6 @@ async function main(): Promise<void> {
           items?: ReadonlyArray<{ thread?: { threadRef?: unknown }; unreadCount?: unknown }>
         }
         const frozenDebtThreadRef = process.env.N10_B35_DEBT_THREAD_REF ?? ''
-        const targetMarker = process.env.N10_B35_TARGET_MARKER ?? ''
         const debtItem = inbox.items?.find(item => frozenDebtThreadRef !== ''
           && item.thread?.threadRef === frozenDebtThreadRef)
         const factThreadRef = String((freshFact as { thread?: { threadRef?: string } }).thread?.threadRef ?? '')
