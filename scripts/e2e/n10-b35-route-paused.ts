@@ -25,7 +25,7 @@ export interface RoutePausedLedgerRow {
   readonly receiptRef: string | null
   readonly phase: string | null
   readonly turn: number | null
-  readonly step: string | null
+  readonly step: number | null
   readonly sessionCutoffSeq: number | null
   readonly pendingMessageIds: readonly string[] | null
   readonly workspaceId: string | null
@@ -79,7 +79,7 @@ export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerR
     receiptRef: typeof attempt?.receiptRef === 'string' ? attempt.receiptRef : null,
     phase: typeof source.data?.phase === 'string' ? source.data.phase : null,
     turn: typeof source.data?.turn === 'number' ? source.data.turn : null,
-    step: typeof source.data?.step === 'string' ? source.data.step : null,
+    step: typeof source.data?.step === 'number' ? source.data.step : null,
     sessionCutoffSeq: typeof source.data?.sessionCutoffSeq === 'number' ? source.data.sessionCutoffSeq : null,
     pendingMessageIds: stringList(source.data?.pendingMessageIds),
     workspaceId: typeof source.data?.workspaceId === 'string' ? source.data.workspaceId : null,
@@ -118,6 +118,9 @@ export interface RoutePausedExpectation {
   readonly memberSession: string
   readonly memberId: string
   readonly expectRecoveryBefore: number
+  /** The ORIGINAL debt's thread/message identity, frozen from the producer's own input — never taken from the recovery report. */
+  readonly originalDebtThreadRef: string
+  readonly originalDebtMessageRef: string
   /** The observer's RAW original-ledger operations; the verifier decodes them here, once, by the same contract. */
   readonly observerOperations: readonly unknown[]
   readonly observerReadOk: boolean
@@ -180,6 +183,11 @@ export function verifyRoutePausedOutcome(input: {
   }
   if (originalDebt.found !== true || !isText(originalDebt.threadRef) || !isText(originalDebt.messageRef)) {
     refuse('the report does not bind the ORIGINAL debt thread/message identity')
+  }
+  // The debt identity is the PARENT'S frozen one — a self-selected substitute fails.
+  if (originalDebt.threadRef !== expectation.originalDebtThreadRef
+    || originalDebt.messageRef !== expectation.originalDebtMessageRef) {
+    refuse(`the reported original debt (${String(originalDebt.threadRef)}/${String(originalDebt.messageRef)}) is not the frozen original (${expectation.originalDebtThreadRef}/${expectation.originalDebtMessageRef})`)
   }
   if (!isSafeInteger(originalDebt.unreadCount) || originalDebt.unreadCount <= 0) {
     refuse('the original debt is not discoverable as unread')

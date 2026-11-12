@@ -1,14 +1,9 @@
 /**
- * Narrow self-check for the B3.5 safe-stop judge (dated 2026-11-12
- * replacement card, contract repair R1–R6): the shared route-paused verifier
- * unit-tested directly — no installed composition, no browser, no parent. The
- * positive case is the REAL report contract: raw ledger operations, JSON
- * serialized and parsed back, then fed to the SAME production function the
- * parent consumes. Every negative case proves the SAME function refuses a
- * missing/foreign/incomplete report — flat substitutes, missing blocks,
- * foreign identities, wrong plans, non-Host actors, illegal sequences,
- * contradictory closings, cumulative adapter use, unread loss, convergence
- * shortfall, and observer disagreement.
+ * Narrow self-check for the B3.5 safe-stop judge (contract repair R1–R6): the
+ * verifier unit-tested directly. The positive case is the REAL contract — raw
+ * operations, JSON serialized and parsed back, fed to the production function
+ * the parent consumes; every negative proves the SAME function refuses a
+ * missing/foreign/incomplete report.
  *
  * Run: `node --import tsx --test scripts/e2e/n10-route-paused-verifier-narrow.spec.ts`
  * (the filename avoids `-b35` so the browser renderer never picks it up).
@@ -24,6 +19,14 @@ const MEMBER = 'member:1'
 const THREAD = 'thread:n10-narrow'
 const MESSAGE = 'message:n10-narrow'
 const WORKSPACE = 'workspace:1'
+const DEBT_THREAD = 'thread:n10-narrow-debt'
+const DEBT_MESSAGE = 'message:n10-narrow-debt'
+const DEBT_THREAD_STARTED = {
+  sequence: 5, kind: 'team/thread-started', requestId: 'producer-thread',
+  actor: { kind: 'member', memberId: MEMBER },
+  data: { workspaceId: WORKSPACE, thread: { threadRef: DEBT_THREAD },
+    anchor: { messageRef: DEBT_MESSAGE }, mentions: [MEMBER] },
+}
 const PREPARED = {
   sequence: 6, kind: 'team/route-admission-prepared', requestId: 'route-prepared:1',
   actor: { kind: 'host' },
@@ -31,7 +34,7 @@ const PREPARED = {
     attempt: { attemptId: ATTEMPT, sessionId: SESSION, memberId: MEMBER, targetVersion: 2,
       intent: { provider: 'p', model: 'm' }, route: { provider: 'p', model: 'm' } },
     workspaceId: WORKSPACE, phase: 'user-append-no-request', sessionCutoffSeq: 4,
-    turn: 1, step: 'writer.append', pendingMessageIds: ['msg-1'],
+    turn: 1, step: 1, pendingMessageIds: ['msg-1'],
   },
 }
 const PAUSED = {
@@ -50,7 +53,7 @@ const routePaused = (overrides: Record<string, unknown> = {}) => ({
   memberSession: SESSION, memberId: MEMBER,
   freshFactRef: THREAD, freshFactMessageRef: MESSAGE,
   freshFactWorkspaceId: WORKSPACE, freshFactProjectRef: 'project:1',
-  originalDebt: { found: true, threadRef: THREAD, messageRef: MESSAGE, unreadCount: 1 },
+  originalDebt: { found: true, threadRef: DEBT_THREAD, messageRef: DEBT_MESSAGE, unreadCount: 1 },
   newFactUnread: 1,
   routeApplication: { kind: 'paused', detail: 'prepared and never closed' },
   adapterRequestsBefore: 0, adapterRequestsAfter: 0,
@@ -61,21 +64,19 @@ const routePaused = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
-/**
- * R1: the report travels through real JSON — serialize, parse, and feed the
- * production verifier exactly as the parent does.
- */
+/** R1: the report travels through real JSON before the production verifier. */
 const ship = (report: Record<string, unknown>, operations: readonly unknown[]): unknown =>
   JSON.parse(JSON.stringify({
     ok: true, outcome: 'route-paused',
     admissionsBefore: 1, admissionsAfter: 1,
-    ledgerOperations: { ok: true, rows: operations },
+    ledgerOperations: { ok: true, rows: [DEBT_THREAD_STARTED, ...operations] },
     routePaused: routePaused(),
     ...report,
   }))
 
-const expectation = (observerOperations: readonly unknown[] = [PREPARED], readOk = true) => ({
+const expectation = (observerOperations: readonly unknown[] = [DEBT_THREAD_STARTED, PREPARED], readOk = true) => ({
   memberSession: SESSION, memberId: MEMBER, expectRecoveryBefore: 1,
+  originalDebtThreadRef: DEBT_THREAD, originalDebtMessageRef: DEBT_MESSAGE,
   observerOperations, observerReadOk: readOk,
 })
 

@@ -962,6 +962,10 @@ async function main(): Promise<void> {
     stage('recovery-before-fresh-fact')
     const before = noticeAdmissions()
     const adapterBefore = adapter.requests
+    // R4: the Session boundary the stopped-window evidence is judged against —
+    // frozen BEFORE the fresh fact is posted, so later splices cannot hide a
+    // non-notice user/message that arrived first.
+    const boundarySeq = Math.max(-1, ...events().map(event => event.seq ?? -1))
     const freshFact = await scope.agentTeam.startThread({
       requestId: ROUTE_PAUSED_FRESH_FACT_REQUEST_ID as never, workspaceId: workspaceId as never,
       projectRef, kind: 'discussion', body: '@b35-worker the post-recovery external fact',
@@ -981,14 +985,27 @@ async function main(): Promise<void> {
         await new Promise(resolve => setTimeout(resolve, 250))
         operations = readLedgerOperations(world.ledger)
       }
+      // One helper: every remaining step races the SAME shared deadline, so a
+      // hang fails as a device timeout instead of running to the outer watchdog.
+      const bounded = async (what: string, step: () => Promise<void>): Promise<void> => {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) { deviceFailed = `${what} exceeded the shared budget`; return }
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            step(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} timed out`)), remaining) }),
+          ])
+        } catch (error) { deviceFailed = `${what} failed: ${String(error)}` }
+        finally { if (timer !== undefined) clearTimeout(timer) }
+      }
       if (deviceFailed === undefined) {
         stage('recovery-route-paused-observed')
-        try { await agent!.whenIdle() } catch (error) { deviceFailed = `the Agent idle wait failed: ${String(error)}` }
+        await bounded('the Agent idle wait', () => agent!.whenIdle())
         if (deviceFailed === undefined) {
-          try {
-            // Host drain: awaits in-flight route-writer chains only; it reconciles nothing, clears no latch, adds no association.
-            await (scope.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters()
-          } catch (error) { deviceFailed = `the route writer drain failed: ${String(error)}` }
+          // Host drain: awaits in-flight route-writer chains only; it reconciles nothing, clears no latch, adds no association.
+          await bounded('the route writer drain', () =>
+            (scope.agentTeam as unknown as { drainRouteWriters(): Promise<void> }).drainRouteWriters())
         }
         if (deviceFailed === undefined) {
           // Bounded convergence over the SAME remaining budget: incomplete convergence stays a device failure.
@@ -1065,14 +1082,13 @@ async function main(): Promise<void> {
           projectRef: String(projectRef),
           requestId: ROUTE_PAUSED_FRESH_FACT_REQUEST_ID,
         }
-        // R4: no ordinary user/message AFTER the fresh fact's splices — the notice filter is not the only guard.
+        // R4: no ordinary user/message AFTER the frozen pre-fact boundary — the
+        // notice filter is not the only guard.
         const allEvents = events()
-        const lastSpliceSeq = Math.max(-1, ...allEvents
-          .filter(event => event.type === 'agent/inbox/spliced')
-          .map(event => event.seq ?? -1))
         sessionEventsAfter = allEvents
-          .filter(event => (event.seq ?? 0) > lastSpliceSeq)
+          .filter(event => (event.seq ?? 0) > boundarySeq)
           .map(event => ({ seq: event.seq ?? null, type: event.type }))
+        convergence = { completed: true }
       }
       if (deviceFailed !== undefined) {
         stage('recovery-safe-stop-device-failed')
