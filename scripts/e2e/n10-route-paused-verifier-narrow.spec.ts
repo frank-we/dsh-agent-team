@@ -1,10 +1,8 @@
 /**
  * Narrow self-check for the B3.5 safe-stop judge (contract repair R1–R6): the
  * verifier unit-tested directly. The positive case is the REAL contract — raw
- * operations, JSON serialized and parsed back, fed to the production function
- * the parent consumes; every negative proves the SAME function refuses a
- * missing/foreign/incomplete report.
- *
+ * operations, JSON serialized, fed to the production function the parent
+ * consumes; every negative proves the SAME function refuses a bad report.
  * Run: `node --import tsx --test scripts/e2e/n10-route-paused-verifier-narrow.spec.ts`
  * (the filename avoids `-b35` so the browser renderer never picks it up).
  */
@@ -24,7 +22,7 @@ const DEBT_MESSAGE = 'message:n10-narrow-debt'
 const DEBT_THREAD_STARTED = {
   sequence: 5, kind: 'team/thread-started', requestId: 'producer-thread',
   actor: { kind: 'member', memberId: MEMBER },
-  data: { workspaceId: WORKSPACE, thread: { threadRef: DEBT_THREAD },
+  data: { workspaceId: WORKSPACE, projectRef: 'project:1', thread: { threadRef: DEBT_THREAD },
     anchor: { messageRef: DEBT_MESSAGE }, mentions: [MEMBER] },
 }
 const PREPARED = {
@@ -33,7 +31,7 @@ const PREPARED = {
   data: {
     attempt: { attemptId: ATTEMPT, sessionId: SESSION, memberId: MEMBER, targetVersion: 2,
       intent: { provider: 'p', model: 'm' }, route: { provider: 'p', model: 'm' }, receiptRef: 'receipt:n10-narrow' },
-    workspaceId: WORKSPACE, phase: 'user-append-no-request', sessionCutoffSeq: 4,
+    workspaceId: WORKSPACE, phase: 'first', sessionCutoffSeq: 4,
     turn: 1, step: 1, pendingMessageIds: ['msg-1'],
   },
 }
@@ -45,8 +43,8 @@ const PAUSED = {
 const FACT_STARTED = {
   sequence: 8, kind: 'team/thread-started', requestId: FACT_REQUEST,
   actor: { kind: 'member', memberId: MEMBER },
-  data: { workspaceId: WORKSPACE, thread: { threadRef: THREAD }, anchor: { messageRef: MESSAGE },
-    mentions: [MEMBER] },
+  data: { workspaceId: WORKSPACE, projectRef: 'project:1', thread: { threadRef: THREAD },
+    anchor: { messageRef: MESSAGE }, mentions: [MEMBER] },
 }
 
 const routePaused = (overrides: Record<string, unknown> = {}) => ({
@@ -56,16 +54,15 @@ const routePaused = (overrides: Record<string, unknown> = {}) => ({
   originalDebt: { found: true, threadRef: DEBT_THREAD, messageRef: DEBT_MESSAGE, unreadCount: 1 },
   newFactUnread: 1,
   routeApplication: { kind: 'paused', detail: `attempt ${ATTEMPT} was prepared and never closed` },
-  memberDiagnostics: [{ sessionId: SESSION, diagnostic: { class: 'route-admission-paused', detail: `attempt ${ATTEMPT}` } }],
+  memberDiagnostics: [{ sessionId: SESSION, diagnostic: { class: 'route-admission-paused', detail: `attempt ${ATTEMPT} was prepared and never closed; the Session stays stopped` } }],
   adapterRequestsBefore: 0, adapterRequestsAfter: 0,
   admissionsBefore: 1, admissionsAfter: 1,
   sessionEventsAfter: [{ seq: 9, type: 'turn/end' }],
-  convergence: { completed: true },
+  convergence: { completed: true }, finalFlushBounded: true,
   ledgerPath: '/lane/ledger.sqlite', sessionsPath: '/lane/sessions',
   ...overrides,
 })
 
-/** R1: the report travels through real JSON before the production verifier. */
 const ship = (report: Record<string, unknown>, operations: readonly unknown[], withDebtRow = true): unknown =>
   JSON.parse(JSON.stringify({
     ok: true, outcome: 'route-paused',
@@ -78,6 +75,7 @@ const ship = (report: Record<string, unknown>, operations: readonly unknown[], w
 const expectation = (observerOperations: readonly unknown[] = [DEBT_THREAD_STARTED, PREPARED], readOk = true) => ({
   memberSession: SESSION, memberId: MEMBER, expectRecoveryBefore: 1,
   originalDebtThreadRef: DEBT_THREAD, originalDebtMessageRef: DEBT_MESSAGE,
+  originalWorkspaceId: WORKSPACE, originalProjectRef: 'project:1',
   observerOperations, observerReadOk: readOk,
 })
 
@@ -280,7 +278,7 @@ test('a failed observer read is refused (R2.6)', () => {
 })
 
 
-test('R3: the original debt ledger row removed is refused (ar #1)', () => {
+test('R3: the debt ledger row removed is refused (ar #1)', () => {
   const verdict = verifyRoutePausedOutcome({ report: ship({}, [PREPARED, PAUSED, FACT_STARTED], false), expectation: expectation() })
   assert.equal(verdict.ok, false)
   assert.ok(verdict.reasons.some(reason => reason.includes('no anchor')))
@@ -312,7 +310,7 @@ test('R2: a paused application with a foreign cause is refused (ar #4)', () => {
   assert.ok(verdict.reasons.some(reason => reason.includes('does not name this attempt')))
 })
 
-test('R2: a real unbound-model Member (intent null inherits) passes (ar 9551)', () => {
+test('R2: a real unbound-model Member passes (ar 9551)', () => {
   const unbound = { attemptId: ATTEMPT, sessionId: SESSION, memberId: MEMBER, targetVersion: 0,
     intent: null, route: { provider: 'p', model: 'm' } }
   const unboundPrepared = { ...PREPARED, data: { ...PREPARED.data, attempt: unbound } }
@@ -324,7 +322,7 @@ test('R2: a real unbound-model Member (intent null inherits) passes (ar 9551)', 
   assert.equal(verdict.ok, true, 'the real unbound-model report must pass: ' + verdict.reasons.join(' | '))
 })
 
-test('R2: a truly missing intent field is refused — not the legal null (ar #5)', () => {
+test('R2: a truly missing intent field is refused (ar #5)', () => {
   const stripped = { ...PREPARED, data: { ...PREPARED.data,
     attempt: { ...PREPARED.data.attempt, intent: undefined, targetVersion: undefined, route: undefined } } }
   const verdict = verifyRoutePausedOutcome({ report: ship({}, [DEBT_THREAD_STARTED, stripped, PAUSED, FACT_STARTED]), expectation: expectation() })

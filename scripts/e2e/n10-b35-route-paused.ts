@@ -34,6 +34,7 @@ export interface RoutePausedLedgerRow {
   readonly detail: string | null
   readonly threadRef: string | null
   readonly anchorMessageRef: string | null
+  readonly projectRef: string | null
   readonly mentions: readonly string[] | null
 }
 
@@ -60,6 +61,7 @@ export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerR
       detail?: unknown
       thread?: { threadRef?: unknown }
       anchor?: { messageRef?: unknown }
+      projectRef?: unknown
       mentions?: unknown
     }
   }
@@ -76,9 +78,9 @@ export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerR
     sessionId: typeof attempt?.sessionId === 'string' ? attempt.sessionId : null,
     memberId: typeof attempt?.memberId === 'string' ? attempt.memberId : null,
     targetVersion: typeof attempt?.targetVersion === 'number' ? attempt.targetVersion : null,
-    // ar 9551: `intent: null` is the legal inherit-default value; a MISSING field is distinct and illegal.
+    // ar 9551/9573: `intent: null` legally inherits; only a MISSING field on the attempt OBJECT is illegal; a non-object attempt decodes to all-null, never throws.
     intent: attempt?.intent ?? null,
-    intentPresent: source.data?.intent !== undefined || attempt !== undefined && 'intent' in attempt,
+    intentPresent: typeof attempt === 'object' && attempt !== null && 'intent' in attempt,
     route: attempt?.route ?? null,
     receiptRef: typeof attempt?.receiptRef === 'string' ? attempt.receiptRef : null,
     fromRoute: attempt?.fromRoute ?? null,
@@ -92,6 +94,7 @@ export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerR
     detail: typeof source.data?.detail === 'string' ? source.data.detail : null,
     threadRef: typeof source.data?.thread?.threadRef === 'string' ? source.data.thread.threadRef : null,
     anchorMessageRef: typeof source.data?.anchor?.messageRef === 'string' ? source.data.anchor.messageRef : null,
+    projectRef: typeof source.data?.projectRef === 'string' ? source.data.projectRef : null,
     mentions: stringList(source.data?.mentions),
   }
 }
@@ -126,6 +129,9 @@ export interface RoutePausedExpectation {
   /** The ORIGINAL debt's thread/message identity, frozen from the producer's own input — never taken from the recovery report. */
   readonly originalDebtThreadRef: string
   readonly originalDebtMessageRef: string
+  /** The ORIGINAL Workspace/Project, frozen on the parent's side. */
+  readonly originalWorkspaceId: string
+  readonly originalProjectRef: string
   /** The observer's RAW original-ledger operations; the verifier decodes them here, once, by the same contract. */
   readonly observerOperations: readonly unknown[]
   readonly observerReadOk: boolean
@@ -168,7 +174,7 @@ export function verifyRoutePausedOutcome(input: {
     return { ok: false, reasons }
   }
   const { expectation } = input
-  // R1: top-level and block admission counts come from ONE measurement; a divergent copy is a report defect.
+  // R1: top-level and block admission counts come from ONE measurement.
   if (paused.admissionsBefore !== report.admissionsBefore
     || paused.admissionsAfter !== report.admissionsAfter) {
     refuse('the top-level and routePaused admission counts disagree')
@@ -182,7 +188,7 @@ export function verifyRoutePausedOutcome(input: {
   if (!isText(paused.ledgerPath) || !isText(paused.sessionsPath)) {
     refuse('the paused report is missing its original store witness paths')
   }
-  // R3: BOTH identities, one snapshot, each unread; newFactUnread alone never stands in for the original debt.
+  // R3: BOTH identities, one snapshot, each unread.
   const originalDebt = (paused.originalDebt ?? {}) as {
     found?: unknown; threadRef?: unknown; messageRef?: unknown; unreadCount?: unknown
   }
@@ -194,7 +200,6 @@ export function verifyRoutePausedOutcome(input: {
     || originalDebt.messageRef !== expectation.originalDebtMessageRef) {
     refuse(`the reported original debt (${String(originalDebt.threadRef)}/${String(originalDebt.messageRef)}) is not the frozen original (${expectation.originalDebtThreadRef}/${expectation.originalDebtMessageRef})`)
   }
-  // R3: the debt anchor must be a REAL ledger row on BOTH planes.
   const anchorOf = (decoded: ReturnType<typeof decodeLedgerOperationRow>): string | null =>
     decoded.kind === THREAD_STARTED && decoded.threadRef === expectation.originalDebtThreadRef
       ? decoded.anchorMessageRef : null
@@ -202,6 +207,11 @@ export function verifyRoutePausedOutcome(input: {
     .find(ref => ref !== null) ?? null
   if (observerAnchor === null || observerAnchor !== expectation.originalDebtMessageRef) {
     refuse(`the observer's original ledger carries no anchor ${expectation.originalDebtMessageRef} for the debt thread`)
+  }
+  const observerDebtRow = expectation.observerOperations.map(row => decodeLedgerOperationRow(row))
+    .find(row => row.kind === THREAD_STARTED && row.threadRef === expectation.originalDebtThreadRef)
+  if (observerDebtRow === undefined || (observerDebtRow.workspaceId ?? null) !== expectation.originalWorkspaceId) {
+    refuse(`the observer's debt thread lives in ${String(observerDebtRow?.workspaceId)}, not the frozen original ${expectation.originalWorkspaceId}`)
   }
   if (!isText(paused.freshFactWorkspaceId) || paused.freshFactWorkspaceId === null) {
     refuse('the fresh fact carries no Workspace binding')
@@ -217,7 +227,7 @@ export function verifyRoutePausedOutcome(input: {
   if (!isSafeInteger(paused.newFactUnread) || paused.newFactUnread <= 0) {
     refuse('the fresh fact is not discoverable as unread')
   }
-  // R4: the WHOLE recovery ran zero adapter requests — cumulative 0/0, not merely unchanged.
+  // R4: the WHOLE recovery ran zero adapter requests (cumulative 0/0).
   if (paused.adapterRequestsBefore !== 0 || paused.adapterRequestsAfter !== 0) {
     refuse(`the recovery adapter ran ${String(paused.adapterRequestsBefore)}→${String(paused.adapterRequestsAfter)} requests; a stopped window must be 0/0`)
   }
@@ -228,17 +238,21 @@ export function verifyRoutePausedOutcome(input: {
   } else if (paused.admissionsBefore !== expectation.expectRecoveryBefore) {
     refuse(`the original durable admissions are ${String(paused.admissionsBefore)}, expected ${expectation.expectRecoveryBefore}`)
   }
-  // R4: no NON-notice ordinary user/message may enter after the fresh fact — the notice filter is not the only guard.
+  // R4: no NON-notice ordinary user/message after the fresh fact.
   if (!Array.isArray(paused.sessionEventsAfter)) {
     refuse('the report carries no post-fact Session event boundary evidence')
   } else if ((paused.sessionEventsAfter as ReadonlyArray<{ type?: unknown }>)
     .some(event => event.type === 'user/message')) {
     refuse('an ordinary user/message entered the Session after the fresh fact')
   }
-  // R5: convergence must have COMPLETED inside the shared budget — a timed-out break that still ships the normal report is a device failure.
+  // R5: convergence must have COMPLETED; a timed-out break shipping the normal report is a device failure.
   const convergence = (paused.convergence ?? {}) as { completed?: unknown; reason?: unknown }
   if (convergence.completed !== true) {
     refuse(`the observation did not converge within the shared budget: ${String(convergence.reason ?? 'no convergence record')}`)
+  }
+  // R5: the tail flush is part of the same budget — its failure is a verdict input, not a footnote.
+  if (paused.finalFlushBounded !== true) {
+    refuse(`the final evidence flush did not complete within the shared budget: ${String(paused.finalFlushBounded)}`)
   }
   const application = (paused.routeApplication ?? {}) as { kind?: unknown; code?: unknown; detail?: unknown }
   if (application.kind !== 'paused') refuse(`the member model target application is not paused: ${String(application.kind)}`)
@@ -254,7 +268,6 @@ export function verifyRoutePausedOutcome(input: {
     } else {
       const ownDiagnostic = (own as { diagnostic?: unknown }).diagnostic as
         { class?: unknown; detail?: unknown } | null | undefined
-      // The attempt binding is judged after the ledger decode; here only row presence.
       if (ownDiagnostic !== null && ownDiagnostic !== undefined
         && ownDiagnostic.class !== 'route-admission-paused') {
         refuse(`the member diagnostic is not a route-admission-paused projection: ${JSON.stringify(ownDiagnostic).slice(0, 200)}`)
@@ -272,6 +285,9 @@ export function verifyRoutePausedOutcome(input: {
     && row.threadRef === expectation.originalDebtThreadRef)
   if (recoveryAnchor === undefined || recoveryAnchor.anchorMessageRef !== expectation.originalDebtMessageRef) {
     refuse(`the recovery ledger carries no anchor ${expectation.originalDebtMessageRef} for the debt thread`)
+  }
+  if (recoveryAnchor === undefined || recoveryAnchor.workspaceId !== expectation.originalWorkspaceId) {
+    refuse(`the recovery's debt thread lives in ${String(recoveryAnchor?.workspaceId)}, not the frozen original ${expectation.originalWorkspaceId}`)
   }
   const preparedRows = rows.filter(row => row.kind === PREPARED)
   const pausedRows = rows.filter(row => row.kind === PAUSED)
@@ -294,7 +310,7 @@ export function verifyRoutePausedOutcome(input: {
     if (pause.targetVersion !== bound.targetVersion) {
       refuse(`the pause targetVersion ${String(pause.targetVersion)} differs from the prepared ${String(bound.targetVersion)}`)
     }
-    // R2: `intent: null` is the legal inherit-default value; only a truly MISSING intent field is illegal (ar 9551).
+    // R2: only a truly MISSING intent field is illegal (ar 9551); `intent: null` legally inherits.
     for (const [side, row] of [['pause', pause], ['prepared', bound]] as const) {
       if (row.targetVersion === null || !isSafeInteger(row.targetVersion) || row.targetVersion < 0) {
         refuse(`the ${side} attempt carries no valid non-negative targetVersion: ${String(row.targetVersion)}`)
@@ -314,16 +330,29 @@ export function verifyRoutePausedOutcome(input: {
       || bound.turn < 0 || bound.sessionCutoffSeq < 0) {
       refuse('the prepared attempt carries an illegal turn/cutoff (negative or non-integer)')
     }
+    // R2 (ar 9573): phase is the four-value admission schema; step is a non-negative integer.
+    const PHASES = ['first', 'same', 'effort-only', 'migration']
+    if (bound.phase === null || !PHASES.includes(bound.phase)) {
+      refuse(`the prepared attempt carries an illegal phase: ${String(bound.phase)}`)
+    }
+    if (!isSafeInteger(bound.step) || bound.step < 0) {
+      refuse(`the prepared attempt carries an illegal step: ${String(bound.step)}`)
+    }
     if (!isText(application.detail) || !application.detail.includes(pause.attemptId ?? '')) {
       refuse(`the paused application's reason does not name this attempt (${String(pause.attemptId)}): ${String(application.detail)}`)
+    }
+    // ar 9573 ⑥: the id alone is not the cause — the accurate route-admission reason must ride alongside.
+    if (!/prepared and never closed|cannot prove its outcome|route admission/i.test(application.detail)) {
+      refuse(`the paused application's reason is not the accurate route-admission stop cause: ${String(application.detail)}`)
     }
     const ownRow = diagnostics?.find(entry =>
       String((entry as { sessionId?: unknown }).sessionId ?? '') === expectation.memberSession)
     const ownDiagnostic = ownRow === undefined ? undefined
       : (ownRow as { diagnostic?: { class?: unknown; detail?: unknown } | null }).diagnostic ?? undefined
     if (ownDiagnostic !== null && ownDiagnostic !== undefined
-      && (!isText(ownDiagnostic.detail) || !String(ownDiagnostic.detail).includes(pause.attemptId ?? ''))) {
-      refuse(`the member diagnostic's detail does not name this attempt (${String(pause.attemptId)})`)
+      && (!isText(ownDiagnostic.detail) || !String(ownDiagnostic.detail).includes(pause.attemptId ?? '')
+        || !/prepared and never closed|cannot prove its outcome|route admission/i.test(String(ownDiagnostic.detail)))) {
+      refuse(`the member diagnostic's detail is not this attempt's accurate route-admission cause (${String(pause.attemptId)})`)
     }
     // The version-0 contract: receiptRef absent exactly when version is 0.
     if ((bound.targetVersion === 0) !== (bound.receiptRef === null)) {
@@ -358,9 +387,16 @@ export function verifyRoutePausedOutcome(input: {
       if (freshStart.workspaceId === null || freshStart.workspaceId !== paused.freshFactWorkspaceId) {
         refuse(`the new fact's ledger Workspace is ${String(freshStart.workspaceId)}, not the reported ${String(paused.freshFactWorkspaceId)}`)
       }
-      // R3: the SAME workspace as the original debt's anchor row — a joint swap to a foreign workspace still fails.
+      // R3: the SAME workspace AND project as the original debt's anchor row —
+      // a joint swap to a foreign workspace/project still fails.
       if (recoveryAnchor !== undefined && freshStart.workspaceId !== recoveryAnchor.workspaceId) {
         refuse(`the fresh fact's Workspace ${String(freshStart.workspaceId)} differs from the original ledger's ${String(recoveryAnchor.workspaceId)}`)
+      }
+      if (paused.freshFactProjectRef !== expectation.originalProjectRef) {
+        refuse(`the fresh fact's Project ${String(paused.freshFactProjectRef)} is not the frozen original ${expectation.originalProjectRef}`)
+      }
+      if (recoveryAnchor !== undefined && freshStart.projectRef !== recoveryAnchor.projectRef) {
+        refuse(`the fresh fact's Project ${String(freshStart.projectRef)} differs from the original ledger's ${String(recoveryAnchor.projectRef)}`)
       }
       // R3: the fresh fact must actually target THIS Member.
       if (freshStart.mentions === null || !freshStart.mentions.includes(expectation.memberId)) {
@@ -389,14 +425,14 @@ export function verifyRoutePausedOutcome(input: {
         {
           attemptId: observerPrepared.attemptId, sessionId: observerPrepared.sessionId, memberId: observerPrepared.memberId,
           targetVersion: observerPrepared.targetVersion, intent: observerPrepared.intent, route: observerPrepared.route,
-          receiptRef: observerPrepared.receiptRef, phase: observerPrepared.phase, turn: observerPrepared.turn,
+          receiptRef: observerPrepared.receiptRef, fromRoute: observerPrepared.fromRoute, phase: observerPrepared.phase, turn: observerPrepared.turn,
           step: observerPrepared.step, sessionCutoffSeq: observerPrepared.sessionCutoffSeq,
           pendingMessageIds: observerPrepared.pendingMessageIds, workspaceId: observerPrepared.workspaceId,
         },
         {
           attemptId: bound?.attemptId, sessionId: bound?.sessionId, memberId: bound?.memberId,
           targetVersion: bound?.targetVersion, intent: bound?.intent, route: bound?.route,
-          receiptRef: bound?.receiptRef, phase: bound?.phase, turn: bound?.turn,
+          receiptRef: bound?.receiptRef, fromRoute: bound?.fromRoute, phase: bound?.phase, turn: bound?.turn,
           step: bound?.step, sessionCutoffSeq: bound?.sessionCutoffSeq,
           pendingMessageIds: bound?.pendingMessageIds, workspaceId: bound?.workspaceId,
         })) {

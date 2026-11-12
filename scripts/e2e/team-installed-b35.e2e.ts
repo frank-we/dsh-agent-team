@@ -81,6 +81,7 @@ interface ProducerRun {
   memberSessionObtained: boolean
   memberId: unknown
   memberIdObtained: boolean
+  frozenProjectRef: unknown
   verdict: unknown
   verdictObtained: boolean
   saved: boolean
@@ -602,6 +603,7 @@ for (const window of WINDOWS) {
     producerRun.memberSessionObtained = true
     producerRun.memberId = (barrier as { memberId?: unknown }).memberId
     producerRun.memberIdObtained = true
+    producerRun.frozenProjectRef = (barrier as { projectRef?: unknown }).projectRef
     // ar 9419: the producer froze the ORIGINAL target's thread/message identity
     // at its own startThread return; the parent carries it into the verifier
     // expectation and the recovery child's env — never the recovery report.
@@ -910,6 +912,8 @@ for (const window of WINDOWS) {
           expectRecoveryBefore: window.expectRecoveryBefore,
           originalDebtThreadRef: frozenDebtThreadRef,
           originalDebtMessageRef: frozenDebtMessageRef,
+          originalWorkspaceId: world.workspace,
+          originalProjectRef: producerRun.frozenProjectRef ?? '',
           // R1: RAW observer operations — the ONE verifier decodes both sides.
           observerOperations: ((observed.ledger as { operations?: { ok?: unknown; rows?: unknown } })
             .operations?.rows ?? []) as ReadonlyArray<unknown>,

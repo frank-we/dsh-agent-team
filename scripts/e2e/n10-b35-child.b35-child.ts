@@ -797,6 +797,7 @@ async function main(): Promise<void> {
   const agent = ctx.agents.get(sessionId)
   report.memberSession = String(sessionId)
   report.memberId = memberId
+  report.projectRef = String(projectRef)
   report.memberSessionLive = agent !== undefined
 
   // N-Final (ar card message:7de87964): the I06 refusal path must fire BEFORE
@@ -957,12 +958,11 @@ async function main(): Promise<void> {
     // (The I06 no-Agent refusal now fires before the composition gate above;
     // this block only runs with a live Member runtime.) The outcome is
     // declared per window by PAUSED_WINDOWS (dated replacement card §3): the
-    // resumed windows wait for one fresh batch; the three stopped windows
-    // wait for the accurate safe stop (auto resumption unreachable; M06 undelivered).
+    // resumed windows wait for one fresh batch; the stopped windows wait for the accurate safe stop.
     stage('recovery-before-fresh-fact')
     const before = noticeAdmissions()
     const adapterBefore = adapter.requests
-    // R4: the evidence boundary — frozen BEFORE the fresh fact is posted.
+    // R4: the evidence boundary, frozen BEFORE the fresh fact.
     const boundarySeq = Math.max(-1, ...events().map(event => event.seq ?? -1))
     const freshFact = await scope.agentTeam.startThread({
       requestId: ROUTE_PAUSED_FRESH_FACT_REQUEST_ID as never, workspaceId: workspaceId as never,
