@@ -1,0 +1,10 @@
+# N10 #40 discriminator, lifecycle lane: point the composition's default model
+# at the lane's own deterministic route, so the Member Session routes to a
+# capacity-verifiable adapter instead of the scaffold's route-only adapter
+# (whose resolveModel leaves the context capacity unknown and whose stream
+# refuses every request by design). Mirrors the ordinary-session lane's
+# n10-deterministic-model.overlay.yml form.
+- id: agent-default-model
+  config:
+    provider: n10-lifecycle-deterministic
+    model: n10-lifecycle-deterministic-model

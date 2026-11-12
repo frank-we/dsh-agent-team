@@ -14,8 +14,10 @@ import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import type { Browser, Page } from 'playwright'
+import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import {
-  BROWSER_ARTIFACTS, CHROME, HOME, STAGED_BUNDLE,
+  BROWSER_ARTIFACTS, CHROME, HOME, STAGED_BUNDLE, TEAM_ROOT,
   closeScenario, connectFreshWorkspaceZh, installLocalBundle, launchWebScaffold,
 } from './__external-agent-team-support.ts'
 import type { WebScaffold } from './__external-agent-team-support.ts'
@@ -31,6 +33,44 @@ afterEach(async () => {
 })
 
 const TEAM_NOTICE_SUMMARY = 'Team Inbox has unread work.'
+const PROVIDER = 'n10-lifecycle-deterministic'
+const MODEL = 'n10-lifecycle-deterministic-model'
+/** The overlay that points the composition's default model at the deterministic route. */
+const MODEL_OVERLAY = join(TEAM_ROOT, 'scripts/e2e/n10-lifecycle-deterministic-model.overlay.yml')
+
+/**
+ * The lifecycle lane's own deterministic adapter. The scaffold's route-only
+ * adapter cannot serve this lane: its `resolveModel` leaves the context
+ * capacity unknown, so the Member's route admission stops every notice, and
+ * its `stream()` refuses every request by design. The lane registers a
+ * capacity-verifiable adapter on a free provider route — the ordinary-session
+ * lane's existing pattern — without touching the Harness scaffold.
+ */
+class DeterministicAdapter extends LlmAdapter {
+  readonly requests: GenerateOptions[] = []
+
+  override providerInfo(provider: string): LlmProviderInfo { return { id: provider, name: 'N10 lifecycle deterministic' } }
+
+  override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    return Promise.resolve([{ provider, id: MODEL, name: 'N10 lifecycle deterministic model' }])
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    // Capacity rides resolveModel's nested context only: the Host's route
+    // admission reads `context.contextWindow` and drops a top-level field.
+    return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 128_000 } })
+  }
+
+  override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    const body = 'acknowledged'
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: body }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: body } }
+    yield { type: 'usage', usage: { inputTokens: 10, outputTokens: body.length } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
 
 async function waitFor(what: string, holds: () => boolean, deadlineMs = 30_000): Promise<void> {
   const deadline = Date.now() + deadlineMs
@@ -139,7 +179,8 @@ function memberSession(sessionId: Parameters<NonNullable<typeof scaffold>['ctx']
 
 it('reloads the Host row during notification scheduling without duplicating or losing the notice', async () => {
   await installLocalBundle()
-  scaffold = await launchWebScaffold({ harnessHome: HOME, profile: { packages: [{ dir: STAGED_BUNDLE, enabled: true }] } })
+  scaffold = await launchWebScaffold({ harnessHome: HOME, profile: { packages: [{ dir: STAGED_BUNDLE, enabled: true }] }, extraOverlayPath: MODEL_OVERLAY })
+  scaffold.ctx.llm.registerAdapter([PROVIDER], new DeterministicAdapter())
   const { agent, workspaceId, projectRef } = await createInstalledMember('reload-worker')
 
   const entriesOf = (): Array<{ id: string; fiber: unknown }> => [...scaffold!.ctx.loader.entries()] as unknown as Array<{ id: string; fiber: unknown }>
@@ -221,7 +262,8 @@ it('reloads the Host row during notification scheduling without duplicating or l
 
 it('unloads the bundle around real in-flight work with a bounded settle and no late writes', async () => {
   await installLocalBundle()
-  scaffold = await launchWebScaffold({ harnessHome: HOME, profile: { packages: [{ dir: STAGED_BUNDLE, enabled: true }] } })
+  scaffold = await launchWebScaffold({ harnessHome: HOME, profile: { packages: [{ dir: STAGED_BUNDLE, enabled: true }] }, extraOverlayPath: MODEL_OVERLAY })
+  scaffold.ctx.llm.registerAdapter([PROVIDER], new DeterministicAdapter())
   const { agent, workspaceId, projectRef, page } = await createInstalledMember('unload-worker')
   await agent.whenIdle()
 
@@ -443,7 +485,8 @@ it('unloads the bundle around real in-flight work with a bounded settle and no l
 
 it('unloads the bundle around a held stored read, with the legacy chain stopped after it returns', async () => {
   await installLocalBundle()
-  scaffold = await launchWebScaffold({ harnessHome: HOME, profile: { packages: [{ dir: STAGED_BUNDLE, enabled: true }] } })
+  scaffold = await launchWebScaffold({ harnessHome: HOME, profile: { packages: [{ dir: STAGED_BUNDLE, enabled: true }] }, extraOverlayPath: MODEL_OVERLAY })
+  scaffold.ctx.llm.registerAdapter([PROVIDER], new DeterministicAdapter())
   const { agent, workspaceId } = await createInstalledMember('unload-read-worker')
   await agent.whenIdle()
   const turnsBefore = (agent.session.ownEvents() as unknown as Array<{ type: string }>)
