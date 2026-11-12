@@ -312,7 +312,19 @@ test('R2: a paused application with a foreign cause is refused (ar #4)', () => {
   assert.ok(verdict.reasons.some(reason => reason.includes('does not name this attempt')))
 })
 
-test('R2: missing intent/targetVersion/route is not a legal null (ar #5)', () => {
+test('R2: a real unbound-model Member (intent null inherits) passes (ar 9551)', () => {
+  const unbound = { attemptId: ATTEMPT, sessionId: SESSION, memberId: MEMBER, targetVersion: 0,
+    intent: null, route: { provider: 'p', model: 'm' } }
+  const unboundPrepared = { ...PREPARED, data: { ...PREPARED.data, attempt: unbound } }
+  const unboundPaused = { ...PAUSED, data: { ...PAUSED.data, attempt: unbound } }
+  const verdict = verifyRoutePausedOutcome({
+    report: ship({ routePaused: routePaused() },
+      [DEBT_THREAD_STARTED, unboundPrepared, unboundPaused, FACT_STARTED]),
+    expectation: expectation([DEBT_THREAD_STARTED, unboundPrepared]) })
+  assert.equal(verdict.ok, true, 'the real unbound-model report must pass: ' + verdict.reasons.join(' | '))
+})
+
+test('R2: a truly missing intent field is refused — not the legal null (ar #5)', () => {
   const stripped = { ...PREPARED, data: { ...PREPARED.data,
     attempt: { ...PREPARED.data.attempt, intent: undefined, targetVersion: undefined, route: undefined } } }
   const verdict = verifyRoutePausedOutcome({ report: ship({}, [DEBT_THREAD_STARTED, stripped, PAUSED, FACT_STARTED]), expectation: expectation() })

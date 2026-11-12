@@ -23,6 +23,7 @@ export interface RoutePausedLedgerRow {
   readonly route: unknown
   readonly receiptRef: string | null
   readonly fromRoute: unknown
+  readonly intentPresent: boolean
   readonly phase: string | null
   readonly turn: number | null
   readonly step: number | null
@@ -48,6 +49,7 @@ export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerR
         attemptId?: unknown; sessionId?: unknown; memberId?: unknown; targetVersion?: unknown
         intent?: unknown; route?: unknown; receiptRef?: unknown; fromRoute?: unknown
       }
+      intent?: unknown
       workspaceId?: unknown
       phase?: unknown
       turn?: unknown
@@ -74,7 +76,9 @@ export function decodeLedgerOperationRow(operation: unknown): RoutePausedLedgerR
     sessionId: typeof attempt?.sessionId === 'string' ? attempt.sessionId : null,
     memberId: typeof attempt?.memberId === 'string' ? attempt.memberId : null,
     targetVersion: typeof attempt?.targetVersion === 'number' ? attempt.targetVersion : null,
+    // ar 9551: `intent: null` is the legal inherit-default value; a MISSING field is distinct and illegal.
     intent: attempt?.intent ?? null,
+    intentPresent: source.data?.intent !== undefined || attempt !== undefined && 'intent' in attempt,
     route: attempt?.route ?? null,
     receiptRef: typeof attempt?.receiptRef === 'string' ? attempt.receiptRef : null,
     fromRoute: attempt?.fromRoute ?? null,
@@ -290,13 +294,13 @@ export function verifyRoutePausedOutcome(input: {
     if (pause.targetVersion !== bound.targetVersion) {
       refuse(`the pause targetVersion ${String(pause.targetVersion)} differs from the prepared ${String(bound.targetVersion)}`)
     }
-    // R2: field EXISTENCE and legal null semantics — missing is not a legal null.
+    // R2: `intent: null` is the legal inherit-default value; only a truly MISSING intent field is illegal (ar 9551).
     for (const [side, row] of [['pause', pause], ['prepared', bound]] as const) {
       if (row.targetVersion === null || !isSafeInteger(row.targetVersion) || row.targetVersion < 0) {
         refuse(`the ${side} attempt carries no valid non-negative targetVersion: ${String(row.targetVersion)}`)
       }
       if (row.route === null) refuse(`the ${side} attempt carries no resolved route`)
-      if (row.intent === null) refuse(`the ${side} attempt carries no frozen intent (missing, not a legal null)`)
+      if (!row.intentPresent) refuse(`the ${side} attempt carries no intent field at all (missing, not the legal null)`)
     }
     if (!sameValue(pause.intent, bound.intent) || !sameValue(pause.route, bound.route)
       || !sameValue(pause.fromRoute, bound.fromRoute) || pause.receiptRef !== bound.receiptRef) {
