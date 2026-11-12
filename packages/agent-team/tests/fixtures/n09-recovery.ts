@@ -58,6 +58,13 @@ async function main(): Promise<void> {
   }
 
   const adapter = new ScriptedAdapter()
+  // A window whose recovery activation legitimately spends a request must have
+  // its answer ready before that request starts: the empty script throws inside
+  // the stream, the settlement fails, and M05 latches the unclosed attempt that
+  // blocks every later normal. The count is explicit per window, so an
+  // unexpected extra request still fails on the empty queue.
+  const answerCount = Number(process.env.N09_RECOVERY_ANSWERS ?? 0)
+  for (let index = 0; index < answerCount; index += 1) adapter.enqueue(textResponse('Acknowledged.'))
   const boot = await bootMemberHarness(adapter, 'jsonl', { root }, false, 'sqlite')
   try {
     const agent = await (async () => {

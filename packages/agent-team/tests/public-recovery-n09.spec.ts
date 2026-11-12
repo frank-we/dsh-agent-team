@@ -871,6 +871,7 @@ describe('N09 F12/F13 — the crash windows between commit, claim and admission'
         N09_PROJECT: barrier.projectRef,
         N09_HANDLE: 'control-worker',
         N09_ASSERT: 'new-fact',
+        N09_RECOVERY_ANSWERS: '2',
         N09_RECEIPT_ACTIVITY: barrier.receiptActivityRef!,
         N09_ORDINARY_THREAD: barrier.ordinaryThreadRef!,
       })
@@ -932,6 +933,7 @@ describe('N09 F12/F13 — the crash windows between commit, claim and admission'
         N09_HANDLE: 'claimed-worker',
         N09_OLD_BODY: 'claimed window body',
         N09_ASSERT: 'new-fact',
+        N09_RECOVERY_ANSWERS: '2',
       })
       expect(recovery.ok).toBe(true)
       // The claimed-never-admitted window re-presents its facts once — queue
@@ -992,6 +994,7 @@ describe('N09 F14 — omission debt stays discoverable across the trusted recove
         N09_HANDLE: barrier.handle,
         N09_OLD_BODY: 'batch body 23',
         N09_ASSERT: 'new-fact',
+        N09_RECOVERY_ANSWERS: '2',
         N09_ORDINARY_THREAD: barrier.ordinaryThreadRef,
       })
       expect(recovery.ok).toBe(true)
