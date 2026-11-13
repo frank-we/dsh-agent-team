@@ -26,6 +26,7 @@ Client remote service
 
 - 业务拒绝（`unread_required`、`stale_revision`）保持 result union。它们是 Client 已经建模的正常控制流，不是 Remote error。它们也是版本 2 写入的全部拒绝词表：mention 与回复都直接送达，没有任何写入要求调用方再发一次。
 - 模型目标提交沿用同一拆分，并自带封闭词表：`submitMemberModelTarget` 把所有业务拒绝（`unauthorized`、`binding-unresolved`、`host-not-ready`、`member-not-enabled`、`invalid-request`）放进自己的 `rejected` 结果变体，抛出的 branded error 只代表传输级失败——Client 用 code 渲染拒绝文案，绝不依赖 message。
+- `submitMemberToolSelection` 返回 `accepted`、`unchanged`、`conflict` 或 `rejected`。拒绝原因是 `unauthorized`、`host-not-ready`、`member-unavailable`、`invalid-request`、`selection-expired`、`tool-unavailable` 和 `tool-conflict`；传输失败独立处理。Client 按原因映射本地化文案，不解析诊断文本。
 - 需要 Client 独立分支的预期跨 Remote 失败以 `RemoteError` 抛出。owner 通过向 `RemoteErrorDetailsMap` merge 声明自己的 code。Team 把 codes merge 进两个 face 共同编译的公开 types 入口。Team 的第一个 code 是 `team/attachment-not-found`。attachment read 把已消失的 cache entry 与其他一切失败分开。
 - Latest Threads 查询自带三个 code：`team/latest-snapshot-invalid`（外来的、过期的或损坏的 snapshot／cursor）、`team/latest-access-denied`（调用方已无访问资格）、`team/latest-project-unavailable`（Project 已归档或不再可读）。每个只携带被询问的 Project，Client 对各自给出独立的重载状态，而不是回落到 Main stream。
 - Client 按 `code` 分支，绝不解析 message 文本。message 只是人类诊断，不是契约。未知 code 与未分类的 Host 异常以 `gateway/internal` 到达，因此每个分支都保留通用 fallback。attachment preview 把 not-found 结算为过期 chip。其它失败一律不缓存，下一次渲染重试 Host。
@@ -74,6 +75,7 @@ UI work 的边界如下：
   刷新成功整体换掉 snapshot 并回首屏；被取代代际的迟到响应丢弃而不合并，一般的 Project invalidation 只触发一次 state 复核（提示计数与卡片 metadata 更新，列表与滚动不动），Host 报告已不可见的内容只凭 Host 的结论移除。
 
   Agent Inbox 仍由 Host 持有，并通过 `team_inbox` 提供。
+- Member 工具编辑器通过生成的 Remote 直接调用 `memberToolOptions` 和 `submitMemberToolSelection`，不进入 query 缓存：选择 token 属于当前 Host 实例。Workspace 变更通知触发重读；token 与再确认意图只留在对话框草稿，不进浏览器持久存储。授权见 [Host authority](host-authority.zh.md#member-capabilities-与-skills)，交互见[组件合同](../frontend-design/components.zh.md#member-工具编辑器)。
 - Sidebar row order（Projects/Agents）是每个 browser 的 Human presentation preference，保存在 `localStorage`。加载时折叠到 Remote default order 上。保留的 refs 保持顺序，移除的 refs 丢弃，新的 refs 追加。它从不成为 ledger fact。Whole-row native drag 复用 Harness list interaction model。它是 Team-owned rows 唯一的重排控件。
 - 嵌入的 Team Member Session 使用未修改的 shipped composer。Team 不注册任何成员会话的 composer 表面。它不接管 seat，没有 trigger sources，没有 dock 提示条。rc.1 把 trigger-menu overlay 移进了 `conversation.composer.bar` 的 children。接管者会一并继承渲染义务，并使 overlay 悬空。Team 自有的命令/成员引用入口相对 shipped 词汇表不再有不可替代的价值，因此一并移除。普通会话与 Member Session 共享同一 composer 与词汇表。
 - 有对应能力时复用 public Harness primitives 和 `--dsw-*` theme tokens。

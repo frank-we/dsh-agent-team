@@ -1,0 +1,292 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Context } from '@deepseek-ai/cordis'
+import type { RemoteInvocation, PeerId, Principal } from '@deepseek-ai/dsh-typert-protocol'
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap { 'optional-test-guest': { readonly kind: 'optional-test-guest' } }
+}
+import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import AgentTeam from '../src/index.ts'
+import { MemberOptionalTools } from '../src/member-optional-tools.ts'
+import { bootMemberHarness, ScriptedAdapter, GatedAdapter, textResponse, requestId, type MemberBootResult } from './helpers/member-boot.ts'
+import type { AgentTeamMemberId, AgentTeamToolChoice, AgentTeamToolSelectionVersion } from '../src/types.ts'
+
+const harnesses: MemberBootResult[] = []
+afterEach(async () => { for (const harness of harnesses.splice(0)) await harness.dispose() })
+const selectionVersion = (value: number): AgentTeamToolSelectionVersion => value as AgentTeamToolSelectionVersion
+function invocation(ctx: Context, principal: Principal): RemoteInvocation {
+  const signal = new AbortController().signal
+  return {
+    request: { namespace: 'agentTeam', method: 'submitMemberToolSelection', args: {} }, service: 'agentTeam', signal,
+    peer: { id: 'optional-peer' as PeerId, ctx, principal, signal, interactions: 'none', dispose: async () => {} },
+    async * uplink<In>() { yield* [] as In[] },
+  }
+}
+const owner = (ctx: Context) => ctx.extend({ invocation: invocation(ctx, { kind: 'owner' }) }).agentTeam
+
+async function boot() {
+  const adapter = new ScriptedAdapter()
+  for (let index = 0; index < 6; index++) adapter.enqueue(textResponse('done'))
+  const harness = await bootMemberHarness(adapter)
+  harnesses.push(harness)
+  const added = await harness.ctx.agentTeam.addMember({ requestId: requestId('optional-member'), workspaceId: harness.workspaceId,
+    handle: 'optional-member', description: '', presetId: 'team-member', projectRefs: [] })
+  expect(added.status.availability).toBe('active')
+  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const memberId = added.status.member.memberId
+  const calls: string[] = []
+  const definition = defineTool({
+    name: 'optional_probe', description: 'A local behavioral fixture', parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async () => { calls.push('executed'); return 'done' },
+  })
+  const off = harness.ctx.tools.register(definition)
+  return { harness, adapter, agent, memberId, calls, definition, off, team: owner(harness.ctx) }
+}
+
+async function choose(team: ReturnType<typeof owner>, memberId: AgentTeamMemberId): Promise<AgentTeamToolChoice[]> {
+  const options = await team.memberToolOptions({ memberId })
+  const available = options.options.find(option => option.name === 'optional_probe')?.availability
+  expect(available?.kind).toBe('available')
+  if (available?.kind !== 'available') throw new Error('fixture is not available')
+  return [{ kind: 'grant', token: available.token }]
+}
+
+describe('Member optional global tools', () => {
+  it('leaves an empty optional selection outside the Agent idle and maintenance phases', async () => {
+    const { harness, agent, memberId } = await boot()
+    await agent.whenIdle()
+    const member = harness.ctx.agentTeam.members().find(status => status.member.memberId === memberId)!.member
+    const idle = vi.spyOn(agent, 'whenIdle')
+    const maintenance = vi.spyOn(agent, 'runMaintenance')
+    try {
+      for (const toolSelection of [undefined, { version: selectionVersion(1), grants: [] }]) {
+        const tools = new MemberOptionalTools({ ctx: harness.ctx, member: () => ({ ...member, toolSelection }),
+          agent: () => agent, accepting: () => true, forbidden: () => new Set(), changed: () => {} })
+        try {
+          tools.schedule(memberId)
+          expect(idle).not.toHaveBeenCalled()
+          expect(maintenance).not.toHaveBeenCalled()
+        } finally { await tools.dispose() }
+      }
+    } finally {
+      idle.mockRestore()
+      maintenance.mockRestore()
+    }
+  })
+
+  it('saves and applies only to the exact Member, then revokes new calls without waking a model', async () => {
+    const { harness, adapter, agent, memberId, calls, team } = await boot()
+    expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'optional_probe')).toBe(false)
+    const selected = await choose(team, memberId)
+    const before = adapter.requests.length
+    const saved = await team.submitMemberToolSelection({ requestId: requestId('optional-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected })
+    expect(saved.kind).toBe('accepted')
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect(adapter.requests.length).toBe(before)
+    expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'optional_probe')).toBe(true)
+    const result = await agent.ctx.tools.execute({ callId: ToolCallId('optional-call'), name: 'optional_probe', arguments: {}, agent,
+      signal: new AbortController().signal })
+    expect(result.isError).toBe(false)
+    expect(calls).toHaveLength(1)
+    const reset = await team.submitMemberToolSelection({ requestId: requestId('optional-reset'), memberId,
+      expectedSelectionVersion: selectionVersion(1), selected: [] })
+    expect(reset.kind).toBe('accepted')
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    const denied = await agent.ctx.tools.execute({ callId: ToolCallId('optional-revoked'), name: 'optional_probe', arguments: {}, agent,
+      signal: new AbortController().signal })
+    expect(denied.isError).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(adapter.requests.length).toBe(before)
+    expect(harness.ctx.tools.get('optional_probe')).toBeDefined()
+  })
+
+  it('refuses bare, non-owner and Agent-initiated submissions', async () => {
+    const { harness, agent, memberId, team } = await boot()
+    const selected = await choose(team, memberId)
+    const request = { requestId: requestId('optional-unauthorized'), memberId, expectedSelectionVersion: selectionVersion(0), selected }
+    expect(await harness.ctx.agentTeam.submitMemberToolSelection(request)).toEqual({ kind: 'rejected', reason: 'unauthorized' })
+    const guest = harness.ctx.extend({ invocation: invocation(harness.ctx, { kind: 'optional-test-guest' }) }).agentTeam
+    expect(await guest.submitMemberToolSelection(request)).toEqual({ kind: 'rejected', reason: 'unauthorized' })
+    expect(await harness.ctx.agents.withInitiator(agent, () => team.submitMemberToolSelection(request)))
+      .toEqual({ kind: 'rejected', reason: 'unauthorized' })
+  })
+
+  it('does not report an applied selection after its exact Agent wrapper is replaced', async () => {
+    const { harness, agent, memberId, team, definition, calls } = await boot()
+    await team.submitMemberToolSelection({ requestId: requestId('wrapper-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: await choose(team, memberId) })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    const wrapper = harness.ctx.tools.get('optional_probe', agent)!
+    const replacement = { ...definition, description: 'Unapproved Agent wrapper replacement' }
+    const originalGet = harness.ctx.tools.get.bind(harness.ctx.tools)
+    const lookup = vi.spyOn(harness.ctx.tools, 'get')
+    lookup.mockImplementation((name, scope) => {
+      const found = originalGet(name, scope)
+      return scope === agent && found === wrapper ? replacement : found
+    })
+    try {
+      const options = await team.memberToolOptions({ memberId })
+      expect(options.saved.grants).toHaveLength(1)
+      expect(options.effective).toEqual({ kind: 'known', grants: [] })
+      expect(options.application.kind).toBe('pending')
+      expect(calls).toHaveLength(0)
+    } finally { lookup.mockRestore() }
+  })
+
+  it('rejects a replaced original after an around-dispatch wait and requires a new explicit grant', async () => {
+    const { harness, agent, memberId, calls, off, team } = await boot()
+    await team.submitMemberToolSelection({ requestId: requestId('optional-wait-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: await choose(team, memberId) })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const offWait = agent.ctx.on('tools/execute', async (exec, next) => {
+      if (exec.name !== 'optional_probe') return next()
+      started.resolve()
+      await release.promise
+      return next()
+    })
+    const call = agent.ctx.tools.execute({ callId: ToolCallId('optional-wait-call'), name: 'optional_probe', arguments: {}, agent,
+      signal: new AbortController().signal })
+    await started.promise
+    off()
+    const replacementCalls: string[] = []
+    const offReplacement = harness.ctx.tools.register(defineTool({ name: 'optional_probe', description: 'A replacement fixture', parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      execute: async () => { replacementCalls.push('called'); return 'replacement' } }))
+    release.resolve()
+    expect((await call).isError).toBe(true)
+    offWait()
+    expect(calls).toHaveLength(0)
+    expect(replacementCalls).toHaveLength(0)
+    expect((await team.memberToolOptions({ memberId })).application.kind).toBe('confirmation-required')
+    await team.submitMemberToolSelection({ requestId: requestId('optional-reconfirm'), memberId,
+      expectedSelectionVersion: selectionVersion(1), selected: await choose(team, memberId) })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('optional-new-call'), name: 'optional_probe', arguments: {}, agent,
+      signal: new AbortController().signal })).isError).toBe(false)
+    expect(replacementCalls).toHaveLength(1)
+    offReplacement()
+  })
+
+  it('preserves the current turn and applies the latest saved selection at its idle boundary', async () => {
+    const adapter = new GatedAdapter()
+    const harness = await bootMemberHarness(adapter)
+    harnesses.push(harness)
+    const added = await harness.ctx.agentTeam.addMember({ requestId: requestId('running-member'), workspaceId: harness.workspaceId,
+      handle: 'running-member', description: '', presetId: 'team-member', projectRefs: [] })
+    const memberId = added.status.member.memberId
+    const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+    harness.ctx.tools.register(defineTool({ name: 'optional_probe', description: 'Turn-boundary fixture', parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'done' }))
+    const team = owner(harness.ctx)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Keep this turn running.' }], source: { kind: 'user' } }))
+    await adapter.started.promise
+    const requestCount = adapter.requests.length
+    const selected = await choose(team, memberId)
+    expect((await team.submitMemberToolSelection({ requestId: requestId('running-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected })).kind).toBe('accepted')
+    expect((await team.memberToolOptions({ memberId })).application.kind).toBe('pending')
+    expect(harness.ctx.tools.schemas(agent).some(tool => tool.name === 'optional_probe')).toBe(false)
+    expect((await team.submitMemberToolSelection({ requestId: requestId('running-reset'), memberId,
+      expectedSelectionVersion: selectionVersion(1), selected: [] })).kind).toBe('accepted')
+    expect(adapter.requests.length).toBe(requestCount)
+    adapter.release.resolve()
+    await agent.whenIdle()
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).saved.version).toBe(2)
+      expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect(harness.ctx.tools.schemas(agent).some(tool => tool.name === 'optional_probe')).toBe(false)
+    expect(adapter.requests.length).toBe(requestCount)
+  })
+
+  it('keeps saved intent and restores a verified old surface when a candidate cannot register', async () => {
+    const { harness, agent, memberId, team } = await boot()
+    await team.submitMemberToolSelection({ requestId: requestId('restore-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: await choose(team, memberId) })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    harness.ctx.tools.register(defineTool({ name: 'optional_extra', description: 'Conflicting fixture', parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'extra' }))
+    const options = await team.memberToolOptions({ memberId })
+    const extra = options.options.find(option => option.name === 'optional_extra')?.availability
+    if (extra?.kind !== 'available') throw new Error('extra fixture is unavailable')
+    const originalGrant = options.saved.grants[0]!
+    const shadow = agent.ctx.tools.register(defineTool({ name: 'optional_extra', description: 'Late own-scope fixture', parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'shadow' }))
+    expect((await team.submitMemberToolSelection({ requestId: requestId('restore-conflict'), memberId,
+      expectedSelectionVersion: selectionVersion(1), selected: [{ kind: 'retain', grantRef: originalGrant.grantRef }, { kind: 'grant', token: extra.token }] })).kind).toBe('accepted')
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('failed') })
+    const failed = await team.memberToolOptions({ memberId })
+    expect(failed.saved.grants).toHaveLength(2)
+    expect(failed.effective).toEqual({ kind: 'known', grants: [originalGrant] })
+    shadow()
+    const savedChoices = failed.saved.grants.map(grant => ({ kind: 'retain' as const, grantRef: grant.grantRef }))
+    expect((await team.submitMemberToolSelection({ requestId: requestId('restore-retry'), memberId,
+      expectedSelectionVersion: selectionVersion(2), selected: savedChoices })).kind).toBe('unchanged')
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect((await team.memberToolOptions({ memberId })).effective.kind).toBe('known')
+  })
+
+  it('drains a legally started body before removing the old optional surface', async () => {
+    const { harness, agent, memberId, team, off } = await boot()
+    off()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    harness.ctx.tools.register(defineTool({ name: 'optional_probe', description: 'Held body fixture', parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      execute: async () => { started.resolve(); await release.promise; return 'finished' } }))
+    await team.submitMemberToolSelection({ requestId: requestId('drain-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: await choose(team, memberId) })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    const running = agent.ctx.tools.execute({ callId: ToolCallId('drain-call'), name: 'optional_probe', arguments: {}, agent,
+      signal: new AbortController().signal })
+    await started.promise
+    await team.submitMemberToolSelection({ requestId: requestId('drain-reset'), memberId,
+      expectedSelectionVersion: selectionVersion(1), selected: [] })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('pending') })
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('drain-new-denied'), name: 'optional_probe', arguments: {}, agent,
+      signal: new AbortController().signal })).isError).toBe(true)
+    release.resolve()
+    expect((await running).isError).toBe(false)
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+  })
+
+  it('rebuilds wrappers for a resumed Agent but requires explicit confirmation after Host restart', async () => {
+    const { harness, memberId, agent, team } = await boot()
+    await team.submitMemberToolSelection({ requestId: requestId('lifecycle-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: await choose(team, memberId) })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    await harness.ctx.agentTeam.suspendMember({ requestId: requestId('lifecycle-suspend'), memberId })
+    expect((await team.memberToolOptions({ memberId })).effective.kind).toBe('no-live-session')
+    await harness.ctx.agentTeam.resumeMember({ requestId: requestId('lifecycle-resume'), memberId })
+    const revived = harness.ctx.agents.get(agent.session.id)!
+    expect(revived).not.toBe(agent)
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect(harness.ctx.tools.schemas(revived).some(tool => tool.name === 'optional_probe')).toBe(true)
+    await harness.teamFiber.dispose()
+    await harness.ctx.plugin(AgentTeam)
+    const restart = owner(harness.ctx)
+    const restartedAgent = harness.ctx.agents.get(agent.session.id)!
+    const pending = await restart.memberToolOptions({ memberId })
+    expect(pending.saved.grants).toHaveLength(1)
+    expect(pending.application.kind).toBe('confirmation-required')
+    expect(harness.ctx.tools.schemas(restartedAgent).some(tool => tool.name === 'optional_probe')).toBe(false)
+    await restart.submitMemberToolSelection({ requestId: requestId('lifecycle-confirm'), memberId,
+      expectedSelectionVersion: selectionVersion(1), selected: await choose(restart, memberId) })
+    await vi.waitFor(async () => { expect((await restart.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect(harness.ctx.tools.schemas(restartedAgent).some(tool => tool.name === 'optional_probe')).toBe(true)
+  })
+
+  it('projects the optional schema into a real request while ordinary Sessions retain the original global tool', async () => {
+    const { harness, adapter, agent, memberId, team } = await boot()
+    await team.submitMemberToolSelection({ requestId: requestId('optional-schema-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: await choose(team, memberId) })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Read current tool schema.' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    expect(adapter.requests.at(-1)?.tools?.some(tool => tool.name === 'optional_probe')).toBe(true)
+    expect(harness.ctx.tools.schemas().some(tool => tool.name === 'optional_probe')).toBe(true)
+  })
+})

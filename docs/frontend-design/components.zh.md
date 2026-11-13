@@ -53,6 +53,17 @@
 - membership 语义跟随 Host。加入要求 `availability === 'active'`。Host 会拒绝其他 availability。退出只要求 membership 事实本身。所以已经加入但暂时不可用的 Member 仍然保留可用的 移除。
 - 只有侧栏 Agents 在写法上不同。它像目录那样直呼 `builder`，其余花名册按 composer 的称呼写 `@builder`。
 
+## Member 工具编辑器
+现有「编辑 Agent」对话框在模型选择器下方放置新增工具，由原「保存」按钮提交。每个 checkbox 用工具名作可访问名称；用途、来源未知、未经 Team 验证与不可用原因保留为可见文字。目录读取失败带「重试」，成功读到空集才显示空目录。对话框限高且内部可滚动，长描述可能需要滚动查看。
+
+已保存授权、当前有效集合与应用状态分行显示。效果无法确认、无 live Session 各有独立文案，不画成空的已生效集合。accepted 不证明应用成功：编辑器重读 Host 投影，只按投影显示 applied。协议与授权分别见 [Client/Remote 边界](../architecture/client-and-remote.zh.md)与 [Host authority](../architecture/host-authority.zh.md#member-capabilities-与-skills)。
+
+「重新确认所选工具」只为已勾选、已保存且当前可用的项准备本次新授权；名称不变也能由原「保存」提交。草稿绑定点击时所见 token，后续重读不静默换 token。消失或不可用项只能保留或移除，不能新授予。仅打开、刷新、编辑其他字段或取消未提交对话框都不准备再确认。
+
+新勾选项在后续目录重读中已不可授予时，仍以可移除的草稿行显示原因；清除该不可授草稿前禁用「保存」。已保存历史授权仍可保留或移除，不因不可用而静默清掉意图。
+
+拒绝、冲突或传输失败保留勾选与再确认草稿，对话框不关闭。冲突显示 Host 当前保存名称和版本；失败阻止后续模型及名称/说明写入。工具、模型目标、展示字段按此顺序独立提交，后项失败不撤销前项已接受更新，也不把表单变成原子提交。工具提交成功只清自己的草稿，再重读 saved/effective/application。
+
 ## 团队设置页（团队）
 - 设置面板里 Team 只有这一面：`settings.section` 的 `team-settings` 条目（「团队」），只在普通模式提供。Team 模式接管侧栏后，设置面板不可达。导航轨与内容列由 shell 画，所以本段自己画 18px/600 标题。其余行沿用 shipped 设置语言：16px/0 内边距配 border-l2 发丝线、14px/22px 标题叠 12px/18px tertiary 说明、控件间距 12px。按钮与输入框直接用 shipped `Button` 与 `Input`，不另起一份声明。因为导航轨把这个条目与 Harness 自己的页面排在一起，标题下方加一行 13px tertiary 引言，写明这一页属于谁、改动作用在哪里。这行页头在**每个状态**都渲染。读取失败时也在。页面不会把「这是谁的 Team」晾着不答。脚注写出版本号并链接仓库。升级提示行只在 Host 报告有时才出现。
 - 导航行的图标同样归 shell 所有：`navIcon(id)` 按 section id 画固定的标记，未知 id 落回通用齿轮，而 `settings.section` 没有 icon 选项。所以 Team 这一行靠一个收敛的 DOM 变通拿到本包的标记——在 shell 那个 portal 出来的对话框里给本行打标记，再用 mask 把标记画在 shell 图标之上。它不是受支持的扩展点，故只有一个观察器盯着对话框的开/合，销毁时把每个标记与样式都还原；等 Harness 给 `settings.section` 提供 icon 后即可删除。

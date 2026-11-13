@@ -29,6 +29,7 @@ import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
+import { MemberOptionalTools } from './member-optional-tools.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import { DomainFacility, type Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -216,6 +217,10 @@ import type {
   AgentTeamSubmitMemberModelTargetRequest,
   AgentTeamSubmitMemberModelTargetResult,
   AgentTeamTargetVersion,
+  AgentTeamMemberToolOptionsRequest,
+  AgentTeamMemberToolOptionsResult,
+  AgentTeamSubmitMemberToolSelectionRequest,
+  AgentTeamSubmitMemberToolSelectionResult,
   AgentTeamView,
   AgentTeamViewRequest,
   AgentTeamInboxReminder,
@@ -638,10 +643,24 @@ export default class AgentTeam extends TypertRemoteService {
    * instance's participation, detached on dispose so a reload gap fails closed.
    */
   private sessionModelSubmission: SessionModelSubmissionAdapter | undefined
-  private readonly memberRuntime = new MemberRuntime({
+  private readonly memberRuntime: MemberRuntime = new MemberRuntime({
     ctx: this.ctx,
     liveMemberContext: memberId => this.liveContextFor(memberId),
     runningAgents: this.runningAgents,
+    optionalDefinitions: (memberId, agent) => this.optionalTools.definitions(memberId, agent),
+  })
+  private readonly optionalForbidden = new Map<AgentTeamMemberId, ReadonlySet<string>>()
+  private readonly toolSelectionWrites = new Set<Promise<AgentTeamSubmitMemberToolSelectionResult>>()
+  private readonly optionalTools: MemberOptionalTools = new MemberOptionalTools({
+    ctx: this.ctx,
+    member: memberId => this.ledger?.getMember(memberId),
+    agent: memberId => this.handles.get(memberId)?.agent,
+    accepting: () => this.accepting,
+    forbidden: memberId => new Set([...this.memberRuntime.baselineNames(memberId), ...this.optionalForbidden.get(memberId) ?? []]),
+    changed: memberId => {
+      const member = this.ledger?.getMember(memberId)
+      if (member !== undefined) this.emitMemberPresenceChanged(member)
+    },
   })
   /**
    * The single seam for every per-Session stored read: handle lifecycle and failure normalization live here,
@@ -1249,6 +1268,7 @@ export default class AgentTeam extends TypertRemoteService {
       let faulted = false
       try {
         this.accepting = false
+        this.optionalTools.close()
         // Host shutdown must not depend on a turn that may never end: release
         // every wait (in-chain idle waits through the gate, boundary waits
         // through the runtime), so the chains below can drain to zero first.
@@ -1265,13 +1285,16 @@ export default class AgentTeam extends TypertRemoteService {
         // one of the two maps (new ones reject at enqueue), so this snapshot
         // drains them all.
         await Promise.all([...this.memberLifecycleTails.values(), ...this.additionLifecycleTails.values()])
+        await Promise.allSettled([...this.toolSelectionWrites])
         await this.reminderEvaluationTail
         // The recovery verifications are Host-owned: the drain waits for every
         // in-flight confirmation so no result is left unowned at unload. Their
         // own guards decide what a settled result may still write.
         await Promise.all([...this.recoveryEffects].map(promise => promise.catch(() => {})))
         await Promise.all([...this.handles.values()].map(handle => this.disposeWithWakeGuard(handle)))
+        await this.optionalTools.dispose()
         this.handles.clear()
+        this.optionalForbidden.clear()
         this.modelSelections.clear()
         this.routeAdmissions.clear()
         this.memberRuntime.disposeAll()
@@ -2054,6 +2077,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.handles.delete(memberId)
     this.modelSelections.delete(memberId)
     this.routeAdmissions.delete(memberId)
+    await this.optionalTools.release(memberId)
     this.memberRuntime.forgetMember(memberId)
     this.clearMemberFailure(memberId, 'activation')
     this.dropInboxCoverage(memberId)
@@ -2278,6 +2302,57 @@ export default class AgentTeam extends TypertRemoteService {
       }
       return Object.freeze({ receipt: result.value.receipt, status: this.memberStatus(current), effect })
     })
+  }
+
+  private isToolSelectionHuman(): boolean {
+    return this.ctx.invocation?.peer.principal.kind === 'owner'
+      && this.ctx.get('agents')?.currentInitiator() === undefined
+  }
+
+  /** Read optional global tools and the Member's saved and applied selection. */
+  @Remote('memberToolOptions')
+  async memberToolOptions(request: AgentTeamMemberToolOptionsRequest): Promise<AgentTeamMemberToolOptionsResult> {
+    if (!this.isToolSelectionHuman()) throw new Error('Only the owning Human may read Member tool options')
+    this.requireAccepting()
+    const member = this.requireLedger().getMember(request.memberId)
+    if (member === undefined || member.state === 'inactive' || member.state === 'archived') throw new Error('Member is not editable')
+    const lease = await this.ctx.agentPresets.acquireScope(member.presetId)
+    try {
+      const forbidden = new Set(this.memberRuntime.baselineNames(member.memberId))
+      for (const schema of this.ctx.tools.schemas(lease.key)) {
+        if (this.ctx.tools.get(schema.name, lease.key) !== this.ctx.tools.get(schema.name)) forbidden.add(schema.name)
+      }
+      this.optionalForbidden.set(member.memberId, forbidden)
+      this.requireAccepting()
+      const latest = this.requireLedger().getMember(request.memberId)
+      if (latest === undefined || latest.state === 'inactive' || latest.state === 'archived') throw new Error('Member is not editable')
+      return this.optionalTools.options(latest, forbidden)
+    } finally { await lease[Symbol.asyncDispose]() }
+  }
+
+  /** Save only optional-tool intent; application never wakes the Member. */
+  @Remote('submitMemberToolSelection')
+  async submitMemberToolSelection(request: AgentTeamSubmitMemberToolSelectionRequest): Promise<AgentTeamSubmitMemberToolSelectionResult> {
+    if (!this.isToolSelectionHuman()) return { kind: 'rejected', reason: 'unauthorized' }
+    if (!this.accepting || this.ledger === undefined) return { kind: 'rejected', reason: 'host-not-ready' }
+    const write = this.commitToolSelection(request)
+    this.toolSelectionWrites.add(write)
+    try { return await write }
+    finally { this.toolSelectionWrites.delete(write) }
+  }
+
+  private async commitToolSelection(request: AgentTeamSubmitMemberToolSelectionRequest): Promise<AgentTeamSubmitMemberToolSelectionResult> {
+    const ledger = this.requireLedger()
+    const acceptance = Symbol('optional tool acceptance')
+    try {
+      const outcome = await ledger.submitMemberToolSelection({ ...request, actor: agentTeamHumanActor(),
+        resolve: member => this.accepting ? this.optionalTools.resolve(acceptance, member, request.selected)
+          : { kind: 'rejected', reason: 'host-not-ready' } })
+      this.optionalTools.settleAcceptance(acceptance, request.memberId)
+      if (outcome.committed && outcome.value.kind === 'accepted') this.emitCommitted(outcome.value.receipt)
+      if (outcome.value.kind === 'accepted' || outcome.value.kind === 'unchanged') this.optionalTools.schedule(request.memberId)
+      return outcome.value
+    } finally { this.optionalTools.settleAcceptance(acceptance, request.memberId) }
   }
 
   /**
@@ -4238,6 +4313,7 @@ export default class AgentTeam extends TypertRemoteService {
         return
       }
       this.handles.set(member.memberId, created)
+      this.optionalTools.schedule(member.memberId)
       this.memberIdle.status(member.memberId, created.agent.status, Date.now())
       this.modelSelections.set(member.memberId, selectionRef)
       this.clearMemberFailure(member.memberId, 'activation')
@@ -4368,6 +4444,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.handles.delete(memberId)
         this.modelSelections.delete(memberId)
         this.routeAdmissions.delete(memberId)
+        await this.optionalTools.release(memberId)
         this.memberRuntime.forgetMember(memberId)
         // The composition-loss diagnostic this heal answers is stale once the
         // rebuild starts; a later activation must not resurface it.
@@ -5480,6 +5557,7 @@ export default class AgentTeam extends TypertRemoteService {
     }
     this.modelSelections.delete(memberId)
     this.routeAdmissions.delete(memberId)
+    await this.optionalTools.release(memberId)
     this.memberRuntime.forgetMember(memberId)
     this.memberIdle.forget(memberId)
     this.clearMemberFailure(memberId, 'activation')

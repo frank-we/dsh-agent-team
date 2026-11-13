@@ -661,6 +661,15 @@ export interface AgentTeamDmSentOperation extends AgentTeamOperationBase {
   }
 }
 
+/** Explicit Human acceptance of one Member's optional-tool grants. */
+export interface AgentTeamMemberToolSelectionSubmittedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-tool-selection-submitted'
+  readonly data: {
+    readonly member: AgentTeamAgentMember
+    readonly submission: import('./tool-selection.ts').AgentTeamSubmitMemberToolSelectionRequest
+  }
+}
+
 /** Closed union of durable Agent Team operations. */
 export type AgentTeamOperation =
   | AgentTeamInitializedOperation
@@ -680,6 +689,7 @@ export type AgentTeamOperation =
   | AgentTeamProjectUpdatedOperation
   | AgentTeamMemberUpdatedOperation
   | AgentTeamMemberModelTargetSubmittedOperation
+  | AgentTeamMemberToolSelectionSubmittedOperation
   | AgentTeamRouteAdmissionPreparedOperation
   | AgentTeamRouteAdmissionStoppedOperation
   | AgentTeamRouteMigrationCommittedOperation

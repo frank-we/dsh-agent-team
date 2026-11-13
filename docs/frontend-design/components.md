@@ -73,6 +73,17 @@ The membership action is the row's only chrome — one `Button size="sm" variant
 
 Membership law follows the Host: joining needs `availability === 'active'` (the Host refuses any other availability), while leaving needs only the membership fact, so an already-joined Member who is temporarily down keeps a working 移除. The sidebar Agent list is the exception on spelling: it names Members as the directory does (`builder`), while rosters address them the way the composer does (`@builder`).
 
+## Member tool editor
+The existing Edit Agent dialog places optional tools below the model picker and submits them through its original Save button. Each checkbox has the tool name as its accessible label; description, unknown origin, unverified status, and unavailable reason remain visible text. A failed directory read has Retry, while an empty directory requires a successful read. Long descriptions may require scrolling inside the height-bounded dialog.
+
+Saved grants, the effective set, and application status are separate lines. Unknown effects and no live Session have their own wording rather than an empty applied set. An accepted save is not proof of application: the editor rereads the Host projection and shows applied only on that projection's word. The protocol and authorization belong to [Client/Remote boundaries](../architecture/client-and-remote.md) and [Host authority](../architecture/host-authority.md#member-capabilities-and-skills).
+
+The 「重新确认所选工具」 action prepares explicit new authorization for checked, saved items that are currently available; the original Save submits it even when the names are unchanged. The draft binds the tokens shown at the click, and a later read does not silently replace them. Missing or unavailable items can be retained or removed, never newly granted. Opening, refreshing, editing other fields, or cancelling an unsaved dialog does not prepare re-confirmation.
+
+A newly checked item that a later directory read can no longer grant stays visible as a removable draft row with a reason; Save is disabled until that ungrantable draft is cleared. Saved historical grants remain retainable or removable, so their unavailability does not silently clear intent.
+
+A refusal, conflict, or transport failure keeps the checkbox and re-confirmation draft in the open dialog. Conflict feedback shows the Host's current saved names and version; failures stop later model and name/description writes. Tools, model target, and display fields submit separately in that order, so a later failure does not undo an earlier accepted update or make the form atomic. Successful tool submission retires its draft only, then rereads saved/effective/application.
+
 ## Team settings page
 Settings carries the Team's one surface: the `settings.section` entry `team-settings` (「团队」), offered in ordinary mode only, because Team mode's sidebar takeover puts the settings panel out of reach. The shell draws the nav rail and the content column, so the section draws its own 18px/600 heading and then rows in the shipped settings language — 16px/0 padding over a hairline separator, a 14px/22px title above a 12px/18px tertiary description, 12px between controls. It reuses the shipped `Button` and `Input` rather than restating them.
 

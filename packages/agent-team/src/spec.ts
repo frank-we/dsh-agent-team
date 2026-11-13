@@ -18,6 +18,9 @@ import type {
   AgentTeamRequestId,
   AgentTeamRouteAttempt,
   AgentTeamTargetVersion,
+  AgentTeamToolGrantRef,
+  AgentTeamToolSelectionToken,
+  AgentTeamToolSelectionVersion,
   AgentTeamTaskRef,
   AgentTeamThreadRef,
 } from './types.ts'
@@ -97,6 +100,27 @@ const memberCapabilitiesSchema = z.object({
   ...(skills === undefined ? {} : { skills }),
 }))
 
+const toolGrantRefSchema = z.string().regex(/^tool-grant:[^:]+$/).transform(value => value as AgentTeamToolGrantRef)
+const toolSelectionVersionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(value => value as AgentTeamToolSelectionVersion)
+const toolGrantSchema = z.object({
+  grantRef: toolGrantRefSchema,
+  name: z.string().min(1),
+  declarationDigest: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict()
+const toolSelectionSchema = z.object({
+  version: toolSelectionVersionSchema,
+  grants: z.array(toolGrantSchema),
+}).strict()
+const toolSubmissionSchema = z.object({
+  requestId: requestIdSchema,
+  memberId: memberIdSchema,
+  expectedSelectionVersion: toolSelectionVersionSchema,
+  selected: z.array(z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('retain'), grantRef: toolGrantRefSchema }).strict(),
+    z.object({ kind: z.literal('grant'), token: z.string().min(1).transform(value => value as AgentTeamToolSelectionToken) }).strict(),
+  ])),
+}).strict()
+
 const memberSchema = z.object({
   memberId: memberIdSchema,
   sessionId: sessionIdSchema,
@@ -108,6 +132,7 @@ const memberSchema = z.object({
   model: modelSelectionSchema.optional(),
   // Ledgers written before member capabilities existed omit the field.
   capabilities: memberCapabilitiesSchema.optional(),
+  toolSelection: toolSelectionSchema.optional(),
   privateMemoryPath: z.string().min(1),
   state: z.union([z.literal('enabled'), z.literal('suspended'), z.literal('inactive'), z.literal('archived')]),
 }).strict()
@@ -553,6 +578,12 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-updated'),
     data: z.object({ member: memberSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-tool-selection-submitted'),
+    data: z.object({ member: memberSchema, submission: toolSubmissionSchema }).strict(),
   }).strict(),
   z.object({
     ...operationBase,

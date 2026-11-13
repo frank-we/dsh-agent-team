@@ -1,0 +1,376 @@
+import { randomUUID, createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
+import type { AgentTeamToolChoiceResolution } from './ledger.ts'
+import type {
+  AgentTeamAgentMember,
+  AgentTeamMemberId,
+  AgentTeamMemberToolOptionsResult,
+  AgentTeamToolChoice,
+  AgentTeamToolGrant,
+  AgentTeamToolGrantRef,
+  AgentTeamToolSelectionToken,
+  AgentTeamToolSelectionVersion,
+  AgentTeamToolOption,
+} from './types.ts'
+
+interface DefinitionSnapshot {
+  readonly definition: ToolDefinition
+  readonly digest: string
+  readonly callbacks: readonly unknown[]
+}
+interface SourceProof extends DefinitionSnapshot {
+  readonly memberId: AgentTeamMemberId
+  readonly token: AgentTeamToolSelectionToken
+  valid: boolean
+}
+interface Binding {
+  readonly grant: AgentTeamToolGrant
+  readonly proof: SourceProof
+  readonly wrapper: ToolDefinition
+}
+interface Mount {
+  readonly agent: Agent
+  scope: Scope
+  readonly bindings: ReadonlyMap<string, Binding>
+  readonly version: AgentTeamToolSelectionVersion
+  readonly flights: Set<Promise<unknown>>
+  active: boolean
+}
+
+/** Host-owned runtime dependencies; durable intent remains in the ledger. */
+export interface MemberOptionalToolsDeps {
+  readonly ctx: Context
+  readonly member: (id: AgentTeamMemberId) => AgentTeamAgentMember | undefined
+  readonly agent: (id: AgentTeamMemberId) => Agent | undefined
+  readonly accepting: () => boolean
+  readonly forbidden: (id: AgentTeamMemberId) => ReadonlySet<string>
+  readonly changed: (id: AgentTeamMemberId) => void
+}
+
+function snapshot(definition: ToolDefinition): DefinitionSnapshot {
+  const digest = createHash('sha256').update(JSON.stringify({
+    name: definition.name, description: definition.description, parameters: definition.parameters,
+    output: definition.output.schema, timeoutMs: definition.timeoutMs,
+  })).digest('hex')
+  return { definition, digest, callbacks: [definition.execute, definition.output, definition.output.render,
+    definition.output.presentationMeta, definition.projectContent, definition.finalizeContent,
+    definition.isConcurrencySafe, definition.presentCall, definition.presentResult] }
+}
+
+/** Explicit global-tool grants, their exact runtime proofs, and Agent-owned wrappers. */
+export class MemberOptionalTools {
+  private readonly selections = new Map<AgentTeamMemberId, Map<string, SourceProof>>()
+  private readonly grants = new Map<AgentTeamToolGrantRef, SourceProof>()
+  private readonly pendingGrants = new Map<symbol, readonly { readonly grant: AgentTeamToolGrant; readonly proof: SourceProof }[]>()
+  private readonly mounts = new Map<AgentTeamMemberId, Mount>()
+  private readonly failures = new Map<AgentTeamMemberId, string>()
+  private readonly unknown = new Set<AgentTeamMemberId>()
+  private readonly jobs = new Map<AgentTeamMemberId, Promise<void>>()
+  private readonly requested = new Set<AgentTeamMemberId>()
+  private readonly ownedScopes = new Map<AgentTeamMemberId, Set<Scope>>()
+  private readonly stop = new AbortController()
+  private readonly stopped = Promise.withResolvers<void>()
+
+  constructor(private readonly deps: MemberOptionalToolsDeps) {
+    deps.ctx.on('tools/change', () => { this.recheckSources() })
+  }
+
+  private sourceCurrent(proof: SourceProof): boolean {
+    if (!proof.valid) return false
+    const current = this.deps.ctx.tools.get(proof.definition.name)
+    if (current !== proof.definition) { proof.valid = false; return false }
+    const now = snapshot(current)
+    if (now.digest !== proof.digest || !now.callbacks.every((value, index) => value === proof.callbacks[index])) {
+      proof.valid = false
+      return false
+    }
+    return true
+  }
+
+  private recheckSources(): void {
+    const changed = new Set<AgentTeamMemberId>()
+    for (const proof of new Set([...this.grants.values(), ...[...this.selections.values()].flatMap(rows => [...rows.values()]),
+      ...[...this.pendingGrants.values()].flatMap(rows => rows.map(entry => entry.proof))])) {
+      if (proof.valid && !this.sourceCurrent(proof)) changed.add(proof.memberId)
+    }
+    for (const id of changed) this.reportChanged(id)
+  }
+
+  /** Read currently global definitions and saved/effective state without starting a Member. */
+  options(member: AgentTeamAgentMember, forbidden: ReadonlySet<string>): AgentTeamMemberToolOptionsResult {
+    this.recheckSources()
+    const rows = this.selections.get(member.memberId) ?? new Map<string, SourceProof>()
+    this.selections.set(member.memberId, rows)
+    const options: AgentTeamToolOption[] = this.deps.ctx.tools.schemas().filter(schema => !forbidden.has(schema.name)).map(schema => {
+      const definition = this.deps.ctx.tools.get(schema.name)!
+      let proof = rows.get(schema.name)
+      if (proof === undefined || !this.sourceCurrent(proof)) {
+        proof = { ...snapshot(definition), memberId: member.memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true }
+        rows.set(schema.name, proof)
+      }
+      return { name: schema.name, description: schema.description, source: 'unknown' as const, verification: 'unverified' as const,
+        availability: { kind: 'available' as const, token: proof.token } }
+    })
+    const saved = member.toolSelection ?? { version: 0 as AgentTeamToolSelectionVersion, grants: [] }
+    for (const grant of saved.grants) if (!options.some(option => option.name === grant.name)) {
+      options.push({ name: grant.name, description: '', source: 'unknown', verification: 'unverified',
+        availability: { kind: 'unavailable', reason: forbidden.has(grant.name) ? 'conflict' : 'definition-missing' } })
+    }
+    const agent = this.deps.agent(member.memberId)
+    const mount = this.mounts.get(member.memberId)
+    const effective = agent === undefined ? { kind: 'no-live-session' as const }
+      : this.unknown.has(member.memberId) ? { kind: 'unknown' as const }
+        : { kind: 'known' as const, grants: [...(mount?.active && mount.agent === agent ? mount.bindings.values() : [])]
+          .filter(binding => this.bindingCurrent(member.memberId, mount!, binding)).map(binding => binding.grant) }
+    const failure = this.failures.get(member.memberId)
+    const confirmation = saved.grants.some(grant => {
+      const proof = this.grants.get(grant.grantRef)
+      return proof === undefined || !this.sourceCurrent(proof)
+    })
+    // `applied` claims the saved set is the surface in force, so it needs the same per-binding proof `effective`
+    // uses: a wrapper replaced or shadowed inside the Agent scope leaves the intent applied in name only.
+    const mounted = mount !== undefined && mount.active && mount.agent === agent && mount.version === saved.version
+      && saved.grants.every(grant => {
+        const binding = mount.bindings.get(grant.name)
+        return binding !== undefined && binding.grant.grantRef === grant.grantRef && this.bindingCurrent(member.memberId, mount, binding)
+      })
+    const application = failure !== undefined ? { kind: 'failed' as const, detail: failure }
+      : confirmation ? { kind: 'confirmation-required' as const }
+        : agent !== undefined && (saved.grants.length === 0 && mount === undefined || mounted) ? { kind: 'applied' as const }
+          : { kind: 'pending' as const }
+    return { saved, options, effective, application }
+  }
+
+  /** Resolve only this Member's exact current tokens; retained invalid grants preserve intent, not permission. */
+  resolve(acceptance: symbol, member: AgentTeamAgentMember, choices: readonly AgentTeamToolChoice[]): AgentTeamToolChoiceResolution {
+    const grants: AgentTeamToolGrant[] = []
+    const pending: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []
+    for (const choice of choices) {
+      if (choice.kind === 'retain') {
+        const grant = member.toolSelection?.grants.find(value => value.grantRef === choice.grantRef)
+        if (grant === undefined) return { kind: 'rejected', reason: 'invalid-request' }
+        grants.push(grant)
+      } else {
+        const proof = [...this.selections.get(member.memberId)?.values() ?? []].find(value => value.token === choice.token)
+        if (proof === undefined || !this.sourceCurrent(proof)) return { kind: 'rejected', reason: 'selection-expired' }
+        if (this.deps.forbidden(member.memberId).has(proof.definition.name)) return { kind: 'rejected', reason: 'tool-conflict' }
+        const grant = { grantRef: `tool-grant:${randomUUID()}` as AgentTeamToolGrantRef, name: proof.definition.name, declarationDigest: proof.digest }
+        pending.push({ grant, proof })
+        grants.push(grant)
+      }
+    }
+    this.pendingGrants.set(acceptance, pending)
+    return { kind: 'resolved', grants }
+  }
+
+  /** Publish only this request's durable grants; failed writes cannot widen the runtime. */
+  settleAcceptance(acceptance: symbol, memberId: AgentTeamMemberId): void {
+    const retained = new Set(this.deps.member(memberId)?.toolSelection?.grants.map(grant => grant.grantRef))
+    for (const entry of this.pendingGrants.get(acceptance) ?? []) {
+      if (retained.has(entry.grant.grantRef)) this.grants.set(entry.grant.grantRef, entry.proof)
+    }
+    this.pendingGrants.delete(acceptance)
+    const active = new Set([...this.mounts.get(memberId)?.bindings.values() ?? []].map(binding => binding.grant.grantRef))
+    for (const [ref, proof] of this.grants) if (proof.memberId === memberId && !retained.has(ref) && !active.has(ref)) this.grants.delete(ref)
+  }
+
+  private bindingCurrent(memberId: AgentTeamMemberId, mount: Mount, binding: Binding): boolean {
+    const member = this.deps.member(memberId)
+    return this.deps.accepting() && !this.stop.signal.aborted && !this.unknown.has(memberId) && mount.active
+      && member?.state === 'enabled' && member.sessionId === mount.agent.session.id
+      && this.deps.agent(memberId) === mount.agent && this.sourceCurrent(binding.proof)
+      && this.deps.ctx.tools.get(binding.grant.name, mount.agent) === binding.wrapper
+  }
+
+  private reportChanged(memberId: AgentTeamMemberId): void {
+    try { this.deps.changed(memberId) }
+    catch (error) { this.deps.ctx.logger.warn(`Optional tool state invalidation failed: ${error instanceof Error ? error.message : String(error)}`) }
+  }
+
+  /** Definitions the baseline policy explicitly admits as optional for this exact Agent. */
+  definitions(memberId: AgentTeamMemberId, agent: ScopeKey): ReadonlyMap<string, ToolDefinition> {
+    const mount = this.mounts.get(memberId)
+    return new Map(mount === undefined || mount.agent !== agent ? [] : [...mount.bindings]
+      .filter(([, binding]) => this.bindingCurrent(memberId, mount, binding)).map(([name, binding]) => [name, binding.wrapper]))
+  }
+
+  /** Schedule latest-intent convergence without holding a ledger or lifecycle writer behind a running turn. */
+  schedule(memberId: AgentTeamMemberId): void {
+    if (this.stop.signal.aborted) return
+    this.requested.add(memberId)
+    if (this.jobs.has(memberId)) return
+    const job = (async () => {
+      while (this.requested.delete(memberId) && !this.stop.signal.aborted) {
+        try { await this.converge(memberId) }
+        catch (error) {
+          this.failures.set(memberId, error instanceof Error ? error.message : String(error))
+          this.reportChanged(memberId)
+        }
+      }
+    })().finally(() => {
+      this.jobs.delete(memberId)
+      if (this.requested.has(memberId)) this.schedule(memberId)
+    })
+    this.jobs.set(memberId, job)
+  }
+
+  private async converge(memberId: AgentTeamMemberId): Promise<void> {
+    while (!this.stop.signal.aborted) {
+      const agent = this.deps.agent(memberId)
+      const member = this.deps.member(memberId)
+      if (agent === undefined || member?.state !== 'enabled') return
+      // Empty intent with no owned effects must not take idle away from activation's compaction work.
+      if ((member.toolSelection?.grants.length ?? 0) === 0 && !this.mounts.has(memberId)
+        && !this.ownedScopes.has(memberId) && !this.unknown.has(memberId) && !this.failures.has(memberId)) return
+      await Promise.race([agent.whenIdle(), this.stopped.promise])
+      if (this.stop.signal.aborted || this.deps.agent(memberId) !== agent) return
+      if (agent.status !== 'idle') continue
+      let task: Promise<void>
+      try {
+        task = agent.runMaintenance(async signal => {
+          if (signal.aborted || this.stop.signal.aborted) return
+          const latest = this.deps.member(memberId)
+          if (latest === undefined || latest.state !== 'enabled' || latest.sessionId !== agent.session.id) return
+          await this.install(memberId, agent, latest)
+        })
+      } catch { continue }
+      await task
+      const latest = this.deps.member(memberId)
+      if (latest === undefined || this.mounts.get(memberId)?.version === (latest.toolSelection?.version ?? 0)) return
+    }
+  }
+
+  private createOwnedScope(memberId: AgentTeamMemberId, agent: Agent): Scope {
+    const scope = createScope(agent.ctx, agent)
+    const scopes = this.ownedScopes.get(memberId) ?? new Set<Scope>()
+    scopes.add(scope)
+    this.ownedScopes.set(memberId, scopes)
+    return scope
+  }
+
+  private async disposeOwnedScope(memberId: AgentTeamMemberId, scope: Scope): Promise<void> {
+    await scope.dispose()
+    const scopes = this.ownedScopes.get(memberId)
+    scopes?.delete(scope)
+    if (scopes?.size === 0) this.ownedScopes.delete(memberId)
+  }
+
+  private async install(memberId: AgentTeamMemberId, agent: Agent, member: AgentTeamAgentMember): Promise<void> {
+    const previous = this.mounts.get(memberId)
+    const version = member.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion
+    const prepared: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []
+    for (const grant of member.toolSelection?.grants ?? []) {
+      const proof = this.grants.get(grant.grantRef)
+      if (proof === undefined || !this.sourceCurrent(proof)) continue
+      if (this.deps.forbidden(memberId).has(grant.name)) throw new Error(`Optional tool conflicts with baseline: ${grant.name}`)
+      prepared.push({ grant, proof })
+    }
+    if (previous?.active && previous.agent === agent && previous.version === version
+      && isDeepStrictEqual([...previous.bindings.values()].map(value => value.grant), prepared.map(value => value.grant))) return
+    if (previous !== undefined) {
+      previous.active = false
+      try {
+        await Promise.allSettled([...previous.flights])
+        await this.disposeOwnedScope(memberId, previous.scope)
+      } catch (error) {
+        this.unknown.add(memberId)
+        throw error
+      }
+    }
+    if (this.stop.signal.aborted || this.deps.agent(memberId) !== agent || this.deps.member(memberId)?.sessionId !== agent.session.id) return
+    const scope = this.createOwnedScope(memberId, agent)
+    const bindings = new Map<string, Binding>()
+    const candidate: Mount = { agent, scope, bindings, version, flights: new Set(), active: false }
+    try {
+      for (const { grant, proof } of prepared) {
+        const original = proof.definition
+        const body = original.execute
+        const wrapper: ToolDefinition = { ...original,
+          execute: (args, exec) => {
+            if (exec.agent !== agent || !this.bindingCurrent(memberId, candidate, bindings.get(grant.name)!)) {
+              throw new Error(`Optional tool authorization is no longer valid: ${grant.name}`)
+            }
+            const started = body.call(original, args, exec)
+            candidate.flights.add(started)
+            void started.then(() => candidate.flights.delete(started), () => candidate.flights.delete(started))
+            return started
+          },
+          ...(original.projectContent === undefined ? {} : { projectContent: original.projectContent.bind(original) }),
+          ...(original.finalizeContent === undefined ? {} : { finalizeContent: original.finalizeContent.bind(original) }),
+          ...(original.isConcurrencySafe === undefined ? {} : { isConcurrencySafe: original.isConcurrencySafe.bind(original) }),
+          ...(original.presentCall === undefined ? {} : { presentCall: original.presentCall.bind(original) }),
+          ...(original.presentResult === undefined ? {} : { presentResult: original.presentResult.bind(original) }),
+        }
+        bindings.set(grant.name, { grant, proof, wrapper })
+        scope.ctx.tools.register(wrapper)
+      }
+      candidate.active = true
+      this.mounts.set(memberId, candidate)
+      this.unknown.delete(memberId)
+      this.failures.delete(memberId)
+      for (const binding of bindings.values()) if (!this.bindingCurrent(memberId, candidate, binding)) throw new Error(`Optional tool installation could not be verified: ${binding.grant.name}`)
+      this.reportChanged(memberId)
+    } catch (error) {
+      candidate.active = false
+      try {
+        await this.disposeOwnedScope(memberId, scope)
+        if (previous !== undefined && !this.stop.signal.aborted && this.deps.agent(memberId) === agent
+          && this.deps.member(memberId)?.state === 'enabled') {
+          previous.scope = this.createOwnedScope(memberId, agent)
+          for (const binding of previous.bindings.values()) previous.scope.ctx.tools.register(binding.wrapper)
+          previous.active = true
+          this.mounts.set(memberId, previous)
+          this.unknown.delete(memberId)
+          for (const binding of previous.bindings.values()) {
+            if (!this.bindingCurrent(memberId, previous, binding)) throw new Error(`Previous optional-tool effects could not be restored: ${binding.grant.name}`)
+          }
+        } else {
+          this.mounts.delete(memberId)
+        }
+      } catch (restoration) {
+        if (previous !== undefined) previous.active = false
+        this.unknown.add(memberId)
+        throw new AggregateError([error, restoration], 'Optional tool application and restoration failed')
+      }
+      throw error
+    }
+  }
+
+  /** Remove only this Agent's wrappers; process-local source proofs survive a normal Session replacement. */
+  async release(memberId: AgentTeamMemberId): Promise<void> {
+    const mount = this.mounts.get(memberId)
+    if (mount !== undefined) {
+      mount.active = false
+      await Promise.allSettled([...mount.flights])
+    }
+    for (const scope of [...this.ownedScopes.get(memberId) ?? []]) await this.disposeOwnedScope(memberId, scope)
+    this.mounts.delete(memberId)
+    this.unknown.delete(memberId)
+    if (this.deps.member(memberId)?.state === 'inactive') {
+      this.selections.delete(memberId)
+      for (const [ref, proof] of this.grants) if (proof.memberId === memberId) this.grants.delete(ref)
+    }
+  }
+
+  /** Stop new optional calls and cancel idle waits before Host teardown drains Agents. */
+  close(): void {
+    this.stop.abort()
+    this.stopped.resolve()
+  }
+
+  /** Drain accepted application tasks and release every Team-owned optional registration. */
+  async dispose(): Promise<void> {
+    this.close()
+    await Promise.all(this.jobs.values())
+    for (const id of new Set([...this.mounts.keys(), ...this.ownedScopes.keys()])) await this.release(id)
+    this.requested.clear()
+    this.grants.clear()
+    this.pendingGrants.clear()
+    this.selections.clear()
+    this.failures.clear()
+  }
+}

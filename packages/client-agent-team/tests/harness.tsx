@@ -435,6 +435,102 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     return { ok: true as const, value: { kind: 'accepted' as const, target: request.model, targetVersion: newVersion, receipt } }
   })
 
+  // — Optional tool-selection doubles: the Host's frozen surface, doubled at the Remote boundary. Tokens are opaque
+  // strings minted per ready option; the write replays by requestId, fences on the saved version, and answers the
+  // result variants the Host answers (accepted carries a receipt, conflict carries the currently saved grants).
+  type ToolSeed = {
+    readonly name: string
+    readonly description: string
+    readonly available: boolean
+    readonly reason?: 'definition-missing' | 'definition-changed' | 'conflict' | 'confirmation-required'
+  }
+  type ToolStateSeed = {
+    readonly version: number
+    readonly grants: readonly { readonly grantRef: string; readonly name: string; readonly declarationDigest: string }[]
+    readonly effective: 'known' | 'unknown' | 'no-live-session'
+    readonly effectiveGrants?: readonly string[]
+    readonly application: 'applied' | 'pending' | 'confirmation-required' | 'failed'
+    readonly appDetail?: string
+  }
+  let toolOptionsSeed: readonly ToolSeed[] = [
+    { name: 'timer_agent', description: '定时任务：查询、创建与管理定时器', available: true },
+    { name: 'timer_agent_run', description: '立即运行一个定时任务', available: true },
+  ]
+  let toolStateSeed: ToolStateSeed = {
+    version: 0,
+    grants: [],
+    effective: 'no-live-session',
+    application: 'applied',
+  }
+  /** Directory-view generation: rotating it mints fresh tokens the way a Host-side definition change would. */
+  let toolTokenSalt = 0
+  let toolReadFailure: string | undefined
+  let toolWriteFailure: string | undefined
+  let toolWriteRejection: string | undefined
+  const toolSubmitReplays = new Map<string, { readonly grants: ToolStateSeed['grants']; readonly version: number; readonly selection: readonly { kind: string; grantRef?: string; token?: string }[] }>()
+  const seedToolOptions = (options: readonly ToolSeed[]): void => { toolOptionsSeed = options }
+  /** Mint the next generation of selection tokens; a Workspace wake re-read picks them up. */
+  const rotateToolTokens = (): void => { toolTokenSalt += 1 }
+  const seedToolState = (next: Partial<ToolStateSeed>): void => { toolStateSeed = { ...toolStateSeed, ...next } }
+  const failToolOptions = (message?: string): void => { toolReadFailure = message }
+  const failToolSubmit = (message?: string): void => { toolWriteFailure = message }
+  const rejectToolSubmit = (reason?: string | null): void => { toolWriteRejection = reason === null ? undefined : (reason ?? 'host-not-ready') }
+  const memberToolOptions = vi.fn(async (_request: { memberId: string }) => {
+    if (toolReadFailure !== undefined) return { ok: false as const, error: { message: toolReadFailure } }
+    const options = toolOptionsSeed.map(option => ({
+      name: option.name,
+      description: option.description,
+      source: 'unknown' as const,
+      verification: 'unverified' as const,
+      availability: option.available
+        ? { kind: 'available' as const, token: toolTokenSalt === 0 ? `tool-token:${option.name}` : `tool-token:${toolTokenSalt}:${option.name}` }
+        : { kind: 'unavailable' as const, reason: option.reason ?? 'definition-missing' },
+    }))
+    for (const grant of toolStateSeed.grants) if (!options.some(option => option.name === grant.name)) {
+      options.push({ name: grant.name, description: '', source: 'unknown' as const, verification: 'unverified' as const,
+        availability: { kind: 'unavailable' as const, reason: 'definition-missing' } })
+    }
+    return { ok: true as const, value: {
+      saved: { version: toolStateSeed.version, grants: toolStateSeed.grants },
+      options,
+      effective: toolStateSeed.effective === 'known'
+        ? { kind: 'known' as const, grants: (toolStateSeed.effectiveGrants ?? []).map(name => toolStateSeed.grants.find(grant => grant.name === name) ?? { grantRef: `tool-grant:${name}`, name, declarationDigest: 'digest' }) }
+        : { kind: toolStateSeed.effective } as never,
+      application: toolStateSeed.application === 'failed'
+        ? { kind: 'failed' as const, detail: toolStateSeed.appDetail ?? 'install failed' }
+        : { kind: toolStateSeed.application } as never,
+    } }
+  })
+  const submitMemberToolSelection = vi.fn(async (request: {
+    requestId: string
+    memberId: string
+    expectedSelectionVersion: number
+    selected: readonly { kind: 'retain' | 'grant'; grantRef?: string; token?: string }[]
+  }) => {
+    if (toolWriteFailure !== undefined) return { ok: false as const, error: { message: toolWriteFailure } }
+    if (toolWriteRejection !== undefined) return { ok: true as const, value: { kind: 'rejected' as const, reason: toolWriteRejection } }
+    const replayed = toolSubmitReplays.get(request.requestId)
+    if (replayed !== undefined) {
+      if (JSON.stringify(replayed.selection) === JSON.stringify(request.selected) && replayed.version === request.expectedSelectionVersion) {
+        return { ok: true as const, value: { kind: 'unchanged' as const, saved: replayed.grants, selectionVersion: replayed.version } }
+      }
+      return { ok: true as const, value: { kind: 'conflict' as const, saved: replayed.grants, selectionVersion: replayed.version } }
+    }
+    if (request.expectedSelectionVersion !== toolStateSeed.version) {
+      return { ok: true as const, value: { kind: 'conflict' as const, saved: toolStateSeed.grants, selectionVersion: toolStateSeed.version } }
+    }
+    const grants = request.selected.map(choice => {
+      if (choice.kind === 'retain') return toolStateSeed.grants.find(grant => grant.grantRef === choice.grantRef)!
+      const rest = (choice.token ?? '').slice('tool-token:'.length)
+      const name = rest.includes(':') ? rest.slice(rest.indexOf(':') + 1) : rest
+      return { grantRef: `tool-grant:${request.requestId}:${name}`, name, declarationDigest: 'digest' }
+    })
+    const newVersion = toolStateSeed.version + 1
+    toolSubmitReplays.set(request.requestId, { grants, version: request.expectedSelectionVersion, selection: [...request.selected] })
+    toolStateSeed = { ...toolStateSeed, version: newVersion, grants, application: 'pending' }
+    return { ok: true as const, value: { kind: 'accepted' as const, saved: grants, selectionVersion: newVersion, receipt: {} } }
+  })
+
   const putAttachment = vi.fn(async (request: { requestId: string; name: string; mediaType?: string; bytesBase64: string }) => ({
     ok: true as const,
     value: { attachmentId: `attachment:${putAttachmentCounter += 1}`, path: `/cache/${request.name}`, name: request.name, byteSize: request.bytesBase64.length, mediaType: request.mediaType ?? 'application/octet-stream' },
@@ -1023,7 +1119,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // refuses by contract.
   runtime.remote.provideNamespaces({
     session: { modelCatalog },
-    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, projectLatestThreads, projectLatestThreadsState },
+    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, projectLatestThreads, projectLatestThreadsState },
   })
   Object.assign(runtime.remote, {
     $stream: <T,>(options: ConstructorParameters<typeof RemoteStream<T>>[1]) => new RemoteStream(connection, options),
@@ -1067,5 +1163,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget, failMember }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, seedToolOptions, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, failMember }
 }

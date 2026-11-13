@@ -154,6 +154,10 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
   事实则完整保留在 ledger 中，供重放与未来恢复。这条边界就是 archival 与 remove 的分界。从 archived 状态 Remove 仍可作为数据清理路径。本轮刻意不提供 restore 入口，与 dsh 的 archived session 对齐。Project 归档之前写入的 ledger 省略 `project.state`。记录 schema 在 load 时把 `project.state` 归一化为 `active`。
 
 ## Member capabilities 与 skills
+
+新增工具独立存于 Member 的 `toolSelection`，含 grants 与单调选择版本。`memberToolOptions` 分别投影保存意图、当前全局目录、可核有效集合或 unknown/no-live-session，以及应用状态。`submitMemberToolSelection` 只接受无 Agent initiator 的 owner Peer 调用，bare 进程内调用无授权；先核持久 request 身份，再核选择版本与当前凭据，只提交这个字段，不唤醒模型。旧 capability 编辑不能清它。
+
+运行凭据绑定本 Host 实例中的准确全局定义；替换或消失使其失效。Host 重启保意图但须明确重新确认，正常 Session 换代仅凭仍可核证明重建包装。应用通过 `runMaintenance` 持有真正 idle；失败保保存值，回显可核旧集合或 unknown 效果。Team 排空已合法开始的 body，只释放自己的包装，不卸载原插件或删除共享数据。
 - Member capabilities 是随全部 lifecycle operation 原样流转的 durable intent。Member capabilities 指 Member 实体上的 `capabilities` 字段，即预留的 `tools.allow` 与 `skills.allow`。commit 时不做已知名白名单校验，保证 Harness 升级后旧 ledger 仍可重放。与已知名的偏差在 activation 时派生为不持久化的 `capabilityWarnings`。`tools.allow` 是有意的接口预留：当前没有 UI 写入路径。编辑语义与 `model` 一致，都是局部更新：字段缺省即保持已存储的值，显式传 `null` 才清除。因此不管理 capabilities 的调用方可以直接省略该字段，其他来源写入的覆盖不会被带掉。
 - Activation 在 preset 校验前限制每个 Member，顺序为 mount → restrict → validate；未配置 `tools.allow` 时也生效。allow-list 只能缩减 preset 基准范围，保留七个 Team tools 与 `working_directory`；范围外的名字被忽略并报告 warning。工具过滤、执行检查和限制见 [Tools and preset](tools-and-preset.zh.md)。对 live Member 编辑 allow-list，在 turn 边界同 Session 换装 restriction。idle Member 立即生效，running Member 的编辑等自己这个回合结束。每个 Member 各自拥有一条 lifecycle 链，所以该等待只挡住这个 Member 后续的操作，且仍按提交序。管理别的 Member 从不排在它之后，而 ledger 仍是唯一的有序 writer。
 
