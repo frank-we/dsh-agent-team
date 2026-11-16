@@ -393,11 +393,20 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // comments prove runtime correctness. Counting, traversal, exclusions and
 // citation checks remain unchanged; other scope budgets are untouched and
 // their overruns still fail.
+// 2026-11-17 (S1 integration gate): the H2 pool-retirement and A3a unified-authority
+// lines merge into S1 with `packages/agent-team/src` re-measuring 5841 comment lines
+// (B0 already carried 5798; A3a added 43 documenting the unified/legacy authority
+// switch, the old tools-writer fence, source identity and replay admission). No
+// one-to-one restatement of code was found in that increment, so nothing is
+// compressed here. The ceiling is deliberately raised to 6017 = ceil(5841 * 1.03),
+// reserving 3% headroom for ordinary changes; counting, traversal, exclusions and
+// citation rules are unchanged, and this rationale itself is part of the scripts
+// inventory whose ceiling is measured together with it. Other scopes are untouched.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 5787,
+  'packages/agent-team/src': 6017,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4089,
+  'scripts': 4103,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
