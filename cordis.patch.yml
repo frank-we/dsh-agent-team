@@ -5,6 +5,15 @@
       isolate:
         agentPresets: true
       config:
+        # Tool-registration source observation, FIRST in the group: the
+        # accessor it installs on this scope observes every later
+        # registration in the bundle — the preset rows below included — so a
+        # directory source carries the registering row's Loader entry instead
+        # of a stated unknown. Placing it ahead of the preset rows is the
+        # whole point: the Host binds to whichever observer this row
+        # installed, and never creates a second seam.
+        - id: contexera-agent-team-tool-sources
+          name: '@contexera/dsh-agent-team/tool-sources'
         # A registry instance private to this group: `isolate` above keeps it
         # invisible to ordinary sessions, which keep composing the host's
         # default `standard` preset. `default` here therefore names what an
@@ -23,6 +32,11 @@
         # their own plugins activate).
         - id: contexera-agent-team-preset-team-member
           name: '@deepseek-ai/dsh-agent-preset'
+          # The preset row injects the observation marker: registry registration is an eager
+          # mount, so the preset's tool rows only start after the seam exists, and every tool
+          # registration inside this preset is observed rather than rebuilt as pre-install stock.
+          inject:
+            agentTeamToolSourcesObserved: true
           config:
             id: team-member
             plugins:
@@ -222,6 +236,11 @@
                     headChars: 4096
                     tailChars: 1024
         - id: contexera-agent-team-host
+          # The Host reads the observation seam's records; injecting the marker makes its
+          # activation wait for the observation row, so binding order can never silently
+          # degrade every source to unobserved.
+          inject:
+            agentTeamToolSourcesObserved: true
           name: '@contexera/dsh-agent-team/host'
     - id: contexera-agent-team-client
       name: '@contexera/dsh-agent-team'
