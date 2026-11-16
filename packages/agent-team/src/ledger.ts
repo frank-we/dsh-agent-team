@@ -196,6 +196,10 @@ import type {
   AgentTeamToolSelectionRejection,
   AgentTeamSubmitMemberToolSelectionRequest,
   AgentTeamSubmitMemberToolSelectionResult,
+  AgentTeamBaselineResolution,
+  AgentTeamMemberToolAdoptedOperation,
+  AgentTeamMemberToolAdoption,
+  AgentTeamMemberToolAdoptionResult,
   AgentTeamMemberToolSelectionSubmittedOperation,
   AgentTeamView,
   AgentTeamViewRequest,
@@ -264,6 +268,12 @@ export interface AgentTeamAuthorizedCreateProjectRequest extends AgentTeamCreate
 export interface AgentTeamAuthorizedAddMemberRequest extends AgentTeamAddMemberRequest {
   readonly actor: AgentTeamHumanActor
   readonly member: AgentTeamAgentMember
+  /**
+   * The Host's resolution of the baseline in force at creation. Absent keeps the
+   * legacy creation (no unified selection); `complete` mints the baseline grants
+   * plus an empty legacy set in this same operation, and `refused` creates nothing.
+   */
+  readonly baseline?: AgentTeamBaselineResolution
 }
 
 export interface AgentTeamAuthorizedSetMemberStateRequest extends AgentTeamSetMemberStateRequest {
@@ -740,6 +750,24 @@ function modelTargetReceiptOf(operationId: AgentTeamOperationId): AgentTeamRecei
   return `receipt:${operationId.slice('operation:'.length)}` as AgentTeamReceiptRef
 }
 
+/**
+ * Raised when a Member already governed by the unified tool authority receives
+ * a tools write through the old `capabilities.tools` surface. Skills-only and
+ * non-tool fields keep their narrow path; the field no longer takes effect.
+ */
+export class AgentTeamToolCapabilityWriteRefusedError extends Error {
+  readonly refusal: import('./types/tool-catalog-contract.ts').AgentTeamToolCapabilityWriteRefusal = 'tool-selection-required'
+  constructor() {
+    super("member tools are unified: this tools write is refused ('tool-selection-required'); use the tool selection authority")
+    this.name = 'AgentTeamToolCapabilityWriteRefusedError'
+  }
+}
+
+/** Host-authorized adoption; both halves are resolved by the Host before the ledger queue sees them. */
+export interface AgentTeamAuthorizedToolAdoptionRequest extends AgentTeamMemberToolAdoption {
+  readonly actor: AgentTeamHumanActor
+}
+
 /** Current-source validation used only for a fresh acceptance inside the ledger queue. */
 export type AgentTeamToolChoiceResolution =
   | { readonly kind: 'resolved'; readonly grants: readonly AgentTeamToolGrant[] }
@@ -1093,10 +1121,17 @@ export class AgentTeamLedger {
       this.assertModelSelection(request.member.model)
       this.assertCapabilities(request.member.capabilities)
       if (request.member.toolSelection !== undefined) throw new Error('Initial Member creation cannot grant optional tools')
+      // Creation mints the baseline grants＋empty legacy set in this same operation; an unresolved baseline creates nothing.
+      const baseline = request.baseline
+      // Creation has no rejection vocabulary: a refused or inadmissible baseline is a typed caller breach and creates nothing.
+      if (baseline !== undefined && baseline.outcome === 'refused') throw new AgentTeamToolCapabilityWriteRefusedError()
+      const createdSelection = baseline === undefined ? undefined : this.creationSelection(baseline.grants)
+      if (baseline !== undefined && createdSelection === undefined) throw new AgentTeamToolCapabilityWriteRefusedError()
       const member = Object.freeze({
         ...request.member, handle, description, presetId, state: 'enabled' as const,
         ...(request.member.model === undefined ? {} : { model: Object.freeze({ ...request.member.model }) }),
         ...freezeCapabilities(request.member.capabilities),
+        ...(createdSelection === undefined ? {} : { toolSelection: createdSelection }),
       })
       const operation: AgentTeamMemberAddedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/member-added',
@@ -1130,6 +1165,11 @@ export class AgentTeamLedger {
         : request.model === null ? undefined : Object.freeze({ ...request.model })
       const nextCapabilities = request.capabilities === undefined ? prior.capabilities
         : request.capabilities === null ? undefined : request.capabilities
+      // A write that would change `capabilities.tools` no longer takes effect: refuse it instead of ignoring it.
+      if (prior.toolSelection?.authority === 'unified'
+        && !isDeepStrictEqual(nextCapabilities?.tools ?? undefined, prior.capabilities?.tools ?? undefined)) {
+        throw new AgentTeamToolCapabilityWriteRefusedError()
+      }
       // Both overlays come off `prior` before being re-added, or a cleared field
       // would survive in the spread and the null branch would do nothing.
       const { model: _priorModel, capabilities: _priorCapabilities, ...priorWithoutOverlays } = prior
@@ -1244,7 +1284,95 @@ export class AgentTeamLedger {
   /** Read saved optional-tool grants without consulting the current runtime registry. */
   toolSelectionOf(memberId: AgentTeamMemberId): { readonly saved: readonly AgentTeamToolGrant[]; readonly selectionVersion: AgentTeamToolSelectionVersion } {
     const selection = this.state.members.get(memberId)?.toolSelection
+    // Unified authority: only identity-proven grants are bindable; adopted legacy intent stays removable intent.
     return { saved: selection?.grants ?? [], selectionVersion: selection?.version ?? 0 as AgentTeamToolSelectionVersion }
+  }
+
+  /** The full durable selection shape, unified or legacy, plus its version. */
+  private selectionOf(memberId: AgentTeamMemberId): { readonly saved: import('./types/tool-catalog-contract.ts').AgentTeamSavedToolSelection; readonly selectionVersion: AgentTeamToolSelectionVersion } {
+    const selection = this.state.members.get(memberId)?.toolSelection
+    // A Member with no saved selection yet answers with the empty legacy shape: version 0, no grants.
+    return {
+      saved: selection ?? { version: 0 as AgentTeamToolSelectionVersion, grants: [] },
+      selectionVersion: selection?.version ?? 0 as AgentTeamToolSelectionVersion,
+    }
+  }
+
+  /** The unified selection a new Member starts from: the Host's complete baseline resolution as identity-proven grants plus an empty legacy set, version 1; `undefined` means inadmissible. */
+  private creationSelection(
+    baseline: readonly import('./types/tool-catalog-contract.ts').AgentTeamBaselineToolGrant[],
+  ): import('./types/tool-catalog-contract.ts').AgentTeamUnifiedToolSelection | undefined {
+    const grants = baseline.map(grant => Object.freeze({
+      ...grant,
+      sourceIdentity: Object.freeze({ ...grant.sourceIdentity }),
+      ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: Object.freeze({ ...grant.sourceEvidence }) }),
+    }))
+    if (grants.length === 0) return Object.freeze({ authority: 'unified' as const, version: 1 as AgentTeamToolSelectionVersion, grants: Object.freeze([]), legacyGrants: Object.freeze([]) })
+    if (!this.assertToolAdoption(grants, [])) return undefined
+    return Object.freeze({ authority: 'unified' as const, version: 1 as AgentTeamToolSelectionVersion, grants: Object.freeze(grants), legacyGrants: Object.freeze([]) })
+  }
+
+  /** Structural admission: grant refs and tool names unique across both collections; refusals here are payload defects, not durable states. */
+  private assertToolAdoption(
+    grants: readonly import('./types/tool-catalog-contract.ts').AgentTeamUnifiedToolGrant[],
+    legacyGrants: readonly import('./types/tool-catalog-contract.ts').AgentTeamLegacyToolGrant[],
+  ): boolean {
+    const refs = new Set<AgentTeamToolGrantRef>()
+    const names = new Set<string>()
+    for (const grant of [...grants, ...legacyGrants]) {
+      if (refs.has(grant.grantRef) || names.has(grant.name) || grant.name.trim() === ''
+        || !/^tool-grant:[^:]+$/.test(grant.grantRef) || !/^[a-f0-9]{64}$/.test(grant.declarationDigest)) return false
+      refs.add(grant.grantRef)
+      names.add(grant.name)
+    }
+    return true
+  }
+
+  /** Adopt one Member's pre-unified tool facts into the unified authority: the resolved baseline, the unified grants and the adopted legacy intent land in one operation under one version. A refused baseline adopts nothing; the allow snapshot fences a late old writer. */
+  adoptMemberToolSelection(request: AgentTeamAuthorizedToolAdoptionRequest): Promise<AgentTeamLedgerResult<AgentTeamMemberToolAdoptionResult>> {
+    return this.enqueue(async () => {
+      this.assertHumanActor(request.actor)
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/member-tool-adopted') return this.resolved({ kind: 'conflict', ...this.selectionOf(request.memberId) })
+        const { adoption } = existing.data
+        if (adoption.memberId !== request.memberId) return this.resolved({ kind: 'conflict', ...this.selectionOf(request.memberId) })
+        const selection = existing.data.member.toolSelection
+        if (selection === undefined || selection.authority !== 'unified') return this.resolved({ kind: 'conflict', ...this.selectionOf(request.memberId) })
+        return this.resolved({ kind: 'adopted', saved: selection, receipt: this.receipt(existing) })
+      }
+      const prior = this.state.members.get(request.memberId)
+      if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived') return this.resolved({ kind: 'refused', refusal: 'member-unavailable' })
+      if (request.baseline.outcome === 'refused') return this.resolved({ kind: 'refused', refusal: 'baseline-unresolved' })
+      const current = this.selectionOf(request.memberId)
+      if (request.expectedSelectionVersion !== current.selectionVersion) return this.resolved({ kind: 'conflict', ...current })
+      const allowSnapshot = Object.freeze([...(prior.capabilities?.tools?.allow ?? [])])
+      const grants = Object.freeze(request.grants.map(grant => Object.freeze({
+        ...grant,
+        sourceIdentity: Object.freeze({ ...grant.sourceIdentity }),
+        ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: Object.freeze({ ...grant.sourceEvidence }) }),
+      })))
+      const legacyGrants = Object.freeze(request.legacyGrants.map(grant => Object.freeze({
+        ...grant,
+        ...(grant.sourceIdentity === undefined ? {} : { sourceIdentity: Object.freeze({ ...grant.sourceIdentity }) }),
+        ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: Object.freeze({ ...grant.sourceEvidence }) }),
+      })))
+      if (!this.assertToolAdoption(grants, legacyGrants)) return this.resolved({ kind: 'refused', refusal: 'host-not-ready' })
+      const version = current.selectionVersion + 1 as AgentTeamToolSelectionVersion
+      const selection = Object.freeze({ authority: 'unified' as const, version, grants, legacyGrants })
+      const adoption: AgentTeamMemberToolAdoption = Object.freeze({
+        requestId: request.requestId, memberId: request.memberId,
+        expectedSelectionVersion: request.expectedSelectionVersion, baseline: request.baseline, grants, legacyGrants,
+      })
+      const operation: AgentTeamMemberToolAdoptedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()),
+        kind: 'team/member-tool-adopted',
+        data: Object.freeze({ member: Object.freeze({ ...prior, toolSelection: selection }), allowSnapshot, adoption }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({ kind: 'adopted', saved: selection, receipt: this.receipt(operation) })
+    })
   }
 
   /** Commit one narrow optional-tool edit after durable retry identity and the selection-version fence. */
@@ -1266,6 +1394,8 @@ export class AgentTeamLedger {
       if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived') {
         return this.resolved({ kind: 'rejected', reason: 'member-unavailable' })
       }
+      // A unified Member's tools move only through the unified authority; this legacy entry would drop their identity and adopted intent.
+      if (prior.toolSelection?.authority === 'unified') throw new AgentTeamToolCapabilityWriteRefusedError()
       if (request.expectedSelectionVersion !== current.selectionVersion) return this.resolved({ kind: 'conflict', ...current })
       const resolved = request.resolve(prior)
       if (resolved.kind === 'rejected') return this.resolved(resolved)
@@ -3664,6 +3794,7 @@ export class AgentTeamLedger {
       case 'team/member-updated':
       case 'team/member-model-target-submitted':
       case 'team/member-tool-selection-submitted':
+      case 'team/member-tool-adopted':
       case 'team/member-removed':
         return this.memberWorkspaceScopes(operation.data.member.memberId)
       case 'team/member-archived':
@@ -3847,6 +3978,7 @@ export class AgentTeamLedger {
       case 'team/member-updated':
       case 'team/member-model-target-submitted':
       case 'team/member-tool-selection-submitted':
+      case 'team/member-tool-adopted':
       case 'team/project-member-added':
       case 'team/thread-read':
       case 'team/control-read':
@@ -3962,8 +4094,11 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/member-added') {
       assertHuman()
       const { member, projectRefs } = operation.data
+      const creation = member.toolSelection
       if (projection.members.has(member.memberId) || new Set(projectRefs).size !== projectRefs.length
-        || member.toolSelection !== undefined) throw new Error('invalid Member creation')
+        || (creation !== undefined && (creation.authority !== 'unified' || creation.version !== 1
+          || creation.legacyGrants.length !== 0
+          || creation.grants.some(grant => grant.sourceIdentity.kind !== 'baseline')))) throw new Error('invalid Member creation')
       this.addRef(refs, member.memberId)
       for (const projectRef of projectRefs) {
         const project = projection.projects.get(projectRef)
@@ -4085,6 +4220,11 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/member-updated') {
       assertHuman()
       const prior = projection.members.get(operation.data.member.memberId)
+      // Unified tool authority: a replayed update that still moves tools is corrupt.
+      if (prior !== undefined && operation.data.member.toolSelection?.authority === 'unified'
+        && !isDeepStrictEqual(operation.data.member.capabilities?.tools ?? undefined, prior.capabilities?.tools ?? undefined)) {
+        throw new Error('invalid Member update: tools moved through the unified authority')
+      }
       if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived' || operation.data.member.state !== prior.state
         || operation.data.member.sessionId !== prior.sessionId || operation.data.member.workspaceId !== prior.workspaceId
         || operation.data.member.presetId !== prior.presetId
@@ -4097,6 +4237,38 @@ export class AgentTeamLedger {
           && other.handle.normalize('NFKC').trim().toLowerCase() === normalized) throw new Error('invalid Member update handle')
       }
       if (normalized === this.humanHandle.normalize('NFKC').trim().toLowerCase()) throw new Error('invalid Member update handle')
+      return
+    }
+    if (operation.kind === 'team/member-tool-adopted') {
+      assertHuman()
+      const prior = projection.members.get(operation.data.adoption.memberId)
+      const selection = operation.data.member.toolSelection
+      const adoption = operation.data.adoption
+      if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived' || selection === undefined
+        || selection.authority !== 'unified' || adoption.memberId !== prior.memberId || adoption.requestId !== operation.requestId
+        || adoption.expectedSelectionVersion !== (prior.toolSelection?.version ?? 0)
+        || selection.version !== adoption.expectedSelectionVersion + 1
+        || !isDeepStrictEqual(operation.data.allowSnapshot, prior.capabilities?.tools?.allow ?? [])) {
+        throw new Error('invalid tool adoption acceptance')
+      }
+      const { toolSelection: _previous, ...previousFacts } = prior
+      const { toolSelection: _next, ...nextFacts } = operation.data.member
+      if (!isDeepStrictEqual(previousFacts, nextFacts)) throw new Error('invalid tool adoption fields')
+      if (adoption.baseline.outcome === 'refused' && adoption.baseline.reason !== 'baseline-unresolved') throw new Error('invalid tool adoption fields')
+      // Resolved grants and adopted intent together must be exactly the two collections, and every
+      // unified grant carries a proven source identity — legacy intent never binds.
+      if (!isDeepStrictEqual(selection.grants, adoption.grants) || !isDeepStrictEqual(selection.legacyGrants, adoption.legacyGrants)) {
+        throw new Error('invalid tool adoption fields')
+      }
+      const refs = new Set<AgentTeamToolGrantRef>()
+      for (const grant of [...selection.grants, ...selection.legacyGrants]) {
+        if (refs.has(grant.grantRef) || selection.grants.some(bindable => bindable.name === grant.name && !refs.has(bindable.grantRef) === false)) {
+          // name uniqueness is enforced inside the loop below
+        }
+        this.addRef(refs, grant.grantRef)
+      }
+      const names = new Set([...selection.grants, ...selection.legacyGrants].map(grant => grant.name))
+      if (names.size !== selection.grants.length + selection.legacyGrants.length) throw new Error('invalid tool adoption fields')
       return
     }
     if (operation.kind === 'team/member-tool-selection-submitted') {
@@ -5074,7 +5246,7 @@ export class AgentTeamLedger {
       }
       return
     }
-    if (operation.kind === 'team/member-tool-selection-submitted') {
+    if (operation.kind === 'team/member-tool-selection-submitted' || operation.kind === 'team/member-tool-adopted') {
       target.members.set(operation.data.member.memberId, operation.data.member)
       return
     }

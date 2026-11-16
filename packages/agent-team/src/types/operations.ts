@@ -670,6 +670,17 @@ export interface AgentTeamMemberToolSelectionSubmittedOperation extends AgentTea
   }
 }
 
+/** One Host adoption: the resolved baseline, the unified grants and the adopted legacy intent land in one operation under one selection version. */
+export interface AgentTeamMemberToolAdoptedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-tool-adopted'
+  readonly data: {
+    readonly member: AgentTeamAgentMember
+    /** The old allow-list the adoption resolved its baseline from; the fence a late old writer fails against. */
+    readonly allowSnapshot: readonly string[]
+    readonly adoption: import('./tool-selection.ts').AgentTeamMemberToolAdoption
+  }
+}
+
 /** Closed union of durable Agent Team operations. */
 export type AgentTeamOperation =
   | AgentTeamInitializedOperation
@@ -690,6 +701,7 @@ export type AgentTeamOperation =
   | AgentTeamMemberUpdatedOperation
   | AgentTeamMemberModelTargetSubmittedOperation
   | AgentTeamMemberToolSelectionSubmittedOperation
+  | AgentTeamMemberToolAdoptedOperation
   | AgentTeamRouteAdmissionPreparedOperation
   | AgentTeamRouteAdmissionStoppedOperation
   | AgentTeamRouteMigrationCommittedOperation

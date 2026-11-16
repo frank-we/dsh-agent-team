@@ -730,6 +730,40 @@ const memberModelTargetSubmitted: Op<'team/member-model-target-submitted'> = {
   },
 }
 
+const memberToolAdopted: Op<'team/member-tool-adopted'> = {
+  ...opBase('operation:protocol-tool-adopted', 'request:protocol-tool-adopted', 46),
+  previousOperationId,
+  kind: 'team/member-tool-adopted',
+  data: {
+    member: {
+      ...fixtureMember,
+      toolSelection: {
+        authority: 'unified',
+        version: 1 as import('../src/types.ts').AgentTeamToolSelectionVersion,
+        grants: [{
+          grantRef: 'tool-grant:protocol-baseline' as import('../src/types.ts').AgentTeamToolGrantRef,
+          name: 'bash', declarationDigest: 'c'.repeat(64),
+          sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-bash' },
+        }],
+        legacyGrants: [],
+      },
+    },
+    allowSnapshot: ['bash'],
+    adoption: {
+      requestId: requestId('request:protocol-tool-adopted'),
+      memberId,
+      expectedSelectionVersion: 0 as import('../src/types.ts').AgentTeamToolSelectionVersion,
+      baseline: { outcome: 'complete', grants: [] },
+      grants: [{
+        grantRef: 'tool-grant:protocol-baseline' as import('../src/types.ts').AgentTeamToolGrantRef,
+        name: 'bash', declarationDigest: 'c'.repeat(64),
+        sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-bash' },
+      }],
+      legacyGrants: [],
+    },
+  },
+}
+
 const memberToolSelectionSubmitted: Op<'team/member-tool-selection-submitted'> = {
   ...opBase('operation:protocol-tool-selection', 'request:protocol-tool-selection', 46),
   previousOperationId,
@@ -1081,6 +1115,21 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
       changed: () => ledger.submitMemberToolSelection({ ...memberToolSelectionSubmitted.data.submission,
         memberId: otherMemberId, actor: human,
         resolve: () => { throw new Error('request collision must not resolve credentials') } }),
+      changedOutcome: 'resolved-conflict',
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-tool-adopted': {
+    stored: memberToolAdopted,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.adoptMemberToolSelection({ ...memberToolAdopted.data.adoption, actor: human })
+        if (out.value.kind !== 'adopted') throw new Error('expected adopted tool replay')
+        return { ...out, value: out.value.receipt }
+      },
+      changed: () => ledger.adoptMemberToolSelection({ ...memberToolAdopted.data.adoption, memberId: otherMemberId, actor: human }),
       changedOutcome: 'resolved-conflict',
     },
     legacy: { normalize: 'none', repair: 'none' },
