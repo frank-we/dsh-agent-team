@@ -483,11 +483,20 @@ describe('edit-Agent unified tool area', () => {
     expect(region.textContent).toContain('缺 Host 行关联')
     expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
     expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
-    // Only the Host`s explicit row link makes the replacement path real: the linked row then shows as the kept grant.
+    // The Host`s explicit row link arrives on a re-read: the row's own link replaces the old grant for this clicked
+    // candidate — the old ref is left out of the payload and only the token the Human clicked goes out.
     b.seedToolOptions([selectable('timer_agent', { savedRef: 'saved:timer_agent' })])
     b.publishWorkspaceUpdate()
     await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(true) })
-    expect(within(toolRegion(dialog)).getByRole('checkbox', { name: 'timer_agent' }).getAttribute('aria-label')).toBe('timer_agent')
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    expect(b.submitMemberToolSelection.mock.calls[0]![0].intent).toEqual({
+      kind: 'replace',
+      selected: [{ kind: 'grant', token: 'tool-token:timer_agent' }],
+    })
+    // Write-then-saved: the Host holds the current grant only — no same-name pair ever ships.
+    expect(b.toolSavedGrants()).toEqual([{ grantRef: expect.stringContaining('timer_agent'), name: 'timer_agent' }])
     await b.runtime.dispose()
   })
 

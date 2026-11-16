@@ -188,10 +188,17 @@ const unlinkedSameNameRefs = (value: AgentTeamMemberToolOptionsContract, name: s
     if (readyValue === undefined || vanishedGrants.length > 0 || corruptHoldsSave.length > 0 || blockedGrants.length > 0) return undefined
     const removed = new Set<string>(draft.removals)
     const damaged = new Set(corruptRefsOf(readyValue))
+    // A clicked candidate whose row now carries the Host's explicit link REPLACES that same grant: the clicked token
+    // goes out, and the linked ref is left out of the retains. Deriving this from the row's own link — never from a
+    // name — is what keeps a same-name payload from carrying both and being refused by the Host.
+    const replacedByLink = new Set<string>(readyValue.options.flatMap(option =>
+      option.kind === 'selectable' && option.savedGrantRef !== undefined && grantsByCandidate.has(option.candidateRef)
+        ? [option.savedGrantRef]
+        : []))
     const selected: AgentTeamToolChoice[] = [
       // A damaged record is never retained (the contract forbids it); it reaches the payload only as an omission,
       // and that path is reachable solely after the Human marked its explicit removal above.
-      ...draft.retains.filter(ref => !removed.has(ref) && !damaged.has(ref)).map(ref => ({ kind: 'retain', grantRef: ref }) as const),
+      ...draft.retains.filter(ref => !removed.has(ref) && !damaged.has(ref) && !replacedByLink.has(ref)).map(ref => ({ kind: 'retain', grantRef: ref }) as const),
       ...draft.grants.map(grant => ({ kind: 'grant', token: grant.token }) as const),
     ]
     return { kind: 'replace', selected }
