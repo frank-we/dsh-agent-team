@@ -77,3 +77,23 @@ export type AgentTeamSubmitMemberToolSelectionResult =
   | { readonly kind: 'unchanged'; readonly saved: readonly AgentTeamToolGrant[]; readonly selectionVersion: AgentTeamToolSelectionVersion }
   | { readonly kind: 'conflict'; readonly saved: readonly AgentTeamToolGrant[]; readonly selectionVersion: AgentTeamToolSelectionVersion }
   | { readonly kind: 'rejected'; readonly reason: AgentTeamToolSelectionRejection }
+
+/** One Host adoption of a Member's pre-unified tool facts: the Host resolves both halves from live sources; the ledger owns atomicity, the version fence and replay. */
+export interface AgentTeamMemberToolAdoption {
+  readonly requestId: AgentTeamRequestId
+  readonly memberId: AgentTeamMemberId
+  readonly expectedSelectionVersion: AgentTeamToolSelectionVersion
+  /** The Host's full resolution of the old effective baseline; `refused` adopts nothing. */
+  readonly baseline: import('./tool-catalog-contract.ts').AgentTeamBaselineResolution
+  /** Newly unified grants: every one carries a proven source identity. */
+  readonly grants: readonly import('./tool-catalog-contract.ts').AgentTeamUnifiedToolGrant[]
+  /** Adopted pre-unified intent whose source could not be proven: removable, never callable. */
+  readonly legacyGrants: readonly import('./tool-catalog-contract.ts').AgentTeamLegacyToolGrant[]
+}
+
+/** What one adoption produced, for the caller's projection and invalidation. */
+export type AgentTeamMemberToolAdoptionResult =
+  | { readonly kind: 'adopted'; readonly saved: import('./tool-catalog-contract.ts').AgentTeamUnifiedToolSelection; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged'; readonly saved: import('./tool-catalog-contract.ts').AgentTeamUnifiedToolSelection }
+  | { readonly kind: 'refused'; readonly refusal: 'baseline-unresolved' | 'member-unavailable' | 'host-not-ready' }
+  | { readonly kind: 'conflict'; readonly saved: import('./tool-catalog-contract.ts').AgentTeamSavedToolSelection; readonly selectionVersion: AgentTeamToolSelectionVersion }

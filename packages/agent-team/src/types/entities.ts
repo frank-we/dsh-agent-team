@@ -1,5 +1,6 @@
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Branded, BrandedNumber } from '@deepseek-ai/dsh-brand'
+import type { AgentTeamSavedToolSelection } from './tool-catalog-contract.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 
@@ -121,7 +122,7 @@ export interface AgentTeamAgentMember {
   /** Durable capability intent; see AgentTeamMemberCapabilities. */
   readonly capabilities?: AgentTeamMemberCapabilities | undefined
   /** Explicitly saved optional-tool grants; omission authorizes none. */
-  readonly toolSelection?: AgentTeamToolSelection | undefined
+  readonly toolSelection?: AgentTeamSavedToolSelection | undefined
   /** Host-internal namespace; never exposed through Client projections. */
   readonly privateMemoryPath: string
   /** Durable lifecycle state. `enabled`/`suspended` are the reversible working pair; `archived` hides the Member everywhere while keeping its Session log and private memory recoverable (no restore entry point yet); `inactive` is irreversible removal with data cleanup. */

@@ -100,17 +100,48 @@ const memberCapabilitiesSchema = z.object({
   ...(skills === undefined ? {} : { skills }),
 }))
 
+// Stable technical identity of one tool source: what a grant can be re-bound
+// to across restarts. The `global` entry id may only be minted by the
+// registration observer; an unverifiable source stays identity-less legacy.
+const toolSourceIdentitySchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('baseline'), presetId: z.string().min(1), pluginEntryId: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('global'), pluginEntryId: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('pool'), rowId: z.string().min(1) }).strict(),
+])
+// Display facts a running source proves: at least one present, or the field is
+// omitted (renders unknown; never identity or a sufficient recovery proof).
+const toolSourceEvidenceSchema = z.union([
+  z.object({ pluginName: z.string().min(1), pluginVersion: z.string().min(1).optional() }).strict(),
+  z.object({ pluginName: z.string().min(1).optional(), pluginVersion: z.string().min(1) }).strict(),
+])
+
 const toolGrantRefSchema = z.string().regex(/^tool-grant:[^:]+$/).transform(value => value as AgentTeamToolGrantRef)
 const toolSelectionVersionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(value => value as AgentTeamToolSelectionVersion)
 const toolGrantSchema = z.object({
   grantRef: toolGrantRefSchema,
   name: z.string().min(1),
   declarationDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  // Grants decoded from pre-unified ledgers carry no source identity; unified
+  // authority grants (below) always require one.
+  sourceIdentity: toolSourceIdentitySchema.optional(),
+  sourceEvidence: toolSourceEvidenceSchema.optional(),
 }).strict()
-const toolSelectionSchema = z.object({
-  version: toolSelectionVersionSchema,
-  grants: z.array(toolGrantSchema),
-}).strict()
+const unifiedToolGrantSchema = toolGrantSchema.extend({ sourceIdentity: toolSourceIdentitySchema })
+const toolSelectionSchema = z.union([
+  z.object({
+    authority: z.literal('unified'),
+    version: toolSelectionVersionSchema,
+    grants: z.array(unifiedToolGrantSchema),
+    // Adopted pre-unified intent whose source could not be proven: removable,
+    // never callable, and never minted after adoption.
+    legacyGrants: z.array(toolGrantSchema),
+  }).strict(),
+  // The pre-unified shape, unchanged: no `authority` key at all.
+  z.object({
+    version: toolSelectionVersionSchema,
+    grants: z.array(toolGrantSchema),
+  }).strict(),
+])
 const toolSubmissionSchema = z.object({
   requestId: requestIdSchema,
   memberId: memberIdSchema,
@@ -584,6 +615,27 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-tool-selection-submitted'),
     data: z.object({ member: memberSchema, submission: toolSubmissionSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-tool-adopted'),
+    data: z.object({
+      member: memberSchema,
+      // The old allow-list the adoption resolved its baseline from: the fence a late old writer fails against.
+      allowSnapshot: z.array(z.string().min(1)),
+      adoption: z.object({
+        requestId: requestIdSchema,
+        memberId: memberIdSchema,
+        expectedSelectionVersion: toolSelectionVersionSchema,
+        baseline: z.union([
+          z.object({ outcome: z.literal('complete'), grants: z.array(toolGrantSchema.extend({ sourceIdentity: toolSourceIdentitySchema })) }).strict(),
+          z.object({ outcome: z.literal('refused'), reason: z.literal('baseline-unresolved') }).strict(),
+        ]),
+        grants: z.array(unifiedToolGrantSchema),
+        legacyGrants: z.array(toolGrantSchema),
+      }).strict(),
+    }).strict(),
   }).strict(),
   z.object({
     ...operationBase,
