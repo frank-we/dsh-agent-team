@@ -312,7 +312,7 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
   // Same for a tool draft: the narrow submission fences on `saved.version` and needs this read's tokens.
   // A clicked candidate the catalog can no longer authorize holds the whole tools submission: the button stays off
   // and the row says why, instead of an enabled button whose click does nothing.
-  const toolsUnavailable = (tools.dirty && !tools.ready) || tools.vanishedGrants.length > 0
+  const toolsUnavailable = (tools.dirty && !tools.ready) || tools.vanishedGrants.length > 0 || tools.corruptHoldsSave.length > 0
   const dirty = fieldsDirty || modelDirty || tools.dirty
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()

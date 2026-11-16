@@ -34,12 +34,13 @@ const grantRef = (value: string): AgentTeamToolGrantRef => value as AgentTeamToo
 const tokenOf = (value: string): AgentTeamToolSelectionToken => value as AgentTeamToolSelectionToken
 
 /** A pool candidate the Human may newly authorize; `baselineDefault` marks it part of the current defaults set. */
-const selectable = (name: string, options?: { readonly baselineDefault?: boolean; readonly evidence?: boolean }): AgentTeamToolCatalogOption => ({
+const selectable = (name: string, options?: { readonly baselineDefault?: boolean; readonly evidence?: boolean; readonly savedRef?: string }): AgentTeamToolCatalogOption => ({
   kind: 'selectable',
   name,
   description: `${name} 的描述`,
   sourceIdentity: { kind: 'pool', rowId: `row:${name}` },
   ...(options?.evidence === true ? { sourceEvidence: { pluginName: `${name}-plugin`, pluginVersion: '1.2.3' } } : {}),
+  ...(options?.savedRef === undefined ? {} : { savedGrantRef: grantRef(options.savedRef) }),
   candidateRef: candidateRef(`candidate:${name}`),
   token: tokenOf(`seed-token:${name}`),
   baselineDefault: options?.baselineDefault ?? false,
@@ -134,7 +135,8 @@ describe('edit-Agent unified tool area', () => {
 
   it('submits the replace intent: saved names retain their grants, new names grant this read`s tokens', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
-    b.seedToolOptions([{ kind: 'required', name: 'shell', description: '始终携带' }, selectable('timer_agent'), selectable('timer_agent_run')])
+    b.seedToolOptions([{ kind: 'required', name: 'shell', description: '始终携带' },
+      selectable('timer_agent', { savedRef: 'saved:timer_agent' }), selectable('timer_agent_run')])
     b.seedToolState({ saved: unified(3, ['timer_agent']), effective: { kind: 'known', grants: [] }, application: { kind: 'pending' } })
     const dialog = await openEditor(b)
     await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(true) })
@@ -213,7 +215,7 @@ describe('edit-Agent unified tool area', () => {
     b.seedToolOptions([
       selectable('bash', { baselineDefault: true }),
       selectable('todo_write', { baselineDefault: true }),
-      selectable('timer_agent'),
+      selectable('timer_agent', { savedRef: 'saved:timer_agent' }),
     ])
     b.seedToolState({ saved: unified(5, ['timer_agent'], [{ grantRef: 'tool-grant:lost', name: 'lost_tool' }]) })
     const dialog = await openEditor(b)
@@ -359,6 +361,8 @@ describe('edit-Agent unified tool area', () => {
     await waitFor(() => { expect(within(corruptRow).getByText('damaged_grant')).toBeTruthy() })
     // Opening writes nothing: the damaged record is neither checked nor removable by any other edit's side effect.
     expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(restoreButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(region.textContent).toContain('未决定去留：工具保存暂扣')
     expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
     // The explicit, grantRef-located action is what makes the draft dirty; the valid retain beside it stays kept.
     fireEvent.click(within(corruptRow).getByRole('button', { name: '移除损坏记录：damaged_grant' }))
@@ -392,15 +396,99 @@ describe('edit-Agent unified tool area', () => {
     expect(within(toolRow(region, 'corrupt-unavailable')).queryByRole('checkbox')).toBeNull()
     const currentRow = toolRow(region, 'selectable')
     expect(rowCheckbox(currentRow).checked).toBe(false)
-    // Choosing the current object does not clear the damaged record, and removing the record does not grant anything.
+    // Choosing the current object does not decide the damaged record: the save stays held until it is removed.
     fireEvent.click(rowCheckbox(currentRow))
     expect(within(toolRow(region, 'corrupt-unavailable')).getByRole('button', { name: '移除损坏记录：timer_agent' })).toBeTruthy()
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
     fireEvent.click(within(toolRow(region, 'corrupt-unavailable')).getByRole('button', { name: '移除损坏记录：timer_agent' }))
     fireEvent.click(saveButton(dialog))
     await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
     const intent = b.submitMemberToolSelection.mock.calls[0]![0].intent
     expect(intent).toEqual({ kind: 'replace', selected: [{ kind: 'grant', token: 'tool-token:timer_agent' }] })
     expect(JSON.stringify(intent)).not.toContain('tool-grant:broken')
+    // Write-then-saved: the Host now holds the current grant only; the decided damaged record is gone.
+    expect(b.toolSavedGrants()).toEqual([{ grantRef: expect.stringContaining('timer_agent'), name: 'timer_agent' }])
+    await b.runtime.dispose()
+  })
+
+  it('never clears an undecided damaged record as a side effect: saving is held until every record is decided', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const corrupt = (ref: string, name: string): AgentTeamToolCatalogOption => ({
+      kind: 'corrupt-unavailable', name, description: '损坏的历史记录', grantRef: grantRef(ref), reason: 'unified-source-identity-missing',
+    })
+    b.seedToolOptions([
+      corrupt('tool-grant:broken-a', 'damaged_a'),
+      corrupt('tool-grant:broken-b', 'damaged_b'),
+      selectable('other_tool'),
+    ])
+    b.seedToolState({ saved: {
+      authority: 'unified',
+      version: 2 as AgentTeamSavedToolSelection['version'],
+      grants: [
+        { grantRef: grantRef('tool-grant:broken-a'), name: 'damaged_a', declarationDigest: 'digest', sourceIdentity: { kind: 'pool', rowId: 'row:a' } },
+        { grantRef: grantRef('tool-grant:broken-b'), name: 'damaged_b', declarationDigest: 'digest', sourceIdentity: { kind: 'pool', rowId: 'row:b' } },
+      ],
+      legacyGrants: [],
+    } })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(within(toolRow(region, 'corrupt-unavailable', 0)).getByText('damaged_a')).toBeTruthy() })
+    // pm`s counterexample: an ordinary edit beside undecided damaged records must produce zero submissions — the save
+    // is held with a stated reason, and the submit fake is never reached.
+    fireEvent.click(toolCheckbox(dialog, 'other_tool'))
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(region.textContent).toContain('未决定去留：工具保存暂扣')
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    // One decided record is not enough while the other stands undecided.
+    fireEvent.click(within(toolRow(region, 'corrupt-unavailable', 0)).getByRole('button', { name: '移除损坏记录：damaged_a' }))
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    // Only when every damaged record carries its explicit removal does the save open — and then the payload omits
+    // exactly the decided records and keeps every valid retain.
+    fireEvent.click(within(toolRow(region, 'corrupt-unavailable', 1)).getByRole('button', { name: '移除损坏记录：damaged_b' }))
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    const intent = b.submitMemberToolSelection.mock.calls[0]![0].intent
+    expect(intent).toEqual({ kind: 'replace', selected: [{ kind: 'grant', token: 'tool-token:other_tool' }] })
+    expect(JSON.stringify(intent)).not.toContain('tool-grant:broken-a')
+    expect(JSON.stringify(intent)).not.toContain('tool-grant:broken-b')
+    // The write-then-saved assertion: what the Host now holds is the granted tool only — the decided records are gone.
+    expect(b.toolSavedGrants()).toEqual([{ grantRef: expect.stringContaining('other_tool'), name: 'other_tool' }])
+    await b.runtime.dispose()
+  })
+
+  it('never binds a same-named saved grant to a current candidate without the Host`s explicit row link', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    // The saved grant has no projecting row and the row carries no `savedGrantRef`: the Client must not guess.
+    b.seedToolOptions([selectable('timer_agent')])
+    b.seedToolState({ saved: unified(2, ['timer_agent']) })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
+    // The current row stands unchecked — the invisible saved grant never shows through it.
+    expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(false)
+    expect(region.textContent).not.toContain('保留已保存授权')
+    // An on-then-off cycle leaves the draft where it started: zero submissions, the old grant untouched and uncontrolled.
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    // Choosing the current object explicitly grants it and keeps the saved grant — both ride the payload, so the Host
+    // sees exactly what the Human decided, with nothing inferred by name.
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    expect(b.submitMemberToolSelection.mock.calls[0]![0].intent).toEqual({ kind: 'replace', selected: [
+      { kind: 'retain', grantRef: 'saved:timer_agent' },
+      { kind: 'grant', token: 'tool-token:timer_agent' },
+    ] })
+    // With the Host`s explicit link the same row does show as the kept grant — that is the only binding path.
+    b.seedToolOptions([selectable('timer_agent', { savedRef: 'saved:timer_agent' })])
+    b.publishWorkspaceUpdate()
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(true) })
     await b.runtime.dispose()
   })
 

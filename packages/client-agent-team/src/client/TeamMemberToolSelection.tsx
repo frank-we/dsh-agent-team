@@ -63,22 +63,23 @@ const savedGrants = (saved: AgentTeamSavedToolSelection): readonly { readonly gr
 const rowRef = (option: AgentTeamToolCatalogOption): AgentTeamToolGrantRef | undefined =>
   option.kind === 'legacy' || option.kind === 'saved-unavailable' || option.kind === 'corrupt-unavailable' ? option.grantRef : undefined
 
-/** The rows a Human keeps by identity; a damaged record can never be kept, so it is never part of the baseline. */
-const baselineRetains = (value: AgentTeamMemberToolOptionsContract): readonly AgentTeamToolGrantRef[] => {
-  const damaged = new Set(value.options.flatMap(option => option.kind === 'corrupt-unavailable' ? [option.grantRef] : []))
-  return savedGrants(value.saved).map(grant => grant.grantRef).filter(ref => !damaged.has(ref))
-}
+/** The grants a Human keeps by identity: every saved grant, damaged records included — their fate is decided only by
+ * the explicit removal action, never by a pre-filter that would let an unrelated edit clear them. */
+const baselineRetains = (value: AgentTeamMemberToolOptionsContract): readonly AgentTeamToolGrantRef[] =>
+  savedGrants(value.saved).map(grant => grant.grantRef)
 
-/** The saved grant a `selectable` row stands for: the Host's explicit link, or the saved grant of that name that no
- * other row projects. A same-named legacy or damaged row carries its own `grantRef` and never absorbs this row's state. */
-const heldRefFor = (value: AgentTeamMemberToolOptionsContract, option: Extract<AgentTeamToolCatalogOption, { kind: 'selectable' }>): AgentTeamToolGrantRef | undefined => {
-  if (option.savedGrantRef !== undefined) return option.savedGrantRef
-  const projected = new Set(value.options.flatMap(candidate => {
-    const ref = rowRef(candidate)
-    return ref === undefined ? [] : [ref]
-  }))
-  return savedGrants(value.saved).find(grant => grant.name === option.name && !projected.has(grant.grantRef))?.grantRef
-}
+/** The damaged records this read projects; the C0 replace cannot retain one, so each must be explicitly decided. */
+const corruptRefsOf = (value: AgentTeamMemberToolOptionsContract): readonly AgentTeamToolGrantRef[] =>
+  value.options.flatMap(option => option.kind === 'corrupt-unavailable' ? [option.grantRef] : [])
+
+/** The retainable rows this read projects: a same-name displacement may only touch intents the Human can see. */
+const projectedRetainRefs = (value: AgentTeamMemberToolOptionsContract): ReadonlySet<AgentTeamToolGrantRef> =>
+  new Set(value.options.flatMap(option => option.kind === 'legacy' || option.kind === 'saved-unavailable' ? [option.grantRef] : []))
+
+/** A `selectable` row stands for a saved grant only when the Host links it on the row itself. The Client never guesses
+ * that binding from the top-level saved set: an unprojected saved grant is a Host-side (M3b) gap, not a Client guess. */
+const heldRefFor = (option: Extract<AgentTeamToolCatalogOption, { kind: 'selectable' }>): AgentTeamToolGrantRef | undefined =>
+  option.savedGrantRef
 
 const sameSet = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length && [...left].sort().join('\u0000') === [...right].sort().join('\u0000')
@@ -146,12 +147,17 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   const heldRefs = new Map<AgentTeamToolCandidateRef, AgentTeamToolGrantRef>()
   if (readyValue !== undefined) for (const option of readyValue.options) {
     if (option.kind !== 'selectable') continue
-    const held = heldRefFor(readyValue, option)
+    const held = heldRefFor(option)
     if (held !== undefined) heldRefs.set(option.candidateRef, held)
   }
   /** Draft grants whose candidate the current catalog no longer carries: kept visible and removable, never silently saved. */
   const vanishedGrants = readyValue === undefined ? [] : draft.grants.filter(grant =>
     !readyValue.options.some(option => option.kind === 'selectable' && option.candidateRef === grant.candidateRef))
+  /** Damaged records the Human has not explicitly decided: a C0 `replace` cannot retain one, so until each carries an
+   * explicit removal no submission may leave this dialog — an unrelated edit must never clear them as a side effect. */
+  const corruptHoldsSave = readyValue === undefined
+    ? []
+    : corruptRefsOf(readyValue).filter(ref => !draft.removals.includes(ref))
   const dirty = draft.touched && readyValue !== undefined && (
     !sameSet(draft.retains, baselineRetains(readyValue)) || draft.grants.length > 0 || draft.removals.length > 0)
 
@@ -162,10 +168,13 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
    * intent exists yet: a draft grant whose candidate left the catalog holds the whole save.
    */
   const buildIntent = (): AgentTeamToolSelectionIntent | undefined => {
-    if (readyValue === undefined || vanishedGrants.length > 0) return undefined
+    if (readyValue === undefined || vanishedGrants.length > 0 || corruptHoldsSave.length > 0) return undefined
     const removed = new Set<string>(draft.removals)
+    const damaged = new Set(corruptRefsOf(readyValue))
     const selected: AgentTeamToolChoice[] = [
-      ...draft.retains.filter(ref => !removed.has(ref)).map(ref => ({ kind: 'retain', grantRef: ref }) as const),
+      // A damaged record is never retained (the contract forbids it); it reaches the payload only as an omission,
+      // and that path is reachable solely after the Human marked its explicit removal above.
+      ...draft.retains.filter(ref => !removed.has(ref) && !damaged.has(ref)).map(ref => ({ kind: 'retain', grantRef: ref }) as const),
       ...draft.grants.map(grant => ({ kind: 'grant', token: grant.token }) as const),
     ]
     return { kind: 'replace', selected }
@@ -212,7 +221,10 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
     // Identity decides the draft, and the name only decides which same-named intents this click displaces: a kept grant
     // is its `grantRef`, the newly authorized object is this row's `candidateRef` with the token on screen.
     const sameName = readyValue === undefined ? [] : savedGrants(readyValue.saved).filter(grant => grant.name === option.name).map(grant => grant.grantRef)
-    const displaced = new Set<string>([...(held === undefined ? [] : [held]), ...sameName])
+    // Only intents the Human can see as rows may be displaced by this click; a saved grant with no projecting row is
+    // invisible here and is never controlled through a same-named candidate.
+    const visible = readyValue === undefined ? new Set<string>() : projectedRetainRefs(readyValue)
+    const displaced = new Set<string>(sameName.filter(ref => visible.has(ref)))
     setDraft(previous => {
       const alreadyGranted = previous.grants.some(grant => grant.candidateRef === option.candidateRef)
       if (!next) {
@@ -266,7 +278,7 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   /** The restore action is its own submission: it never rides the checkbox draft, so it cannot read as that draft's save.
    * A retry of the same restore against the same read reuses the pending request, so an idempotent Host sees one intent. */
   const restoreDefaults = (): void => {
-    if (readyValue === undefined) return
+    if (readyValue === undefined || corruptHoldsSave.length > 0) return
     const intent = baselineIntent(readyValue)
     const expectedSelectionVersion = readyValue.saved.version
     void toolSave.save(previous => previous !== undefined && previous.memberId === memberId
@@ -298,8 +310,10 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
     invalidate: toolSave.invalidate,
     retry: () => { void read() },
     restoreDefaults,
-    /** Restoring is offered only against a read that carries the complete baseline set it would send back. */
-    restoreAvailable: readyValue !== undefined,
+    /** Restoring is offered only against a read that carries the complete baseline set it would send back, with every
+     * damaged record already decided — a restore replaces the whole set and must not decide one for the Human. */
+    restoreAvailable: readyValue !== undefined && corruptHoldsSave.length === 0,
+    corruptHoldsSave,
     /** Draft grants the current catalog can no longer authorize; the dialog holds the save while any of them stands. */
     vanishedGrants,
   }
@@ -341,6 +355,7 @@ function CatalogRow({ option, checked, held, pendingRemoval, toggle, removeCorru
         {held !== undefined && checked && <small>{t('toolsRetainedGrant')}</small>}
         {option.kind === 'corrupt-unavailable' && <>
           <small>{pendingRemoval ? t('toolsCorruptPending') : t('toolsCorruptIdle')}</small>
+          {!pendingRemoval && <small>{t('toolsCorruptBlocksSave')}</small>}
           {/* Removal is an explicit, grantRef-located action: the checkbox this class cannot have is replaced by the
               one thing a damaged record does support. */}
           <Button
