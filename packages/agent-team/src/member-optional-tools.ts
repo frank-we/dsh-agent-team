@@ -5,7 +5,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { AgentTeamToolChoiceResolution } from './ledger.ts'
-import type { AgentTeamToolSourceGenerationId, ToolSourcePool } from './tool-source-pool.ts'
+import { ToolSourceRetirementError } from './tool-source-pool.ts'
+import type { AgentTeamToolSourceGenerationId, PoolToolCandidate, PoolToolLease, ToolSourcePool } from './tool-source-pool.ts'
 import type {
   AgentTeamAgentMember,
   AgentTeamMemberId,
@@ -31,6 +32,7 @@ interface SourceProof extends DefinitionSnapshot {
    * is then decided by the pool's published generation, not the global registry.
    */
   readonly generationId?: AgentTeamToolSourceGenerationId
+  readonly candidate?: PoolToolCandidate
   valid: boolean
 }
 interface Binding {
@@ -42,6 +44,7 @@ interface Mount {
   readonly agent: Agent
   scope: Scope
   readonly bindings: ReadonlyMap<string, Binding>
+  leases: Map<string, PoolToolLease>
   readonly version: AgentTeamToolSelectionVersion
   readonly flights: Set<Promise<unknown>>
   active: boolean
@@ -93,6 +96,7 @@ export class MemberOptionalTools {
     // retired generation invalidates every proof minted from it immediately.
     let current: ToolDefinition | undefined
     if (proof.generationId === undefined) current = this.deps.ctx.tools.get(proof.definition.name)
+    else if (proof.candidate !== undefined) current = proof.candidate.current() ? proof.candidate.definition : undefined
     else {
       const generation = this.deps.pool?.()?.current()
       current = generation?.generationId === proof.generationId ? generation.definitions.get(proof.definition.name) : undefined
@@ -132,16 +136,16 @@ export class MemberOptionalTools {
     })
     // Pool tools join the same directory; a name collision leaves the global
     // tool as the only offered object, and baseline-conflicting names stay unoffered.
-    const generation = this.deps.pool?.()?.current()
-    if (generation !== undefined) for (const [name, definition] of generation.definitions) {
+    for (const candidate of this.deps.pool?.()?.candidates() ?? []) {
+      const name = candidate.definition.name
       if (options.some(option => option.name === name) || forbidden.has(name)) continue
       let proof = rows.get(name)
-      if (proof === undefined || !this.sourceCurrent(proof)) {
-        proof = { ...snapshot(definition), memberId: member.memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true,
-          generationId: generation.generationId }
+      if (proof === undefined || !this.sourceCurrent(proof) || proof.candidate !== candidate) {
+        proof = { ...snapshot(candidate.definition), memberId: member.memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true,
+          generationId: candidate.generationId, candidate }
         rows.set(name, proof)
       }
-      options.push({ name, description: definition.description, source: 'unknown', verification: 'unverified',
+      options.push({ name, description: candidate.definition.description, source: 'unknown', verification: 'unverified',
         availability: { kind: 'available', token: proof.token } })
     }
     const saved = member.toolSelection ?? { version: 0 as AgentTeamToolSelectionVersion, grants: [] }
@@ -236,7 +240,9 @@ export class MemberOptionalTools {
       while (this.requested.delete(memberId) && !this.stop.signal.aborted) {
         try { await this.converge(memberId) }
         catch (error) {
-          this.failures.set(memberId, error instanceof Error ? error.message : String(error))
+          this.failures.set(memberId, error instanceof ToolSourceRetirementError
+            ? `${error.code}: ${error.detail}`
+            : error instanceof Error ? error.message : String(error))
           this.reportChanged(memberId)
         }
       }
@@ -288,6 +294,18 @@ export class MemberOptionalTools {
     if (scopes?.size === 0) this.ownedScopes.delete(memberId)
   }
 
+  private retain(proof: SourceProof): PoolToolLease | undefined {
+    if (proof.generationId === undefined) return undefined
+    const candidate = proof.candidate
+    if (candidate === undefined) throw new Error(`Pool tool '${proof.definition.name}' has no retaining candidate`)
+    return candidate.retain()
+  }
+
+  private async releaseLeases(leases: Map<string, PoolToolLease>): Promise<void> {
+    for (const lease of [...leases.values()]) await lease[Symbol.asyncDispose]()
+    leases.clear()
+  }
+
   private async install(memberId: AgentTeamMemberId, agent: Agent, member: AgentTeamAgentMember): Promise<void> {
     const previous = this.mounts.get(memberId)
     const version = member.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion
@@ -300,20 +318,35 @@ export class MemberOptionalTools {
     }
     if (previous?.active && previous.agent === agent && previous.version === version
       && isDeepStrictEqual([...previous.bindings.values()].map(value => value.grant), prepared.map(value => value.grant))) return
+    const leases = new Map<string, PoolToolLease>()
+    try {
+      for (const { grant, proof } of prepared) {
+        const lease = this.retain(proof)
+        if (lease !== undefined) leases.set(grant.name, lease)
+      }
+    } catch (error) {
+      await this.releaseLeases(leases)
+      throw error
+    }
     if (previous !== undefined) {
       previous.active = false
       try {
         await Promise.allSettled([...previous.flights])
         await this.disposeOwnedScope(memberId, previous.scope)
+        await this.releaseLeases(previous.leases)
       } catch (error) {
+        await this.releaseLeases(leases)
         this.unknown.add(memberId)
         throw error
       }
     }
-    if (this.stop.signal.aborted || this.deps.agent(memberId) !== agent || this.deps.member(memberId)?.sessionId !== agent.session.id) return
+    if (this.stop.signal.aborted || this.deps.agent(memberId) !== agent || this.deps.member(memberId)?.sessionId !== agent.session.id) {
+      await this.releaseLeases(leases)
+      return
+    }
     const scope = this.createOwnedScope(memberId, agent)
     const bindings = new Map<string, Binding>()
-    const candidate: Mount = { agent, scope, bindings, version, flights: new Set(), active: false }
+    const candidate: Mount = { agent, scope, bindings, leases, version, flights: new Set(), active: false }
     try {
       for (const { grant, proof } of prepared) {
         const original = proof.definition
@@ -347,8 +380,20 @@ export class MemberOptionalTools {
       candidate.active = false
       try {
         await this.disposeOwnedScope(memberId, scope)
+        await this.releaseLeases(leases)
         if (previous !== undefined && !this.stop.signal.aborted && this.deps.agent(memberId) === agent
           && this.deps.member(memberId)?.state === 'enabled') {
+          const restored = new Map<string, PoolToolLease>()
+          try {
+            for (const binding of previous.bindings.values()) {
+              const lease = this.retain(binding.proof)
+              if (lease !== undefined) restored.set(binding.grant.name, lease)
+            }
+          } catch (unretainable) {
+            await this.releaseLeases(restored)
+            throw unretainable
+          }
+          previous.leases = restored
           previous.scope = this.createOwnedScope(memberId, agent)
           for (const binding of previous.bindings.values()) previous.scope.ctx.tools.register(binding.wrapper)
           previous.active = true
@@ -377,6 +422,8 @@ export class MemberOptionalTools {
       await Promise.allSettled([...mount.flights])
     }
     for (const scope of [...this.ownedScopes.get(memberId) ?? []]) await this.disposeOwnedScope(memberId, scope)
+    // Leases go after the wrappers: the last release may drop a retired generation.
+    if (mount !== undefined) await this.releaseLeases(mount.leases)
     this.mounts.delete(memberId)
     this.unknown.delete(memberId)
     if (this.deps.member(memberId)?.state === 'inactive') {

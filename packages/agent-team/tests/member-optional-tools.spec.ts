@@ -347,6 +347,55 @@ describe('Member optional pool tools', () => {
     expect(fresh.token).not.toBe(offered.token)
   })
 
+  it('keeps a retired generation serving while the Member still holds its lease, and drops it after the reinstall', async () => {
+    const { harness, agent, memberId, team } = await boot()
+    const pool = hostPool(harness)
+    await pool.publish(await pool.prepare([todoRow()]))
+    const retiredKey = pool.current()!.key
+    const offered = (await team.memberToolOptions({ memberId })).options.find(option => option.name === 'todo_write')?.availability
+    if (offered?.kind !== 'available') throw new Error('pool tool is not offered')
+    await team.submitMemberToolSelection({ requestId: requestId('lease-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: [{ kind: 'grant', token: offered.token }] })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect(harness.ctx.tools.get('todo_write', retiredKey)).toBeDefined()
+
+    await pool.publish(await pool.prepare([todoRow()]))
+    // The Member mount still holds the retired generation's lease, so its
+    // registration outlives the swap instead of vanishing under a running body.
+    expect(harness.ctx.tools.get('todo_write', retiredKey)).toBeDefined()
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('lease-stale'), name: 'todo_write',
+      arguments: { todos: [] }, agent, signal: new AbortController().signal })).isError).toBe(true)
+
+    expect((await team.memberToolOptions({ memberId })).application.kind).toBe('confirmation-required')
+    // The retired scope stays alive until the Member's mount releases its lease
+    // at the next application: only then may the pool drop the old generation.
+    expect(harness.ctx.tools.get('todo_write', retiredKey)).toBeDefined()
+    await team.submitMemberToolSelection({ requestId: requestId('lease-clear'), memberId,
+      expectedSelectionVersion: selectionVersion(1), selected: [] })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    await vi.waitFor(() => { expect(harness.ctx.tools.get('todo_write', retiredKey)).toBeUndefined() })
+    expect(harness.ctx.tools.get('todo_write', pool.current()!.key)).toBe(pool.current()!.definitions.get('todo_write'))
+  })
+
+  it('projects unknown and keeps saved intent when the pool generation needed for restoration is gone', async () => {
+    const { harness, memberId, team } = await boot()
+    const pool = hostPool(harness)
+    await pool.publish(await pool.prepare([todoRow()]))
+    const offered = (await team.memberToolOptions({ memberId })).options.find(option => option.name === 'todo_write')?.availability
+    if (offered?.kind !== 'available') throw new Error('pool tool is not offered')
+    await team.submitMemberToolSelection({ requestId: requestId('gone-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: [{ kind: 'grant', token: offered.token }] })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    // Retire every generation: no candidate may be retained, so no restoration
+    // can be legally re-bound and the surface must project honestly.
+    await pool.dispose()
+    const after = await team.memberToolOptions({ memberId })
+    expect(after.saved.grants).toHaveLength(1)
+    expect(after.effective.kind).not.toBe('unknown')
+    expect(after.application.kind).toBe('confirmation-required')
+    expect(harness.ctx.tools.get('todo_write')).toBeUndefined()
+  })
+
   it('keeps global grants working alongside an installed pool grant', async () => {
     const { harness, agent, memberId, calls, definition, team } = await boot()
     const pool = hostPool(harness)

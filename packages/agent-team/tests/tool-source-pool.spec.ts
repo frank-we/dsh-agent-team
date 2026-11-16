@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as ToolTodo from '@deepseek-ai/dsh-tool-todo'
-import { ToolSourcePool, ToolSourcePreparationError, type ToolSourceRow } from '../src/tool-source-pool.ts'
+import { ToolSourcePool, ToolSourcePreparationError, ToolSourceRetirementError, type ToolSourceRow } from '../src/tool-source-pool.ts'
 
 const contexts: Context[] = []
 
@@ -102,6 +102,57 @@ describe('tool source pool', () => {
     expect(pool.current()?.generationId).toBe(replacement.generationId)
     expect(ctx.tools.get('todo_write', firstKey)).toBeUndefined()
     expect(ctx.tools.get('todo_write', pool.current()?.key)).toBe(replacement.definitions.get('todo_write'))
+  })
+
+  it('retires a generation only after its last legal lease is released, refusing new leases at the swap', async () => {
+    const { ctx, pool } = await boot()
+    await pool.publish(await pool.prepare([todoRow()]))
+    const first = pool.candidates()
+    expect(first).toHaveLength(1)
+    const candidate = first[0]!
+    expect(candidate.sourceIdentity).toEqual({ kind: 'pool', rowId: 'official-tool-todo' })
+    expect(candidate.current()).toBe(true)
+    const firstKey = pool.current()!.key
+    const lease = candidate.retain()
+    expect(lease.current()).toBe(true)
+    expect(lease.definition).toBe(candidate.definition)
+
+    // A swap makes the new generation current, and the old candidate refuses a
+    // new lease immediately — but the started binding keeps the old scope alive.
+    await pool.publish(await pool.prepare([todoRow()]))
+    expect(candidate.current()).toBe(false)
+    expect(lease.current()).toBe(false)
+    expect(() => candidate.retain()).toThrow(ToolSourceRetirementError)
+    // The refusal carries the frozen compatibility code, not a free-form string.
+    expect(() => candidate.retain()).toThrow(expect.objectContaining({ code: 'generation-coexistence-unsafe' }))
+    // The retired generation's registration is still resolvable at its own key
+    // while the lease is held, and the new generation serves the same name.
+    expect(ctx.tools.get('todo_write', firstKey)).toBe(candidate.definition)
+    expect(ctx.tools.get('todo_write', pool.current()!.key)).toBe(pool.current()!.definitions.get('todo_write'))
+
+    // The retired scope is still serving its legally started body.
+    await Promise.resolve()
+    expect(ctx.tools.get('todo_write', firstKey)).toBeDefined()
+
+    await lease[Symbol.asyncDispose]()
+    // Only after the last release does the retired generation's registration vanish.
+    await vi.waitFor(() => { expect(ctx.tools.get('todo_write', firstKey)).toBeUndefined() })
+    expect(ctx.tools.get('todo_write', pool.current()!.key)).toBe(pool.current()!.definitions.get('todo_write'))
+    // Releasing twice is idempotent and cannot drop the live generation.
+    await lease[Symbol.asyncDispose]()
+    expect(pool.current()?.definitions.has('todo_write')).toBe(true)
+  })
+
+  it('drops a retired generation at pool disposal even while a lease is still held', async () => {
+    const { ctx, pool } = await boot()
+    await pool.publish(await pool.prepare([todoRow()]))
+    const lease = pool.candidates()[0]!.retain()
+    await pool.publish(await pool.prepare([todoRow()]))
+    await pool.dispose()
+    expect(pool.current()).toBeUndefined()
+    expect(ctx.tools.schemas()).toEqual([])
+    await lease[Symbol.asyncDispose]()
+    expect(ctx.tools.schemas()).toEqual([])
   })
 
   it('discards an unpublished draft without touching the current generation', async () => {

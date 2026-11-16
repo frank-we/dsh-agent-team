@@ -28,7 +28,9 @@ import { prepareProfileEntries } from '@deepseek-ai/dsh-app-boot'
 import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import type { AgentTeamToolCandidateRef, AgentTeamToolSourceIdentity } from './types/tool-catalog-contract.ts'
+import type {
+  AgentTeamToolCandidateRef, AgentTeamToolIncompatibilityCode, AgentTeamToolSourceIdentity,
+} from './types/tool-catalog-contract.ts'
 
 /** Process-local identity of one prepared tool-source generation; never durable. */
 export type AgentTeamToolSourceGenerationId = Branded<'AgentTeamToolSourceGenerationId'>
@@ -65,6 +67,15 @@ export class ToolSourcePreparationError extends Error {
   }
 }
 
+export class ToolSourceRetirementError extends Error {
+  readonly code: AgentTeamToolIncompatibilityCode = 'generation-coexistence-unsafe'
+
+  constructor(readonly detail: string) {
+    super(detail)
+    this.name = 'ToolSourceRetirementError'
+  }
+}
+
 /** A Loader tree that persists nothing: pool generations are process-local. */
 class PoolTree extends EntryTree {
   constructor(ctx: Context) {
@@ -78,6 +89,15 @@ class PoolTree extends EntryTree {
   }
 
   override write(): void {}
+}
+
+interface GenerationRecord {
+  readonly generation: ToolSourceGeneration
+  readonly identities: ReadonlyMap<string, Extract<AgentTeamToolSourceIdentity, { kind: 'pool' }>>
+  readonly candidates: Map<string, PoolToolCandidate>
+  scope: Scope | undefined
+  leases: number
+  retired: boolean
 }
 
 /** One draft that passed the audit; `consumed` is set by publish and blocks a later scope drop. */
@@ -113,16 +133,40 @@ export interface ToolSourcePoolDeps {
  */
 export class ToolSourcePool {
   private draft: PreparedDraft | undefined
-  private currentGeneration: ToolSourceGeneration | undefined
-  private currentScope: Scope | undefined
+  private record: GenerationRecord | undefined
   private closed = false
   private tail: Promise<unknown> = Promise.resolve()
+  private readonly retiring = new Set<GenerationRecord>()
 
   constructor(private readonly deps: ToolSourcePoolDeps) {}
 
   /** The published generation, or `undefined` before the first publish. */
   current(): ToolSourceGeneration | undefined {
-    return this.currentGeneration
+    return this.record?.generation
+  }
+
+  candidates(): readonly PoolToolCandidate[] {
+    const record = this.record
+    if (record === undefined) return []
+    return [...record.generation.definitions].map(([name, definition]) =>
+      this.candidate(record, name, definition))
+  }
+
+  private candidate(record: GenerationRecord, name: string, definition: ToolDefinition): PoolToolCandidate {
+    const existing = record.candidates.get(name)
+    if (existing !== undefined && existing.definition === definition) return existing
+    const identity = record.identities.get(name) ?? { kind: 'pool' as const, rowId: name }
+    const candidate: PoolToolCandidate = {
+      candidateRef: `pool-tool:${record.generation.generationId}:${name}` as AgentTeamToolCandidateRef,
+      generationId: record.generation.generationId,
+      sourceIdentity: identity,
+      definition,
+      current: () => !record.retired && this.record === record
+        && record.generation.definitions.get(name) === definition && !this.closed,
+      retain: () => this.retain(record, name, definition),
+    }
+    record.candidates.set(name, candidate)
+    return candidate
   }
 
   /**
@@ -149,19 +193,56 @@ export class ToolSourcePool {
     })
   }
 
-  /** Remove every registration the pool owns: the draft and the current generation. */
   async dispose(): Promise<void> {
     await this.enqueue(async () => {
       this.closed = true
       const draft = this.draft
       this.draft = undefined
-      const scope = this.currentScope
-      this.currentScope = undefined
-      this.currentGeneration = undefined
+      const record = this.record
+      this.record = undefined
       await draft?.discard()
-      if (scope !== undefined) await scope.dispose()
+      if (record !== undefined) await this.drop(record)
+      const retiring = [...this.retiring]
+      this.retiring.clear()
+      for (const retired of retiring) await retired.scope?.dispose().then(() => { retired.scope = undefined })
     })
     this.tail = Promise.resolve()
+  }
+
+  private retain(record: GenerationRecord, name: string, definition: ToolDefinition): PoolToolLease {
+    if (record.retired || this.record !== record || this.closed) {
+      throw new ToolSourceRetirementError(`generation '${record.generation.generationId}' no longer serves '${name}'`)
+    }
+    if (record.generation.definitions.get(name) !== definition) {
+      throw new ToolSourceRetirementError(`candidate for '${name}' is not this generation's exact definition`)
+    }
+    record.leases += 1
+    let released = false
+    return {
+      definition,
+      current: () => !record.retired && this.record === record && !this.closed
+        && record.generation.definitions.get(name) === definition,
+      [Symbol.asyncDispose]: async () => {
+        if (released) return
+        released = true
+        record.leases -= 1
+        if (record.retired && record.leases === 0) await this.drop(record)
+      },
+    }
+  }
+
+  private async retire(record: GenerationRecord): Promise<void> {
+    record.retired = true
+    record.candidates.clear()
+    if (record.leases === 0) { await this.drop(record); return }
+    this.retiring.add(record)
+  }
+
+  private async drop(record: GenerationRecord): Promise<void> {
+    this.retiring.delete(record)
+    const scope = record.scope
+    record.scope = undefined
+    if (scope !== undefined) await scope.dispose()
   }
 
   private enqueue<T>(job: () => Promise<T>): Promise<T> {
@@ -214,17 +295,24 @@ export class ToolSourcePool {
     if (this.closed) throw new Error('tool source pool is closed')
     if (!(prepared instanceof PreparedDraft)) throw new Error('tool source pool can only publish a draft it prepared')
     if (this.draft !== prepared || prepared.consumed) throw new Error('tool source pool can only publish its current prepared draft')
-    this.draft = undefined
-    const retired = this.currentScope
-    this.currentScope = prepared.scopeRef.scope
-    this.currentGeneration = {
-      generationId: prepared.generationId,
-      definitions: prepared.definitions,
-      rows: prepared.rows,
-      key: prepared.key,
+    const identities = new Map<string, Extract<AgentTeamToolSourceIdentity, { kind: 'pool' }>>()
+    for (const [rowId, names] of prepared.rows) {
+      for (const name of names) if (!identities.has(name)) identities.set(name, { kind: 'pool', rowId })
     }
+    const published: GenerationRecord = {
+      generation: {
+        generationId: prepared.generationId,
+        definitions: prepared.definitions,
+        rows: prepared.rows,
+        key: prepared.key,
+      },
+      identities, candidates: new Map(), scope: prepared.scopeRef.scope, leases: 0, retired: false,
+    }
+    const retired = this.record
+    this.draft = undefined
+    this.record = published
     prepared.consumed = true
-    if (retired !== undefined) await retired.dispose()
+    if (retired !== undefined) await this.retire(retired)
   }
 
   /** One enabled row must be started, activated, and not waiting on a missing service. */
