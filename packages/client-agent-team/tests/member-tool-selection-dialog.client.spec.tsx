@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 /**
- * The edit-Agent dialog's unified tool area (M4a, C0 contract): one catalog read rendered as its six row classes,
- * the three top-level facts (saved intent — proven grants plus adopted legacy intent, effective set, application),
- * and exactly two submission intents — the checkbox `replace` and the explicit baseline-defaults restore.
+ * The edit-Agent dialog's unified tool area (M4a＋M4a.1, C0 contract): one catalog read rendered as its six row
+ * classes, the three top-level facts (saved intent — proven grants plus adopted legacy intent, effective set,
+ * application), and exactly two submission intents — the checkbox `replace` and the explicit baseline-defaults
+ * restore.
  *
- * The seam is the DOM the Human reads — the rows with their class sentences, the payload the narrow Remote received
- * (retain for kept grants, this read's tokens for new ones, an empty set as an explicit clear), and the sentences the
- * states resolve to — never an internal hook.
+ * The draft is keyed by **identity**: a kept grant is its `grantRef`, a newly authorized object is its `candidateRef`
+ * plus the token the Human clicked, and a damaged record leaves only through its explicit removal action. Names
+ * describe rows and decide same-name mutual exclusion — they never merge two rows' state. Every payload assertion
+ * reads the narrow Remote's actual request, never a UI state alone.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
@@ -65,8 +67,12 @@ async function openEditor(b: Bench): Promise<HTMLElement> {
 
 const toolRegion = (dialog: HTMLElement): HTMLElement => dialog.querySelector('[data-team-tool-selection]') as HTMLElement
 const saveButton = (dialog: HTMLElement): HTMLElement => within(dialog).getByRole('button', { name: '保存' }) as HTMLElement
-const toolCheckbox = (dialog: HTMLElement, name: string): HTMLInputElement => within(dialog).getByRole('checkbox', { name }) as HTMLInputElement
 const restoreButton = (dialog: HTMLElement): HTMLElement => within(toolRegion(dialog)).getByRole('button', { name: '恢复当前 baseline 默认值' }) as HTMLElement
+const toolCheckbox = (dialog: HTMLElement, name: string): HTMLInputElement => within(dialog).getByRole('checkbox', { name }) as HTMLInputElement
+/** One row by its class (and index among that class), so same-named rows of different classes never blur. */
+const toolRow = (region: HTMLElement, kind: string, index = 0): HTMLElement =>
+  region.querySelectorAll(`[data-tool-row="${kind}"]`)[index] as HTMLElement
+const rowCheckbox = (row: HTMLElement): HTMLInputElement => within(row).getByRole('checkbox') as HTMLInputElement
 
 describe('edit-Agent unified tool area', () => {
   it('renders the six row classes and the saved/effective/application facts as separate statements', async () => {
@@ -102,10 +108,10 @@ describe('edit-Agent unified tool area', () => {
     expect(toolCheckbox(dialog, 'lost_tool').checked).toBe(true)
     expect(region.textContent).toContain('已保存授权已失源：仅可保留或移除，不能重新授予')
     expect(toolCheckbox(dialog, 'old_probe').checked).toBe(true)
-    // corrupt: removable, never retainable, and never silently hidden.
-    expect(region.textContent).toContain('记录损坏：保存后将移除，不能保留')
-    expect(toolCheckbox(dialog, 'damaged_grant').checked).toBe(false)
-    expect(toolCheckbox(dialog, 'damaged_grant').disabled).toBe(true)
+    // corrupt: no checkbox at all — the row carries the explicit removal action instead, and opens untouched.
+    expect(within(toolRow(region, 'corrupt-unavailable')).queryByRole('checkbox')).toBeNull()
+    expect(within(toolRow(region, 'corrupt-unavailable')).getByRole('button', { name: '移除损坏记录：damaged_grant' })).toBeTruthy()
+    expect(region.textContent).toContain('打开不会自动写入；点「移除」并保存后才清理该记录')
     // The three top-level facts stay separate: saved counts both collections, effective refuses to claim a set.
     expect(region.textContent).toContain('已保存 2 项工具授权')
     expect(region.textContent).toContain('当前生效集合无法确认')
@@ -242,7 +248,6 @@ describe('edit-Agent unified tool area', () => {
     fireEvent.click(restoreButton(dialog))
     await waitFor(() => { expect(toolRegion(dialog).textContent).toContain('工具选择已被另一次保存改动') })
     expect(toolRegion(dialog).textContent).not.toContain('已恢复当前 baseline 默认值')
-    expect(toolRegion(dialog).textContent).not.toContain('已保存 1 项工具授权')
     await b.runtime.dispose()
   })
 
@@ -268,28 +273,133 @@ describe('edit-Agent unified tool area', () => {
     await b.runtime.dispose()
   })
 
-  it('removes a damaged record only through an explicit save, never as a silent background rewrite', async () => {
+  it('keeps same-named legacy and selectable rows independent: keeping the old grant never mints a token', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     b.seedToolOptions([
-      { kind: 'legacy', name: 'lost_tool', description: 'adoption 后不可核的旧意图', grantRef: grantRef('tool-grant:lost') },
-      { kind: 'corrupt-unavailable', name: 'damaged_grant', description: '损坏的历史记录', grantRef: grantRef('tool-grant:broken'),
-        reason: 'unified-source-identity-missing' },
+      { kind: 'legacy', name: 'timer_agent', description: 'adoption 后不可核的旧意图', grantRef: grantRef('tool-grant:lost') },
+      selectable('timer_agent'),
+      selectable('other_tool'),
     ])
-    b.seedToolState({ saved: unified(2, [], [{ grantRef: 'tool-grant:lost', name: 'lost_tool' }]) })
+    b.seedToolState({ saved: unified(2, [], [{ grantRef: 'tool-grant:lost', name: 'timer_agent' }]) })
     const dialog = await openEditor(b)
     const region = toolRegion(dialog)
-    await waitFor(() => { expect(within(region).getByText('damaged_grant')).toBeTruthy() })
-    expect(toolCheckbox(dialog, 'damaged_grant').disabled).toBe(true)
-    // Nothing the Human has touched yet: the dialog submits nothing on its own.
-    expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
-    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
-    // An explicit save of the changed draft is what drops the damaged record — it can never be kept, and it is
-    // never written into the payload as a retain.
-    fireEvent.click(toolCheckbox(dialog, 'lost_tool'))
+    // Initial states are per-row: the legacy grant is kept, the same-named current candidate is NOT checked with it.
+    await waitFor(() => { expect(rowCheckbox(toolRow(region, 'legacy')).checked).toBe(true) })
+    expect(rowCheckbox(toolRow(region, 'selectable', 0)).checked).toBe(false)
+    // Keeping the old grant while adding an unrelated tool: the payload retains the legacy grantRef only.
+    fireEvent.click(toolCheckbox(dialog, 'other_tool'))
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    expect(b.submitMemberToolSelection.mock.calls[0]![0].intent).toEqual({ kind: 'replace', selected: [
+      { kind: 'retain', grantRef: 'tool-grant:lost' },
+      { kind: 'grant', token: 'tool-token:other_tool' },
+    ] })
+    expect(rowCheckbox(toolRow(region, 'legacy')).checked).toBe(true)
+    await b.runtime.dispose()
+  })
+
+  it('choosing the same-named current object removes the old intent in the same submission and mints only the new grant', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'legacy', name: 'timer_agent', description: 'adoption 后不可核的旧意图', grantRef: grantRef('tool-grant:lost') },
+      selectable('timer_agent'),
+    ])
+    b.seedToolState({ saved: unified(2, [], [{ grantRef: 'tool-grant:lost', name: 'timer_agent' }]) })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(rowCheckbox(toolRow(region, 'legacy')).checked).toBe(true) })
+    // Clicking the current candidate explicitly replaces the same-named kept intent — by identity, not by name reuse.
+    fireEvent.click(rowCheckbox(toolRow(region, 'selectable', 0)))
+    expect(rowCheckbox(toolRow(region, 'legacy')).checked).toBe(false)
     fireEvent.click(saveButton(dialog))
     await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
     const intent = b.submitMemberToolSelection.mock.calls[0]![0].intent
-    expect(intent).toEqual({ kind: 'replace', selected: [] })
+    expect(intent).toEqual({ kind: 'replace', selected: [{ kind: 'grant', token: 'tool-token:timer_agent' }] })
+    expect(JSON.stringify(intent)).not.toContain('tool-grant:lost')
+    await b.runtime.dispose()
+  })
+
+  it('never swaps a clicked token for a re-read one: the draft carries what the Human saw and lets the Host refuse it', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([selectable('timer_agent')])
+    b.seedToolState({ saved: unified(1, []) })
+    const dialog = await openEditor(b)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
+    // A definition change minted new tokens and the wake re-read them; the draft still carries the clicked token.
+    const readsBefore = b.memberToolOptions.mock.calls.length
+    b.rotateToolTokens()
+    b.publishWorkspaceUpdate()
+    await waitFor(() => { expect(b.memberToolOptions.mock.calls.length).toBeGreaterThan(readsBefore) })
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    expect(b.submitMemberToolSelection.mock.calls[0]![0].intent).toEqual({
+      kind: 'replace',
+      selected: [{ kind: 'grant', token: 'tool-token:timer_agent' }],
+    })
+    await b.runtime.dispose()
+  })
+
+  it('removes a damaged record only through its explicit action, with zero writes on open and every other retain kept', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'corrupt-unavailable', name: 'damaged_grant', description: '损坏的历史记录', grantRef: grantRef('tool-grant:broken'),
+        reason: 'unified-source-identity-missing' },
+      { kind: 'legacy', name: 'lost_tool', description: 'adoption 后不可核的旧意图', grantRef: grantRef('tool-grant:lost') },
+    ])
+    b.seedToolState({ saved: {
+      authority: 'unified',
+      version: 2 as AgentTeamSavedToolSelection['version'],
+      grants: [{ grantRef: grantRef('tool-grant:broken'), name: 'damaged_grant', declarationDigest: 'digest', sourceIdentity: { kind: 'pool', rowId: 'row:broken' } }],
+      legacyGrants: legacyGrants([{ grantRef: 'tool-grant:lost', name: 'lost_tool' }]),
+    } })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    const corruptRow = toolRow(region, 'corrupt-unavailable')
+    await waitFor(() => { expect(within(corruptRow).getByText('damaged_grant')).toBeTruthy() })
+    // Opening writes nothing: the damaged record is neither checked nor removable by any other edit's side effect.
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    // The explicit, grantRef-located action is what makes the draft dirty; the valid retain beside it stays kept.
+    fireEvent.click(within(corruptRow).getByRole('button', { name: '移除损坏记录：damaged_grant' }))
+    expect(region.textContent).toContain('已标记移除：保存后清理该记录')
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    const intent = b.submitMemberToolSelection.mock.calls[0]![0].intent
+    expect(intent).toEqual({ kind: 'replace', selected: [{ kind: 'retain', grantRef: 'tool-grant:lost' }] })
+    expect(JSON.stringify(intent)).not.toContain('tool-grant:broken')
+    await b.runtime.dispose()
+  })
+
+  it('keeps a same-named corrupt record and a current candidate independent, removing one without touching the other', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'corrupt-unavailable', name: 'timer_agent', description: '损坏的历史记录', grantRef: grantRef('tool-grant:broken'),
+        reason: 'unified-source-identity-missing' },
+      selectable('timer_agent'),
+    ])
+    b.seedToolState({ saved: {
+      authority: 'unified',
+      version: 2 as AgentTeamSavedToolSelection['version'],
+      grants: [{ grantRef: grantRef('tool-grant:broken'), name: 'timer_agent', declarationDigest: 'digest', sourceIdentity: { kind: 'pool', rowId: 'row:broken' } }],
+      legacyGrants: [],
+    } })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(within(toolRow(region, 'corrupt-unavailable')).getByText('timer_agent')).toBeTruthy() })
+    // The damaged record has no checkbox; the same-named current candidate is its own unchecked row.
+    expect(within(toolRow(region, 'corrupt-unavailable')).queryByRole('checkbox')).toBeNull()
+    const currentRow = toolRow(region, 'selectable')
+    expect(rowCheckbox(currentRow).checked).toBe(false)
+    // Choosing the current object does not clear the damaged record, and removing the record does not grant anything.
+    fireEvent.click(rowCheckbox(currentRow))
+    expect(within(toolRow(region, 'corrupt-unavailable')).getByRole('button', { name: '移除损坏记录：timer_agent' })).toBeTruthy()
+    fireEvent.click(within(toolRow(region, 'corrupt-unavailable')).getByRole('button', { name: '移除损坏记录：timer_agent' }))
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    const intent = b.submitMemberToolSelection.mock.calls[0]![0].intent
+    expect(intent).toEqual({ kind: 'replace', selected: [{ kind: 'grant', token: 'tool-token:timer_agent' }] })
     expect(JSON.stringify(intent)).not.toContain('tool-grant:broken')
     await b.runtime.dispose()
   })
@@ -306,12 +416,12 @@ describe('edit-Agent unified tool area', () => {
     await b.runtime.dispose()
   })
 
-  it('holds a checked new tool that vanished from the catalog instead of a silent save', async () => {
+  it('holds a clicked candidate that vanished from the catalog instead of a silent save', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openEditor(b)
     const region = toolRegion(dialog)
     await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
-    // The Human drafts a new grant, and the catalog re-read no longer carries that tool at all.
+    // The Human drafts a new grant, and the catalog re-read no longer carries that candidate at all.
     fireEvent.click(toolCheckbox(dialog, 'timer_agent_run'))
     b.seedToolOptions([selectable('timer_agent')])
     b.publishWorkspaceUpdate()
