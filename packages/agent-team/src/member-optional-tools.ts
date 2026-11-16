@@ -5,6 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { AgentTeamToolChoiceResolution } from './ledger.ts'
+import type { AgentTeamToolSourceGenerationId, ToolSourcePool } from './tool-source-pool.ts'
 import type {
   AgentTeamAgentMember,
   AgentTeamMemberId,
@@ -25,6 +26,11 @@ interface DefinitionSnapshot {
 interface SourceProof extends DefinitionSnapshot {
   readonly memberId: AgentTeamMemberId
   readonly token: AgentTeamToolSelectionToken
+  /**
+   * Present only when the exact object came from a pool generation: currentness
+   * is then decided by the pool's published generation, not the global registry.
+   */
+  readonly generationId?: AgentTeamToolSourceGenerationId
   valid: boolean
 }
 interface Binding {
@@ -49,6 +55,8 @@ export interface MemberOptionalToolsDeps {
   readonly accepting: () => boolean
   readonly forbidden: (id: AgentTeamMemberId) => ReadonlySet<string>
   readonly changed: (id: AgentTeamMemberId) => void
+  /** The Host-owned source pool; `undefined` keeps the assembler on the global registry only. */
+  readonly pool?: () => ToolSourcePool | undefined
 }
 
 function snapshot(definition: ToolDefinition): DefinitionSnapshot {
@@ -81,7 +89,14 @@ export class MemberOptionalTools {
 
   private sourceCurrent(proof: SourceProof): boolean {
     if (!proof.valid) return false
-    const current = this.deps.ctx.tools.get(proof.definition.name)
+    // A pool proof must still be the current generation's exact object; a
+    // retired generation invalidates every proof minted from it immediately.
+    let current: ToolDefinition | undefined
+    if (proof.generationId === undefined) current = this.deps.ctx.tools.get(proof.definition.name)
+    else {
+      const generation = this.deps.pool?.()?.current()
+      current = generation?.generationId === proof.generationId ? generation.definitions.get(proof.definition.name) : undefined
+    }
     if (current !== proof.definition) { proof.valid = false; return false }
     const now = snapshot(current)
     if (now.digest !== proof.digest || !now.callbacks.every((value, index) => value === proof.callbacks[index])) {
@@ -115,6 +130,20 @@ export class MemberOptionalTools {
       return { name: schema.name, description: schema.description, source: 'unknown' as const, verification: 'unverified' as const,
         availability: { kind: 'available' as const, token: proof.token } }
     })
+    // Pool tools join the same directory; a name collision leaves the global
+    // tool as the only offered object, and baseline-conflicting names stay unoffered.
+    const generation = this.deps.pool?.()?.current()
+    if (generation !== undefined) for (const [name, definition] of generation.definitions) {
+      if (options.some(option => option.name === name) || forbidden.has(name)) continue
+      let proof = rows.get(name)
+      if (proof === undefined || !this.sourceCurrent(proof)) {
+        proof = { ...snapshot(definition), memberId: member.memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true,
+          generationId: generation.generationId }
+        rows.set(name, proof)
+      }
+      options.push({ name, description: definition.description, source: 'unknown', verification: 'unverified',
+        availability: { kind: 'available', token: proof.token } })
+    }
     const saved = member.toolSelection ?? { version: 0 as AgentTeamToolSelectionVersion, grants: [] }
     for (const grant of saved.grants) if (!options.some(option => option.name === grant.name)) {
       options.push({ name: grant.name, description: '', source: 'unknown', verification: 'unverified',

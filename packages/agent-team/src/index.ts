@@ -30,6 +30,7 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
 import { MemberOptionalTools } from './member-optional-tools.ts'
+import { ToolSourcePool } from './tool-source-pool.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import { DomainFacility, type Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -615,6 +616,7 @@ export default class AgentTeam extends TypertRemoteService {
     'agents',
     'agentDefaultModel',
     'agentPresets',
+    'loader',
     'tools',
     'sessionPersistence',
     'sessionProjections',
@@ -651,12 +653,15 @@ export default class AgentTeam extends TypertRemoteService {
   })
   private readonly optionalForbidden = new Map<AgentTeamMemberId, ReadonlySet<string>>()
   private readonly toolSelectionWrites = new Set<Promise<AgentTeamSubmitMemberToolSelectionResult>>()
+  /** The Host-owned source pool: hidden generation preparation behind the Member assembler's exact grants. */
+  private readonly toolSourcePool = new ToolSourcePool({ ctx: this.ctx })
   private readonly optionalTools: MemberOptionalTools = new MemberOptionalTools({
     ctx: this.ctx,
     member: memberId => this.ledger?.getMember(memberId),
     agent: memberId => this.handles.get(memberId)?.agent,
     accepting: () => this.accepting,
     forbidden: memberId => new Set([...this.memberRuntime.baselineNames(memberId), ...this.optionalForbidden.get(memberId) ?? []]),
+    pool: () => this.toolSourcePool,
     changed: memberId => {
       const member = this.ledger?.getMember(memberId)
       if (member !== undefined) this.emitMemberPresenceChanged(member)
@@ -1293,6 +1298,7 @@ export default class AgentTeam extends TypertRemoteService {
         await Promise.all([...this.recoveryEffects].map(promise => promise.catch(() => {})))
         await Promise.all([...this.handles.values()].map(handle => this.disposeWithWakeGuard(handle)))
         await this.optionalTools.dispose()
+        await this.toolSourcePool.dispose()
         this.handles.clear()
         this.optionalForbidden.clear()
         this.modelSelections.clear()

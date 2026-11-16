@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteInvocation, PeerId, Principal } from '@deepseek-ai/dsh-typert-protocol'
 
@@ -9,6 +10,7 @@ import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import AgentTeam from '../src/index.ts'
 import { MemberOptionalTools } from '../src/member-optional-tools.ts'
+import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
 import { bootMemberHarness, ScriptedAdapter, GatedAdapter, textResponse, requestId, type MemberBootResult } from './helpers/member-boot.ts'
 import type { AgentTeamMemberId, AgentTeamToolChoice, AgentTeamToolSelectionVersion } from '../src/types.ts'
 
@@ -24,6 +26,18 @@ function invocation(ctx: Context, principal: Principal): RemoteInvocation {
   }
 }
 const owner = (ctx: Context) => ctx.extend({ invocation: invocation(ctx, { kind: 'owner' }) }).agentTeam
+
+/** The official todo row exactly as a Host-approved source row names it. */
+const todoRow = (): ToolSourceRow => ({ id: 'official-tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: false } })
+
+/** The Host-owned pool behind the assembler; wiring is internal until the C0 contract freezes a surface. */
+const hostPool = (harness: MemberBootResult): ToolSourcePool =>
+  (harness.ctx.agentTeam as unknown as { toolSourcePool: ToolSourcePool }).toolSourcePool
+
+/** The same declaration digest the assembler mints into a durable grant. */
+const digestOf = (definition: { name: string; description: string; parameters: unknown; output: { schema: unknown } }): string =>
+  createHash('sha256').update(JSON.stringify({ name: definition.name, description: definition.description,
+    parameters: definition.parameters, output: definition.output.schema, timeoutMs: undefined })).digest('hex')
 
 async function boot() {
   const adapter = new ScriptedAdapter()
@@ -288,5 +302,87 @@ describe('Member optional global tools', () => {
     await agent.whenIdle()
     expect(adapter.requests.at(-1)?.tools?.some(tool => tool.name === 'optional_probe')).toBe(true)
     expect(harness.ctx.tools.schemas().some(tool => tool.name === 'optional_probe')).toBe(true)
+  })
+})
+
+describe('Member optional pool tools', () => {
+  it('offers the current pool generation, installs its exact grant into the Member scope, and revokes across a generation swap', async () => {
+    const { harness, adapter, agent, memberId, team } = await boot()
+    const pool = hostPool(harness)
+    const prepared = await pool.prepare([todoRow()])
+    await pool.publish(prepared)
+    const options = await team.memberToolOptions({ memberId })
+    const offered = options.options.find(option => option.name === 'todo_write')?.availability
+    expect(offered?.kind).toBe('available')
+    if (offered?.kind !== 'available') throw new Error('pool tool is not offered')
+    expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'todo_write')).toBe(false)
+    const before = adapter.requests.length
+    const saved = await team.submitMemberToolSelection({ requestId: requestId('pool-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0), selected: [{ kind: 'grant', token: offered.token }] })
+    expect(saved.kind).toBe('accepted')
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect(adapter.requests.length).toBe(before)
+    // The Member scope serves a schema identical to the saved exact grant, under the same Session id.
+    const wrapper = harness.ctx.tools.get('todo_write', agent)!
+    expect(digestOf(wrapper)).toBe(saved.kind === 'accepted' ? saved.saved[0]!.declarationDigest : '')
+    const result = await agent.ctx.tools.execute({ callId: ToolCallId('pool-call'), name: 'todo_write',
+      arguments: { todos: [{ content: 'ship', status: 'pending' }] }, agent, signal: new AbortController().signal })
+    expect(result.isError).toBe(false)
+    // A second member never selected the pool tool and gains no authority.
+    const other = await harness.ctx.agentTeam.addMember({ requestId: requestId('pool-other'), workspaceId: harness.workspaceId,
+      handle: 'pool-other-member', description: '', presetId: 'team-member', projectRefs: [] })
+    const otherAgent = harness.ctx.agents.get(other.status.member.sessionId)!
+    expect(harness.ctx.tools.get('todo_write', otherAgent)).toBeUndefined()
+    // Publishing a new generation retires the old one: the old wrapper refuses
+    // new calls immediately and the saved intent needs explicit reconfirmation.
+    const next = await pool.prepare([todoRow()])
+    await pool.publish(next)
+    const denied = await agent.ctx.tools.execute({ callId: ToolCallId('pool-stale-call'), name: 'todo_write',
+      arguments: { todos: [] }, agent, signal: new AbortController().signal })
+    expect(denied.isError).toBe(true)
+    const stale = await team.memberToolOptions({ memberId })
+    expect(stale.application.kind).toBe('confirmation-required')
+    const fresh = stale.options.find(option => option.name === 'todo_write')?.availability
+    if (fresh?.kind !== 'available') throw new Error('new generation is not offered')
+    expect(fresh.token).not.toBe(offered.token)
+  })
+
+  it('keeps global grants working alongside an installed pool grant', async () => {
+    const { harness, agent, memberId, calls, definition, team } = await boot()
+    const pool = hostPool(harness)
+    await pool.publish(await pool.prepare([todoRow()]))
+    const options = await team.memberToolOptions({ memberId })
+    const poolOffer = options.options.find(option => option.name === 'todo_write')?.availability
+    if (poolOffer?.kind !== 'available') throw new Error('pool tool is not offered')
+    const globalOffer = options.options.find(option => option.name === 'optional_probe')?.availability
+    if (globalOffer?.kind !== 'available') throw new Error('global tool is not offered')
+    expect((await team.submitMemberToolSelection({ requestId: requestId('pool-both-save'), memberId,
+      expectedSelectionVersion: selectionVersion(0),
+      selected: [{ kind: 'grant', token: poolOffer.token }, { kind: 'grant', token: globalOffer.token }] })).kind).toBe('accepted')
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'todo_write')).toBe(true)
+    expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'optional_probe')).toBe(true)
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('pool-both-global'), name: 'optional_probe', arguments: {},
+      agent, signal: new AbortController().signal })).isError).toBe(false)
+    expect(calls).toHaveLength(1)
+    // Pool invalidation does not touch the global grant's proof.
+    await pool.publish(await pool.prepare([todoRow()]))
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('confirmation-required') })
+    expect(definition.execute).toBeDefined()
+    const retained = (await team.memberToolOptions({ memberId })).saved.grants.find(grant => grant.name === 'optional_probe')
+    if (retained === undefined) throw new Error('global grant vanished')
+    // Only the current pool object may be re-granted; the retained global grant
+    // survives untouched while the stale pool line waits for reconfirmation.
+    const fresh = (await team.memberToolOptions({ memberId })).options.find(option => option.name === 'todo_write')?.availability
+    if (fresh?.kind !== 'available') throw new Error('new pool generation is not offered')
+    expect((await team.submitMemberToolSelection({ requestId: requestId('pool-both-reconfirm'), memberId,
+      expectedSelectionVersion: selectionVersion(1), selected: [{ kind: 'retain', grantRef: retained.grantRef },
+        { kind: 'grant', token: fresh.token }] })).kind).toBe('accepted')
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('pool-both-still-global'), name: 'optional_probe',
+      arguments: {}, agent, signal: new AbortController().signal })).isError).toBe(false)
+    expect(calls).toHaveLength(2)
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('pool-both-new-pool'), name: 'todo_write',
+      arguments: { todos: [{ content: 'again', status: 'pending' }] }, agent, signal: new AbortController().signal })).isError).toBe(false)
   })
 })
