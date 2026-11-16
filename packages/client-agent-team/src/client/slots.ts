@@ -64,8 +64,8 @@ import type {
   AgentTeamSubmitMemberModelTargetRequest,
   AgentTeamSubmitMemberModelTargetResult,
   AgentTeamMemberToolOptionsRequest,
-  AgentTeamMemberToolOptionsResult,
-  AgentTeamSubmitMemberToolSelectionRequest,
+  AgentTeamMemberToolOptionsContract,
+  AgentTeamMemberToolSelectionSubmission,
   AgentTeamSubmitMemberToolSelectionResult,
   AgentTeamUpdateProjectRequest,
   AgentTeamUpdateProjectResult,
@@ -142,10 +142,12 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     memberModelTarget: (request: AgentTeamMemberModelTargetRequest) => Promise<RemoteResult<AgentTeamMemberModelTargetResult>>
     /** M04 write: the narrow target submission. It carries no handle or description override, and the answer is a result variant — a business refusal never arrives as a thrown error. */
     submitMemberModelTarget: (request: AgentTeamSubmitMemberModelTargetRequest) => Promise<RemoteResult<AgentTeamSubmitMemberModelTargetResult>>
-    /** Optional-tools read: the global tool directory with the Member's saved selection, effective set, and application state; a Workspace-scope wake re-reads it. */
-    memberToolOptions: (request: AgentTeamMemberToolOptionsRequest) => Promise<RemoteResult<AgentTeamMemberToolOptionsResult>>
-    /** Optional-tools write: the narrow Human-only selection. Tokens are process-local, so a stale draft answers `selection-expired` instead of pretending to save. */
-    submitMemberToolSelection: (request: AgentTeamSubmitMemberToolSelectionRequest) => Promise<RemoteResult<AgentTeamSubmitMemberToolSelectionResult>>
+    /** Unified tool-catalog read (C0 contract): the six row classes with the Member's saved selection — proven grants
+     * and adopted legacy intent — its effective set, and the application state; a Workspace-scope wake re-reads it. */
+    memberToolOptions: (request: AgentTeamMemberToolOptionsRequest) => Promise<RemoteResult<AgentTeamMemberToolOptionsContract>>
+    /** Unified tools write: one narrow Human-only submission whose `intent` keeps the checkbox replace apart from the
+     * explicit baseline-defaults restore. Tokens are process-local, so a stale draft answers `selection-expired`. */
+    submitMemberToolSelection: (request: AgentTeamMemberToolSelectionSubmission) => Promise<RemoteResult<AgentTeamSubmitMemberToolSelectionResult>>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>

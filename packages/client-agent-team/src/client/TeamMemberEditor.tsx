@@ -322,17 +322,17 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
     targetWritten.current = false
     toolsWritten.current = false
     if (tools.dirty && tools.ready) {
-      const selected = tools.buildChoices()
+      const intent = tools.buildIntent()
       const expectedSelectionVersion = tools.savedVersion
-      if (selected === undefined || expectedSelectionVersion === undefined) return
+      if (intent === undefined || intent.kind !== 'replace' || expectedSelectionVersion === undefined) return
       toolsWritten.current = true
       await tools.toolSave.save(previous => previous !== undefined && previous.memberId === memberId
         && previous.expectedSelectionVersion === expectedSelectionVersion
-        && JSON.stringify(previous.selected) === JSON.stringify(selected) ? previous : {
+        && JSON.stringify(previous.intent) === JSON.stringify(intent) ? previous : {
         requestId: mintRequestId(),
         memberId,
         expectedSelectionVersion,
-        selected,
+        intent,
       })
       // A refused or conflicted selection holds the whole submission: the dialog stays on the tools' own feedback.
       const outcome = tools.settledOutcome()
@@ -389,12 +389,13 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
         </label>
         <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
         {/*
-          The optional-tools block, under the model picker. The same dialog save button drives its narrow submission:
-          a saved name retains its grant, a new name grants through this read's token, an omitted saved name is dropped,
-          and an empty set restores the tool defaults. The three facts inside — saved, effective, application — render
-          as three; `unknown` and `no-live-session` never read as an empty applied set.
+          The unified tool area, under the model picker. The same dialog save button drives its narrow `replace`
+          submission: a saved name retains its grant, a new name grants through this read's token, and an omitted
+          removable row is dropped (an empty set is an explicit clear, never a hidden restore). "Restore the current
+          baseline defaults" is its own button with its own intent. The four facts inside — the catalog rows, saved,
+          effective, application — render as four; `unknown` and `no-live-session` never read as an empty applied set.
         */}
-        <ToolSelectionField projection={tools.projection} checked={tools.checked} toggle={tools.toggle} disabled={saving} feedback={tools.feedback} retry={tools.retry} onReconfirm={tools.reconfirmSelected} reconfirmAvailable={tools.reconfirmAvailable} reconfirmPending={tools.reconfirmPending} unavailableChecked={tools.unavailableChecked} t={t} />
+        <ToolSelectionField projection={tools.projection} checked={tools.checked} toggle={tools.toggle} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} unavailableChecked={tools.unavailableChecked} t={t} />
         {/*
           The target's own states, under the picker. `saved`, `echoed onto the current Session binding`, and `applied`
           are three different facts and are rendered as three: the echo is about the Session, not about the pending

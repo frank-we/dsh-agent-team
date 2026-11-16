@@ -1,6 +1,27 @@
 import { RemoteStream, RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
-import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
-import type { AgentTeamChangesRequest } from '@contexera/dsh-agent-team/types'
+import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type {
+  AgentTeamChangesRequest,
+  AgentTeamLegacyToolGrant,
+  AgentTeamMemberToolOptionsContract,
+  AgentTeamMemberToolOptionsRequest,
+  AgentTeamMemberToolSelectionSubmission,
+  AgentTeamSavedToolSelection,
+  AgentTeamSubmitMemberToolSelectionResult,
+  AgentTeamToolApplication,
+  AgentTeamToolCandidateRef,
+  AgentTeamToolCatalogOption,
+  AgentTeamToolEffective,
+  AgentTeamToolGrant,
+  AgentTeamToolGrantRef,
+  AgentTeamToolSelectionIntent,
+  AgentTeamToolSelectionRejection,
+  AgentTeamToolSelectionToken,
+  AgentTeamToolSelectionVersion,
+  AgentTeamToolSourceEvidence,
+  AgentTeamToolSourceIdentity,
+  AgentTeamUnifiedToolGrant,
+} from '@contexera/dsh-agent-team/types'
 import { afterEach, expect, vi } from 'vitest'
 import { fireEvent, type RenderResult } from '@testing-library/react'
 import { useState } from 'react'
@@ -435,100 +456,134 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     return { ok: true as const, value: { kind: 'accepted' as const, target: request.model, targetVersion: newVersion, receipt } }
   })
 
-  // — Optional tool-selection doubles: the Host's frozen surface, doubled at the Remote boundary. Tokens are opaque
-  // strings minted per ready option; the write replays by requestId, fences on the saved version, and answers the
-  // result variants the Host answers (accepted carries a receipt, conflict carries the currently saved grants).
-  type ToolSeed = {
-    readonly name: string
-    readonly description: string
-    readonly available: boolean
-    readonly reason?: 'definition-missing' | 'definition-changed' | 'conflict' | 'confirmation-required'
-  }
+  // — Unified tool-catalog doubles: the C0 next-contract surface, doubled at the Remote boundary. The seed and the
+  // request use the frozen discriminated DTO directly — no parallel shape, no `as never`, no `'token' in` probing:
+  // a read mints the tokens the seed rows carry into a typed map, and the write reads `request.intent` to branch.
+  // The write replays by requestId, fences on the saved version, and answers the result variants the Host answers.
+  const grantRef = (value: string): AgentTeamToolGrantRef => value as AgentTeamToolGrantRef
+  const tokenOf = (value: string): AgentTeamToolSelectionToken => value as AgentTeamToolSelectionToken
+  const revisionOf = (value: string): AgentTeamMemberToolOptionsContract['catalogRevision'] =>
+    value as AgentTeamMemberToolOptionsContract['catalogRevision']
+  type ToolCatalogSeed = readonly AgentTeamToolCatalogOption[]
   type ToolStateSeed = {
-    readonly version: number
-    readonly grants: readonly { readonly grantRef: string; readonly name: string; readonly declarationDigest: string }[]
-    readonly effective: 'known' | 'unknown' | 'no-live-session'
-    readonly effectiveGrants?: readonly string[]
-    readonly application: 'applied' | 'pending' | 'confirmation-required' | 'failed'
-    readonly appDetail?: string
+    readonly saved: AgentTeamSavedToolSelection
+    readonly effective: AgentTeamToolEffective
+    readonly application: AgentTeamToolApplication
   }
-  let toolOptionsSeed: readonly ToolSeed[] = [
-    { name: 'timer_agent', description: '定时任务：查询、创建与管理定时器', available: true },
-    { name: 'timer_agent_run', description: '立即运行一个定时任务', available: true },
+  const defaultSaved = (): AgentTeamSavedToolSelection => ({ authority: 'unified', version: 0 as AgentTeamToolSelectionVersion, grants: [], legacyGrants: [] })
+  let toolCatalogSeed: ToolCatalogSeed = [
+    { kind: 'selectable', name: 'timer_agent', description: '定时任务：查询、创建与管理定时器',
+      sourceIdentity: { kind: 'pool', rowId: 'official-timer' },
+      candidateRef: 'candidate:timer_agent' as AgentTeamToolCandidateRef, token: tokenOf('tool-token:timer_agent'), baselineDefault: false },
+    { kind: 'selectable', name: 'timer_agent_run', description: '立即运行一个定时任务',
+      sourceIdentity: { kind: 'pool', rowId: 'official-timer-run' },
+      candidateRef: 'candidate:timer_run' as AgentTeamToolCandidateRef, token: tokenOf('tool-token:timer_agent_run'), baselineDefault: false },
   ]
   let toolStateSeed: ToolStateSeed = {
-    version: 0,
-    grants: [],
-    effective: 'no-live-session',
-    application: 'applied',
+    saved: defaultSaved(),
+    effective: { kind: 'no-live-session' },
+    application: { kind: 'applied' },
   }
-  /** Directory-view generation: rotating it mints fresh tokens the way a Host-side definition change would. */
+  /** Directory-view generation: rotating it mints fresh tokens and a new revision the way a Host-side change would. */
   let toolTokenSalt = 0
   let toolReadFailure: string | undefined
   let toolWriteFailure: string | undefined
   let toolWriteRejection: string | undefined
-  const toolSubmitReplays = new Map<string, { readonly grants: ToolStateSeed['grants']; readonly version: number; readonly selection: readonly { kind: string; grantRef?: string; token?: string }[] }>()
-  const seedToolOptions = (options: readonly ToolSeed[]): void => { toolOptionsSeed = options }
-  /** Mint the next generation of selection tokens; a Workspace wake re-read picks them up. */
-  const rotateToolTokens = (): void => { toolTokenSalt += 1 }
+  /** The tokens this read minted, resolved by the write through the typed map — never by probing a token string. */
+  let mintedTokens = new Map<string, { readonly name: string; readonly sourceIdentity: AgentTeamToolSourceIdentity; readonly sourceEvidence?: AgentTeamToolSourceEvidence }>()
+  const seedToolOptions = (rows: ToolCatalogSeed): void => { toolCatalogSeed = rows }
   const seedToolState = (next: Partial<ToolStateSeed>): void => { toolStateSeed = { ...toolStateSeed, ...next } }
+  const rotateToolTokens = (): void => { toolTokenSalt += 1 }
   const failToolOptions = (message?: string): void => { toolReadFailure = message }
   const failToolSubmit = (message?: string): void => { toolWriteFailure = message }
-  const rejectToolSubmit = (reason?: string | null): void => { toolWriteRejection = reason === null ? undefined : (reason ?? 'host-not-ready') }
-  const memberToolOptions = vi.fn(async (_request: { memberId: string }) => {
+  const rejectToolSubmit = (reason?: AgentTeamToolSelectionRejection | null): void => { toolWriteRejection = reason === null ? undefined : (reason ?? 'host-not-ready') }
+  const mintedToken = (name: string): AgentTeamToolSelectionToken => tokenOf(toolTokenSalt === 0 ? `tool-token:${name}` : `tool-token:${toolTokenSalt}:${name}`)
+  const memberToolOptions = vi.fn(async (_request: AgentTeamMemberToolOptionsRequest) => {
     if (toolReadFailure !== undefined) return { ok: false as const, error: { message: toolReadFailure } }
-    const options = toolOptionsSeed.map(option => ({
-      name: option.name,
-      description: option.description,
-      source: 'unknown' as const,
-      verification: 'unverified' as const,
-      availability: option.available
-        ? { kind: 'available' as const, token: toolTokenSalt === 0 ? `tool-token:${option.name}` : `tool-token:${toolTokenSalt}:${option.name}` }
-        : { kind: 'unavailable' as const, reason: option.reason ?? 'definition-missing' },
+    const options = toolCatalogSeed.map(option => option.kind === 'selectable'
+      ? { ...option, token: mintedToken(option.name) }
+      : option)
+    mintedTokens = new Map(options.flatMap(option => {
+      if (option.kind !== 'selectable') return []
+      const entry: { readonly name: string; readonly sourceIdentity: AgentTeamToolSourceIdentity; readonly sourceEvidence?: AgentTeamToolSourceEvidence } =
+        option.sourceEvidence === undefined
+          ? { name: option.name, sourceIdentity: option.sourceIdentity }
+          : { name: option.name, sourceIdentity: option.sourceIdentity, sourceEvidence: option.sourceEvidence }
+      return [[option.token, entry] as const]
     }))
-    for (const grant of toolStateSeed.grants) if (!options.some(option => option.name === grant.name)) {
-      options.push({ name: grant.name, description: '', source: 'unknown' as const, verification: 'unverified' as const,
-        availability: { kind: 'unavailable' as const, reason: 'definition-missing' } })
-    }
     return { ok: true as const, value: {
-      saved: { version: toolStateSeed.version, grants: toolStateSeed.grants },
+      catalogRevision: revisionOf(`catalog:r${toolTokenSalt}`),
+      saved: toolStateSeed.saved,
       options,
-      effective: toolStateSeed.effective === 'known'
-        ? { kind: 'known' as const, grants: (toolStateSeed.effectiveGrants ?? []).map(name => toolStateSeed.grants.find(grant => grant.name === name) ?? { grantRef: `tool-grant:${name}`, name, declarationDigest: 'digest' }) }
-        : { kind: toolStateSeed.effective } as never,
-      application: toolStateSeed.application === 'failed'
-        ? { kind: 'failed' as const, detail: toolStateSeed.appDetail ?? 'install failed' }
-        : { kind: toolStateSeed.application } as never,
+      effective: toolStateSeed.effective,
+      application: toolStateSeed.application,
     } }
   })
-  const submitMemberToolSelection = vi.fn(async (request: {
-    requestId: string
-    memberId: string
-    expectedSelectionVersion: number
-    selected: readonly { kind: 'retain' | 'grant'; grantRef?: string; token?: string }[]
-  }) => {
+  const legacyGrantsOf = (saved: AgentTeamSavedToolSelection): readonly AgentTeamLegacyToolGrant[] =>
+    'legacyGrants' in saved ? saved.legacyGrants : []
+  const provenGrantsOf = (saved: AgentTeamSavedToolSelection): readonly AgentTeamUnifiedToolGrant[] =>
+    saved.authority === 'unified' ? saved.grants : []
+  const savedGrantNames = (saved: AgentTeamSavedToolSelection): readonly AgentTeamToolGrant[] =>
+    [...saved.grants, ...legacyGrantsOf(saved)]
+  const toolSubmitReplays = new Map<string, { readonly intent: AgentTeamToolSelectionIntent; readonly version: AgentTeamToolSelectionVersion; readonly grants: readonly AgentTeamToolGrant[] }>()
+  const submitMemberToolSelection = vi.fn(async (request: AgentTeamMemberToolSelectionSubmission) => {
     if (toolWriteFailure !== undefined) return { ok: false as const, error: { message: toolWriteFailure } }
     if (toolWriteRejection !== undefined) return { ok: true as const, value: { kind: 'rejected' as const, reason: toolWriteRejection } }
     const replayed = toolSubmitReplays.get(request.requestId)
     if (replayed !== undefined) {
-      if (JSON.stringify(replayed.selection) === JSON.stringify(request.selected) && replayed.version === request.expectedSelectionVersion) {
+      if (JSON.stringify(replayed.intent) === JSON.stringify(request.intent) && replayed.version === request.expectedSelectionVersion) {
         return { ok: true as const, value: { kind: 'unchanged' as const, saved: replayed.grants, selectionVersion: replayed.version } }
       }
       return { ok: true as const, value: { kind: 'conflict' as const, saved: replayed.grants, selectionVersion: replayed.version } }
     }
-    if (request.expectedSelectionVersion !== toolStateSeed.version) {
-      return { ok: true as const, value: { kind: 'conflict' as const, saved: toolStateSeed.grants, selectionVersion: toolStateSeed.version } }
+    if (request.expectedSelectionVersion !== toolStateSeed.saved.version) {
+      return { ok: true as const, value: { kind: 'conflict' as const, saved: savedGrantNames(toolStateSeed.saved), selectionVersion: toolStateSeed.saved.version } }
     }
-    const grants = request.selected.map(choice => {
-      if (choice.kind === 'retain') return toolStateSeed.grants.find(grant => grant.grantRef === choice.grantRef)!
-      const rest = (choice.token ?? '').slice('tool-token:'.length)
-      const name = rest.includes(':') ? rest.slice(rest.indexOf(':') + 1) : rest
-      return { grantRef: `tool-grant:${request.requestId}:${name}`, name, declarationDigest: 'digest' }
-    })
-    const newVersion = toolStateSeed.version + 1
-    toolSubmitReplays.set(request.requestId, { grants, version: request.expectedSelectionVersion, selection: [...request.selected] })
-    toolStateSeed = { ...toolStateSeed, version: newVersion, grants, application: 'pending' }
-    return { ok: true as const, value: { kind: 'accepted' as const, saved: grants, selectionVersion: newVersion, receipt: {} } }
+    let grants: AgentTeamUnifiedToolGrant[] = []
+    let legacyGrants: AgentTeamLegacyToolGrant[] = []
+    if (request.intent.kind === 'restore-baseline-defaults') {
+      // The restore contract: this read's revision, and exactly the complete baseline token set of that same read —
+      // anything missing, duplicated or extra writes nothing and leaves the saved selection untouched. Adopted legacy
+      // intent is cleared with the rest: the baseline defaults replace the whole manageable set.
+      if (request.intent.catalogRevision !== revisionOf(`catalog:r${toolTokenSalt}`)) {
+        return { ok: true as const, value: { kind: 'conflict' as const, saved: savedGrantNames(toolStateSeed.saved), selectionVersion: toolStateSeed.saved.version } }
+      }
+      const baselineRows = toolCatalogSeed.flatMap(option => option.kind === 'selectable' && option.baselineDefault ? [option] : [])
+      if (JSON.stringify([...request.intent.baselineTokens].sort()) !== JSON.stringify(baselineRows.map(row => mintedToken(row.name)).sort())) {
+        return { ok: true as const, value: { kind: 'rejected' as const, reason: 'invalid-request' } }
+      }
+      grants = baselineRows.map(row => ({
+        grantRef: grantRef(`tool-grant:${request.requestId}:${row.name}`), name: row.name, declarationDigest: 'digest',
+        sourceIdentity: row.sourceIdentity as AgentTeamToolSourceIdentity,
+        ...(row.sourceEvidence === undefined ? {} : { sourceEvidence: row.sourceEvidence }),
+      }))
+    } else {
+      const proven = new Map(provenGrantsOf(toolStateSeed.saved).map(grant => [grant.grantRef, grant] as const))
+      const adopted = new Map(legacyGrantsOf(toolStateSeed.saved).map(grant => [grant.grantRef, grant] as const))
+      for (const choice of request.intent.selected) {
+        if (choice.kind === 'retain') {
+          const unified = proven.get(choice.grantRef)
+          if (unified !== undefined) { grants = [...grants, unified]; continue }
+          // A retained legacy grant stays legacy: adoption never upgrades intent into a callable grant.
+          const legacy = adopted.get(choice.grantRef)
+          if (legacy !== undefined) legacyGrants = [...legacyGrants, legacy]
+          continue
+        }
+        // The write resolves the token through the read's typed map; an unknown token cannot name a tool.
+        const minted = mintedTokens.get(choice.token)
+        if (minted === undefined) return { ok: true as const, value: { kind: 'rejected' as const, reason: 'selection-expired' } }
+        grants = [...grants, {
+          grantRef: grantRef(`tool-grant:${request.requestId}:${minted.name}`), name: minted.name, declarationDigest: 'digest',
+          sourceIdentity: minted.sourceIdentity,
+          ...(minted.sourceEvidence === undefined ? {} : { sourceEvidence: minted.sourceEvidence }),
+        }]
+      }
+    }
+    const newVersion = (toolStateSeed.saved.version + 1) as AgentTeamToolSelectionVersion
+    const appliedSaved: AgentTeamSavedToolSelection = { authority: 'unified', version: newVersion, grants, legacyGrants }
+    toolSubmitReplays.set(request.requestId, { intent: request.intent, version: request.expectedSelectionVersion, grants: savedGrantNames(appliedSaved) })
+    toolStateSeed = { ...toolStateSeed, saved: appliedSaved, application: { kind: 'pending' } }
+    return { ok: true as const, value: { kind: 'accepted' as const, saved: savedGrantNames(appliedSaved), selectionVersion: newVersion, receipt: { operationId: `operation:${request.requestId}`, requestId: request.requestId, sequence: 1, occurredAt: '2026-11-17T00:00:00.000Z' } } }
   })
 
   const putAttachment = vi.fn(async (request: { requestId: string; name: string; mediaType?: string; bytesBase64: string }) => ({

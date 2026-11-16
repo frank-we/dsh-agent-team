@@ -1,22 +1,27 @@
 /**
- * Member optional-tool selection state expression: the one place that turns a
- * Host tool-selection projection into the production copy key the Client renders.
+ * Member tool-catalog state expression: the one place that turns the C0
+ * contract's tool-surface projection into the production copy keys the Client
+ * renders (M4a).
  *
  * The same two rules as `member-model-target-state.ts` hold here:
  *
  * - It selects **keys**, never copy. The sentences live in `locales.ts`, so a
  *   state and its wording cannot drift into two authorities, and a test asserting
  *   the selection is not asserting a string it wrote itself.
- * - It reads the frozen Remote declaration; it declares no shape of its own. The
- *   `availability.reason`, `effective`, `application` and submit-rejection
- *   vocabularies are consumed as the Host defines them, so a widened vocabulary
- *   fails the build here instead of silently rendering a fallback.
+ * - It reads the frozen next-contract declaration (`tool-catalog-contract.ts`);
+ *   it declares no shape of its own. The option classes, the incompatibility
+ *   codes, the saved-unavailable reasons, `effective`, `application` and the
+ *   submit-rejection vocabularies are consumed as the Host defines them, so a
+ *   widened vocabulary fails the build here instead of silently rendering a
+ *   fallback.
  */
 import type {
   AgentTeamSubmitMemberToolSelectionResult,
   AgentTeamToolApplication,
-  AgentTeamToolAvailability,
+  AgentTeamToolCatalogOption,
   AgentTeamToolEffective,
+  AgentTeamToolIncompatibilityCode,
+  AgentTeamSavedUnavailableReason,
   AgentTeamToolSelectionRejection,
 } from '@contexera/dsh-agent-team/types'
 
@@ -31,12 +36,25 @@ export type MemberToolSelectionKey =
   | 'toolsAppPending'
   | 'toolsAppConfirmationRequired'
   | 'toolsAppFailed'
+  | 'toolRequiredRow'
+  | 'toolSelectableRow'
+  | 'toolLegacyRow'
+  | 'toolSavedUnavailableMissing'
+  | 'toolSavedUnavailableIncompatible'
+  | 'toolSavedUnavailableConfirmation'
+  | 'toolCorruptRow'
   | 'toolSourceUnknown'
-  | 'toolVerificationUnverified'
-  | 'toolUnavailableMissing'
-  | 'toolUnavailableChanged'
-  | 'toolUnavailableConflict'
-  | 'toolUnavailableConfirmation'
+  | 'toolVersionUnknown'
+  | 'toolNoDescription'
+  | 'toolIncompatibleNotToolOnly'
+  | 'toolIncompatibleProviderConsumer'
+  | 'toolIncompatibleDuplicateName'
+  | 'toolIncompatibleServiceMissing'
+  | 'toolIncompatibleCoexistence'
+  | 'toolsCheckedMissing'
+  | 'toolsEmptyClears'
+  | 'toolsRestore'
+  | 'toolsRestoreSaved'
   | 'toolsSaved'
   | 'toolsUnchanged'
   | 'toolsConflict'
@@ -48,17 +66,41 @@ export type MemberToolSelectionKey =
   | 'toolRejectionToolUnavailable'
   | 'toolRejectionToolConflict'
 
-/** Every unavailable reason's key. Keyed by the Host's own enum, so adding a member there is a compile error here. */
-const AVAILABILITY_KEYS: Record<Exclude<AgentTeamToolAvailability, { readonly kind: 'available' }>['reason'], MemberToolSelectionKey> = {
-  'definition-missing': 'toolUnavailableMissing',
-  'definition-changed': 'toolUnavailableChanged',
-  conflict: 'toolUnavailableConflict',
-  'confirmation-required': 'toolUnavailableConfirmation',
+/** Every incompatibility code's key. Keyed by the Host's own enum, so adding a member there is a compile error here. */
+const INCOMPATIBILITY_KEYS: Record<AgentTeamToolIncompatibilityCode, MemberToolSelectionKey> = {
+  'not-tool-only': 'toolIncompatibleNotToolOnly',
+  'provider-consumer-required': 'toolIncompatibleProviderConsumer',
+  'duplicate-name': 'toolIncompatibleDuplicateName',
+  'required-service-missing': 'toolIncompatibleServiceMissing',
+  'generation-coexistence-unsafe': 'toolIncompatibleCoexistence',
 }
 
-/** One option row's unavailable reason → key; an available option renders no reason. */
-export function toolAvailabilityKey(availability: AgentTeamToolAvailability): MemberToolSelectionKey | undefined {
-  return availability.kind === 'available' ? undefined : AVAILABILITY_KEYS[availability.reason]
+/** Every saved-unavailable reason's key; the saved grant keeps its row instead of vanishing. */
+const SAVED_UNAVAILABLE_KEYS: Record<AgentTeamSavedUnavailableReason, MemberToolSelectionKey> = {
+  'source-missing': 'toolSavedUnavailableMissing',
+  'source-incompatible': 'toolSavedUnavailableIncompatible',
+  'confirmation-required': 'toolSavedUnavailableConfirmation',
+}
+
+/** One catalog row's class sentence: required rows state the no-revoke fact, token-less rows state keep-or-remove only. */
+export function toolRowKey(option: AgentTeamToolCatalogOption): MemberToolSelectionKey {
+  switch (option.kind) {
+    case 'required': return 'toolRequiredRow'
+    case 'selectable': return 'toolSelectableRow'
+    case 'legacy': return 'toolLegacyRow'
+    case 'saved-unavailable': return SAVED_UNAVAILABLE_KEYS[option.reason]
+    case 'corrupt-unavailable': return 'toolCorruptRow'
+    case 'incompatible': return INCOMPATIBILITY_KEYS[option.reason.code]
+  }
+}
+
+/** Evidence facts a row renders when the Host proved them; anything absent renders as its own unknown sentence.
+ * `incompatible` rows carry the Host's observed-source verdict, not display evidence, so they render none here. */
+export function toolRowEvidence(option: AgentTeamToolCatalogOption): { readonly pluginName?: string; readonly pluginVersion?: string } {
+  if (option.kind === 'required' || option.kind === 'selectable' || option.kind === 'legacy' || option.kind === 'saved-unavailable') {
+    return option.sourceEvidence ?? {}
+  }
+  return {}
 }
 
 /** Effective set → key with the grant count `known` carries; the other kinds never claim a count. */
