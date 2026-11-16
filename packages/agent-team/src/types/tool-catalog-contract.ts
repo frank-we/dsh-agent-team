@@ -1,10 +1,9 @@
 /**
- * Next-contract shapes for the Member tool catalog, frozen by the C0
- * contract-only card (architecture §8.2): durable identity, the discriminated
- * option union, the restore-default intent, and the change-notification
- * contract. These types are additive — the shipped `tool-selection` aliases
- * keep their shapes until each implementation lane (M3a/M3b/M4a) switches its
- * owner — so nothing here may be wired to runtime behavior in this card.
+ * Next-contract Member tool catalog shapes frozen by the C0 contract-only card
+ * (architecture §8.2): durable identity, the discriminated option union, the
+ * restore-default intent and the change-notification contract. Additive only —
+ * the shipped `tool-selection` aliases keep their shapes until each lane
+ * (M3a/M3b/M4a) switches its owner, so nothing here is wired to runtime.
  *
  * @module @contexera/dsh-agent-team/tool-catalog-contract
  */
@@ -24,29 +23,18 @@ export type AgentTeamToolCandidateRef = Branded<'AgentTeamToolCandidateRef'>
 /** Opaque process-local revision of one complete options read; only restore-default sends it back. */
 export type AgentTeamToolCatalogRevision = Branded<'AgentTeamToolCatalogRevision'>
 
-/**
- * Stable technical identity of a tool source: what a grant can be re-bound to
- * across restarts. Display evidence is a separate optional structure below, so
- * an unknown package name never degrades identity.
- */
+/** Stable technical identity of a tool source, re-bindable across restarts; evidence is separate below. */
 export type AgentTeamToolSourceIdentity =
   | { readonly kind: 'baseline'; readonly presetId: string; readonly pluginEntryId: string }
   | { readonly kind: 'global'; readonly pluginEntryId: string }
   | { readonly kind: 'pool'; readonly rowId: string }
-// The `global` entry id may only be minted by a registration observer; observer
-// absent, this registration unobserved, or the recorded entry id missing are all
-// unverifiable, so such grants stay legacy (adopted into `legacyGrants`) instead
-// of guessing a `global` identity.
+// Only a registration observer may mint the `global` entry id: observer absent, this
+// registration unobserved, or entry id missing are unverifiable → legacy, never a guess.
 
-/**
- * Display facts a running source may prove. Absence renders unknown; the
- * string `"unknown"` is not an evidence value, and evidence is never identity
- * or a sufficient recovery proof.
- */
-export interface AgentTeamToolSourceEvidence {
-  readonly pluginName?: string
-  readonly pluginVersion?: string
-}
+/** Display facts a running source proves: at least one present, or the field is omitted (renders unknown, never `"unknown"`, never identity). */
+export type AgentTeamToolSourceEvidence =
+  | { readonly pluginName: string; readonly pluginVersion?: string }
+  | { readonly pluginName?: string; readonly pluginVersion: string }
 
 /** A grant decoded from a pre-unified ledger, or adopted intent whose source could not be proven. */
 export interface AgentTeamLegacyToolGrant {
@@ -75,12 +63,7 @@ export interface AgentTeamLegacyToolSelection {
   readonly grants: readonly AgentTeamLegacyToolGrant[]
 }
 
-/**
- * The unified saved selection: current grants with proven identity, plus
- * adopted legacy intent that stays removable but never callable. Both
- * collections share one authority and one selection version and are written
- * atomically by one adoption operation.
- */
+/** Unified saved selection: identity-proven grants plus adopted legacy intent that stays removable but never callable; both share one authority and version, written atomically. */
 export interface AgentTeamUnifiedToolSelection {
   readonly authority: 'unified'
   readonly version: AgentTeamToolSelectionVersion
@@ -96,14 +79,21 @@ export interface AgentTeamToolBindingInput {
   readonly grants: readonly AgentTeamUnifiedToolGrant[]
 }
 
-/**
- * Where an `incompatible` row's source was last observed by the Host. A
- * current observation only: an item never appears here from a future plan.
- */
-export type AgentTeamToolOptionSource = AgentTeamToolSourceIdentity | { readonly kind: 'unknown' }
+/** The current, proven identity the Host observed for an `incompatible` row; no current observation means no `incompatible` row and never a fabricated plan item. */
+export type AgentTeamToolOptionSource = AgentTeamToolSourceIdentity
 
-/** Why a currently observed source cannot serve this Member. */
-export type AgentTeamToolIncompatibilityReason = 'source-missing' | 'source-incompatible' | 'confirmation-required'
+/** Why the observed source fails compatibility: a closed code vocabulary, with a non-empty `detail` (runtime `.min(1)`); saved-grant states never appear here. */
+export type AgentTeamToolIncompatibilityCode =
+  | 'not-tool-only'
+  | 'provider-consumer-required'
+  | 'duplicate-name'
+  | 'required-service-missing'
+  | 'generation-coexistence-unsafe'
+
+export interface AgentTeamToolIncompatibilityReason {
+  readonly code: AgentTeamToolIncompatibilityCode
+  readonly detail: string
+}
 
 /** Why a valid unified saved grant no longer projects a live object. */
 export type AgentTeamSavedUnavailableReason = 'source-missing' | 'source-incompatible' | 'confirmation-required'
@@ -120,11 +110,7 @@ export interface AgentTeamRequiredToolOption extends AgentTeamToolOptionBase {
   readonly sourceEvidence?: AgentTeamToolSourceEvidence
 }
 
-/**
- * A current candidate the Member may newly authorize. It always has a stable
- * identity, a current candidate and an opaque token; display evidence may be
- * unknown without making it unselectable.
- */
+/** A current candidate the Member may newly authorize: stable identity, current candidate and token are mandatory; unknown evidence does not block it. */
 export interface AgentTeamSelectableToolOption extends AgentTeamToolOptionBase {
   readonly kind: 'selectable'
   readonly sourceIdentity: AgentTeamToolSourceIdentity
@@ -167,11 +153,7 @@ export interface AgentTeamCorruptUnavailableToolOption extends AgentTeamToolOpti
   readonly reason: 'unified-source-identity-missing'
 }
 
-/**
- * One directory row. The discriminated kind guarantees: only `selectable`
- * carries a grant token; `required` has no revocable choice; `incompatible`,
- * `legacy`, `saved-unavailable` and `corrupt-unavailable` can never mint one.
- */
+/** One directory row: only `selectable` carries a token; `required` has no revocable choice and the other four can never mint one. */
 export type AgentTeamToolCatalogOption =
   | AgentTeamRequiredToolOption
   | AgentTeamSelectableToolOption
@@ -189,14 +171,7 @@ export interface AgentTeamMemberToolOptionsContract {
   readonly options: readonly AgentTeamToolCatalogOption[]
 }
 
-/**
- * What a Human submission asks for. A plain `replace` carries no
- * `catalogRevision`: it defends against concurrent selection overwrite with
- * `expectedSelectionVersion` plus per-token currentness, and any expired token
- * rejects the whole submission with zero writes. Only
- * `restore-baseline-defaults` returns the revision and the complete baseline
- * token set of the same read, because it must prove the full current defaults.
- */
+/** What a Human submission asks for: `replace` defends with `expectedSelectionVersion` plus per-token currentness (no revision, zero writes if any token expired); only restore-default returns the revision and the same read's complete baseline token set. */
 export type AgentTeamToolSelectionIntent =
   | { readonly kind: 'replace'; readonly selected: readonly AgentTeamToolChoice[] }
   | {
@@ -213,10 +188,26 @@ export interface AgentTeamMemberToolSelectionSubmission {
   readonly intent: AgentTeamToolSelectionIntent
 }
 
-/**
- * The refusal every entry point that still writes tools through Member
- * capabilities must answer with once the unified authority has adopted a
- * Member: the old field no longer takes effect, and `skills-only` and
- * non-tool fields keep their narrow path.
- */
+/** The refusal every entry point still writing tools through Member capabilities must answer with after adoption; `skills-only` and non-tool fields keep their narrow path. */
 export type AgentTeamToolCapabilityWriteRefusal = 'tool-selection-required'
+
+/** The tool-catalog change scope as the Client subscribes: a pure kind, no caller-supplied version (the epoch is Host-owned and only a lane wires this branch into `AgentTeamChangeScope`). */
+export type AgentTeamToolCatalogChangeScope = { readonly kind: 'tool-catalog' }
+
+/** What a pool publish/remove/invalidation delivers: the Host-owned epoch version handed to the Client to re-read options and drop stale responses; no catalog payload, nothing mergeable as authority. */
+export interface AgentTeamToolCatalogChangeResult {
+  readonly kind: 'tool-catalog'
+  readonly toolCatalogEpoch: number
+}
+
+/** How adoption resolved one old `global` identity: `proven` needs an available observer, an observed registration, a present entry id and the exact current object; every other outcome yields a `legacyGrants` entry. */
+export type AgentTeamGlobalToolIdentityResolution =
+  | { readonly outcome: 'proven'; readonly identity: Extract<AgentTeamToolSourceIdentity, { kind: 'global' }> }
+  | { readonly outcome: 'observer-unavailable' }
+  | { readonly outcome: 'registration-unobserved' }
+  | { readonly outcome: 'entry-id-missing' }
+
+/** How adoption resolved the full old baseline: `complete` covers every grant; `refused` adopts nothing and the old allow＋optional paths keep serving. */
+export type AgentTeamBaselineResolution =
+  | { readonly outcome: 'complete' }
+  | { readonly outcome: 'refused'; readonly reason: 'baseline-unresolved' }

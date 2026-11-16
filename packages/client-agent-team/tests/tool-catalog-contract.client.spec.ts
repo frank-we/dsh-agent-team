@@ -1,29 +1,43 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import type {
+  AgentTeamMemberId,
   AgentTeamMemberToolOptionsContract,
   AgentTeamMemberToolSelectionSubmission,
+  AgentTeamRequestId,
   AgentTeamSavedToolSelection,
+  AgentTeamToolCandidateRef,
+  AgentTeamToolCatalogChangeResult,
+  AgentTeamToolCatalogChangeScope,
   AgentTeamToolCatalogOption,
+  AgentTeamToolGrantRef,
   AgentTeamToolSelectionIntent,
   AgentTeamToolSelectionToken,
+  AgentTeamToolSelectionVersion,
+  AgentTeamToolSourceEvidence,
 } from '@contexera/dsh-agent-team/types'
+
+const candidateRef = (value: string): AgentTeamToolCandidateRef => value as AgentTeamToolCandidateRef
+const grantRef = (value: string): AgentTeamToolGrantRef => value as AgentTeamToolGrantRef
+const memberId = (value: string): AgentTeamMemberId => value as AgentTeamMemberId
+const requestId = (value: string): AgentTeamRequestId => value as AgentTeamRequestId
+const token = (value: string): AgentTeamToolSelectionToken => value as AgentTeamToolSelectionToken
+const selectionVersion = (value: number): AgentTeamToolSelectionVersion => value as AgentTeamToolSelectionVersion
 
 /** Shared DTO fixture with the Host-side contract spec: one complete options read, every class present. */
 const options: AgentTeamMemberToolOptionsContract = {
   catalogRevision: 'catalog:r1' as AgentTeamMemberToolOptionsContract['catalogRevision'],
   saved: {
     authority: 'unified',
-    version: 3 as AgentTeamSavedToolSelection['version'],
+    version: selectionVersion(3),
     grants: [
-      { grantRef: 'tool-grant:1' as AgentTeamSavedToolSelection['grants'][number]['grantRef'],
-        name: 'bash', declarationDigest: 'a'.repeat(64),
+      { grantRef: grantRef('tool-grant:1'), name: 'bash', declarationDigest: 'a'.repeat(64),
         sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-bash' } },
-      { grantRef: 'tool-grant:3' as AgentTeamSavedToolSelection['grants'][number]['grantRef'], name: 'todo_write', declarationDigest: 'c'.repeat(64),
+      { grantRef: grantRef('tool-grant:3'), name: 'todo_write', declarationDigest: 'c'.repeat(64),
         sourceIdentity: { kind: 'pool', rowId: 'official-tool-todo' } },
     ],
     legacyGrants: [
-      { grantRef: 'tool-grant:lost' as Extract<AgentTeamSavedToolSelection, { readonly authority: 'unified' }>['legacyGrants'][number]['grantRef'], name: 'lost_tool', declarationDigest: 'd'.repeat(64) },
+      { grantRef: grantRef('tool-grant:lost'), name: 'lost_tool', declarationDigest: 'd'.repeat(64) },
     ],
   },
   effective: { kind: 'unknown' },
@@ -31,20 +45,19 @@ const options: AgentTeamMemberToolOptionsContract = {
   options: [
     { kind: 'required', name: 'bash', description: 'Always carried' },
     { kind: 'selectable', name: 'todo_write', description: 'A pool candidate',
-      sourceIdentity: { kind: 'pool', rowId: 'official-tool-todo' }, sourceEvidence: {},
-      candidateRef: 'candidate:todo' as AgentTeamToolCatalogOption extends { kind: 'selectable'; candidateRef: infer C } ? C : never,
-      token: 'token:todo' as AgentTeamToolSelectionToken, baselineDefault: true },
+      sourceIdentity: { kind: 'pool', rowId: 'official-tool-todo' }, sourceEvidence: { pluginName: 'dsh-core' },
+      candidateRef: candidateRef('candidate:todo'), token: token('token:todo'), baselineDefault: true },
     { kind: 'selectable', name: 'timer_agent', description: 'Evidence unknown, still selectable',
       sourceIdentity: { kind: 'global', pluginEntryId: 'entry-timer' },
-      candidateRef: 'candidate:timer' as AgentTeamToolCatalogOption extends { kind: 'selectable'; candidateRef: infer C } ? C : never,
-      token: 'token:timer' as AgentTeamToolSelectionToken, baselineDefault: false },
-    { kind: 'incompatible', name: 'heavy_probe', description: 'Observed but unusable', observedSource: { kind: 'unknown' }, reason: 'source-incompatible' },
-    { kind: 'legacy', name: 'lost_tool', description: 'Adopted intent', grantRef: 'tool-grant:lost' as AgentTeamToolCatalogOption extends { kind: 'legacy'; grantRef: infer R } ? R : never },
-    { kind: 'saved-unavailable', name: 'old_probe', description: 'Saved but gone', grantRef: 'tool-grant:old' as AgentTeamToolCatalogOption extends { kind: 'saved-unavailable'; grantRef: infer R } ? R : never,
+      candidateRef: candidateRef('candidate:timer'), token: token('token:timer'), baselineDefault: false },
+    { kind: 'incompatible', name: 'heavy_probe', description: 'Observed but unusable',
+      observedSource: { kind: 'global', pluginEntryId: 'entry-timer' },
+      reason: { code: 'required-service-missing', detail: 'observed global registration entry-timer runs no tool-only surface' } },
+    { kind: 'legacy', name: 'lost_tool', description: 'Adopted intent', grantRef: grantRef('tool-grant:lost') },
+    { kind: 'saved-unavailable', name: 'old_probe', description: 'Saved but gone', grantRef: grantRef('tool-grant:old'),
       sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-bash' }, reason: 'source-missing' },
     { kind: 'corrupt-unavailable', name: 'damaged_grant', description: 'Damaged history',
-      grantRef: 'tool-grant:broken' as AgentTeamToolCatalogOption extends { kind: 'corrupt-unavailable'; grantRef: infer R } ? R : never,
-      reason: 'unified-source-identity-missing' },
+      grantRef: grantRef('tool-grant:broken'), reason: 'unified-source-identity-missing' },
   ],
 }
 
@@ -53,7 +66,7 @@ function optionSummary(option: AgentTeamToolCatalogOption): string {
   switch (option.kind) {
     case 'required': return `required:${option.name}`
     case 'selectable': return `selectable:${option.name}:${option.baselineDefault}`
-    case 'incompatible': return `incompatible:${option.reason}`
+    case 'incompatible': return `incompatible:${option.reason.code}`
     case 'legacy': return `legacy:${option.grantRef}`
     case 'saved-unavailable': return `saved-unavailable:${option.reason}`
     case 'corrupt-unavailable': return `corrupt-unavailable:${option.grantRef}`
@@ -82,17 +95,17 @@ function intentOf(submission: AgentTeamMemberToolSelectionSubmission): string {
 }
 
 const replaceSubmission: AgentTeamMemberToolSelectionSubmission = {
-  requestId: 'request:tools-1' as AgentTeamMemberToolSelectionSubmission['requestId'],
-  memberId: 'member:tools' as AgentTeamMemberToolSelectionSubmission['memberId'],
-  expectedSelectionVersion: 3 as AgentTeamMemberToolSelectionSubmission['expectedSelectionVersion'],
+  requestId: requestId('request:tools-1'),
+  memberId: memberId('member:tools'),
+  expectedSelectionVersion: selectionVersion(3),
   intent: { kind: 'replace', selected: [] },
 }
 
 const restoreSubmission: AgentTeamMemberToolSelectionSubmission = {
-  requestId: 'request:tools-2' as AgentTeamMemberToolSelectionSubmission['requestId'],
-  memberId: 'member:tools' as AgentTeamMemberToolSelectionSubmission['memberId'],
-  expectedSelectionVersion: 3 as AgentTeamMemberToolSelectionSubmission['expectedSelectionVersion'],
-  intent: { kind: 'restore-baseline-defaults', catalogRevision: options.catalogRevision, baselineTokens: [grantedToken(options.options[1]!)!] },
+  requestId: requestId('request:tools-2'),
+  memberId: memberId('member:tools'),
+  expectedSelectionVersion: selectionVersion(3),
+  intent: { kind: 'restore-baseline-defaults', catalogRevision: options.catalogRevision, baselineTokens: [token('token:todo')] },
 }
 
 describe('C0 tool catalog client contract', () => {
@@ -102,7 +115,7 @@ describe('C0 tool catalog client contract', () => {
       'required:bash',
       'selectable:todo_write:true',
       'selectable:timer_agent:false',
-      'incompatible:source-incompatible',
+      'incompatible:required-service-missing',
       'legacy:tool-grant:lost',
       'saved-unavailable:source-missing',
       'corrupt-unavailable:tool-grant:broken',
@@ -114,8 +127,8 @@ describe('C0 tool catalog client contract', () => {
   it('consumes the unified double collection and the legacy selection through one authority discriminator', () => {
     expect(retainableRefs(options.saved)).toEqual(['tool-grant:1', 'tool-grant:3', 'tool-grant:lost'])
     const legacySaved: AgentTeamSavedToolSelection = {
-      version: 1 as AgentTeamSavedToolSelection['version'],
-      grants: [{ grantRef: 'tool-grant:old' as AgentTeamSavedToolSelection['grants'][number]['grantRef'], name: 'old_probe', declarationDigest: 'e'.repeat(64) }],
+      version: selectionVersion(1),
+      grants: [{ grantRef: grantRef('tool-grant:old'), name: 'old_probe', declarationDigest: 'e'.repeat(64) }],
     }
     expect(retainableRefs(legacySaved)).toEqual(['tool-grant:old'])
   })
@@ -132,6 +145,7 @@ describe('C0 tool catalog client contract', () => {
     expect(source).not.toContain(escape)
     expect(source).not.toContain(loose)
     expect(source).not.toContain(`'token` + `' in `)
+    expect(source).not.toContain(`? C : n` + 'ever')
   })
 })
 
@@ -141,14 +155,27 @@ describe('C0 tool catalog client contract', () => {
 const badReplace: AgentTeamToolSelectionIntent = { kind: 'replace', selected: [], catalogRevision: options.catalogRevision }
 void badReplace
 
-// A saved-unavailable row must carry the saved technical identity, here too.
-const badSavedUnavailable = {
-  kind: 'saved-unavailable', name: 'old_probe', description: 'Saved but gone', grantRef: options.saved,
+// A saved-unavailable row must carry the saved technical identity; the grantRef itself is legal,
+// so the directive below is consumed by the missing `sourceIdentity` only.
+// @ts-expect-error -- only a valid unified grant can project this row, so identity is mandatory
+const badSavedUnavailable: AgentTeamToolCatalogOption = {
+  kind: 'saved-unavailable', name: 'old_probe', description: 'Saved but gone', grantRef: grantRef('tool-grant:old'),
   reason: 'source-missing',
-} as const
-// @ts-expect-error -- the object lacks the mandatory saved technical identity
-const checkedSavedUnavailable: AgentTeamToolCatalogOption = badSavedUnavailable
-void checkedSavedUnavailable
+}
+void badSavedUnavailable
+
+// @ts-expect-error -- an evidence object with no proven fact matches neither union member; omit the field instead
+const badEvidence: AgentTeamToolSourceEvidence = {}
+void badEvidence
+
+// The tool-catalog subscription scope carries no caller-supplied epoch.
+// @ts-expect-error -- the epoch is Host-owned state; a subscriber sends the pure kind only
+const badScope: AgentTeamToolCatalogChangeScope = { kind: 'tool-catalog', toolCatalogEpoch: 4 }
+void badScope
+
+// The Host-owned result shape is the only place an epoch travels.
+const catalogChange: AgentTeamToolCatalogChangeResult = { kind: 'tool-catalog', toolCatalogEpoch: 4 }
+void catalogChange
 
 // Un-narrowed token access is a compile error, so no loose probing can creep back in.
 // @ts-expect-error -- only a narrowed `selectable` row carries a token

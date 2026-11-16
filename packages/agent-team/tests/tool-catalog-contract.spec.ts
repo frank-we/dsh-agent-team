@@ -9,18 +9,19 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import AgentTeam from '../src/index.ts'
 import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
 import type {
-  AgentTeamChangeScope,
   AgentTeamLegacyToolGrant,
   AgentTeamLegacyToolSelection,
   AgentTeamMemberToolOptionsContract,
   AgentTeamMemberToolSelectionSubmission,
   AgentTeamToolCandidateRef,
   AgentTeamToolCapabilityWriteRefusal,
+  AgentTeamBaselineResolution,
+  AgentTeamGlobalToolIdentityResolution,
+  AgentTeamToolCatalogChangeResult,
+  AgentTeamToolCatalogChangeScope,
   AgentTeamToolCatalogOption,
   AgentTeamToolCatalogRevision,
   AgentTeamToolGrantRef,
-  AgentTeamToolIncompatibilityReason,
-  AgentTeamToolOptionSource,
   AgentTeamSavedUnavailableReason,
   AgentTeamToolSelectionIntent,
   AgentTeamToolSelectionToken,
@@ -62,7 +63,7 @@ const unified: AgentTeamUnifiedToolSelection = {
   grants: [
     unifiedGrant('tool-grant:1', 'bash', 'a'.repeat(64), baselineIdentity, knownEvidence),
     unifiedGrant('tool-grant:2', 'timer_agent', 'b'.repeat(64), globalIdentity),
-    unifiedGrant('tool-grant:3', 'todo_write', 'c'.repeat(64), poolIdentity, {}),
+    unifiedGrant('tool-grant:3', 'todo_write', 'c'.repeat(64), poolIdentity),
   ],
   legacyGrants: [identityLessLegacy],
 }
@@ -97,12 +98,12 @@ void candidate
 
 const optionFixture: AgentTeamToolCatalogOption[] = [
   { kind: 'required', name: 'bash', description: 'Always carried', sourceIdentity: baselineIdentity, sourceEvidence: knownEvidence },
-  { kind: 'selectable', name: 'todo_write', description: 'A pool candidate', sourceIdentity: poolIdentity, sourceEvidence: {},
+  { kind: 'selectable', name: 'todo_write', description: 'A pool candidate', sourceIdentity: poolIdentity,
     candidateRef: candidateRef('candidate:todo'), token: token('token:todo'), baselineDefault: true, savedGrantRef: grantRef('tool-grant:3') },
   { kind: 'selectable', name: 'timer_agent', description: 'Evidence unknown, still selectable', sourceIdentity: globalIdentity,
     candidateRef: candidateRef('candidate:timer'), token: token('token:timer'), baselineDefault: false },
-  { kind: 'incompatible', name: 'heavy_probe', description: 'Observed but unusable', observedSource: { kind: 'unknown' } satisfies AgentTeamToolOptionSource as AgentTeamToolOptionSource,
-    reason: 'source-incompatible' satisfies AgentTeamToolIncompatibilityReason },
+  { kind: 'incompatible', name: 'heavy_probe', description: 'Observed but unusable', observedSource: globalIdentity,
+    reason: { code: 'required-service-missing', detail: 'observed global registration entry-timer runs no tool-only surface' } },
   { kind: 'legacy', name: 'lost_tool', description: 'Adopted intent', grantRef: grantRef('tool-grant:lost') },
   { kind: 'saved-unavailable', name: 'old_probe', description: 'Saved but gone', grantRef: grantRef('tool-grant:old'),
     sourceIdentity: baselineIdentity, reason: 'source-missing' satisfies AgentTeamSavedUnavailableReason },
@@ -122,7 +123,7 @@ function describeOption(option: AgentTeamToolCatalogOption): string {
   switch (option.kind) {
     case 'required': return `required:${option.name}`
     case 'selectable': return `selectable:${option.name}:${option.baselineDefault}`
-    case 'incompatible': return `incompatible:${option.reason}`
+    case 'incompatible': return `incompatible:${option.reason.code}`
     case 'legacy': return `legacy:${option.grantRef}`
     case 'saved-unavailable': return `saved-unavailable:${option.reason}`
     case 'corrupt-unavailable': return `corrupt-unavailable:${option.grantRef}`
@@ -150,7 +151,24 @@ const submission: AgentTeamMemberToolSelectionSubmission = {
 }
 
 const capabilityWriteRefusal: AgentTeamToolCapabilityWriteRefusal = 'tool-selection-required'
-const catalogScope: AgentTeamChangeScope = { kind: 'tool-catalog', toolCatalogEpoch: 4 }
+const catalogScope: AgentTeamToolCatalogChangeScope = { kind: 'tool-catalog' }
+const catalogChange: AgentTeamToolCatalogChangeResult = { kind: 'tool-catalog', toolCatalogEpoch: 4 }
+
+/** Every global-identity resolution outcome the adoption resolver can report, exhaustively. */
+const globalResolutions: AgentTeamGlobalToolIdentityResolution[] = [
+  { outcome: 'proven', identity: { kind: 'global', pluginEntryId: 'entry-timer' } },
+  { outcome: 'observer-unavailable' },
+  { outcome: 'registration-unobserved' },
+  { outcome: 'entry-id-missing' },
+]
+
+const baselineResolutions: AgentTeamBaselineResolution[] = [{ outcome: 'complete' }, { outcome: 'refused', reason: 'baseline-unresolved' }]
+
+/** A proven global resolution is the only one that may carry an identity into unified `grants`. */
+function resolvedGlobalGrant(resolution: AgentTeamGlobalToolIdentityResolution): AgentTeamUnifiedToolGrant | undefined {
+  if (resolution.outcome !== 'proven') return undefined
+  return unifiedGrant('tool-grant:2', 'timer_agent', 'b'.repeat(64), resolution.identity)
+}
 
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
@@ -193,7 +211,7 @@ describe('C0 tool catalog contract', () => {
       'required:bash',
       'selectable:todo_write:true',
       'selectable:timer_agent:false',
-      'incompatible:source-incompatible',
+      'incompatible:required-service-missing',
       'legacy:tool-grant:lost',
       'saved-unavailable:source-missing',
       'corrupt-unavailable:tool-grant:broken',
@@ -211,7 +229,11 @@ describe('C0 tool catalog contract', () => {
     expect(restoreIntent.baselineTokens).toEqual([token('token:todo')])
     expect(submission.intent).toBe(replaceIntent)
     expect(capabilityWriteRefusal).toBe('tool-selection-required')
-    expect(catalogScope).toEqual({ kind: 'tool-catalog', toolCatalogEpoch: 4 })
+    expect(catalogScope).toEqual({ kind: 'tool-catalog' })
+    expect(catalogChange).toEqual({ kind: 'tool-catalog', toolCatalogEpoch: 4 })
+    expect(globalResolutions.map(resolution => resolution.outcome)).toEqual(['proven', 'observer-unavailable', 'registration-unobserved', 'entry-id-missing'])
+    expect(globalResolutions.filter(resolution => resolvedGlobalGrant(resolution) !== undefined)).toHaveLength(1)
+    expect(baselineResolutions).toEqual([{ outcome: 'complete' }, { outcome: 'refused', reason: 'baseline-unresolved' }])
     // Negative shapes stay compile-only: an identity-less grant cannot enter unified `grants`, the same
     // object is legal inside `legacyGrants`, and a saved-unavailable row cannot drop its identity. The
     // exhaustive producer above is the compile proof for the union itself.
@@ -269,11 +291,34 @@ const badLegacyToken: AgentTeamToolCatalogOption = {
 void badLegacyToken
 
 const badIncompatibleToken: AgentTeamToolCatalogOption = {
-  kind: 'incompatible', name: 'heavy_probe', description: 'Observed but unusable', observedSource: { kind: 'unknown' },
+  kind: 'incompatible', name: 'heavy_probe', description: 'Observed but unusable', observedSource: globalIdentity,
+  reason: { code: 'not-tool-only', detail: 'observed registration exposes no tool surface' },
   // @ts-expect-error -- an incompatible row is a Host observation, never a token carrier
-  reason: 'source-incompatible', token: token('token:bad'),
+  token: token('token:bad'),
 }
 void badIncompatibleToken
+
+const badIncompatibleUnknown: AgentTeamToolCatalogOption = {
+  kind: 'incompatible', name: 'heavy_probe', description: 'Observed but unusable',
+  // @ts-expect-error -- `incompatible` requires a currently observed identity; unknown attribution is not one
+  observedSource: { kind: 'unknown' },
+  reason: { code: 'not-tool-only', detail: 'observed registration exposes no tool surface' },
+}
+void badIncompatibleUnknown
+
+// @ts-expect-error -- an evidence object with no proven fact matches neither union member; omit the field instead
+const badEvidence: AgentTeamToolSourceEvidence = {}
+void badEvidence
+
+// An unverifiable resolution outcome carries no identity field at all.
+// @ts-expect-error -- only `proven` may carry a global identity; the three unverifiable outcomes yield legacy grants
+const badUnverified: AgentTeamGlobalToolIdentityResolution = { outcome: 'registration-unobserved', identity: { kind: 'global', pluginEntryId: 'entry-timer' } }
+void badUnverified
+
+// @ts-expect-error -- a refused baseline resolution returns no partial grants
+const badPartialBaseline: AgentTeamBaselineResolution = { outcome: 'refused', reason: 'baseline-unresolved', grants: [grantRef('tool-grant:1')] }
+void badPartialBaseline
+void badIncompatibleUnknown
 
 // A plain replace carries no catalogRevision; only restore-default proves the complete defaults set.
 const badReplaceIntent: AgentTeamToolSelectionIntent = {

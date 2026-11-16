@@ -1306,8 +1306,6 @@ export type AgentTeamChangeScope =
   | { readonly kind: 'thread'; readonly threadRef: AgentTeamThreadRef }
   /** Presence-only lifecycle wake (Agent running/idle/failure) with no ledger commit: members/presence subscribers refresh, while workspace catalog and scope-less Inbox subscribers stay parked. */
   | { readonly kind: 'presence'; readonly workspaceId: WorkspaceId }
-  /** Process-local tool-catalog wake (pool publish/remove/definition invalidation): it advances only its own epoch and asks the Client to re-read options; it never fakes a ledger projection sequence or carries a catalog payload a Client could merge as authority. */
-  | { readonly kind: 'tool-catalog'; readonly toolCatalogEpoch: number }
 
 /** Subscribe to lightweight invalidations; each connection starts with a current baseline. */
 export interface AgentTeamChangesRequest {

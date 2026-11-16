@@ -3,7 +3,7 @@ import type { TeamChangeStream } from './team-changes.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 
 /** The scope kinds a rule can name; `scopeLess` is the stream without a scope, whose deliveries already woke every Workspace. */
-export type TeamQueryScopeKind = 'workspace' | 'presence' | 'project' | 'thread' | 'tool-catalog' | 'scopeLess'
+export type TeamQueryScopeKind = 'workspace' | 'presence' | 'project' | 'thread' | 'scopeLess'
 
 /**
  * A query's invalidation policy in comparable form. `covers` closures are rebuilt on every render, so the rule that
@@ -55,7 +55,6 @@ export function coversWorkspaceScope(scope: TeamChangeScope, workspaceId: Worksp
 /** Whether a rule admits a change scope. Derived from the rule, so no per-read closure can disagree with it. */
 export function coversRule(scope: TeamChangeScope, rule: TeamQueryRule): boolean {
   if (scope === undefined) return rule.kinds.includes('scopeLess')
-  if (scope.kind === 'tool-catalog') return rule.kinds.includes('tool-catalog')
   if (!rule.kinds.includes(scope.kind)) return false
   if (scope.kind !== 'workspace' && scope.kind !== 'presence') return true
   return rule.workspaceId === undefined || coversWorkspaceScope(scope, rule.workspaceId, scope.kind)
