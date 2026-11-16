@@ -532,6 +532,7 @@ function sameChangeScope(left: AgentTeamChangeScope, right: AgentTeamChangeScope
   if (left.kind === 'project' && right.kind === 'project') return left.projectRef === right.projectRef
   if (left.kind === 'thread' && right.kind === 'thread') return left.threadRef === right.threadRef
   if (left.kind === 'presence' && right.kind === 'presence') return left.workspaceId === right.workspaceId
+  if (left.kind === 'tool-catalog' && right.kind === 'tool-catalog') return true
   return false
 }
 
@@ -5826,9 +5827,10 @@ export default class AgentTeam extends TypertRemoteService {
    * Each waiter receives the version of its own scope's domain; nothing here advances the projection version.
    */
   private emitChanged(scopes?: readonly AgentTeamChangeScope[]): void {
-    const touchesProjection = scopes === undefined || scopes.some(scope => scope.kind !== 'presence')
+    const touchesProjection = scopes === undefined || scopes.some(scope => scope.kind !== 'presence' && scope.kind !== 'tool-catalog')
     const touchesPresence = scopes !== undefined && scopes.some(scope => scope.kind === 'presence')
-    if (!touchesProjection && !touchesPresence) return
+    const touchesCatalog = scopes !== undefined && scopes.some(scope => scope.kind === 'tool-catalog')
+    if (!touchesProjection && !touchesPresence && !touchesCatalog) return
     if (touchesPresence) this.presenceEpoch += 1
     for (const waiter of this.changeWaiters) {
       const waiterScope = waiter.scope
@@ -5843,11 +5845,16 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private changeVersionOf(scope: AgentTeamChangeScope | undefined): number {
     if (scope?.kind === 'presence') return this.presenceEpoch
+    if (scope?.kind === 'tool-catalog') return scope.toolCatalogEpoch
     return this.ledger?.projectionSequence() ?? 0
   }
 
   private validateChangeScope(scope: AgentTeamChangeScope | undefined): AgentTeamChangeScope | undefined {
     if (scope === undefined) return undefined
+    if (scope.kind === 'tool-catalog') {
+      if (!Number.isSafeInteger(scope.toolCatalogEpoch) || scope.toolCatalogEpoch < 0) throw new Error('tool-catalog change scope requires a non-negative epoch')
+      return scope
+    }
     const ref = scope.kind === 'workspace' || scope.kind === 'presence' ? scope.workspaceId : scope.kind === 'project' ? scope.projectRef : scope.threadRef
     if (typeof ref !== 'string' || ref.length === 0) throw new Error(`change scope of kind '${scope.kind}' requires a non-empty ref`)
     return scope

@@ -28,6 +28,7 @@ import { prepareProfileEntries } from '@deepseek-ai/dsh-app-boot'
 import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { AgentTeamToolCandidateRef, AgentTeamToolSourceIdentity } from './types/tool-catalog-contract.ts'
 
 /** Process-local identity of one prepared tool-source generation; never durable. */
 export type AgentTeamToolSourceGenerationId = Branded<'AgentTeamToolSourceGenerationId'>
@@ -237,4 +238,27 @@ export class ToolSourcePool {
     if (missing.length > 0) return `${entry.options.id} (${entry.options.name}): waiting for ${missing.join(', ')}`
     return undefined
   }
+}
+
+/**
+ * One exact current candidate a Member tool catalog may offer for a new grant.
+ * The token fence stays process-local: `candidateRef` and `generationId` never
+ * persist, `current()` answers whether this candidate is still the pool's
+ * published exact definition, and a lease lets the pool release a retired
+ * generation only after the legally started binding is disposed.
+ */
+export interface PoolToolCandidate {
+  readonly candidateRef: AgentTeamToolCandidateRef
+  readonly generationId: AgentTeamToolSourceGenerationId
+  readonly sourceIdentity: Extract<AgentTeamToolSourceIdentity, { kind: 'pool' }>
+  readonly definition: ToolDefinition
+  current(): boolean
+  /** Refuses after retirement; a successful lease owns one legally started binding until disposal. */
+  retain(): PoolToolLease
+}
+
+/** One legally started binding; disposal (via AsyncDisposable) lets the pool retire its generation. */
+export interface PoolToolLease extends AsyncDisposable {
+  readonly definition: ToolDefinition
+  current(): boolean
 }
