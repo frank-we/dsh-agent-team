@@ -475,20 +475,64 @@ describe('edit-Agent unified tool area', () => {
     fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
     expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
     expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
-    // Choosing the current object explicitly grants it and keeps the saved grant — both ride the payload, so the Host
-    // sees exactly what the Human decided, with nothing inferred by name.
+    // Clicking the candidate may keep the clicked token, but a same-name payload that kept the old grant while
+    // granting the current object is a guaranteed Host refusal — so the dialog states the missing link and holds
+    // the submission instead of shipping it.
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
+    expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(true)
+    expect(region.textContent).toContain('缺 Host 行关联')
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(true)
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    // Only the Host`s explicit row link makes the replacement path real: the linked row then shows as the kept grant.
+    b.seedToolOptions([selectable('timer_agent', { savedRef: 'saved:timer_agent' })])
+    b.publishWorkspaceUpdate()
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(true) })
+    expect(within(toolRegion(dialog)).getByRole('checkbox', { name: 'timer_agent' }).getAttribute('aria-label')).toBe('timer_agent')
+    await b.runtime.dispose()
+  })
+
+  it('revokes a Host-linked saved grant by unchecking its own row: the retain leaves and the write drops it', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([selectable('timer_agent', { savedRef: 'saved:timer_agent' })])
+    b.seedToolState({ saved: unified(3, ['timer_agent']) })
+    const dialog = await openEditor(b)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(true) })
+    // The Host's explicit link is the one revocable path: unchecking the row drops that grant from the draft.
     fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
     expect(saveButton(dialog).hasAttribute('disabled')).toBe(false)
     fireEvent.click(saveButton(dialog))
     await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
-    expect(b.submitMemberToolSelection.mock.calls[0]![0].intent).toEqual({ kind: 'replace', selected: [
-      { kind: 'retain', grantRef: 'saved:timer_agent' },
-      { kind: 'grant', token: 'tool-token:timer_agent' },
-    ] })
-    // With the Host`s explicit link the same row does show as the kept grant — that is the only binding path.
-    b.seedToolOptions([selectable('timer_agent', { savedRef: 'saved:timer_agent' })])
-    b.publishWorkspaceUpdate()
-    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(true) })
+    expect(b.submitMemberToolSelection.mock.calls[0]![0].intent).toEqual({ kind: 'replace', selected: [] })
+    expect(b.submitMemberToolSelection.mock.calls[0]![0].expectedSelectionVersion).toBe(3)
+    // Write-then-saved: the linked grant is gone from what the Host now holds.
+    expect(b.toolSavedGrants()).toEqual([])
+    await b.runtime.dispose()
+  })
+
+  it('lets an undecided damaged record ride along a field-only write: the narrow fields never decide its fate', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'corrupt-unavailable', name: 'damaged_grant', description: '损坏的历史记录', grantRef: grantRef('tool-grant:broken'),
+        reason: 'unified-source-identity-missing' },
+    ])
+    b.seedToolState({ saved: {
+      authority: 'unified',
+      version: 2 as AgentTeamSavedToolSelection['version'],
+      grants: [{ grantRef: grantRef('tool-grant:broken'), name: 'damaged_grant', declarationDigest: 'digest', sourceIdentity: { kind: 'pool', rowId: 'row:broken' } }],
+      legacyGrants: [],
+    } })
+    const dialog = await openEditor(b)
+    await waitFor(() => { expect(within(toolRow(toolRegion(dialog), 'corrupt-unavailable')).getByText('damaged_grant')).toBeTruthy() })
+    // Only the Agent fields change: the dialog save stays available — the corrupt gate holds a tool `replace`, not
+    // the whole form, and a field write never decides the record.
+    fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: 'builder-corrupt' } })
+    expect(saveButton(dialog).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.updateMember).toHaveBeenCalledTimes(1) })
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    // Write-then-saved: the damaged record is still exactly where it was — untouched by the unrelated save.
+    expect(b.toolSavedGrants()).toEqual([{ grantRef: 'tool-grant:broken', name: 'damaged_grant' }])
+    expect(within(toolRegion(dialog)).getByRole('button', { name: '移除损坏记录：damaged_grant' })).toBeTruthy()
     await b.runtime.dispose()
   })
 

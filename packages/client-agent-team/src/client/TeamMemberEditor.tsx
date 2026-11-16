@@ -311,8 +311,11 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
   const targetUnavailable = modelDirty && projection.kind !== 'ready'
   // Same for a tool draft: the narrow submission fences on `saved.version` and needs this read's tokens.
   // A clicked candidate the catalog can no longer authorize holds the whole tools submission: the button stays off
-  // and the row says why, instead of an enabled button whose click does nothing.
-  const toolsUnavailable = (tools.dirty && !tools.ready) || tools.vanishedGrants.length > 0 || tools.corruptHoldsSave.length > 0
+  // and the row says why, instead of an enabled button whose click does nothing. An undecided damaged record holds
+  // the save only while a tool `replace` would actually leave this dialog — a field-only write never touches the
+  // selection, so it must not be hijacked into deciding the record's fate.
+  const toolsUnavailable = (tools.dirty && (!tools.ready || tools.corruptHoldsSave.length > 0)) || tools.vanishedGrants.length > 0
+    || tools.blockedCandidates.size > 0
   const dirty = fieldsDirty || modelDirty || tools.dirty
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -395,7 +398,7 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
           baseline defaults" is its own button with its own intent. The four facts inside — the catalog rows, saved,
           effective, application — render as four; `unknown` and `no-live-session` never read as an empty applied set.
         */}
-        <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
+        <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
         {/*
           The target's own states, under the picker. `saved`, `echoed onto the current Session binding`, and `applied`
           are three different facts and are rendered as three: the echo is about the Session, not about the pending
