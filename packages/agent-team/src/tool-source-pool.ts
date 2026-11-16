@@ -11,12 +11,12 @@
  * the current generation's registrations untouched.
  *
  * Publication is the one moment a generation becomes the pool's current:
- * `publish` swaps atomically and disposes the retired generation, whose
- * registrations are removed by the same scope teardown. A generation's own
+ * `publish` swaps atomically and retires the previous generation, which refuses
+ * new leases at once while a running body's lease keeps it registered; its
+ * registrations go when the last lease is released. A generation's own
  * definitions are read as the delta between its scoped view and the global
- * view, so inherited host-plane tools never leak into the draft, and each
- * row is attributed by mounting rows one at a time — the registry has no
- * "which row registered this tool" query.
+ * view, so inherited host-plane tools never leak into the draft, and each row
+ * is attributed by mounting rows one at a time — no registry row query.
  *
  * @module @contexera/dsh-agent-team/tool-source-pool
  */
@@ -179,7 +179,7 @@ export class ToolSourcePool {
     return this.enqueue(() => this.prepareOnce(rows))
   }
 
-  /** Publish a prepared draft: it becomes current and the retired generation's registrations are removed. */
+  /** Publish a prepared draft: it becomes current and the previous generation retires at once. */
   publish(prepared: PreparedToolSourceGeneration): Promise<void> {
     return this.enqueue(() => this.publishOnce(prepared))
   }
