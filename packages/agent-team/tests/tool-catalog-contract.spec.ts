@@ -162,7 +162,14 @@ const globalResolutions: AgentTeamGlobalToolIdentityResolution[] = [
   { outcome: 'entry-id-missing' },
 ]
 
-const baselineResolutions: AgentTeamBaselineResolution[] = [{ outcome: 'complete' }, { outcome: 'refused', reason: 'baseline-unresolved' }]
+const baselineComplete: AgentTeamBaselineResolution = {
+  outcome: 'complete',
+  grants: [
+    { grantRef: grantRef('tool-grant:1'), name: 'bash', declarationDigest: 'a'.repeat(64), sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-bash' } },
+    { grantRef: grantRef('tool-grant:4'), name: 'old_baseline_probe', declarationDigest: 'f'.repeat(64), sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-legacy' }, sourceEvidence: { pluginName: 'dsh-core' } },
+  ],
+}
+const baselineResolutions: AgentTeamBaselineResolution[] = [baselineComplete, { outcome: 'refused', reason: 'baseline-unresolved' }]
 
 /** A proven global resolution is the only one that may carry an identity into unified `grants`. */
 function resolvedGlobalGrant(resolution: AgentTeamGlobalToolIdentityResolution): AgentTeamUnifiedToolGrant | undefined {
@@ -233,7 +240,16 @@ describe('C0 tool catalog contract', () => {
     expect(catalogChange).toEqual({ kind: 'tool-catalog', toolCatalogEpoch: 4 })
     expect(globalResolutions.map(resolution => resolution.outcome)).toEqual(['proven', 'observer-unavailable', 'registration-unobserved', 'entry-id-missing'])
     expect(globalResolutions.filter(resolution => resolvedGlobalGrant(resolution) !== undefined)).toHaveLength(1)
-    expect(baselineResolutions).toEqual([{ outcome: 'complete' }, { outcome: 'refused', reason: 'baseline-unresolved' }])
+    // The fixture actually reads complete grants: only baseline identities may ride an adoption.
+    const complete = baselineResolutions[0]!
+    expect(complete.outcome).toBe('complete')
+    if (complete.outcome !== 'complete') throw new Error('fixture shape')
+    expect(complete.grants.map(grant => grant.sourceIdentity.presetId)).toEqual(['team-member', 'team-member'])
+    expect(complete.grants.map(grant => grant.sourceIdentity.kind)).toEqual(['baseline', 'baseline'])
+    expect(complete.grants.map(grant => grant.name)).toEqual(['bash', 'old_baseline_probe'])
+    // An empty complete set is a fully resolved "no manageable baseline", not a failure.
+    expect(({ outcome: 'complete', grants: [] }) as AgentTeamBaselineResolution).toEqual({ outcome: 'complete', grants: [] })
+    expect(baselineResolutions[1]).toEqual({ outcome: 'refused', reason: 'baseline-unresolved' })
     // Negative shapes stay compile-only: an identity-less grant cannot enter unified `grants`, the same
     // object is legal inside `legacyGrants`, and a saved-unavailable row cannot drop its identity. The
     // exhaustive producer above is the compile proof for the union itself.
@@ -318,6 +334,28 @@ void badUnverified
 // @ts-expect-error -- a refused baseline resolution returns no partial grants
 const badPartialBaseline: AgentTeamBaselineResolution = { outcome: 'refused', reason: 'baseline-unresolved', grants: [grantRef('tool-grant:1')] }
 void badPartialBaseline
+
+// A pool-row grant cannot ride a baseline adoption in.
+const badBaselinePool: AgentTeamBaselineResolution = {
+  outcome: 'complete',
+  grants: [{
+    grantRef: grantRef('tool-grant:3'), name: 'todo_write', declarationDigest: 'c'.repeat(64),
+    // @ts-expect-error -- `complete.grants` forces the baseline identity branch
+    sourceIdentity: { kind: 'pool', rowId: 'official-tool-todo' },
+  }],
+}
+void badBaselinePool
+
+// Neither can a global-row grant.
+const badBaselineGlobal: AgentTeamBaselineResolution = {
+  outcome: 'complete',
+  grants: [{
+    grantRef: grantRef('tool-grant:2'), name: 'timer_agent', declarationDigest: 'b'.repeat(64),
+    // @ts-expect-error -- `complete.grants` forces the baseline identity branch
+    sourceIdentity: { kind: 'global', pluginEntryId: 'entry-timer' },
+  }],
+}
+void badBaselineGlobal
 void badIncompatibleUnknown
 
 // A plain replace carries no catalogRevision; only restore-default proves the complete defaults set.

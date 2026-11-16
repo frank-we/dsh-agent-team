@@ -207,7 +207,12 @@ export type AgentTeamGlobalToolIdentityResolution =
   | { readonly outcome: 'registration-unobserved' }
   | { readonly outcome: 'entry-id-missing' }
 
-/** How adoption resolved the full old baseline: `complete` covers every grant; `refused` adopts nothing and the old allow＋optional paths keep serving. */
+/** A baseline grant adoption carried over whole: the identity is forced to the baseline branch, so pool or global rows can never ride an adoption in. */
+export type AgentTeamBaselineToolGrant = Omit<AgentTeamUnifiedToolGrant, 'sourceIdentity'> & {
+  readonly sourceIdentity: Extract<AgentTeamToolSourceIdentity, { kind: 'baseline' }>
+}
+
+/** How adoption resolved the full old baseline: `complete` carries every baseline grant it parsed (an empty set is a complete "no manageable baseline", not a failure); `refused` adopts nothing and the old allow＋optional paths keep serving. */
 export type AgentTeamBaselineResolution =
-  | { readonly outcome: 'complete' }
+  | { readonly outcome: 'complete'; readonly grants: readonly AgentTeamBaselineToolGrant[] }
   | { readonly outcome: 'refused'; readonly reason: 'baseline-unresolved' }
