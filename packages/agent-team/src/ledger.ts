@@ -196,6 +196,12 @@ import type {
   AgentTeamToolSelectionRejection,
   AgentTeamSubmitMemberToolSelectionRequest,
   AgentTeamSubmitMemberToolSelectionResult,
+  AgentTeamMemberToolSelectionSubmission,
+  AgentTeamMemberToolSelectionReplacedOperation,
+  AgentTeamUnifiedToolSelection,
+  AgentTeamUnifiedToolSelectionOutcome,
+  AgentTeamUnifiedToolGrant,
+  AgentTeamLegacyToolGrant,
   AgentTeamBaselineResolution,
   AgentTeamMemberToolAdoptedOperation,
   AgentTeamMemberToolAdoption,
@@ -768,6 +774,12 @@ export interface AgentTeamAuthorizedToolAdoptionRequest extends AgentTeamMemberT
   readonly actor: AgentTeamHumanActor
 }
 
+/** Host-authorized unified submission; both collections resolve fresh inside the ledger queue. */
+export interface AgentTeamAuthorizedUnifiedToolSelectionRequest extends AgentTeamMemberToolSelectionSubmission {
+  readonly actor: AgentTeamHumanActor
+  readonly resolve: (prior: AgentTeamAgentMember) => import('./types/tool-selection.ts').AgentTeamUnifiedToolSelectionResolution
+}
+
 /** Current-source validation used only for a fresh acceptance inside the ledger queue. */
 export type AgentTeamToolChoiceResolution =
   | { readonly kind: 'resolved'; readonly grants: readonly AgentTeamToolGrant[] }
@@ -1319,6 +1331,8 @@ export class AgentTeamLedger {
   ): boolean {
     const refs = new Set<AgentTeamToolGrantRef>()
     const names = new Set<string>()
+    // Every unified grant carries a proven identity; adopted legacy intent may not.
+    if (grants.some(grant => grant.sourceIdentity === undefined)) return false
     for (const grant of [...grants, ...legacyGrants]) {
       if (refs.has(grant.grantRef) || names.has(grant.name) || grant.name.trim() === ''
         || !/^tool-grant:[^:]+$/.test(grant.grantRef) || !/^[a-f0-9]{64}$/.test(grant.declarationDigest)) return false
@@ -1373,6 +1387,112 @@ export class AgentTeamLedger {
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed({ kind: 'adopted', saved: selection, receipt: this.receipt(operation) })
     })
+  }
+
+  /**
+   * Commit one Human submission against a unified Member: a plain `replace`
+   * whose per-token currentness the Host has already resolved, or a
+   * `restore-baseline-defaults` that atomically replaces the whole manageable
+   * selection with the complete baseline of one read. Both collections land in
+   * one operation under one selection version; a refused resolution appends
+   * nothing, and the same request with the same payload replays its original
+   * acceptance.
+   */
+  replaceUnifiedToolSelection(request: AgentTeamAuthorizedUnifiedToolSelectionRequest): Promise<AgentTeamLedgerResult<AgentTeamUnifiedToolSelectionOutcome>> {
+    return this.enqueue(async () => {
+      this.assertHumanActor(request.actor)
+      // The retry identity comes first: a replay answers its stored record even
+      // when the live projection has moved on, and never resolves fresh sources.
+      const existing = this.state.byRequest.get(request.requestId)
+      const submission = Object.freeze({
+        requestId: request.requestId, memberId: request.memberId,
+        expectedSelectionVersion: request.expectedSelectionVersion, intent: request.intent,
+      })
+      if (existing !== undefined) {
+        // A same-request retry answers its original acceptance; a reused request
+        // id with a different payload answers conflict, never a fresh commit.
+        const stored = existing.kind === 'team/member-tool-selection-replaced' ? existing : undefined
+        const storedSelection = stored?.data.member.toolSelection
+        if (stored !== undefined && isDeepStrictEqual(stored.data.submission, submission)
+          && storedSelection?.authority === 'unified') {
+          return this.resolved({ kind: 'accepted', saved: storedSelection, receipt: this.receipt(stored) })
+        }
+        // A reused request id with a different payload answers conflict against the current selection.
+        return this.resolved({ kind: 'conflict', ...this.selectionOf(request.memberId) })
+      }
+      const prior = this.state.members.get(request.memberId)
+      if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived') {
+        return this.resolved({ kind: 'rejected', reason: 'member-unavailable' })
+      }
+      // Everything below is a fresh acceptance: only a unified Member can take one.
+      const current = prior.toolSelection
+      if (current === undefined || current.authority !== 'unified') return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+      if (request.expectedSelectionVersion !== current.version) return this.resolved({ kind: 'rejected', reason: 'selection-expired' })
+      const resolved = request.resolve(prior)
+      if (resolved.kind === 'rejected') return this.resolved({ kind: 'rejected', reason: resolved.reason })
+      // Restore-default is exactly the complete baseline of one read; a plain
+      // replace may keep or drop adopted legacy intent, but never invents it.
+      const legacyGrants = request.intent.kind === 'restore-baseline-defaults'
+        ? Object.freeze([]) as readonly AgentTeamLegacyToolGrant[]
+        : Object.freeze(resolved.legacyGrants.map(grant => Object.freeze({
+            ...grant,
+            ...(grant.sourceIdentity === undefined ? {} : { sourceIdentity: Object.freeze({ ...grant.sourceIdentity }) }),
+            ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: Object.freeze({ ...grant.sourceEvidence }) }),
+          })))
+      if (request.intent.kind === 'restore-baseline-defaults' && resolved.legacyGrants.length !== 0) {
+        return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+      }
+      // A grant without a proven identity is not admissible: `{ ...undefined }`
+      // would silently fabricate an empty identity, so the check runs first.
+      if (resolved.grants.some(grant => grant.sourceIdentity === undefined)) {
+        return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+      }
+      const grants = Object.freeze(resolved.grants.map(grant => Object.freeze({
+        ...grant, sourceIdentity: Object.freeze({ ...grant.sourceIdentity }),
+        ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: Object.freeze({ ...grant.sourceEvidence }) }),
+      })))
+      if (!this.assertUnifiedSelection(grants, legacyGrants, current)) return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+      if (isDeepStrictEqual(current.grants, grants) && isDeepStrictEqual(current.legacyGrants, legacyGrants)) {
+        return this.resolved({ kind: 'unchanged', saved: current })
+      }
+      if (current.version === Number.MAX_SAFE_INTEGER) return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
+      const selection = Object.freeze({ authority: 'unified' as const, version: (current.version + 1) as AgentTeamToolSelectionVersion, grants, legacyGrants })
+      const member = Object.freeze({ ...prior, toolSelection: selection })
+      const operation: AgentTeamMemberToolSelectionReplacedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()),
+        kind: 'team/member-tool-selection-replaced',
+        data: Object.freeze({ member, submission }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({ kind: 'accepted', saved: selection, receipt: this.receipt(operation) })
+    })
+  }
+
+  /**
+   * Structural admission for one resolved submission: grant refs and tool names
+   * unique across both collections, every unified grant proven, and a retained
+   * grant byte-identical to the entry it keeps. Refusals here are payload
+   * defects, never durable states.
+   */
+  private assertUnifiedSelection(
+    grants: readonly AgentTeamUnifiedToolGrant[],
+    legacyGrants: readonly AgentTeamLegacyToolGrant[],
+    current: AgentTeamUnifiedToolSelection,
+  ): boolean {
+    const refs = new Set<AgentTeamToolGrantRef>()
+    const names = new Set<string>()
+    // Every unified grant carries a proven identity; adopted legacy intent may not.
+    if (grants.some(grant => grant.sourceIdentity === undefined)) return false
+    for (const grant of [...grants, ...legacyGrants]) {
+      if (refs.has(grant.grantRef) || names.has(grant.name) || grant.name.trim() === ''
+        || !/^tool-grant:[^:]+$/.test(grant.grantRef) || !/^[a-f0-9]{64}$/.test(grant.declarationDigest)) return false
+      refs.add(grant.grantRef)
+      names.add(grant.name)
+      const original = [...current.grants, ...current.legacyGrants].find(value => value.grantRef === grant.grantRef)
+      if (original !== undefined && !isDeepStrictEqual(original, grant)) return false
+    }
+    return true
   }
 
   /** Commit one narrow optional-tool edit after durable retry identity and the selection-version fence. */
@@ -3795,6 +3915,7 @@ export class AgentTeamLedger {
       case 'team/member-model-target-submitted':
       case 'team/member-tool-selection-submitted':
       case 'team/member-tool-adopted':
+      case 'team/member-tool-selection-replaced':
       case 'team/member-removed':
         return this.memberWorkspaceScopes(operation.data.member.memberId)
       case 'team/member-archived':
@@ -3899,6 +4020,7 @@ export class AgentTeamLedger {
 
   /** Members whose Inbox projection may have changed; the Host notifies only live ones. */
   affectedMembersOf(operation: AgentTeamOperation): readonly AgentTeamMemberId[] {
+    if (operation.kind === 'team/member-tool-selection-replaced') return [operation.data.member.memberId]
     const members = new Set<AgentTeamMemberId>()
     const delta = this.attentionDelta(operation)
     if (delta !== undefined) {
@@ -3979,6 +4101,7 @@ export class AgentTeamLedger {
       case 'team/member-model-target-submitted':
       case 'team/member-tool-selection-submitted':
       case 'team/member-tool-adopted':
+      case 'team/member-tool-selection-replaced':
       case 'team/project-member-added':
       case 'team/thread-read':
       case 'team/control-read':
@@ -4269,6 +4392,44 @@ export class AgentTeamLedger {
       }
       const names = new Set([...selection.grants, ...selection.legacyGrants].map(grant => grant.name))
       if (names.size !== selection.grants.length + selection.legacyGrants.length) throw new Error('invalid tool adoption fields')
+      return
+    }
+    if (operation.kind === 'team/member-tool-selection-replaced') {
+      assertHuman()
+      const prior = projection.members.get(operation.data.member.memberId)
+      const selection = operation.data.member.toolSelection
+      const submission = operation.data.submission
+      // The version fence and the two collections' shape are the durable
+      // contract; the resolution itself belongs to the Host that produced it.
+      if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived'
+        || prior.toolSelection?.authority !== 'unified' || selection?.authority !== 'unified'
+        || submission.memberId !== prior.memberId || submission.requestId !== operation.requestId
+        || submission.expectedSelectionVersion !== prior.toolSelection.version
+        || selection.version !== prior.toolSelection.version + 1
+        || selection.grants.some(grant => grant.sourceIdentity === undefined)
+        || (submission.intent.kind === 'restore-baseline-defaults' && selection.legacyGrants.length !== 0)) {
+        throw new Error('invalid unified tool selection replacement')
+      }
+      const { toolSelection: _previousUnified, ...previousUnifiedFacts } = prior
+      const { toolSelection: _nextUnified, ...nextUnifiedFacts } = operation.data.member
+      if (!isDeepStrictEqual(previousUnifiedFacts, nextUnifiedFacts)) throw new Error('invalid unified tool selection fields')
+      const seen = new Set<AgentTeamToolGrantRef>()
+      const names = new Set<string>()
+      const carried = [...prior.toolSelection.grants, ...prior.toolSelection.legacyGrants]
+      for (const grant of [...selection.grants, ...selection.legacyGrants]) {
+        if (seen.has(grant.grantRef) || names.has(grant.name) || grant.name.trim() === '') {
+          throw new Error('invalid unified tool selection fields')
+        }
+        seen.add(grant.grantRef)
+        names.add(grant.name)
+        const original = carried.find(value => value.grantRef === grant.grantRef)
+        if (original !== undefined) {
+          if (!isDeepStrictEqual(original, grant)) throw new Error('invalid retained unified tool grant')
+          continue
+        }
+        // A newly minted grant is a fresh unique ref: the ledger registry must not already own it.
+        this.addRef(refs, grant.grantRef)
+      }
       return
     }
     if (operation.kind === 'team/member-tool-selection-submitted') {
@@ -5246,7 +5407,8 @@ export class AgentTeamLedger {
       }
       return
     }
-    if (operation.kind === 'team/member-tool-selection-submitted' || operation.kind === 'team/member-tool-adopted') {
+    if (operation.kind === 'team/member-tool-selection-submitted' || operation.kind === 'team/member-tool-adopted'
+      || operation.kind === 'team/member-tool-selection-replaced') {
       target.members.set(operation.data.member.memberId, operation.data.member)
       return
     }

@@ -681,6 +681,19 @@ export interface AgentTeamMemberToolAdoptedOperation extends AgentTeamOperationB
   }
 }
 
+/**
+ * One Human submission against a unified Member: the resulting selection (its
+ * unified grants and the adopted legacy intent it keeps) plus the submission
+ * that produced it, so a replay can compare payloads and re-derive nothing.
+ */
+export interface AgentTeamMemberToolSelectionReplacedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-tool-selection-replaced'
+  readonly data: {
+    readonly member: AgentTeamAgentMember
+    readonly submission: import('./tool-catalog-contract.ts').AgentTeamMemberToolSelectionSubmission
+  }
+}
+
 /** Closed union of durable Agent Team operations. */
 export type AgentTeamOperation =
   | AgentTeamInitializedOperation
@@ -701,6 +714,7 @@ export type AgentTeamOperation =
   | AgentTeamMemberUpdatedOperation
   | AgentTeamMemberModelTargetSubmittedOperation
   | AgentTeamMemberToolSelectionSubmittedOperation
+  | AgentTeamMemberToolSelectionReplacedOperation
   | AgentTeamMemberToolAdoptedOperation
   | AgentTeamRouteAdmissionPreparedOperation
   | AgentTeamRouteAdmissionStoppedOperation

@@ -764,6 +764,28 @@ const memberToolAdopted: Op<'team/member-tool-adopted'> = {
   },
 }
 
+const unifiedGrantRef = 'tool-grant:protocol-unified' as import('../src/types.ts').AgentTeamToolGrantRef
+const unifiedGrant: import('../src/types.ts').AgentTeamUnifiedToolGrant = {
+  grantRef: unifiedGrantRef, name: 'bash', declarationDigest: 'a'.repeat(64),
+  sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-bash' },
+}
+const memberToolSelectionReplaced: Op<'team/member-tool-selection-replaced'> = {
+  ...opBase('operation:protocol-tool-selection-replaced', 'request:protocol-tool-selection-replaced', 46),
+  previousOperationId,
+  kind: 'team/member-tool-selection-replaced',
+  data: {
+    member: {
+      ...fixtureMember,
+      toolSelection: { authority: 'unified', version: 2 as import('../src/types.ts').AgentTeamToolSelectionVersion, grants: [unifiedGrant], legacyGrants: [] },
+    },
+    submission: {
+      requestId: requestId('request:protocol-tool-selection-replaced'), memberId,
+      expectedSelectionVersion: 1 as import('../src/types.ts').AgentTeamToolSelectionVersion,
+      intent: { kind: 'replace', selected: [{ kind: 'grant', token: 'token:protocol' as import('../src/types.ts').AgentTeamToolSelectionToken }] },
+    },
+  },
+}
+
 const memberToolSelectionSubmitted: Op<'team/member-tool-selection-submitted'> = {
   ...opBase('operation:protocol-tool-selection', 'request:protocol-tool-selection', 46),
   previousOperationId,
@@ -1130,6 +1152,23 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         return { ...out, value: out.value.receipt }
       },
       changed: () => ledger.adoptMemberToolSelection({ ...memberToolAdopted.data.adoption, memberId: otherMemberId, actor: human }),
+      changedOutcome: 'resolved-conflict',
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-tool-selection-replaced': {
+    stored: memberToolSelectionReplaced,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.replaceUnifiedToolSelection({ ...memberToolSelectionReplaced.data.submission, actor: human,
+          resolve: () => { throw new Error('a replayed unified submission must not resolve fresh sources') } })
+        if (out.value.kind !== 'accepted') throw new Error('expected accepted unified replay')
+        return { ...out, value: out.value.receipt }
+      },
+      changed: () => ledger.replaceUnifiedToolSelection({ ...memberToolSelectionReplaced.data.submission, memberId: otherMemberId, actor: human,
+        resolve: () => ({ kind: 'resolved', grants: [], legacyGrants: [] }) }),
       changedOutcome: 'resolved-conflict',
     },
     legacy: { normalize: 'none', repair: 'none' },

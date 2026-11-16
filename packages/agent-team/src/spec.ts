@@ -152,6 +152,28 @@ const toolSubmissionSchema = z.object({
   ])),
 }).strict()
 
+// The unified submission: one discriminated intent (a plain replace carries no
+// catalog revision; only restore-default proves the complete baseline set).
+const unifiedToolSubmissionSchema = z.object({
+  requestId: requestIdSchema,
+  memberId: memberIdSchema,
+  expectedSelectionVersion: toolSelectionVersionSchema,
+  intent: z.discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('replace'),
+      selected: z.array(z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('retain'), grantRef: toolGrantRefSchema }).strict(),
+        z.object({ kind: z.literal('grant'), token: z.string().min(1).transform(value => value as AgentTeamToolSelectionToken) }).strict(),
+      ])),
+    }).strict(),
+    z.object({
+      kind: z.literal('restore-baseline-defaults'),
+      catalogRevision: z.string().min(1).transform(value => value as import('./types/tool-catalog-contract.ts').AgentTeamToolCatalogRevision),
+      baselineTokens: z.array(z.string().min(1).transform(value => value as AgentTeamToolSelectionToken)),
+    }).strict(),
+  ]),
+}).strict()
+
 const memberSchema = z.object({
   memberId: memberIdSchema,
   sessionId: sessionIdSchema,
@@ -615,6 +637,12 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-tool-selection-submitted'),
     data: z.object({ member: memberSchema, submission: toolSubmissionSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-tool-selection-replaced'),
+    data: z.object({ member: memberSchema, submission: unifiedToolSubmissionSchema }).strict(),
   }).strict(),
   z.object({
     ...operationBase,

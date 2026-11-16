@@ -97,3 +97,25 @@ export type AgentTeamMemberToolAdoptionResult =
   | { readonly kind: 'unchanged'; readonly saved: import('./tool-catalog-contract.ts').AgentTeamUnifiedToolSelection }
   | { readonly kind: 'refused'; readonly refusal: 'baseline-unresolved' | 'member-unavailable' | 'host-not-ready' }
   | { readonly kind: 'conflict'; readonly saved: import('./tool-catalog-contract.ts').AgentTeamSavedToolSelection; readonly selectionVersion: AgentTeamToolSelectionVersion }
+
+/**
+ * One Host resolution of a unified submission: both collections the submission
+ * produced, decided by the Host from fresh sources inside the ledger queue.
+ */
+export type AgentTeamUnifiedToolSelectionResolution =
+  | {
+      readonly kind: 'resolved'
+      /** Newly minted and retained grants; every one carries a proven source identity. */
+      readonly grants: readonly import('./tool-catalog-contract.ts').AgentTeamUnifiedToolGrant[]
+      /** Adopted intent the submission explicitly keeps; empty means the submission removed all of it. */
+      readonly legacyGrants: readonly import('./tool-catalog-contract.ts').AgentTeamLegacyToolGrant[]
+    }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamToolSelectionRejection }
+
+/** Fresh outcomes of one unified submission; a replay answers its original acceptance. */
+export type AgentTeamUnifiedToolSelectionOutcome =
+  | { readonly kind: 'accepted'; readonly saved: import('./tool-catalog-contract.ts').AgentTeamUnifiedToolSelection; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged'; readonly saved: import('./tool-catalog-contract.ts').AgentTeamUnifiedToolSelection }
+  /** A request id reused with a different payload: the durable identity answers conflict, never a fresh commit. */
+  | { readonly kind: 'conflict'; readonly saved: import('./tool-catalog-contract.ts').AgentTeamSavedToolSelection; readonly selectionVersion: AgentTeamToolSelectionVersion }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamToolSelectionRejection }
