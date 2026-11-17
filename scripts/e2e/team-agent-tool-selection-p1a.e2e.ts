@@ -50,7 +50,7 @@ const POOL_ROW = { id: 'official-tool-todo', name: '@deepseek-ai/dsh-tool-todo',
  * submission's durable outcome answers with. */
 interface SavedFacts {
   readonly version: number
-  readonly grants: readonly { readonly grantRef: string; readonly name: string }[]
+  readonly grants: readonly { readonly grantRef: string; readonly name: string; readonly declarationDigest?: string }[]
 }
 
 /** One flattened grant in a submission's durable outcome. */
@@ -160,10 +160,32 @@ it('separates the same-name saved-unavailable row from the current selectable ro
   await rowCheckbox(editor, 'todo_write').waitFor({ timeout: 20_000 })
   await expect.poll(async () => rowCheckbox(editor, 'todo_write').isChecked()).toBe(true)
 
-  // Generation 2 retires generation 1: the saved grant loses its exact object
-  // while a same-name current row appears — two independent rows, each with
-  // its own control, never one shared checkbox.
-  await pool.publish(await pool.prepare([POOL_ROW]))
+  // The read the grant was made from, taken through the same owner seam: its
+  // digest is the baseline generation 2 must really move.
+  const beforeRead = await team.memberToolOptions({ memberId })
+
+  // Generation 2 retires generation 1: the same row publishes with its
+  // parallel policy flipped, so the todo tool's description — and with it the
+  // real declaration digest — changes while the name and source stay put. The
+  // Host reads both sides of the publish through the same owner seam: the
+  // digests must really differ, and the next catalog must carry the
+  // saved-unavailable row and the unlinked current selectable together.
+  const generation2 = { ...POOL_ROW, config: { allowParallelInProgress: true } }
+  const beforeDigest = beforeRead.saved.grants.find(grant => grant.name === 'todo_write')?.declarationDigest
+  expect(beforeDigest).toBeTruthy()
+  await pool.publish(await pool.prepare([generation2]))
+  const afterPublish = await team.memberToolOptions({ memberId })
+  const currentOption = afterPublish.options.find(option => option.kind === 'selectable' && option.name === 'todo_write')
+  expect(currentOption, 'generation 2 offers the current todo row').toBeDefined()
+  expect((currentOption as { declarationDigest?: string }).declarationDigest, 'generation 2 really changed the declaration digest')
+    .not.toBe(beforeDigest)
+  const unavailableOption = afterPublish.options.find(option =>
+    option.kind === 'saved-unavailable' && option.name === 'todo_write')
+  expect(unavailableOption, 'the retired saved grant projects as its own row').toBeDefined()
+  expect((unavailableOption as { reason?: string }).reason).toBe('confirmation-required')
+  expect((unavailableOption as { grantRef?: string }).grantRef).toBe(oldGrantRef)
+  expect(currentOption!.token, 'the current row stands unlinked').not.toBe(undefined)
+  expect((currentOption as { savedGrantRef?: string }).savedGrantRef).toBeUndefined()
   const unavailable = catalogRow(editor, 'saved-unavailable', 'todo_write')
   const current = catalogRow(editor, 'selectable', 'todo_write')
   await unavailable.waitFor({ timeout: 20_000 })
@@ -174,11 +196,13 @@ it('separates the same-name saved-unavailable row from the current selectable ro
   await settleLayout(page)
   await page.screenshot({ path: join(SHOTS, 'p1a-two-rows-desktop.png'), fullPage: true })
 
-  // The real pointer re-selects the current object; the kept row keeps its own
-  // checked state — one click moves exactly one row.
+  // The real pointer re-selects the current object: the initial states stand
+  // independent, and this click is an explicit displacement of the same-named
+  // kept intent — the old row unchecks in the same draft, so one submission
+  // cannot carry a double same-name authority.
   await current.getByRole('checkbox').check()
   await expect.poll(async () => current.getByRole('checkbox').isChecked()).toBe(true)
-  await expect.poll(async () => unavailable.getByRole('checkbox').isChecked()).toBe(true)
+  await expect.poll(async () => unavailable.getByRole('checkbox').isChecked()).toBe(false)
   await settleLayout(page)
   await page.screenshot({ path: join(SHOTS, 'p1a-reselected-desktop.png'), fullPage: true })
   await editor.getByRole('button', { name: '保存', exact: true }).click()
