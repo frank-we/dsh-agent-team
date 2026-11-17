@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AgentTeamMemberId,
-  AgentTeamMemberToolOptionsResult,
-  AgentTeamToolSelectionToken,
-  AgentTeamSubmitMemberToolSelectionRequest,
+  AgentTeamMemberToolOptionsContract,
+  AgentTeamMemberToolSelectionSubmission,
+  AgentTeamSavedToolSelection,
   AgentTeamSubmitMemberToolSelectionResult,
+  AgentTeamToolCandidateRef,
+  AgentTeamToolCatalogOption,
+  AgentTeamToolGrantRef,
   AgentTeamToolChoice,
+  AgentTeamToolSelectionIntent,
+  AgentTeamToolSelectionToken,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
+import { mintRequestId } from './requests.ts'
 import {
   effectiveLocale,
   toolApplicationKey,
-  toolAvailabilityKey,
+  toolRowEvidence,
+  toolRowKey,
   toolSubmitFeedback,
   type ToolSubmitFeedback,
 } from './member-tool-selection-state.ts'
@@ -21,24 +28,72 @@ import { useEditDialogSave } from './team-dialog-save.ts'
 import createCss from './create.module.css'
 import css from './sidebar.module.css'
 
-/** The tools projection the dialog holds: still reading, the read facts, or the read's own failure. */
+/** The tool surface the dialog holds: still reading, the read facts, or the read's own failure. */
 export type ToolSelectionProjection =
   | { readonly kind: 'loading' }
-  | { readonly kind: 'ready'; readonly value: AgentTeamMemberToolOptionsResult }
+  | { readonly kind: 'ready'; readonly value: AgentTeamMemberToolOptionsContract }
   | { readonly kind: 'failed'; readonly message: string }
 
-const savedNames = (value: AgentTeamMemberToolOptionsResult): readonly string[] => value.saved.grants.map(grant => grant.name)
-
-/** Checked names vs the saved grant names, order-insensitive: the draft is a set, not a sequence. */
-export function sameSelection(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && [...left].sort().join('\u0000') === [...right].sort().join('\u0000')
+/** One newly authorized current object in the draft: identity is the candidate, and the token is the one the Human saw. */
+export interface DraftToolGrant {
+  readonly candidateRef: AgentTeamToolCandidateRef
+  readonly token: AgentTeamToolSelectionToken
+  readonly name: string
 }
 
 /**
- * The optional-tools half of the edit-Agent dialog: one read of the Host's tool directory, a draft checkbox set, and
- * the narrow submission built from it. Three facts never merge here — what the Human saved (`saved`), what the current
- * Agent is known to carry (`effective`), and whether the saved selection has been applied (`application`); `unknown`
- * and `no-live-session` render as their own sentences, never as an empty applied set.
+ * The draft is keyed by **identity**, never by name: a kept grant is its `grantRef`, a newly authorized object is its
+ * `candidateRef` plus the token the Human clicked, and an explicitly dropped damaged record is its `grantRef`. Names
+ * only describe rows and decide same-name mutual exclusion, so two rows that share a name can never share one
+ * checkbox state or be served by whichever row happened to come first.
+ */
+export interface ToolDraft {
+  readonly touched: boolean
+  readonly retains: readonly AgentTeamToolGrantRef[]
+  readonly grants: readonly DraftToolGrant[]
+  /** Damaged records the Human marked for removal; they are never retainable, so this only ever removes. */
+  readonly removals: readonly AgentTeamToolGrantRef[]
+}
+
+const emptyDraft = (retains: readonly AgentTeamToolGrantRef[]): ToolDraft => ({ touched: false, retains, grants: [], removals: [] })
+
+const savedGrants = (saved: AgentTeamSavedToolSelection): readonly { readonly grantRef: AgentTeamToolGrantRef; readonly name: string }[] =>
+  [...saved.grants, ...('legacyGrants' in saved ? saved.legacyGrants : [])]
+
+const rowRef = (option: AgentTeamToolCatalogOption): AgentTeamToolGrantRef | undefined =>
+  option.kind === 'legacy' || option.kind === 'saved-unavailable' || option.kind === 'corrupt-unavailable' ? option.grantRef : undefined
+
+/** The grants a Human keeps by identity: every saved grant, damaged records included — their fate is decided only by
+ * the explicit removal action, never by a pre-filter that would let an unrelated edit clear them. */
+const baselineRetains = (value: AgentTeamMemberToolOptionsContract): readonly AgentTeamToolGrantRef[] =>
+  savedGrants(value.saved).map(grant => grant.grantRef)
+
+/** The damaged records this read projects; the C0 replace cannot retain one, so each must be explicitly decided. */
+const corruptRefsOf = (value: AgentTeamMemberToolOptionsContract): readonly AgentTeamToolGrantRef[] =>
+  value.options.flatMap(option => option.kind === 'corrupt-unavailable' ? [option.grantRef] : [])
+
+/** The retainable rows this read projects: a same-name displacement may only touch intents the Human can see. */
+const projectedRetainRefs = (value: AgentTeamMemberToolOptionsContract): ReadonlySet<AgentTeamToolGrantRef> =>
+  new Set(value.options.flatMap(option => option.kind === 'legacy' || option.kind === 'saved-unavailable' ? [option.grantRef] : []))
+
+/** A `selectable` row stands for a saved grant only when the Host links it on the row itself. The Client never guesses
+ * that binding from the top-level saved set: an unprojected saved grant is a Host-side (M3b) gap, not a Client guess. */
+const heldRefFor = (option: Extract<AgentTeamToolCatalogOption, { kind: 'selectable' }>): AgentTeamToolGrantRef | undefined =>
+  option.savedGrantRef
+
+const sameSet = (left: readonly string[], right: readonly string[]): boolean =>
+  left.length === right.length && [...left].sort().join('\u0000') === [...right].sort().join('\u0000')
+
+/**
+ * The unified tool area of the edit-Agent dialog: one read of the Host's catalog, one identity-keyed draft, and the
+ * narrow submission built from it under the C0 contract. Three facts never merge here — what the Human saved (`saved`,
+ * proven grants and adopted legacy intent), what the current Agent is known to carry (`effective`), and whether the
+ * saved selection has been applied (`application`).
+ *
+ * Only `selectable` rows can be newly granted; `legacy` and `saved-unavailable` rows keep or drop the grant they
+ * already hold, `required` rows are never a revocable choice, and a `corrupt-unavailable` record carries an explicit
+ * removal action instead of a checkbox. Keeping rows are submitted as a `replace` intent, which is also how an omitted
+ * row is removed; "restore the current baseline defaults" is a separate explicit action with its own intent.
  */
 export function useMemberToolSelection({ memberId, workspaceId, memberToolOptions, submitMemberToolSelection, subscribeChanges, onCommitted }: {
   readonly memberId: AgentTeamMemberId
@@ -49,27 +104,67 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   readonly onCommitted: () => Promise<void> | void
 }) {
   const [projection, setProjection] = useState<ToolSelectionProjection>({ kind: 'loading' })
-  const [checked, setChecked] = useState<readonly string[]>([])
-  const [touched, setTouched] = useState(false)
-  /** Explicit re-authorization draft: name → the token the Human saw when they clicked re-confirm. Dialog-local only. */
-  const [reconfirmations, setReconfirmations] = useState<ReadonlyMap<string, AgentTeamToolSelectionToken>>(new Map())
+  const [draft, setDraft] = useState<ToolDraft>(() => emptyDraft([]))
   const [feedback, setFeedback] = useState<ToolSubmitFeedback>()
   const lastOutcome = useRef<AgentTeamSubmitMemberToolSelectionResult>()
   /** The outcome the wrapped submission last recorded. Read through a call: the ref is written inside that callback. */
   const settledOutcome = (): AgentTeamSubmitMemberToolSelectionResult | undefined => lastOutcome.current
 
-  const read = useCallback(async (): Promise<void> => {
-    try {
-      const result = await memberToolOptions({ memberId })
-      setProjection(result.ok ? { kind: 'ready', value: result.value } : { kind: 'failed', message: result.error.message })
-    } catch (cause) {
-      // A rejected read (a transport that died mid-call) is the same retryable failure as an answered one: the field
-      // must not stay on "loading" for either, and the version it never read is what the save button waits for.
-      setProjection({ kind: 'failed', message: cause instanceof Error ? cause.message : String(cause) })
+  /**
+   * The read freshness controller (4b.1a): reads are grouped by a **reader epoch** and ordered by a monotone
+   * **generation** inside it. The epoch advances only when the dialog's reader identity truly changes — a different
+   * Member, Workspace, or options loader — never on an unrelated render, whose `reader.current` stays value-equal; a
+   * save's own feedback/draft/saving rerenders must not retire the authoritative re-read they trigger. Only the
+   * latest-issued generation of the current epoch may land its outcome, success and failure alike, so an out-of-order
+   * older answer is dropped whole. The epoch's cleanup retires it explicitly — unmount or a real identity switch ends
+   * every outstanding generation of the departing reader, rather than relying on React ignoring the setState — and a
+   * Member switch restarts from the loading face, so one Member's catalog is never shown for another. The draft keeps
+   * the token the Human clicked: no read, stale or fresh, rewrites it.
+   */
+  const readGeneration = useRef(0)
+  const readerEpoch = useRef(0)
+  const reader = useRef({ memberId, workspaceId, memberToolOptions })
+  if (reader.current.memberId !== memberId || reader.current.workspaceId !== workspaceId || reader.current.memberToolOptions !== memberToolOptions) {
+    // A real identity switch retires the departing reader's epoch; every generation it still owes is dead on landing.
+    readGeneration.current += 1
+    readerEpoch.current += 1
+    reader.current = { memberId, workspaceId, memberToolOptions }
+  }
+  const read = useCallback((): Promise<void> => {
+    const generation = (readGeneration.current += 1)
+    const epoch = readerEpoch.current
+    const issuer = reader.current
+    return (async () => {
+      try {
+        const result = await issuer.memberToolOptions({ memberId: issuer.memberId })
+        if (readerEpoch.current !== epoch || readGeneration.current !== generation) return
+        setProjection(result.ok ? { kind: 'ready', value: result.value } : { kind: 'failed', message: result.error.message })
+      } catch (cause) {
+        if (readerEpoch.current !== epoch || readGeneration.current !== generation) return
+        // A rejected read (a transport that died mid-call) is the same retryable failure as an answered one: the field
+        // must not stay on "loading" for either, and the version it never read is what the save button waits for.
+        setProjection({ kind: 'failed', message: cause instanceof Error ? cause.message : String(cause) })
+      }
+    })()
+  }, [])
+  // The epoch's own lifecycle: an identity switch retires the departing reader's outstanding generations and restarts
+  // from the loading face (the stale draft rides untouched until this Member's first read retires it — it is never
+  // shown, because the loading face replaces the rows); unmount retires too, so no landing can even race a live render.
+  const mountedReader = useRef(false)
+  useEffect(() => {
+    if (mountedReader.current) {
+      readGeneration.current += 1
+      readerEpoch.current += 1
+      setProjection({ kind: 'loading' })
     }
-  }, [memberToolOptions, memberId])
-  useEffect(() => { void read() }, [read])
-  // The directory, saved intent, and application states move with the Workspace-scope invalidation stream and carry no
+    mountedReader.current = true
+    read()
+    return () => {
+      readGeneration.current += 1
+      readerEpoch.current += 1
+    }
+  }, [memberId, workspaceId, memberToolOptions, read])
+  // The catalog, saved intent, and application states move with the Workspace-scope invalidation stream and carry no
   // payload, so a wake means re-read. Tool invalidation itself rides the presence scope (a proof failure emits
   // `reportChanged` through the presence epoch, never a workspace commit), so the same re-read also follows a
   // presence wake — an uninstall must reach an open dialog instead of waiting for the next reopen. An unreadable
@@ -80,144 +175,301 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   useEffect(() => subscribeChanges({ kind: 'presence', workspaceId }, update => {
     if (update.type !== 'failed') void read()
   }), [subscribeChanges, read, workspaceId])
-  // Only a read retires a draft: the checkboxes follow the saved selection until the Human edits them, and follow
-  // again after every completed submission — never an optimistic guess about what the Host accepted.
+  // Only a read retires a draft: the rows follow the saved selection until the Human edits them, and follow again
+  // after every completed submission — never an optimistic guess about what the Host accepted. A read never rewrites a
+  // token the Human already clicked: the draft keeps the credential it was built from and lets the Host refuse it.
   useEffect(() => {
-    if (!touched && projection.kind === 'ready') {
-      setChecked(savedNames(projection.value))
-      setReconfirmations(previous => previous.size === 0 ? previous : new Map())
-    }
-  }, [projection, touched])
+    if (projection.kind !== 'ready') return
+    const value = projection.value
+    setDraft(previous => previous.touched ? previous : emptyDraft(baselineRetains(value)))
+  }, [projection])
 
   const readyValue = projection.kind === 'ready' ? projection.value : undefined
-  /** Checked names that are neither saved nor currently in the directory: grantable nothing. The draft keeps them
-   * visible instead of silently dropping them, and the dialog holds the save while any of them is checked. */
-  const unavailableChecked = readyValue === undefined ? [] : checked.filter(name =>
-    !readyValue.saved.grants.some(grant => grant.name === name)
-    && !readyValue.options.some(option => option.name === name && option.availability.kind === 'available'))
-  const dirty = touched && readyValue !== undefined
-    && (!sameSelection(checked, savedNames(readyValue)) || reconfirmations.size > 0)
+  const grantsByCandidate = new Map(draft.grants.map(grant => [grant.candidateRef, grant] as const))
+  /** A `selectable` row's standing link to a saved grant, keyed by the row's own candidate identity. */
+  const heldRefs = new Map<AgentTeamToolCandidateRef, AgentTeamToolGrantRef>()
+  if (readyValue !== undefined) for (const option of readyValue.options) {
+    if (option.kind !== 'selectable') continue
+    const held = heldRefFor(option)
+    if (held !== undefined) heldRefs.set(option.candidateRef, held)
+  }
+  /** Draft grants whose candidate the current catalog no longer carries: kept visible and removable, never silently saved. */
+  const vanishedGrants = readyValue === undefined ? [] : draft.grants.filter(grant =>
+    !readyValue.options.some(option => option.kind === 'selectable' && option.candidateRef === grant.candidateRef))
+  /** Saved grants of one name that no visible token-less row projects: a candidate row cannot bind to them, so a
+ * same-name payload that kept one while granting the other would only be refused by the Host. */
+const unlinkedSameNameRefs = (value: AgentTeamMemberToolOptionsContract, name: string): readonly AgentTeamToolGrantRef[] => {
+  const visible = projectedRetainRefs(value)
+  return savedGrants(value.saved).filter(grant => grant.name === name && !visible.has(grant.grantRef)).map(grant => grant.grantRef)
+}
+
+/** Damaged records the Human has not explicitly decided: a C0 `replace` cannot retain one, so until each carries an
+   * explicit removal no submission may leave this dialog — an unrelated edit must never clear them as a side effect. */
+  const corruptHoldsSave = readyValue === undefined
+    ? []
+    : corruptRefsOf(readyValue).filter(ref => !draft.removals.includes(ref))
+  /** Clicked candidates whose name still carries a saved grant no visible row projects: the click keeps its token, but
+   * the dialog explains the missing Host link and holds the submission instead of shipping a doomed same-name payload. */
+  const blockedGrants = readyValue === undefined ? [] : draft.grants.filter(grant => {
+    const row = readyValue.options.find(option => option.kind === 'selectable' && option.candidateRef === grant.candidateRef)
+    if (row === undefined || row.kind !== 'selectable' || row.savedGrantRef !== undefined) return false
+    // A same-name grant the Human is explicitly removing in this very submission leaves no conflict behind.
+    const undecided = unlinkedSameNameRefs(readyValue, row.name).filter(ref => !draft.removals.includes(ref))
+    return undecided.length > 0
+  })
+  const blockedCandidates = new Set(blockedGrants.map(grant => grant.candidateRef))
+  const dirty = draft.touched && readyValue !== undefined && (
+    !sameSet(draft.retains, baselineRetains(readyValue)) || draft.grants.length > 0 || draft.removals.length > 0)
+
   /**
-   * The narrow payload's `selected`: a saved name retains its grant (keeping intent even when the object is currently
-   * unverifiable), a new or re-confirmed name grants through this read's selection token, and an omitted saved name is
-   * dropped — an empty set restores the tool defaults. `undefined` means no submittable payload exists yet.
+   * The narrow payload's intent. Every kept grant is a `retain` of its own `grantRef`; every newly authorized object is
+   * a `grant` with the token the Human clicked; an omitted row is removed by omission, and an empty selection is an
+   * explicit clear of the manageable grants — never a hidden "restore the defaults". `undefined` means no submittable
+   * intent exists yet: a draft grant whose candidate left the catalog holds the whole save.
    */
-  const buildChoices = (): readonly AgentTeamToolChoice[] | undefined => {
-    if (readyValue === undefined) return undefined
-    const choices: AgentTeamToolChoice[] = []
-    for (const name of checked) {
-      // A name the Human explicitly re-confirmed grants the token they saw at click time — even if a later read
-      // minted a different one. Swapping silently would authorize an object the Human never viewed; a stale token
-      // is the Host's `selection-expired` refusal, after which the Human looks again and re-confirms.
-      const reconfirmToken = reconfirmations.get(name)
-      if (reconfirmToken !== undefined) {
-        choices.push({ kind: 'grant', token: reconfirmToken })
-        continue
-      }
-      const savedGrant = readyValue.saved.grants.find(grant => grant.name === name)
-      if (savedGrant !== undefined) {
-        choices.push({ kind: 'retain', grantRef: savedGrant.grantRef })
-        continue
-      }
-      const option = readyValue.options.find(candidate => candidate.name === name)
-      if (option === undefined || option.availability.kind !== 'available') return undefined
-      choices.push({ kind: 'grant', token: option.availability.token })
-    }
-    return choices
+  const buildIntent = (): AgentTeamToolSelectionIntent | undefined => {
+    if (readyValue === undefined || vanishedGrants.length > 0 || corruptHoldsSave.length > 0 || blockedGrants.length > 0) return undefined
+    const removed = new Set<string>(draft.removals)
+    const damaged = new Set(corruptRefsOf(readyValue))
+    // A clicked candidate whose row now carries the Host's explicit link REPLACES that same grant: the clicked token
+    // goes out, and the linked ref is left out of the retains. Deriving this from the row's own link — never from a
+    // name — is what keeps a same-name payload from carrying both and being refused by the Host.
+    const replacedByLink = new Set<string>(readyValue.options.flatMap(option =>
+      option.kind === 'selectable' && option.savedGrantRef !== undefined && grantsByCandidate.has(option.candidateRef)
+        ? [option.savedGrantRef]
+        : []))
+    const selected: AgentTeamToolChoice[] = [
+      // A damaged record is never retained (the contract forbids it); it reaches the payload only as an omission,
+      // and that path is reachable solely after the Human marked its explicit removal above.
+      ...draft.retains.filter(ref => !removed.has(ref) && !damaged.has(ref) && !replacedByLink.has(ref)).map(ref => ({ kind: 'retain', grantRef: ref }) as const),
+      ...draft.grants.map(grant => ({ kind: 'grant', token: grant.token }) as const),
+    ]
+    return { kind: 'replace', selected }
   }
 
-  const toolSave = useEditDialogSave<AgentTeamSubmitMemberToolSelectionRequest>({
+  /** The baseline-defaults intent: this read's revision plus every baseline token it carries, nothing else. */
+  const baselineIntent = (value: AgentTeamMemberToolOptionsContract): AgentTeamToolSelectionIntent => ({
+    kind: 'restore-baseline-defaults',
+    catalogRevision: value.catalogRevision,
+    baselineTokens: value.options
+      .filter((option): option is Extract<AgentTeamToolCatalogOption, { kind: 'selectable' }> =>
+        option.kind === 'selectable' && option.baselineDefault)
+      .map(option => option.token),
+  })
+
+  const toolSave = useEditDialogSave<AgentTeamMemberToolSelectionSubmission>({
     save: async request => {
       // Clear first: a throw after a previous accepted answer must not leave that outcome readable as this one's.
       lastOutcome.current = undefined
       const result = await submitMemberToolSelection(request)
       if (!result.ok) return result
       lastOutcome.current = result.value
-      setFeedback(toolSubmitFeedback(result.value))
-      // Only an accepted or unchanged answer retires the draft: a refusal or conflict keeps the checkboxes and the
-      // recorded re-confirmation tokens so the Human can retry what they saw. The re-read below brings the Host's
-      // own projection — the accepted answer is not the applied answer.
+      // The restore action keeps its own success sentence: it is a different intent from the checkbox save, and the
+      // feedback must not read as if the Human's draft had been saved.
+      setFeedback(request.intent.kind === 'restore-baseline-defaults' && (result.value.kind === 'accepted' || result.value.kind === 'unchanged')
+        ? { key: 'toolsRestoreSaved', severity: 'success' }
+        : toolSubmitFeedback(result.value))
+      // Only an accepted or unchanged answer retires the draft: a refusal or conflict keeps the rows so the Human can
+      // retry what they saw. The re-read below brings the Host's own projection — the accepted answer is not the
+      // applied answer.
       if (result.value.kind === 'accepted' || result.value.kind === 'unchanged') {
-        setTouched(false)
-        setReconfirmations(new Map())
+        setDraft(previous => ({ ...previous, touched: false }))
       }
+      // The save's authoritative re-read: awaited, so the dialog's save lifecycle stays ordered behind the read that
+      // brings the Host's own projection — the accepted answer is not the applied answer.
       await read()
       return result
     },
     onCommitted,
   })
 
-  const toggle = (name: string, next: boolean): void => {
-    setTouched(true)
-    if (!next) setReconfirmations(previous => {
-      if (!previous.has(name)) return previous
-      const next = new Map(previous)
-      next.delete(name)
-      return next
+  /** Checking a `selectable` row authorizes **that** row's current object with the token on screen; a same-named
+   * legacy intent is removed in the same submission instead of being rebound by name, and the row it displaces stops
+   * being checked because its own `grantRef` left the draft. */
+  const toggleSelectable = (option: Extract<AgentTeamToolCatalogOption, { kind: 'selectable' }>, held: AgentTeamToolGrantRef | undefined, next: boolean): void => {
+    // Identity decides the draft, and the name only decides which same-named intents this click displaces: a kept grant
+    // is its `grantRef`, the newly authorized object is this row's `candidateRef` with the token on screen.
+    const sameName = readyValue === undefined ? [] : savedGrants(readyValue.saved).filter(grant => grant.name === option.name).map(grant => grant.grantRef)
+    // Only intents the Human can see as rows may be displaced by this click; a saved grant with no projecting row is
+    // invisible here and is never controlled through a same-named candidate.
+    const visible = readyValue === undefined ? new Set<string>() : projectedRetainRefs(readyValue)
+    // The row's own explicit link is always revocable by unchecking it; a same-name intent is displaced only when the
+    // Human can see it as a token-less row, because an invisible saved grant is not theirs to control from here.
+    const displaced = new Set<string>([...(held === undefined ? [] : [held]), ...sameName.filter(ref => visible.has(ref))])
+    setDraft(previous => {
+      const alreadyGranted = previous.grants.some(grant => grant.candidateRef === option.candidateRef)
+      if (!next) {
+        return alreadyGranted
+          ? { ...previous, touched: true, grants: previous.grants.filter(grant => grant.candidateRef !== option.candidateRef) }
+          : { ...previous, touched: true, retains: previous.retains.filter(ref => !displaced.has(ref)) }
+      }
+      return {
+        ...previous,
+        touched: true,
+        retains: previous.retains.filter(ref => !displaced.has(ref)),
+        grants: [...previous.grants.filter(grant => grant.candidateRef !== option.candidateRef),
+          { candidateRef: option.candidateRef, token: option.token, name: option.name }],
+      }
     })
-    setChecked(previous => next ? (previous.includes(name) ? previous : [...previous, name]) : previous.filter(value => value !== name))
   }
 
-  /**
-   * The explicit re-confirmation action: record every checked name that is saved AND currently available, with the
-   * token this directory view carries right now. Missing, conflicted, or unavailable checked items are never
-   * recorded — they stay on retain (or are removed); the Human does not re-authorize an object they cannot see.
-   */
-  const reconfirmSelected = (): void => {
-    if (readyValue === undefined) return
-    const recorded: Array<readonly [string, AgentTeamToolSelectionToken]> = []
-    for (const name of checked) {
-      const option = readyValue.options.find(candidate => candidate.name === name)
-      if (option === undefined || option.availability.kind !== 'available') continue
-      if (!readyValue.saved.grants.some(grant => grant.name === name)) continue
-      recorded.push([name, option.availability.token])
-    }
-    if (recorded.length === 0) return
-    setTouched(true)
-    setReconfirmations(previous => new Map([...previous, ...recorded]))
+  /** Keeping or dropping the grant a token-less row already holds — by its own `grantRef`, never by name. */
+  const toggleRetainRow = (option: Extract<AgentTeamToolCatalogOption, { kind: 'legacy' | 'saved-unavailable' }>, next: boolean): void => {
+    setDraft(previous => ({
+      ...previous,
+      touched: true,
+      retains: next
+        ? (previous.retains.includes(option.grantRef) ? previous.retains : [...previous.retains, option.grantRef])
+        : previous.retains.filter(ref => ref !== option.grantRef),
+    }))
   }
 
-  /** Whether the re-confirm action has anything to act on: at least one checked saved name is currently available. */
-  const reconfirmAvailable = readyValue !== undefined && checked.some(name => {
-    const option = readyValue.options.find(candidate => candidate.name === name)
-    return option !== undefined && option.availability.kind === 'available'
-      && readyValue.saved.grants.some(grant => grant.name === name)
-  })
+  /** The explicit removal of a damaged record: opening the dialog writes nothing, and only this click makes the draft
+   * dirty — no unrelated edit may clear the record as a side effect. */
+  const toggleCorruptRemoval = (option: Extract<AgentTeamToolCatalogOption, { kind: 'corrupt-unavailable' }>, pending: boolean): void => {
+    setDraft(previous => ({
+      ...previous,
+      touched: true,
+      removals: pending
+        ? (previous.removals.includes(option.grantRef) ? previous.removals : [...previous.removals, option.grantRef])
+        : previous.removals.filter(ref => ref !== option.grantRef),
+    }))
+  }
+
+  /** Dropping a clicked candidate whose catalog row has since vanished: the draft row stays visible until the Human
+   * removes it here — nothing clears it as a side effect of an unrelated edit. */
+  const dropDraftGrant = (candidate: AgentTeamToolCandidateRef): void => {
+    setDraft(previous => ({
+      ...previous,
+      touched: true,
+      grants: previous.grants.filter(grant => grant.candidateRef !== candidate),
+    }))
+  }
+
+  /** The restore action is its own submission: it never rides the checkbox draft, so it cannot read as that draft's save.
+   * A retry of the same restore against the same read reuses the pending request, so an idempotent Host sees one intent. */
+  const restoreDefaults = (): void => {
+    if (readyValue === undefined || corruptHoldsSave.length > 0) return
+    const intent = baselineIntent(readyValue)
+    const expectedSelectionVersion = readyValue.saved.version
+    void toolSave.save(previous => previous !== undefined && previous.memberId === memberId
+      && previous.expectedSelectionVersion === expectedSelectionVersion
+      && JSON.stringify(previous.intent) === JSON.stringify(intent) ? previous : {
+      requestId: mintRequestId(),
+      memberId,
+      expectedSelectionVersion,
+      intent,
+    })
+  }
 
   return {
     projection,
-    checked,
-    toggle,
+    draft,
+    heldRefs,
+    grantsByCandidate,
+    toggleSelectable,
+    toggleRetainRow,
+    toggleCorruptRemoval,
+    dropDraftGrant,
     dirty,
     ready: projection.kind === 'ready',
     savedVersion: readyValue?.saved.version,
-    buildChoices,
+    buildIntent,
     settledOutcome,
     toolSave,
     feedback,
     invalidate: toolSave.invalidate,
     retry: () => { void read() },
-    reconfirmSelected,
-    reconfirmAvailable,
-    reconfirmPending: reconfirmations.size > 0,
-    unavailableChecked,
+    restoreDefaults,
+    /** Restoring is offered only against a read that carries the complete baseline set it would send back, with every
+     * damaged record already decided — a restore replaces the whole set and must not decide one for the Human. */
+    restoreAvailable: readyValue !== undefined && corruptHoldsSave.length === 0,
+    corruptHoldsSave,
+    /** Clicked candidates held for a missing Host row link; the dialog holds the save while any of them stands. */
+    blockedCandidates,
+    /** Draft grants the current catalog can no longer authorize; the dialog holds the save while any of them stands. */
+    vanishedGrants,
   }
 }
 
-/** The optional-tools rows and their three facts; the states above them belong to the dialog's shared region. */
-export function ToolSelectionField({ projection, checked, toggle, disabled, feedback, retry, onReconfirm, reconfirmAvailable, reconfirmPending, unavailableChecked, t }: {
+/** One catalog row: its class sentence, its proven evidence, and the control its class actually supports. */
+function CatalogRow({ option, checked, held, blocked, pendingRemoval, toggle, removeCorrupt, disabled, t }: {
+  readonly option: AgentTeamToolCatalogOption
+  readonly checked: boolean
+  /** The saved grant this selectable row currently stands for, when it stands for one. */
+  readonly held: AgentTeamToolGrantRef | undefined
+  /** Whether this clicked row is held for a missing Host link instead of being submitted. */
+  readonly blocked: boolean
+  readonly pendingRemoval: boolean
+  readonly toggle: (next: boolean) => void
+  readonly removeCorrupt: (pending: boolean) => void
+  readonly disabled: boolean
+  readonly t: TeamSidebarProps['t']
+}) {
+  const fixed = option.kind === 'required' || option.kind === 'incompatible'
+  const reason = option.kind === 'incompatible' ? option.reason.detail : undefined
+  // Display evidence is optional by contract: what the running source did not prove renders as its own unknown
+  // sentence, never as `"unknown"` dressed up as a name or a version.
+  const evidence = toolRowEvidence(option)
+  return (
+    <div className={createCss.toolOption!} data-tool-row={option.kind}>
+      {option.kind === 'corrupt-unavailable'
+        ? <span aria-hidden="true" className={css.editHint!}>{'—'}</span>
+        : <input
+            type="checkbox"
+            checked={fixed ? option.kind === 'required' : checked}
+            disabled={disabled || fixed}
+            aria-label={option.name}
+            onChange={event => { toggle(event.currentTarget.checked) }}
+          />}
+      <span>
+        {option.name}
+        <small>{option.description === '' ? t('toolNoDescription') : option.description}</small>
+        <small>{t(toolRowKey(option), reason === undefined ? {} : { detail: reason })}</small>
+        <small>{`${evidence.pluginName ?? t('toolSourceUnknown')} · ${evidence.pluginVersion ?? t('toolVersionUnknown')}`}</small>
+        {held !== undefined && checked && <small>{t('toolsRetainedGrant')}</small>}
+        {blocked && <small>{t('toolsNeedsHostLink')}</small>}
+        {option.kind === 'corrupt-unavailable' && <>
+          <small>{pendingRemoval ? t('toolsCorruptPending') : t('toolsCorruptIdle')}</small>
+          {!pendingRemoval && <small>{t('toolsCorruptBlocksSave')}</small>}
+          {/* Removal is an explicit, grantRef-located action: the checkbox this class cannot have is replaced by the
+              one thing a damaged record does support. */}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled}
+            onClick={() => { removeCorrupt(!pendingRemoval) }}
+          >
+            {pendingRemoval ? t('toolsRemoveCorruptUndo', { name: option.name }) : t('toolsRemoveCorrupt', { name: option.name })}
+          </Button>
+        </>}
+      </span>
+    </div>
+  )
+}
+
+/** The unified tool area, its six row classes, and its facts; the states above them belong to the dialog's shared region. */
+export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandidate, toggleSelectable, toggleRetainRow, toggleCorruptRemoval, dropDraftGrant, blockedCandidates, disabled, feedback, retry, restoreAvailable, onRestoreDefaults, vanishedGrants, t }: {
   readonly projection: ToolSelectionProjection
-  readonly checked: readonly string[]
-  readonly toggle: (name: string, next: boolean) => void
+  readonly draft: ToolDraft
+  readonly heldRefs: ReadonlyMap<AgentTeamToolCandidateRef, AgentTeamToolGrantRef>
+  readonly grantsByCandidate: ReadonlyMap<AgentTeamToolCandidateRef, DraftToolGrant>
+  readonly toggleSelectable: (option: Extract<AgentTeamToolCatalogOption, { kind: 'selectable' }>, held: AgentTeamToolGrantRef | undefined, next: boolean) => void
+  readonly toggleRetainRow: (option: Extract<AgentTeamToolCatalogOption, { kind: 'legacy' | 'saved-unavailable' }>, next: boolean) => void
+  readonly toggleCorruptRemoval: (option: Extract<AgentTeamToolCatalogOption, { kind: 'corrupt-unavailable' }>, pending: boolean) => void
+  /** Removing a clicked candidate whose catalog row vanished from the current read. */
+  readonly dropDraftGrant: (candidate: AgentTeamToolCandidateRef) => void
   readonly disabled: boolean
   readonly feedback: ToolSubmitFeedback | undefined
   readonly retry: () => void
-  /** The explicit re-confirmation action; the original save button still submits what it prepares. */
-  readonly onReconfirm: () => void
-  readonly reconfirmAvailable: boolean
-  readonly reconfirmPending: boolean
-  /** Checked names the current directory can no longer grant; each renders its own row and sentence. */
-  readonly unavailableChecked: readonly string[]
+  /** Whether the read this field shows can send back a complete baseline-defaults intent. */
+  readonly restoreAvailable: boolean
+  /** The explicit, separately-submitted restore action; it never rides the checkbox draft above. */
+  readonly onRestoreDefaults: () => void
+  /** Clicked candidates held for a missing Host row link; each renders the actionable sentence on its own row. */
+  readonly blockedCandidates: ReadonlySet<AgentTeamToolCandidateRef>
+  /** Draft grants the current catalog can no longer authorize; each renders its own row and sentence. */
+  readonly vanishedGrants: readonly DraftToolGrant[]
   readonly t: TeamSidebarProps['t']
 }) {
   return (
@@ -235,53 +487,60 @@ export function ToolSelectionField({ projection, checked, toggle, disabled, feed
         const value = projection.value
         const effective = effectiveLocale(value.effective)
         const application = toolApplicationKey(value.application)
+        const saved = savedGrants(value.saved)
         return <>
-          {value.options.length === 0 && value.saved.grants.length === 0 && <small className={css.editHint}>{t('toolsEmpty')}</small>}
+          {value.options.length === 0 && saved.length === 0 && <small className={css.editHint}>{t('toolsEmpty')}</small>}
           <div className={createCss.toolPicker!} role="group" aria-label={t('memberTools')}>
             {value.options.map(option => {
-              const reasonKey = toolAvailabilityKey(option.availability)
+              const held = option.kind === 'selectable' ? heldRefs.get(option.candidateRef) : undefined
+              const blocked = option.kind === 'selectable' && blockedCandidates.has(option.candidateRef)
+              const checked = option.kind === 'selectable'
+                ? grantsByCandidate.has(option.candidateRef) || (held !== undefined && draft.retains.includes(held))
+                : option.kind === 'legacy' || option.kind === 'saved-unavailable'
+                  ? draft.retains.includes(option.grantRef)
+                  : false
               return (
-                <label key={option.name} className={createCss.toolOption!}>
-                  <input
-                    type="checkbox"
-                    checked={checked.includes(option.name)}
-                    disabled={disabled}
-                    aria-label={option.name}
-                    onChange={event => { toggle(option.name, event.currentTarget.checked) }}
-                  />
-                  <span>
-                    {option.name}
-                    <small>{option.description === '' ? t('toolNoDescription') : option.description}</small>
-                    <small>{`${t('toolSourceUnknown')} · ${t('toolVerificationUnverified')}`}</small>
-                    {reasonKey !== undefined && <small>{t(reasonKey)}</small>}
-                  </span>
-                </label>
+                <CatalogRow
+                  key={`${option.kind}:${option.name}`}
+                  option={option}
+                  checked={checked}
+                  held={held}
+                  blocked={blocked}
+                  pendingRemoval={option.kind === 'corrupt-unavailable' && draft.removals.includes(option.grantRef)}
+                  toggle={next => {
+                    if (option.kind === 'selectable') toggleSelectable(option, held, next)
+                    else if (option.kind === 'legacy' || option.kind === 'saved-unavailable') toggleRetainRow(option, next)
+                  }}
+                  removeCorrupt={pending => { if (option.kind === 'corrupt-unavailable') toggleCorruptRemoval(option, pending) }}
+                  disabled={disabled}
+                  t={t}
+                />
               )
             })}
-            {unavailableChecked.map(name => (
-              <label key={`unavailable:${name}`} className={createCss.toolOption!}>
+            {vanishedGrants.map(grant => (
+              <label key={`vanished:${grant.candidateRef}`} className={createCss.toolOption!} data-tool-row="vanished">
                 <input
                   type="checkbox"
                   checked
                   disabled={disabled}
-                  aria-label={name}
-                  onChange={event => { toggle(name, event.currentTarget.checked) }}
+                  aria-label={grant.name}
+                  onChange={() => { dropDraftGrant(grant.candidateRef) }}
                 />
                 <span>
-                  {name}
-                  <small>{t('toolsCheckedMissing', { name })}</small>
+                  {grant.name}
+                  <small>{t('toolsCheckedMissing', { name: grant.name })}</small>
                 </span>
               </label>
             ))}
           </div>
-          <small className={css.editHint}>{t(value.saved.grants.length === 0 ? 'toolsSavedNone' : 'toolsSavedCount', { count: value.saved.grants.length })}</small>
+          <small className={css.editHint}>{t(saved.length === 0 ? 'toolsSavedNone' : 'toolsSavedCount', { count: saved.length })}</small>
+          <small className={css.editHint}>{t('toolsEmptyClears')}</small>
           <small className={css.editHint}>{t(effective.key, effective.count === undefined ? {} : { count: effective.count })}</small>
           <small className={css.editHint}>{t(application.key, application.detail === undefined ? {} : { detail: application.detail })}</small>
-          {/* The explicit re-authorization action: it only records what the Human just viewed; the original save
-              button submits it. The checkbox set never has to change to re-confirm. */}
+          {/* Restoring the current baseline defaults is an explicit action with its own submission intent: the
+              checkbox set never has to change, and an empty checkbox set never means this. */}
           <div className={createCss.failure!}>
-            <Button size="sm" variant="outline" disabled={disabled || !reconfirmAvailable} onClick={onReconfirm}>{t('toolsReconfirm')}</Button>
-            {reconfirmPending && <small className={css.editHint}>{t('toolsReconfirmPending')}</small>}
+            <Button size="sm" variant="outline" disabled={disabled || !restoreAvailable} onClick={onRestoreDefaults}>{t('toolsRestore')}</Button>
           </div>
         </>
       })()}
