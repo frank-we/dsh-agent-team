@@ -241,7 +241,12 @@ describe('Member tool catalog projector', () => {
     expect(contract.application).toEqual({ kind: 'confirmation-required' })
     expect(contract.options.some(option => option.kind === 'saved-unavailable')).toBe(true)
     expect(contract.options.some(option => option.kind === 'selectable')).toBe(true)
-    expect(member.toolSelection).toBeUndefined()
+    // Creation now mints the unified authority (M3b.3b): a Member made through
+    // the Remote starts at version 1 with an empty grant set, so the projection
+    // reads a unified selection instead of the legacy absence this case used to
+    // assert. The read itself still writes nothing — the durable row is the one
+    // creation minted, unchanged by the projection.
+    expect(member.toolSelection).toEqual({ authority: 'unified', version: 1, grants: [], legacyGrants: [] })
   })
 
   it('projects damaged unified history as a removable corrupt row without minting identity', async () => {

@@ -71,7 +71,10 @@ async function boot() {
 
 async function choose(team: ReturnType<typeof owner>, memberId: AgentTeamMemberId): Promise<AgentTeamToolChoice[]> {
   const options = await team.memberToolOptions({ memberId })
-  const offered = options.options.find(option => option.name === 'optional_probe')
+  // The read may also project a `saved-unavailable` row for an older grant of
+  // the same name (a replaced source): the click is always on the offered
+  // selectable option, which is what a Human's token comes from.
+  const offered = options.options.find(option => option.name === 'optional_probe' && option.kind === 'selectable')
   expect(offered?.kind).toBe('selectable')
   if (offered?.kind !== 'selectable') throw new Error('fixture is not offered')
   return [{ kind: 'grant', token: offered.token }]
@@ -180,7 +183,7 @@ describe('Member optional global tools', () => {
     // The replacement also arrives as a real Loader row: only an observed
     // registration carries the entry identity a re-grant may be minted from.
     await harness.ctx.loader.create({ id: 'optional-row-replacement', name: pathToFileURL(
-      new URL('./helpers/optional-row-replacement.mjs', import.meta.url).href).href } as never)
+      new URL('./helpers/optional-row-replacement.mjs', import.meta.url).pathname).href } as never)
     await harness.ctx.loader.await()
     const replacementCalls = rowState.replacementCalls
     release.resolve()
@@ -225,7 +228,8 @@ describe('Member optional global tools', () => {
     expect(adapter.requests.length).toBe(requestCount)
     adapter.release.resolve()
     await agent.whenIdle()
-    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).saved.version).toBe(2)
+    // Creation minted version 1; the save and the reset are versions 2 and 3.
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).saved.version).toBe(3)
       expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect(harness.ctx.tools.schemas(agent).some(tool => tool.name === 'optional_probe')).toBe(false)
     expect(adapter.requests.length).toBe(requestCount)
@@ -312,7 +316,7 @@ describe('Member optional global tools', () => {
   it('projects the optional schema into a real request while ordinary Sessions retain the original global tool', async () => {
     const { harness, adapter, agent, memberId, team } = await boot()
     await team.submitMemberToolSelection({ requestId: requestId('optional-schema-save'), memberId,
-      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Read current tool schema.' }], source: { kind: 'user' } }))
     await agent.whenIdle()
@@ -371,7 +375,7 @@ describe('Member optional pool tools', () => {
     const offered = (await team.memberToolOptions({ memberId })).options.find(option => option.name === 'todo_write')
     if (offered?.kind !== 'selectable') throw new Error('pool tool is not offered')
     await team.submitMemberToolSelection({ requestId: requestId('lease-save'), memberId,
-      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect(harness.ctx.tools.get('todo_write', retiredKey)).toBeDefined()
 
@@ -387,7 +391,7 @@ describe('Member optional pool tools', () => {
     // at the next application: only then may the pool drop the old generation.
     expect(harness.ctx.tools.get('todo_write', retiredKey)).toBeDefined()
     await team.submitMemberToolSelection({ requestId: requestId('lease-clear'), memberId,
-      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [] } })
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [] } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     await vi.waitFor(() => { expect(harness.ctx.tools.get('todo_write', retiredKey)).toBeUndefined() })
     expect(harness.ctx.tools.get('todo_write', pool.current()!.key)).toBe(pool.current()!.definitions.get('todo_write'))
@@ -422,7 +426,7 @@ describe('Member optional pool tools', () => {
     const globalOffer = options.options.find(option => option.name === 'optional_probe')
     if (globalOffer?.kind !== 'selectable') throw new Error('global tool is not offered')
     expect((await team.submitMemberToolSelection({ requestId: requestId('pool-both-save'), memberId,
-      expectedSelectionVersion: selectionVersion(2),
+      expectedSelectionVersion: selectionVersion(1),
       intent: { kind: 'replace', selected: [{ kind: 'grant', token: poolOffer.token }, { kind: 'grant', token: globalOffer.token }] } })).kind).toBe('accepted')
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'todo_write')).toBe(true)

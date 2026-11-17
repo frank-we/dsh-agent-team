@@ -416,8 +416,16 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // one-to-one restatement of code was found. The ceiling is deliberately raised
 // to 6048; counting, traversal, exclusions and citation rules are unchanged.
 // Other scopes are untouched.
+// 2026-11-17 (M3b.3b orchestration): creation and startup adoption document the
+// deterministic per-Member adoption request id, the preset-scope baseline
+// derivation and the pending-grant proof publication, re-measuring
+// `packages/agent-team/src` at 6098 comment lines. That increment states three
+// non-obvious constraints (replay identity, refused-baseline zero creation and
+// commit-then-publish proof ordering); no one-to-one restatement of code was
+// found. The ceiling is deliberately raised to 6098; counting, traversal,
+// exclusions and citation rules are unchanged. Other scopes are untouched.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6048,
+  'packages/agent-team/src': 6098,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 4103,
