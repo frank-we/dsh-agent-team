@@ -6,6 +6,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { AgentTeamToolChoiceResolution } from './ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
+import type { AgentTeamLegacyGrantProof } from './tool-adoption-resolver.ts'
 import { ToolSourceRetirementError } from './tool-source-pool.ts'
 import type { AgentTeamToolSourceGenerationId, PoolToolCandidate, PoolToolLease, ToolSourcePool } from './tool-source-pool.ts'
 import type {
@@ -425,7 +426,7 @@ export class MemberOptionalTools {
    * grants carry the exact source identity their read proved, and restore
    * answers with the full baseline-default set only.
    */
-  resolveSubmission(prior: AgentTeamAgentMember, submission: {
+  resolveSubmission(acceptance: symbol, prior: AgentTeamAgentMember, submission: {
     readonly intent: AgentTeamToolSelectionIntent
   }): import('./types/tool-selection.ts').AgentTeamUnifiedToolSelectionResolution {
     const rejection = (reason: AgentTeamToolIntentRejection):
@@ -468,6 +469,7 @@ export class MemberOptionalTools {
         legacyGrants: [] }
     }
     const grants: AgentTeamUnifiedToolGrant[] = []
+    const pending: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []
     // Adopted legacy intent survives only when this submission names it.
     const keptLegacy: AgentTeamLegacyToolGrant[] = prior.toolSelection?.authority === 'unified'
       ? prior.toolSelection.legacyGrants.filter(grant =>
@@ -489,8 +491,13 @@ export class MemberOptionalTools {
       const proof = [...this.selections.get(prior.memberId)?.values() ?? []].find(value => value.token === choice.token)
       if (grant === undefined || proof === undefined || !this.sourceCurrent(proof)) return rejection('selection-expired')
       if (this.deps.forbidden(prior.memberId).has(grant.name)) return rejection('tool-conflict')
+      // The minted grant and its exact proof travel together: `settleAcceptance`
+      // publishes the proof under the durable grantRef only after the ledger
+      // commits, so the assembler never serves an uncommitted authority.
+      pending.push({ grant, proof })
       grants.push(grant)
     }
+    this.pendingGrants.set(acceptance, pending)
     return { kind: 'resolved', grants, legacyGrants: keptLegacy }
   }
 
@@ -531,6 +538,20 @@ export class MemberOptionalTools {
     }
     this.pendingGrants.set(acceptance, pending)
     return { kind: 'resolved', grants }
+  }
+
+  /**
+   * The exact runtime proof per saved grantRef of one Member, read-only: the
+   * startup adoption re-binds a grant only through the same object its old
+   * runtime decoded, never through a name.
+   */
+  proofTable(memberId: AgentTeamMemberId): ReadonlyMap<AgentTeamToolGrantRef, AgentTeamLegacyGrantProof> {
+    const proofs = new Map<AgentTeamToolGrantRef, AgentTeamLegacyGrantProof>()
+    for (const [ref, proof] of this.grants) {
+      if (proof.memberId !== memberId) continue
+      proofs.set(ref, { definition: proof.definition, declarationDigest: proof.digest })
+    }
+    return proofs
   }
 
   /** Publish only this request's durable grants; failed writes cannot widen the runtime. */

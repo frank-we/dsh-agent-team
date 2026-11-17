@@ -106,7 +106,7 @@ describe('Member optional global tools', () => {
     const selected = await choose(team, memberId)
     const before = adapter.requests.length
     const saved = await team.submitMemberToolSelection({ requestId: requestId('optional-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace' as const, selected } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace' as const, selected } })
     expect(saved.kind).toBe('accepted')
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect(adapter.requests.length).toBe(before)
@@ -116,7 +116,7 @@ describe('Member optional global tools', () => {
     expect(result.isError).toBe(false)
     expect(calls).toHaveLength(1)
     const reset = await team.submitMemberToolSelection({ requestId: requestId('optional-reset'), memberId,
-      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [] } })
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [] } })
     expect(reset.kind).toBe('accepted')
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     const denied = await agent.ctx.tools.execute({ callId: ToolCallId('optional-revoked'), name: 'optional_probe', arguments: {}, agent,
@@ -130,7 +130,7 @@ describe('Member optional global tools', () => {
   it('refuses bare, non-owner and Agent-initiated submissions', async () => {
     const { harness, agent, memberId, team } = await boot()
     const selected = await choose(team, memberId)
-    const request = { requestId: requestId('optional-unauthorized'), memberId, expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace' as const, selected } }
+    const request = { requestId: requestId('optional-unauthorized'), memberId, expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace' as const, selected } }
     expect(await harness.ctx.agentTeam.submitMemberToolSelection(request)).toEqual({ kind: 'rejected', reason: 'unauthorized' })
     const guest = harness.ctx.extend({ invocation: invocation(harness.ctx, { kind: 'optional-test-guest' }) }).agentTeam
     expect(await guest.submitMemberToolSelection(request)).toEqual({ kind: 'rejected', reason: 'unauthorized' })
@@ -141,7 +141,7 @@ describe('Member optional global tools', () => {
   it('does not report an applied selection after its exact Agent wrapper is replaced', async () => {
     const { harness, agent, memberId, team, definition, calls } = await boot()
     await team.submitMemberToolSelection({ requestId: requestId('wrapper-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     const wrapper = harness.ctx.tools.get('optional_probe', agent)!
     const replacement = { ...definition, description: 'Unapproved Agent wrapper replacement' }
@@ -163,7 +163,7 @@ describe('Member optional global tools', () => {
   it('rejects a replaced original after an around-dispatch wait and requires a new explicit grant', async () => {
     const { harness, agent, memberId, calls, off, team } = await boot()
     await team.submitMemberToolSelection({ requestId: requestId('optional-wait-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -190,7 +190,7 @@ describe('Member optional global tools', () => {
     expect(replacementCalls).toHaveLength(0)
     expect((await team.memberToolOptions({ memberId })).application.kind).toBe('confirmation-required')
     await team.submitMemberToolSelection({ requestId: requestId('optional-reconfirm'), memberId,
-      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect((await agent.ctx.tools.execute({ callId: ToolCallId('optional-new-call'), name: 'optional_probe', arguments: {}, agent,
       signal: new AbortController().signal })).isError).toBe(false)
@@ -217,11 +217,11 @@ describe('Member optional global tools', () => {
     const requestCount = adapter.requests.length
     const selected = await choose(team, memberId)
     expect((await team.submitMemberToolSelection({ requestId: requestId('running-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace' as const, selected } })).kind).toBe('accepted')
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace' as const, selected } })).kind).toBe('accepted')
     expect((await team.memberToolOptions({ memberId })).application.kind).toBe('pending')
     expect(harness.ctx.tools.schemas(agent).some(tool => tool.name === 'optional_probe')).toBe(false)
     expect((await team.submitMemberToolSelection({ requestId: requestId('running-reset'), memberId,
-      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
     expect(adapter.requests.length).toBe(requestCount)
     adapter.release.resolve()
     await agent.whenIdle()
@@ -234,7 +234,7 @@ describe('Member optional global tools', () => {
   it('keeps saved intent and restores a verified old surface when a candidate cannot register', async () => {
     const { harness, agent, memberId, team } = await boot()
     await team.submitMemberToolSelection({ requestId: requestId('restore-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     const options = await team.memberToolOptions({ memberId })
     const extra = options.options.find(option => option.name === 'optional_extra')
@@ -243,7 +243,7 @@ describe('Member optional global tools', () => {
     const shadow = agent.ctx.tools.register(defineTool({ name: 'optional_extra', description: 'Late own-scope fixture', parameters: {},
       output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'shadow' }))
     expect((await team.submitMemberToolSelection({ requestId: requestId('restore-conflict'), memberId,
-      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [{ kind: 'retain', grantRef: originalGrant.grantRef }, { kind: 'grant', token: extra.token }] } })).kind).toBe('accepted')
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [{ kind: 'retain', grantRef: originalGrant.grantRef }, { kind: 'grant', token: extra.token }] } })).kind).toBe('accepted')
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('failed') })
     const failed = await team.memberToolOptions({ memberId })
     expect(failed.saved.grants).toHaveLength(2)
@@ -251,7 +251,7 @@ describe('Member optional global tools', () => {
     shadow()
     const savedChoices = failed.saved.grants.map(grant => ({ kind: 'retain' as const, grantRef: grant.grantRef }))
     expect((await team.submitMemberToolSelection({ requestId: requestId('restore-retry'), memberId,
-      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: savedChoices } })).kind).toBe('unchanged')
+      expectedSelectionVersion: selectionVersion(3), intent: { kind: 'replace', selected: savedChoices } })).kind).toBe('unchanged')
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect((await team.memberToolOptions({ memberId })).effective.kind).toBe('known')
   })
@@ -259,7 +259,7 @@ describe('Member optional global tools', () => {
   it('drains a legally started body before removing the old optional surface', async () => {
     const { harness, agent, memberId, team, off } = await boot()
     await team.submitMemberToolSelection({ requestId: requestId('drain-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     const started = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -272,7 +272,7 @@ describe('Member optional global tools', () => {
     await started.promise
     off()
     await team.submitMemberToolSelection({ requestId: requestId('drain-reset'), memberId,
-      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [] } })
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [] } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('pending') })
     expect((await agent.ctx.tools.execute({ callId: ToolCallId('drain-new-denied'), name: 'optional_probe', arguments: {}, agent,
       signal: new AbortController().signal })).isError).toBe(true)
@@ -286,7 +286,7 @@ describe('Member optional global tools', () => {
   it('rebuilds wrappers for a resumed Agent but requires explicit confirmation after Host restart', async () => {
     const { harness, memberId, agent, team } = await boot()
     await team.submitMemberToolSelection({ requestId: requestId('lifecycle-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     await harness.ctx.agentTeam.suspendMember({ requestId: requestId('lifecycle-suspend'), memberId })
     expect((await team.memberToolOptions({ memberId })).effective.kind).toBe('no-live-session')
@@ -304,7 +304,7 @@ describe('Member optional global tools', () => {
     expect(pending.application.kind).toBe('confirmation-required')
     expect(harness.ctx.tools.schemas(restartedAgent).some(tool => tool.name === 'optional_probe')).toBe(false)
     await restart.submitMemberToolSelection({ requestId: requestId('lifecycle-confirm'), memberId,
-      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(restart, memberId) } })
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: await choose(restart, memberId) } })
     await vi.waitFor(async () => { expect((await restart.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect(harness.ctx.tools.schemas(restartedAgent).some(tool => tool.name === 'optional_probe')).toBe(true)
   })
@@ -312,7 +312,7 @@ describe('Member optional global tools', () => {
   it('projects the optional schema into a real request while ordinary Sessions retain the original global tool', async () => {
     const { harness, adapter, agent, memberId, team } = await boot()
     await team.submitMemberToolSelection({ requestId: requestId('optional-schema-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Read current tool schema.' }], source: { kind: 'user' } }))
     await agent.whenIdle()
@@ -334,7 +334,7 @@ describe('Member optional pool tools', () => {
     expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'todo_write')).toBe(false)
     const before = adapter.requests.length
     const saved = await team.submitMemberToolSelection({ requestId: requestId('pool-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
     expect(saved.kind).toBe('accepted')
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect(adapter.requests.length).toBe(before)
@@ -371,7 +371,7 @@ describe('Member optional pool tools', () => {
     const offered = (await team.memberToolOptions({ memberId })).options.find(option => option.name === 'todo_write')
     if (offered?.kind !== 'selectable') throw new Error('pool tool is not offered')
     await team.submitMemberToolSelection({ requestId: requestId('lease-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect(harness.ctx.tools.get('todo_write', retiredKey)).toBeDefined()
 
@@ -400,7 +400,7 @@ describe('Member optional pool tools', () => {
     const offered = (await team.memberToolOptions({ memberId })).options.find(option => option.name === 'todo_write')
     if (offered?.kind !== 'selectable') throw new Error('pool tool is not offered')
     await team.submitMemberToolSelection({ requestId: requestId('gone-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     // Retire every generation: no candidate may be retained, so no restoration
     // can be legally re-bound and the surface must project honestly.
@@ -422,7 +422,7 @@ describe('Member optional pool tools', () => {
     const globalOffer = options.options.find(option => option.name === 'optional_probe')
     if (globalOffer?.kind !== 'selectable') throw new Error('global tool is not offered')
     expect((await team.submitMemberToolSelection({ requestId: requestId('pool-both-save'), memberId,
-      expectedSelectionVersion: selectionVersion(0),
+      expectedSelectionVersion: selectionVersion(2),
       intent: { kind: 'replace', selected: [{ kind: 'grant', token: poolOffer.token }, { kind: 'grant', token: globalOffer.token }] } })).kind).toBe('accepted')
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'todo_write')).toBe(true)
@@ -441,7 +441,7 @@ describe('Member optional pool tools', () => {
     const fresh = (await team.memberToolOptions({ memberId })).options.find(option => option.name === 'todo_write')
     if (fresh?.kind !== 'selectable') throw new Error('new pool generation is not offered')
     expect((await team.submitMemberToolSelection({ requestId: requestId('pool-both-reconfirm'), memberId,
-      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [{ kind: 'retain', grantRef: retained.grantRef },
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [{ kind: 'retain', grantRef: retained.grantRef },
         { kind: 'grant', token: fresh.token }] } })).kind).toBe('accepted')
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
     expect((await agent.ctx.tools.execute({ callId: ToolCallId('pool-both-still-global'), name: 'optional_probe',

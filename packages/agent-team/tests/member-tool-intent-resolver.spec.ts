@@ -75,7 +75,7 @@ const member = {
 interface Booted {
   /** One complete frozen read over the real registry and preset scope. */
   readonly read: () => ReturnType<MemberOptionalTools['catalog']>
-  readonly resolve: MemberOptionalTools['resolveSubmission']
+  readonly resolve: (prior: AgentTeamAgentMember, submission: { readonly intent: AgentTeamToolSelectionIntent }) => ReturnType<MemberOptionalTools['resolveSubmission']>
   readonly presetDefinition: () => ToolDefinition
   readonly baselineIdentity: { readonly kind: 'baseline'; readonly presetId: string; readonly pluginEntryId: string }
   readonly baselineDigest: string
@@ -120,7 +120,7 @@ async function boot(baselineProducer?: (member: AgentTeamAgentMember) => readonl
   if (globalRow?.kind !== 'selectable') throw new Error('global row did not project')
   return {
     read: project,
-    resolve: (prior, submission) => tools.resolveSubmission(prior, submission),
+    resolve: (prior, submission) => tools.resolveSubmission(Symbol('spec-acceptance'), prior, submission),
     presetDefinition: () => ctx.tools.get('resolver_row_tool', ctxAgentLeaseKey)!,
     baselineIdentity: { kind: 'baseline' as const, presetId: 'team-member', pluginEntryId: 'resolver-row' },
     baselineDigest: digestOf(presetDefinition),

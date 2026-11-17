@@ -14,10 +14,10 @@ export function apply(ctx) {
         state.held.started?.()
         await state.held.release?.promise
         state.calls.push('executed')
-        return 'finished'
+        return [{ type: 'text', text: 'finished' }]
       }
       state.calls.push('executed')
-      return 'done'
+      return [{ type: 'text', text: 'done' }]
     },
   }))
   ctx.tools.register(defineContentToolFixture({

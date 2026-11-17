@@ -193,7 +193,7 @@ export function resolveAdoption(deps: AgentTeamAdoptionResolverDeps): AgentTeamA
 }
 
 /** The declaration digest a fact's exact object really hashes to right now. */
-function declarationDigestOf(definition: ToolDefinition): string {
+export function declarationDigestOf(definition: ToolDefinition): string {
   return createHash('sha256').update(JSON.stringify({
     name: definition.name, description: definition.description, parameters: definition.parameters,
     output: definition.output.schema, timeoutMs: definition.timeoutMs,
