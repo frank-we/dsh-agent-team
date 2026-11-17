@@ -4,7 +4,9 @@ English | [中文](tools-and-preset.zh.md)
 
 The explicit `team-member` preset is the only Team Member composition. It adds coding capability rows (shell, filesystem/search, web search and fetch, background jobs, the skill loader tool, compaction), collaboration guidance/tools, Harness Workspace instruction discovery, and bounded private-memory context. Skill discovery itself is not a preset row: each Member's provider is Host-registered on its agent scope (see Host authority). Ordinary Sessions remain outside this roster and receive no Team prompt sections, tools, or Member memory.
 
-Every Member starts restricted to its preset tools plus `working_directory`. `capabilities.tools.allow` only narrows that baseline. Optional global tools require a separate explicit Human grant; the seven Team tools and `working_directory` remain available.
+A pre-unified Member starts restricted to its preset tools plus `working_directory`; its legacy `capabilities.tools.allow` only narrows that baseline. Creation and startup adoption resolve manageable preset rows from exact retained scopes, observed Loader entries, and declaration digests into the unified selection.
+
+After that commit, only unified grants authorize revocable preset and optional rows. Changing or clearing the selection converges the actual wrapper surface at a turn boundary. The seven Team tools and `working_directory` remain fixed policy, and the legacy allow-list is no longer a parallel authority. Optional global tools require a separate explicit Human grant.
 
 Optional grants reuse currently registered Host-global definitions without loading or configuring plugins. Team installs Agent-owned wrappers that retain the original tool metadata and execution pipeline. A wrapper checks the exact Agent, Session, live grant and original definition immediately before calling its body; a replaced definition needs new confirmation. Ordinary Sessions and other Members are unchanged by a grant.
 

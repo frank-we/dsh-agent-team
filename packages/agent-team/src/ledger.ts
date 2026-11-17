@@ -1359,8 +1359,11 @@ export class AgentTeamLedger {
       if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived') return this.resolved({ kind: 'refused', refusal: 'member-unavailable' })
       if (request.baseline.outcome === 'refused') return this.resolved({ kind: 'refused', refusal: 'baseline-unresolved' })
       const current = this.selectionOf(request.memberId)
-      if (request.expectedSelectionVersion !== current.selectionVersion) return this.resolved({ kind: 'conflict', ...current })
-      const allowSnapshot = Object.freeze([...(prior.capabilities?.tools?.allow ?? [])])
+      if (request.expectedSelectionVersion !== current.selectionVersion
+        || !isDeepStrictEqual(request.allowSnapshot, prior.capabilities?.tools?.allow ?? [])) {
+        return this.resolved({ kind: 'conflict', ...current })
+      }
+      const allowSnapshot = Object.freeze([...request.allowSnapshot])
       const grants = Object.freeze(request.grants.map(grant => Object.freeze({
         ...grant,
         sourceIdentity: Object.freeze({ ...grant.sourceIdentity }),
@@ -1376,7 +1379,8 @@ export class AgentTeamLedger {
       const selection = Object.freeze({ authority: 'unified' as const, version, grants, legacyGrants })
       const adoption: AgentTeamMemberToolAdoption = Object.freeze({
         requestId: request.requestId, memberId: request.memberId,
-        expectedSelectionVersion: request.expectedSelectionVersion, baseline: request.baseline, grants, legacyGrants,
+        expectedSelectionVersion: request.expectedSelectionVersion, allowSnapshot,
+        baseline: request.baseline, grants, legacyGrants,
       })
       const operation: AgentTeamMemberToolAdoptedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()),
@@ -4371,7 +4375,9 @@ export class AgentTeamLedger {
         || selection.authority !== 'unified' || adoption.memberId !== prior.memberId || adoption.requestId !== operation.requestId
         || adoption.expectedSelectionVersion !== (prior.toolSelection?.version ?? 0)
         || selection.version !== adoption.expectedSelectionVersion + 1
-        || !isDeepStrictEqual(operation.data.allowSnapshot, prior.capabilities?.tools?.allow ?? [])) {
+        || !isDeepStrictEqual(operation.data.allowSnapshot, prior.capabilities?.tools?.allow ?? [])
+        || (adoption.allowSnapshot !== undefined
+          && !isDeepStrictEqual(operation.data.allowSnapshot, adoption.allowSnapshot))) {
         throw new Error('invalid tool adoption acceptance')
       }
       const { toolSelection: _previous, ...previousFacts } = prior

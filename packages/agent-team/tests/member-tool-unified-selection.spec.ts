@@ -70,7 +70,7 @@ async function boot(): Promise<{ ledger: AgentTeamLedger; table: never; member: 
     presetId: member.presetId, projectRefs: [] })
   const adopted = await ledger.adoptMemberToolSelection({
     requestId: requestId('unified-adopt'), actor: human, memberId: member.memberId,
-    expectedSelectionVersion: version(0), baseline: completeBaseline,
+    expectedSelectionVersion: version(0), allowSnapshot: ['bash'], baseline: completeBaseline,
     grants: [baselineGrant], legacyGrants: [adoptedLegacy],
   })
   if (adopted.value.kind !== 'adopted') throw new Error('fixture failed to adopt')

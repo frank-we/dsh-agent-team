@@ -155,10 +155,20 @@ export class TestablePresets extends AgentPresetRegistry {
   holdMount: Promise<void> | undefined
   /** How many `mount` calls are currently parked on `holdMount`. */
   heldMounts = 0
+  holdAcquire: Promise<void> | undefined
+  heldAcquires = 0
 
   override composedPreset(agentCtx: Context): string | undefined {
     if (this.orphaned.has(agentCtx)) return undefined
     return super.composedPreset(agentCtx)
+  }
+
+  override async acquireScope(id?: string) {
+    if (this.holdAcquire !== undefined) {
+      this.heldAcquires += 1
+      try { await this.holdAcquire } finally { this.heldAcquires -= 1 }
+    }
+    return super.acquireScope(id)
   }
 
   override async mount(agentCtx: Context, id?: string): Promise<AgentPreset> {

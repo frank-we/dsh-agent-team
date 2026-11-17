@@ -656,6 +656,7 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
         requestId: requestIdSchema,
         memberId: memberIdSchema,
         expectedSelectionVersion: toolSelectionVersionSchema,
+        allowSnapshot: z.array(z.string().min(1)).optional(),
         baseline: z.union([
           z.object({ outcome: z.literal('complete'), grants: z.array(toolGrantSchema.extend({ sourceIdentity: toolSourceIdentitySchema })) }).strict(),
           z.object({ outcome: z.literal('refused'), reason: z.literal('baseline-unresolved') }).strict(),

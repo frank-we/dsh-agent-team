@@ -70,7 +70,7 @@ describe('unified tool selection authority', () => {
 
     const adopted = await ledger.adoptMemberToolSelection({
       requestId: requestId('adoption-1'), actor: human, memberId: member.memberId,
-      expectedSelectionVersion: version(0), baseline: completeBaseline,
+      expectedSelectionVersion: version(0), allowSnapshot: ['bash'], baseline: completeBaseline,
       grants: [baselineGrant('tool-grant:bash', 'bash')],
       legacyGrants: [legacyIntent('tool-grant:lost', 'lost_tool')],
     })
@@ -93,7 +93,7 @@ describe('unified tool selection authority', () => {
     const { ledger, member } = await boot()
     const refused = await ledger.adoptMemberToolSelection({
       requestId: requestId('adoption-refused'), actor: human, memberId: member.memberId,
-      expectedSelectionVersion: version(0),
+      expectedSelectionVersion: version(0), allowSnapshot: ['bash'],
       baseline: { outcome: 'refused', reason: 'baseline-unresolved' },
       grants: [baselineGrant('tool-grant:bash', 'bash')], legacyGrants: [],
     })
@@ -108,7 +108,7 @@ describe('unified tool selection authority', () => {
     const { ledger, member } = await boot()
     const request = {
       requestId: requestId('adoption-idempotent'), actor: human, memberId: member.memberId,
-      expectedSelectionVersion: version(0), baseline: completeBaseline,
+      expectedSelectionVersion: version(0), allowSnapshot: ['bash'], baseline: completeBaseline,
       grants: [baselineGrant('tool-grant:bash', 'bash')], legacyGrants: [legacyIntent('tool-grant:lost', 'lost_tool')],
     }
     const first = await ledger.adoptMemberToolSelection(request)
@@ -127,12 +127,12 @@ describe('unified tool selection authority', () => {
     const { ledger, member } = await boot()
     await ledger.adoptMemberToolSelection({
       requestId: requestId('adoption-fence'), actor: human, memberId: member.memberId,
-      expectedSelectionVersion: version(0), baseline: completeBaseline,
+      expectedSelectionVersion: version(0), allowSnapshot: ['bash'], baseline: completeBaseline,
       grants: [baselineGrant('tool-grant:bash', 'bash')], legacyGrants: [],
     })
     const stale = await ledger.adoptMemberToolSelection({
       requestId: requestId('adoption-stale'), actor: human, memberId: member.memberId,
-      expectedSelectionVersion: version(0), baseline: completeBaseline,
+      expectedSelectionVersion: version(0), allowSnapshot: ['bash'], baseline: completeBaseline,
       grants: [baselineGrant('tool-grant:bash', 'bash')], legacyGrants: [],
     })
     expect(stale.committed).toBe(false)
@@ -188,7 +188,7 @@ describe('unified tool selection authority', () => {
     const { ledger, table, member } = await boot()
     const adopted = await ledger.adoptMemberToolSelection({
       requestId: requestId('adoption-legacy-decode'), actor: human, memberId: member.memberId,
-      expectedSelectionVersion: version(0), baseline: completeBaseline,
+      expectedSelectionVersion: version(0), allowSnapshot: ['bash'], baseline: completeBaseline,
       grants: [baselineGrant('tool-grant:bash', 'bash')], legacyGrants: [legacyIntent('tool-grant:lost', 'lost_tool')],
     })
     expect(adopted.value.kind).toBe('adopted')

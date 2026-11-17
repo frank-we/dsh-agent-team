@@ -8,6 +8,7 @@ import type { AgentTeamToolChoiceResolution } from './ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import type { AgentTeamLegacyGrantProof } from './tool-adoption-resolver.ts'
 import { ToolSourceRetirementError } from './tool-source-pool.ts'
+import type { AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
 import type { AgentTeamToolSourceGenerationId, PoolToolCandidate, PoolToolLease, ToolSourcePool } from './tool-source-pool.ts'
 import type {
   AgentTeamAgentMember,
@@ -53,9 +54,10 @@ interface SourceProof extends DefinitionSnapshot {
   /**
    * Present only for a baseline fact: the object lives at the preset lease
    * scope, invisible to the global registry view, so currentness is decided by
-   * re-asking the producer whether it still resolves this exact object.
+   * that exact retained scope while the live Agent generation owns it.
    */
   readonly baselineFact?: AgentTeamBaselineToolGrant
+  readonly baselineScope?: ScopeKey
   valid: boolean
 }
 interface Binding {
@@ -163,16 +165,32 @@ export class MemberOptionalTools {
     deps.ctx.on('tools/change', () => { this.recheckSources() })
   }
 
+  adoptBaselineFacts(memberId: AgentTeamMemberId, baseline: AgentTeamPresetBaselineFacts): void {
+    if (baseline.outcome !== 'complete') return
+    const retained = new Map(this.deps.member(memberId)?.toolSelection?.grants.map(grant => [grant.grantRef, grant]))
+    const rows = this.selections.get(memberId) ?? new Map<string, SourceProof>()
+    this.selections.set(memberId, rows)
+    for (const fact of baseline.facts) {
+      const grant = retained.get(fact.grantRef)
+      if (grant === undefined || grant.name !== fact.name || grant.declarationDigest !== fact.declarationDigest
+        || !isDeepStrictEqual(grant.sourceIdentity, fact.sourceIdentity)) continue
+      const proof = { ...snapshot(fact.definition), memberId, token: randomUUID() as AgentTeamToolSelectionToken,
+        baselineFact: fact, baselineScope: baseline.scope, valid: true }
+      rows.set(fact.name, proof)
+      this.grants.set(fact.grantRef, proof)
+    }
+  }
+
   private sourceCurrent(proof: SourceProof): boolean {
     if (!proof.valid) return false
     // A baseline fact's object lives at the preset lease scope, invisible to
     // the global registry view: currentness is the producer still resolving
     // this exact object with the same digest — never the global lookup.
     if (proof.baselineFact !== undefined) {
-      const fact = this.deps.baseline?.({ memberId: proof.memberId } as AgentTeamAgentMember)
-        ?.find(grant => grant.grantRef === proof.baselineFact!.grantRef)
-      const current = fact !== undefined && fact.definition.name === proof.definition.name
-        && isDeepStrictEqual(fact.sourceIdentity, proof.baselineFact.sourceIdentity) ? fact.definition : undefined
+      const current = proof.baselineScope === undefined
+        ? this.deps.baseline?.({ memberId: proof.memberId } as AgentTeamAgentMember)
+          ?.find(grant => grant.grantRef === proof.baselineFact!.grantRef)?.definition
+        : this.deps.ctx.tools.get(proof.definition.name, proof.baselineScope)
       if (current !== proof.definition) { proof.valid = false; return false }
       const now = snapshot(current)
       if (now.digest !== proof.digest) { proof.valid = false; return false }
@@ -306,7 +324,9 @@ export class MemberOptionalTools {
       // A baseline proof is not registry-current (the object is invisible to
       // the global view), so it carries its fact: sourceCurrent re-asks the
       // producer instead of the registry.
-      const proof = { ...this.reuseOrMint(rows, member.memberId, definition, undefined), baselineFact: grant }
+      const baselineScope = this.grants.get(grant.grantRef)?.baselineScope
+      const proof = { ...this.reuseOrMint(rows, member.memberId, definition, undefined), baselineFact: grant,
+        ...(baselineScope === undefined ? {} : { baselineScope }) }
       proof.valid = true
       rows.set(name, proof)
       baselineAccepted.push({ ...grant, token: proof.token })
@@ -463,10 +483,18 @@ export class MemberOptionalTools {
         })) return rejection('selection-expired')
       // Restore answers with this read's own accepted facts in token order: the
       // grantRef survives and the identity is the one the read proved.
-      return { kind: 'resolved',
-        grants: snapshot.baseline.map(grant => ({ grantRef: grant.grantRef, name: grant.name,
-          declarationDigest: grant.declarationDigest, sourceIdentity: grant.sourceIdentity })),
-        legacyGrants: [] }
+      const grants = snapshot.baseline.map(grant => ({ grantRef: grant.grantRef, name: grant.name,
+        declarationDigest: grant.declarationDigest, sourceIdentity: grant.sourceIdentity }))
+      const pending: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []
+      for (const [index, fact] of snapshot.baseline.entries()) {
+        const grant = grants[index]!
+        const proof = [...this.selections.get(prior.memberId)?.values() ?? []]
+          .find(value => value.token === fact.token && value.definition === fact.definition)
+        if (proof === undefined || !this.sourceCurrent(proof)) return rejection('selection-expired')
+        pending.push({ grant, proof })
+      }
+      this.pendingGrants.set(acceptance, pending)
+      return { kind: 'resolved', grants, legacyGrants: [] }
     }
     const grants: AgentTeamUnifiedToolGrant[] = []
     const pending: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []

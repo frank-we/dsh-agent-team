@@ -4,7 +4,9 @@
 
 显式的 `team-member` preset 是唯一的 Team Member composition。它含一整套 coding capability rows：shell、filesystem/search、web search 与 fetch。还有 background jobs、skill 加载工具、compaction。skill 发现本身不是 preset row。每个 Member 的 provider 由 Host 注册在自己的 agent scope 上（见 Host authority）。另有 Team collaboration guidance/tools、Harness Workspace instruction discovery，和有界的 private-memory reference context。普通 Sessions 留在这个 isolated roster 之外。它们拿不到 Team prompt sections、tools 或 Member memory。
 
-每个 Member 默认只获准使用 preset 工具与 `working_directory`；`capabilities.tools.allow` 只缩减这份基线。新增全局工具须由 Human 单独明确授权，七个 Team 工具与 `working_directory` 始终保留。
+pre-unified Member 初始只获准使用 preset 工具与 `working_directory`；旧 `capabilities.tools.allow` 只缩减这份基线。创建与启动 adoption 会从 exact retained preset scope、已观察 Loader entry 与 declaration digest 解析可管理 preset rows，并写入 unified selection。
+
+提交后，只有 unified grants 能授权可撤的 preset／optional rows。选择变更或清空会在 turn boundary 收敛真实 wrapper 面。七个 Team 工具与 `working_directory` 仍属固定 policy，旧 allow-list 不再构成平行权威。新增全局工具须由 Human 单独明确授权。
 
 新增授权复用当前已注册的 Host 全局定义，不加载或配置插件。Team 在 Agent 自有作用域安装包装，保留原工具元数据与执行管线；进入原 body 紧前核 exact Agent、Session、有效 grant 与原定义。定义被替换后须重新确认；授予不改变普通 Session 或其他 Member。
 

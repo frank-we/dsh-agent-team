@@ -113,10 +113,14 @@ export class MemberRuntime {
     // Drop unknown names instead of failing activation: a Harness upgrade renaming a tool must not make the Member unavailable. The warning carries the known-name digest for diagnosing drift.
     const known = [...bindings.keys()]
     const knownSet = new Set(known)
-    const dropped = (configured ?? []).filter(name => !knownSet.has(name))
+    const preUnified = member.toolSelection?.authority !== 'unified'
+    const dropped = preUnified ? (configured ?? []).filter(name => !knownSet.has(name)) : []
     this.setCapabilityWarnings(member.memberId, dropped.map(name => ({ name, knownNames: known })))
+    // The old capability allow-list is authoritative only before adoption. A
+    // unified Member's revocable preset rows arrive through optionalDefinitions
+    // from exact durable grants, while fixed Team/directory tools stay here.
     const allow = [...new Set([
-      ...(configured ?? known).filter(name => knownSet.has(name)),
+      ...preUnified ? (configured ?? known).filter(name => knownSet.has(name)) : [],
       ...AGENT_TEAM_TOOL_NAMES,
       // An allow-list narrows capability, not the checkout the Member works in, so `working_directory` survives like the Team tools.
       ...knownSet.has('working_directory') ? ['working_directory'] : [],

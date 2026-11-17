@@ -753,6 +753,7 @@ const memberToolAdopted: Op<'team/member-tool-adopted'> = {
       requestId: requestId('request:protocol-tool-adopted'),
       memberId,
       expectedSelectionVersion: 0 as import('../src/types.ts').AgentTeamToolSelectionVersion,
+      allowSnapshot: ['bash'],
       baseline: { outcome: 'complete', grants: [] },
       grants: [{
         grantRef: 'tool-grant:protocol-baseline' as import('../src/types.ts').AgentTeamToolGrantRef,

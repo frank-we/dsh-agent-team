@@ -28,7 +28,7 @@ Member 可携带持久能力意图（`capabilities.tools.allow`、`capabilities.
 
 新增工具由 owner Peer 明确授予，独立于基线 capabilities 存储。Host 目录、窄版本提交、准确定义执行包装、重新确认与应用状态见 [Host authority](../../docs/architecture/host-authority.zh.md#member-capabilities-与-skills)。保存不唤醒 Member，不改变普通 Session 或原插件。
 
-每个 Member 默认限制为使用 preset 工具与 `working_directory`，未配置 `tools.allow` 时也生效。allow-list 只能缩减范围，保留七个 Team tools 与 `working_directory`；范围外的名字产生 warning。后来插件添加的工具会从请求中滤除，调用也会被拒绝；同名替换会使请求组装失败。其他插件的提示仍然可见，不会因此阻止对话。检查与限制见 [Tools and preset](../../docs/architecture/tools-and-preset.zh.md)。对 live Member 的编辑在 turn 边界同 Session 换装 restriction，后续 lifecycle 操作在其后排队。激活失败只使该 Member 不可用。
+pre-unified Member 默认限制为使用 preset 工具与 `working_directory`，未配置 `tools.allow` 时也生效；旧 allow-list 只缩减 adoption 前的 baseline。创建与启动 adoption 会把每个 exact、可管理的 preset row 写入 unified selection。此后只有 unified grants 能授权可撤的 preset／optional rows，七个 Team tools 与 `working_directory` 仍属固定 policy；清除 grant 会在同一 Session 的 turn boundary 移除真实 wrapper。旧账范围外的名字产生 warning。后来插件添加的工具会从请求中滤除，调用也会被拒绝；同名替换会使请求组装失败。其他插件的提示仍然可见，不会因此阻止对话。检查与限制见 [Tools and preset](../../docs/architecture/tools-and-preset.zh.md)。后续 lifecycle 操作在编辑之后排队。激活失败只使该 Member 不可用。
 
 Skills 是 Member 私有的：preset 不带共享 skill-filesystem row，Host 为每个 Member 注册一个 provider，只扫插件内置的只读 core skills（`packages/agent-team/core-skills/`——`member-skill-manager` meta skill，全部 skill 写作/安装/credentials 引导都在它里面）加该 Member 可写的私有 `skills/` 目录（排除默认 roots）。安装就是往自己目录写——目录形态 `skills/<name>/SKILL.md` + 可选 references/scripts，或平铺 `.md`——有意不提供上传 Remote。persona 只陈述私有空间物理事实，meta skill 的 description 负责"涉及 skill 管理工作时先读我"。`skills.allow` 通过已挂载 provider 上同一 turn 边界换装的 live selection swap 过滤 catalog；自装后的发现由 filesystem watcher 驱动。
 

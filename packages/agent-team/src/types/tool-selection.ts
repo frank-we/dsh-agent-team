@@ -83,6 +83,8 @@ export interface AgentTeamMemberToolAdoption {
   readonly requestId: AgentTeamRequestId
   readonly memberId: AgentTeamMemberId
   readonly expectedSelectionVersion: AgentTeamToolSelectionVersion
+  /** The exact old tools allow-list the Host resolved; any later writer conflicts. */
+  readonly allowSnapshot: readonly string[]
   /** The Host's full resolution of the old effective baseline; `refused` adopts nothing. */
   readonly baseline: import('./tool-catalog-contract.ts').AgentTeamBaselineResolution
   /** Newly unified grants: every one carries a proven source identity. */

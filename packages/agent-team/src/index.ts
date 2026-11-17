@@ -21,7 +21,7 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
 import type {} from '@deepseek-ai/dsh-app-boot'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import { scopeOf } from '@deepseek-ai/dsh-scope'
+import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import { Session, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
@@ -31,7 +31,8 @@ import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
 import { MemberOptionalTools } from './member-optional-tools.ts'
 import { observerFor } from './tool-source-observation.ts'
-import { resolveAdoption, declarationDigestOf, type AgentTeamBaselineSourceFact, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
+import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
+import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
 import { ToolSourcePool } from './tool-source-pool.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import { DomainFacility, type Domain } from '@deepseek-ai/dsh-storage-domain'
@@ -659,6 +660,10 @@ export default class AgentTeam extends TypertRemoteService {
    * instance's participation, detached on dispose so a reload gap fails closed.
    */
   private sessionModelSubmission: SessionModelSubmissionAdapter | undefined
+  private readonly presetBaselines = new PresetBaselineFacts({
+    ctx: this.ctx,
+    requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
+  })
   private readonly memberRuntime: MemberRuntime = new MemberRuntime({
     ctx: this.ctx,
     liveMemberContext: memberId => this.liveContextFor(memberId),
@@ -674,8 +679,9 @@ export default class AgentTeam extends TypertRemoteService {
     member: memberId => this.ledger?.getMember(memberId),
     agent: memberId => this.handles.get(memberId)?.agent,
     accepting: () => this.accepting,
-    forbidden: memberId => new Set([...this.memberRuntime.baselineNames(memberId), ...this.optionalForbidden.get(memberId) ?? []]),
+    forbidden: memberId => this.optionalToolConflicts(memberId),
     pool: () => this.toolSourcePool,
+    baseline: member => this.currentBaselineFacts(member),
     changed: memberId => {
       const member = this.ledger?.getMember(memberId)
       if (member !== undefined) this.emitMemberPresenceChanged(member)
@@ -1424,6 +1430,24 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
+  private optionalToolConflicts(memberId: AgentTeamMemberId): ReadonlySet<string> {
+    const member = this.ledger?.getMember(memberId)
+    if (member?.toolSelection?.authority === 'unified') {
+      return new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
+    }
+    return new Set([...this.memberRuntime.baselineNames(memberId), ...this.optionalForbidden.get(memberId) ?? []])
+  }
+
+  private currentBaselineFacts(member: AgentTeamAgentMember) {
+    const handle = this.handles.get(member.memberId)
+    const scope = handle === undefined ? undefined : scopeOf(handle.agent.ctx)
+    if (scope === undefined) return undefined
+    const presetScope = scopeParentOf(scope)
+    if (presetScope === undefined) return undefined
+    const baseline = this.presetBaselines.atScope(member, presetScope)
+    return baseline.outcome === 'complete' ? baseline.facts : undefined
+  }
+
   /**
    * Adopt every still-pre-unified Member once per boot, before any of them
    * activates. The request id is deterministic per Member (`memberId` is the
@@ -1437,26 +1461,40 @@ export default class AgentTeam extends TypertRemoteService {
       if (member.state !== 'enabled') continue
       // The unified authority already governs this Member: adoption is done.
       if (member.toolSelection?.authority === 'unified') continue
-      const requestId = `agent-team:tool-adoption:v1:${member.memberId}` as AgentTeamRequestId
       try {
-        const resolution = await this.resolveStartupAdoption(member)
-        const result = await ledger.adoptMemberToolSelection({
-          requestId, actor: agentTeamHumanActor(), memberId: member.memberId,
-          expectedSelectionVersion: member.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion,
-          baseline: resolution.baseline, grants: resolution.grants, legacyGrants: resolution.legacyGrants,
-        })
-        if (result.committed && result.value.kind === 'adopted') this.emitCommitted(result.value.receipt)
-        if (result.value.kind === 'adopted' || result.value.kind === 'unchanged') {
-          // The unified authority took over before this Member's Agent exists:
-          // scheduling here is a no-op until activation mounts one, and the
-          // activation's own `schedule` covers the mounted generation.
-          this.optionalTools.schedule(member.memberId)
-        }
+        await this.enqueueLifecycle(member.memberId, () => this.adoptPreUnifiedMember(ledger, member))
       } catch (error) {
         // One Member's fault must not fail the boot: the Member stays
         // pre-unified and the old paths keep serving; the next startup retries.
         this.ctx.logger.warn(`agent-team: tool adoption for member '${member.handle}' did not complete: ${error instanceof Error ? error.message : String(error)}`)
       }
+    }
+  }
+
+  /** One startup adoption owned by the Member lifecycle chain and shutdown drain. */
+  private async adoptPreUnifiedMember(ledger: AgentTeamLedger, member: AgentTeamAgentMember): Promise<void> {
+    const requestId = `agent-team:tool-adoption:v1:${member.memberId}` as AgentTeamRequestId
+    const resolved = await this.resolveStartupAdoption(member)
+    if (!this.accepting) return
+    const current = ledger.getMember(member.memberId)
+    if (current === undefined || current.state !== 'enabled' || current.sessionId !== member.sessionId
+      || current.toolSelection?.authority === 'unified') return
+    const result = await ledger.adoptMemberToolSelection({
+      requestId, actor: agentTeamHumanActor(), memberId: member.memberId,
+      expectedSelectionVersion: member.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion,
+      allowSnapshot: [...member.capabilities?.tools?.allow ?? []],
+      baseline: resolved.resolution.baseline, grants: resolved.resolution.grants,
+      legacyGrants: resolved.resolution.legacyGrants,
+    })
+    if (result.committed && result.value.kind === 'adopted') {
+      this.emitCommitted(result.value.receipt)
+      this.optionalTools.adoptBaselineFacts(member.memberId, resolved.facts)
+    }
+    if (result.value.kind === 'adopted' || result.value.kind === 'unchanged') {
+      // The unified authority took over before this Member's Agent exists:
+      // scheduling here is a no-op until activation mounts one, and the
+      // activation's own `schedule` covers the mounted generation.
+      this.optionalTools.schedule(member.memberId)
     }
   }
 
@@ -1466,39 +1504,26 @@ export default class AgentTeam extends TypertRemoteService {
    * exact runtime proofs (the optional tools' own proof table, from the same
    * process that decoded them).
    */
-  private async resolveStartupAdoption(member: AgentTeamAgentMember): Promise<AgentTeamAdoptionResolution> {
-    const lease = await this.ctx.agentPresets.acquireScope(member.presetId)
-    try {
-      const observer = observerFor()
-      const facts: AgentTeamBaselineSourceFact[] = []
-      for (const { name } of this.ctx.tools.schemas(lease.key)) {
-        const definition = this.ctx.tools.get(name, lease.key)
-        if (definition === undefined || (name !== 'working_directory' && definition === this.ctx.tools.get(name))) continue
-        const record = observer?.sourceOf(definition)
-        const entryId = name === 'working_directory' ? member.presetId : record?.entryId
-        if (entryId === undefined || entryId.trim() === '') {
-          // The startup path must not fabricate a provenance: a refused
-          // baseline keeps the old paths serving.
-          return { baseline: { outcome: 'refused', reason: 'baseline-unresolved' }, grants: [], legacyGrants: [] }
-        }
-        facts.push({
-          grantRef: `tool-grant:baseline-${name}` as never,
-          name, declarationDigest: declarationDigestOf(definition),
-          sourceIdentity: { kind: 'baseline', presetId: member.presetId, pluginEntryId: entryId },
-          definition,
-        })
-      }
-      return resolveAdoption({
-        capabilities: member.capabilities,
-        savedSelection: member.toolSelection,
-        baseline: () => facts,
-        requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
-        expectedPresetId: member.presetId,
-        legacyProofs: this.optionalTools.proofTable(member.memberId),
-        globalDefinition: name => this.ctx.tools.get(name),
-        observer,
-      })
-    } finally { await lease[Symbol.asyncDispose]() }
+  private async resolveStartupAdoption(member: AgentTeamAgentMember): Promise<{
+    readonly resolution: AgentTeamAdoptionResolution
+    readonly facts: AgentTeamPresetBaselineFacts
+  }> {
+    await using lease = await this.presetBaselines.acquire(member)
+    const facts = lease.baseline
+    if (facts.outcome === 'refused') {
+      return { resolution: { baseline: { outcome: 'refused', reason: facts.reason }, grants: [], legacyGrants: [] }, facts }
+    }
+    const resolution = resolveAdoption({
+      capabilities: member.capabilities,
+      savedSelection: member.toolSelection,
+      baseline: () => facts.facts,
+      requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
+      expectedPresetId: member.presetId,
+      legacyProofs: this.optionalTools.proofTable(member.memberId),
+      globalDefinition: name => this.ctx.tools.get(name),
+      observer: observerFor(),
+    })
+    return { resolution, facts }
   }
 
   /**
@@ -1770,8 +1795,11 @@ export default class AgentTeam extends TypertRemoteService {
       // baseline creates nothing (the ledger refuses the whole operation), and
       // a complete one mints the identity-proven grants at version 1.
       const baseline = await this.resolveCreationBaseline(member)
-      const result = await ledger.addMember({ ...request, actor: agentTeamHumanActor(), member, baseline })
-      if (result.committed) this.emitCommitted(result.value.receipt)
+      const result = await ledger.addMember({ ...request, actor: agentTeamHumanActor(), member, baseline: baseline.resolution })
+      if (result.committed) {
+        this.emitCommitted(result.value.receipt)
+        this.optionalTools.adoptBaselineFacts(member.memberId, baseline.facts)
+      }
       const stored = result.value.member
       if (!this.handles.has(stored.memberId)) await this.activateMember(stored, workspace.path)
       // Creation seeds exactly the creation Workspace participation; attach it
@@ -1787,42 +1815,25 @@ export default class AgentTeam extends TypertRemoteService {
    * same derivation the runtime's tool policy mounts. Any row that cannot
    * prove its stable identity refuses the whole resolution (zero creation).
    */
-  private async resolveCreationBaseline(member: AgentTeamAgentMember): Promise<AgentTeamBaselineResolution> {
-    const lease = await this.ctx.agentPresets.acquireScope(member.presetId)
-    try {
-      const observer = observerFor()
-      const facts: AgentTeamBaselineSourceFact[] = []
-      for (const { name } of this.ctx.tools.schemas(lease.key)) {
-        const definition = this.ctx.tools.get(name, lease.key)
-        // The preset view also inherits Host tools: only the preset's own rows
-        // and the explicitly shared directory tool belong to the Member's
-        // baseline (the same derivation the runtime mounts its bindings from).
-        if (definition === undefined || (name !== 'working_directory' && definition === this.ctx.tools.get(name))) continue
-        const record = observer?.sourceOf(definition)
-        const entryId = name === 'working_directory' ? member.presetId : record?.entryId
-        // A row without a stable Loader entry id has no provenance: the whole
-        // resolution refuses rather than minting one.
-        if (entryId === undefined || entryId.trim() === '') {
-          return { outcome: 'refused', reason: 'baseline-unresolved' }
-        }
-        facts.push({
-          grantRef: `tool-grant:baseline-${name}` as never,
-          name, declarationDigest: declarationDigestOf(definition),
-          sourceIdentity: { kind: 'baseline', presetId: member.presetId, pluginEntryId: entryId },
-          definition,
-        })
-      }
-      const resolution = resolveAdoption({
-        capabilities: member.capabilities,
-        savedSelection: undefined,
-        baseline: () => facts,
-        requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
-        expectedPresetId: member.presetId,
-        globalDefinition: name => this.ctx.tools.get(name),
-        observer,
-      })
-      return resolution.baseline
-    } finally { await lease[Symbol.asyncDispose]() }
+  private async resolveCreationBaseline(member: AgentTeamAgentMember): Promise<{
+    readonly resolution: AgentTeamBaselineResolution
+    readonly facts: AgentTeamPresetBaselineFacts
+  }> {
+    await using lease = await this.presetBaselines.acquire(member)
+    const facts = lease.baseline
+    if (facts.outcome === 'refused') {
+      return { resolution: { outcome: 'refused', reason: facts.reason }, facts }
+    }
+    const resolved = resolveAdoption({
+      capabilities: member.capabilities,
+      savedSelection: undefined,
+      baseline: () => facts.facts,
+      requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
+      expectedPresetId: member.presetId,
+      globalDefinition: name => this.ctx.tools.get(name),
+      observer: observerFor(),
+    })
+    return { resolution: resolved.baseline, facts }
   }
 
   /** Commit suspended intent, then dispose the owned AgentHandle; the Session stays. */
@@ -2469,18 +2480,13 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireAccepting()
     const member = this.requireLedger().getMember(request.memberId)
     if (member === undefined || member.state === 'inactive' || member.state === 'archived') throw new Error('Member is not editable')
-    const lease = await this.ctx.agentPresets.acquireScope(member.presetId)
-    try {
-      const forbidden = new Set(this.memberRuntime.baselineNames(member.memberId))
-      for (const schema of this.ctx.tools.schemas(lease.key)) {
-        if (this.ctx.tools.get(schema.name, lease.key) !== this.ctx.tools.get(schema.name)) forbidden.add(schema.name)
-      }
-      this.optionalForbidden.set(member.memberId, forbidden)
-      this.requireAccepting()
-      const latest = this.requireLedger().getMember(request.memberId)
-      if (latest === undefined || latest.state === 'inactive' || latest.state === 'archived') throw new Error('Member is not editable')
-      return this.optionalTools.catalog(latest, forbidden)
-    } finally { await lease[Symbol.asyncDispose]() }
+    await using lease = await this.presetBaselines.acquire(member)
+    this.requireAccepting()
+    const latest = this.requireLedger().getMember(request.memberId)
+    if (latest === undefined || latest.state === 'inactive' || latest.state === 'archived') throw new Error('Member is not editable')
+    const forbidden = this.optionalToolConflicts(member.memberId)
+    this.optionalForbidden.set(member.memberId, forbidden)
+    return this.optionalTools.catalog(latest, forbidden)
   }
 
   /** Save only optional-tool intent; application never wakes the Member. */
