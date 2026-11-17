@@ -164,17 +164,18 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
       readerEpoch.current += 1
     }
   }, [memberId, workspaceId, memberToolOptions, read])
-  // The catalog, saved intent, and application states move with the Workspace-scope invalidation stream and carry no
-  // payload, so a wake means re-read. Tool invalidation itself rides the presence scope (a proof failure emits
-  // `reportChanged` through the presence epoch, never a workspace commit), so the same re-read also follows a
-  // presence wake — an uninstall must reach an open dialog instead of waiting for the next reopen. An unreadable
-  // stream is the dialog's shared notice, not this field's.
-  useEffect(() => subscribeChanges({ kind: 'workspace', workspaceId }, update => {
-    if (update.type !== 'failed') void read()
-  }), [subscribeChanges, read, workspaceId])
-  useEffect(() => subscribeChanges({ kind: 'presence', workspaceId }, update => {
-    if (update.type !== 'failed') void read()
-  }), [subscribeChanges, read, workspaceId])
+  // The Host's real catalog invalidation channel (M4b.1b): pool publish, removal, and definition invalidation advance
+  // the Host-owned `toolCatalogEpoch` and wake exactly the `{ kind: 'tool-catalog' }` scope — carrying no payload, so
+  // a wake means re-read. The workspace and presence scopes are other domains' channels and never move this field's
+  // catalog again: a tool invalidation is Host-atomic and needs no proxy wake. A failed stream is kept honest the way
+  // any other read failure is — it becomes this field's failed face through the read's own error, never a silent
+  // assumption that the open catalog is still current.
+  useEffect(() => subscribeChanges({ kind: 'tool-catalog' }, () => {
+    // Both arms of a failed stream re-read: the baseline of the recovered stream answers the wake the failure
+    // swallowed, and a failed dispatch is an invalidation the dialog must not ride silently — the read itself
+    // decides what the dialog faces, and its failure lands as the field's own failed face, not a stale catalog.
+    void read()
+  }), [subscribeChanges, read])
   // Only a read retires a draft: the rows follow the saved selection until the Human edits them, and follow again
   // after every completed submission — never an optimistic guess about what the Host accepted. A read never rewrites a
   // token the Human already clicked: the draft keeps the credential it was built from and lets the Host refuse it.

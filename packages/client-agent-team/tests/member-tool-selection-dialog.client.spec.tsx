@@ -328,10 +328,10 @@ describe('edit-Agent unified tool area', () => {
     const dialog = await openEditor(b)
     await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
     fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
-    // A definition change minted new tokens and the wake re-read them; the draft still carries the clicked token.
+    // A definition change minted new tokens and the real catalog wake re-read them; the draft still carries the clicked token.
     const readsBefore = b.memberToolOptions.mock.calls.length
     b.rotateToolTokens()
-    b.publishWorkspaceUpdate()
+    b.publishToolCatalogUpdate()
     await waitFor(() => { expect(b.memberToolOptions.mock.calls.length).toBeGreaterThan(readsBefore) })
     fireEvent.click(saveButton(dialog))
     await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
@@ -486,7 +486,7 @@ describe('edit-Agent unified tool area', () => {
     // The Host`s explicit row link arrives on a re-read: the row's own link replaces the old grant for this clicked
     // candidate — the old ref is left out of the payload and only the token the Human clicked goes out.
     b.seedToolOptions([selectable('timer_agent', { savedRef: 'saved:timer_agent' })])
-    b.publishWorkspaceUpdate()
+    b.publishToolCatalogUpdate()
     await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent').checked).toBe(true) })
     expect(saveButton(dialog).hasAttribute('disabled')).toBe(false)
     fireEvent.click(saveButton(dialog))
@@ -565,7 +565,7 @@ describe('edit-Agent unified tool area', () => {
     // The Human drafts a new grant, and the catalog re-read no longer carries that candidate at all.
     fireEvent.click(toolCheckbox(dialog, 'timer_agent_run'))
     b.seedToolOptions([selectable('timer_agent')])
-    b.publishWorkspaceUpdate()
+    b.publishToolCatalogUpdate()
     await waitFor(() => { expect(b.memberToolOptions.mock.calls.length).toBeGreaterThan(1) })
     // The vanished selection stays a visible, removable draft row with its own sentence — never a silent gate.
     expect(await within(region).findByText('所选工具当前不在可授目录中，不能授予：timer_agent_run')).toBeTruthy()
@@ -576,18 +576,65 @@ describe('edit-Agent unified tool area', () => {
     await b.runtime.dispose()
   })
 
-  it('re-reads the catalog on a presence wake while the dialog stands open', async () => {
+  it('re-reads the catalog on a real tool-catalog wake while the dialog stands open, and never on a workspace or presence proxy wake', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openEditor(b)
     const region = toolRegion(dialog)
     await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
-    // The Host reports tool invalidation on the presence scope (proof failure -> reportChanged), not workspace.
+    await b.changeSubscriptionsReady()
+    // The Host reports tool invalidation only on its own `{ kind: 'tool-catalog' }` scope (M4b.1b): a workspace
+    // commit or a presence edge moves another domain and must not re-read this catalog.
     const readsBefore = b.memberToolOptions.mock.calls.length
-    b.seedToolOptions([])
+    b.publishWorkspaceUpdate()
     b.publishPresence()
+    await b.changeSubscriptionsReady()
+    await new Promise(resolve => { setTimeout(resolve, 30) })
+    expect(b.memberToolOptions.mock.calls.length).toBe(readsBefore)
+    // The real wake arrives: the re-read carries the new catalog, so an open dialog never keeps showing the
+    // uninstalled tool as grantable.
+    b.seedToolOptions([])
+    b.publishToolCatalogUpdate()
     await waitFor(() => { expect(b.memberToolOptions.mock.calls.length).toBeGreaterThan(readsBefore) })
-    // The re-read carries the new catalog: the empty-catalog sentence replaces the rows, so an open dialog never
-    // keeps showing the uninstalled tool as grantable.
+    await waitFor(() => { expect(region.textContent).toContain('当前没有可分配的工具') })
+    expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('republishes a pool row through the real channel without auto-selecting it or disturbing a held draft', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
+    await b.changeSubscriptionsReady()
+    // The Human clicks a candidate; the catalog then republishes with an added row and rotated tokens.
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent_run'))
+    b.seedToolOptions([
+      ...b.seedToolOptionsSnapshot(),
+      selectable('new_pool_tool'),
+    ])
+    b.rotateToolTokens()
+    b.publishToolCatalogUpdate()
+    await waitFor(() => { expect(within(region).getByRole('checkbox', { name: 'new_pool_tool' })).toBeTruthy() })
+    // The new row arrives unselected (新增项不自动进入 saved), and the Human's own click keeps its intent.
+    expect(toolCheckbox(dialog, 'new_pool_tool').checked).toBe(false)
+    expect(toolCheckbox(dialog, 'timer_agent_run').checked).toBe(true)
+    await b.runtime.dispose()
+  })
+
+  it('keeps the catalog honest on a failed tool-catalog stream: the re-read lands after recovery', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
+    await b.changeSubscriptionsReady()
+    // An invalidation the dialog never saw must not leave the open rows as if they were current: the failed
+    // dispatch is answered by a read whose outcome is whatever the Host answers now — the failed read face when
+    // the transport is down, the fresh catalog once the stream recovers.
+    b.seedToolOptions([])
+    b.failChanges('tool catalog stream lost')
+    await waitFor(() => { expect(region.textContent).not.toContain('timer_agent 的描述') })
+    b.recoverChanges()
+    await b.changeSubscriptionsReady()
     await waitFor(() => { expect(region.textContent).toContain('当前没有可分配的工具') })
     expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull()
     await b.runtime.dispose()

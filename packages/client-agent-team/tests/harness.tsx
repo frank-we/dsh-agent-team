@@ -492,6 +492,8 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   /** The tokens this read minted, resolved by the write through the typed map — never by probing a token string. */
   let mintedTokens = new Map<string, { readonly name: string; readonly sourceIdentity: AgentTeamToolSourceIdentity; readonly sourceEvidence?: AgentTeamToolSourceEvidence }>()
   const seedToolOptions = (rows: ToolCatalogSeed): void => { toolCatalogSeed = rows }
+  /** What the doubled Host currently holds as the catalog rows, so a spec can republish `existing + one row`. */
+  const seedToolOptionsSnapshot = (): ToolCatalogSeed => toolCatalogSeed
   const seedToolState = (next: Partial<ToolStateSeed>): void => { toolStateSeed = { ...toolStateSeed, ...next } }
   const rotateToolTokens = (): void => { toolTokenSalt += 1 }
   /** The write-then-saved assertion seam: what the doubled Host currently holds as the Member's saved selection. */
@@ -713,6 +715,13 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const publishGlobalUpdate = (): void => {
     changeVersion += 1
     for (const waiter of changeWaiters) if (waiter.request.scope === undefined) waiter.wake()
+  }
+  // The Host's real catalog invalidation (M4b.1b): a pool publish/removal or definition change advances the
+  // Host-owned epoch and wakes exactly the `{ kind: 'tool-catalog' }` scope — workspace, presence, and scope-less
+  // projection waiters stay parked, so a spec can prove the dialog no longer rides proxy channels.
+  const publishToolCatalogUpdate = (): void => {
+    changeVersion += 1
+    for (const waiter of changeWaiters) if (waiter.request.scope?.kind === 'tool-catalog') waiter.wake()
   }
   const connection = {
     generation: {
@@ -1221,5 +1230,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, seedToolOptions, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, toolSavedGrants, failMember }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, publishToolCatalogUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, seedToolOptions, seedToolOptionsSnapshot, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, toolSavedGrants, failMember }
 }
