@@ -5,18 +5,30 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { AgentTeamToolChoiceResolution } from './ledger.ts'
+import { observerFor } from './tool-source-observation.ts'
 import { ToolSourceRetirementError } from './tool-source-pool.ts'
 import type { AgentTeamToolSourceGenerationId, PoolToolCandidate, PoolToolLease, ToolSourcePool } from './tool-source-pool.ts'
 import type {
   AgentTeamAgentMember,
   AgentTeamMemberId,
+  AgentTeamMemberToolOptionsContract,
   AgentTeamMemberToolOptionsResult,
+  AgentTeamSavedUnavailableToolOption,
+  AgentTeamSavedToolSelection,
+  AgentTeamToolCandidateRef,
+  AgentTeamToolCatalogOption,
+  AgentTeamToolCatalogRevision,
+  AgentTeamCorruptUnavailableToolOption,
+  AgentTeamLegacyToolOption,
   AgentTeamToolChoice,
+  AgentTeamToolEffective,
   AgentTeamToolGrant,
   AgentTeamToolGrantRef,
+  AgentTeamLegacyToolGrant,
   AgentTeamToolSelectionToken,
   AgentTeamToolSelectionVersion,
   AgentTeamToolOption,
+  AgentTeamToolSourceIdentity,
 } from './types.ts'
 
 interface DefinitionSnapshot {
@@ -40,6 +52,15 @@ interface Binding {
   readonly proof: SourceProof
   readonly wrapper: ToolDefinition
 }
+
+/** One proven current source fact the catalog may project; only the non-duplicate branch carries a mintable token. */
+type CandidateFact = {
+  readonly name: string
+  readonly definition: ToolDefinition
+  readonly digest: string
+  readonly identity: AgentTeamToolSourceIdentity
+  readonly candidateRef: AgentTeamToolCandidateRef
+} & ({ readonly duplicate: true } | { readonly duplicate: false; readonly token: AgentTeamToolSelectionToken })
 interface Mount {
   readonly agent: Agent
   scope: Scope
@@ -176,6 +197,131 @@ export class MemberOptionalTools {
         : agent !== undefined && (saved.grants.length === 0 && mount === undefined || mounted) ? { kind: 'applied' as const }
           : { kind: 'pending' as const }
     return { saved, options, effective, application }
+  }
+
+  /**
+   * Project the next-contract catalog from real runtime and source facts.
+   * Only a current pool candidate, or a global registration this process's
+   * observer saw with an exact object and a Loader entry id, may carry a
+   * token: an unverifiable source projects no authorizable row and mints no
+   * identity. A pool candidate whose name a required row or an offered global
+   * object already carries is a proven `duplicate-name` row. Saved grants link
+   * by name *and* exact identity *and* declaration digest — never by name
+   * alone — and a token comes from the same process-local proof table
+   * `options` mints, so a later submission resolves it exactly once.
+   * `baselineDefault` stays `false` here: no manageable-baseline producer
+   * exists yet, and a guessed default is worse than a stated gap.
+   */
+  catalog(member: AgentTeamAgentMember, forbidden: ReadonlySet<string>): AgentTeamMemberToolOptionsContract {
+    this.recheckSources()
+    const rows = this.selections.get(member.memberId) ?? new Map<string, SourceProof>()
+    this.selections.set(member.memberId, rows)
+    const options: AgentTeamToolCatalogOption[] = []
+    for (const name of forbidden) {
+      options.push({ kind: 'required', name, description: this.deps.ctx.tools.get(name)?.description ?? '' })
+    }
+    const candidates: CandidateFact[] = []
+    const observer = observerFor()
+    for (const schema of this.deps.ctx.tools.schemas()) {
+      if (forbidden.has(schema.name)) continue
+      const definition = this.deps.ctx.tools.get(schema.name)!
+      const record = observer?.sourceOf(definition)
+      if (record === undefined || record.scope !== undefined || record.entryId === undefined) continue
+      const proof = this.reuseOrMint(rows, member.memberId, definition, undefined)
+      candidates.push({ name: schema.name, definition, digest: proof.digest, duplicate: false, token: proof.token,
+        candidateRef: `global-tool:${randomUUID()}` as AgentTeamToolCandidateRef,
+        identity: { kind: 'global', pluginEntryId: record.entryId } })
+    }
+    for (const candidate of this.deps.pool?.()?.candidates() ?? []) {
+      const name = candidate.definition.name
+      // A retired generation's candidate is not a source fact any more.
+      if (!candidate.current()) continue
+      const fact = { name, definition: candidate.definition, identity: candidate.sourceIdentity,
+        candidateRef: candidate.candidateRef, digest: snapshot(candidate.definition).digest }
+      if (forbidden.has(name) || candidates.some(offered => offered.name === name)) {
+        candidates.push({ ...fact, duplicate: true })
+        continue
+      }
+      const proof = this.reuseOrMint(rows, member.memberId, candidate.definition, candidate)
+      candidates.push({ ...fact, digest: proof.digest, duplicate: false, token: proof.token })
+    }
+    const saved = member.toolSelection ?? { version: 0 as AgentTeamToolSelectionVersion, grants: [] }
+    const linked = new Map<CandidateFact, AgentTeamToolGrantRef>()
+    const unavailable: AgentTeamSavedUnavailableToolOption[] = []
+    const legacy: AgentTeamLegacyToolOption[] = []
+    const corrupt: AgentTeamCorruptUnavailableToolOption[] = []
+    if (saved.authority === 'unified') {
+      for (const grant of saved.grants) {
+        const identity = (grant as { readonly sourceIdentity?: AgentTeamToolSourceIdentity }).sourceIdentity
+        // A unified grant without identity is damaged history, not a legacy grant.
+        if (identity === undefined) {
+          corrupt.push({ kind: 'corrupt-unavailable', name: grant.name, description: '', grantRef: grant.grantRef,
+            reason: 'unified-source-identity-missing' })
+          continue
+        }
+        const named = candidates.filter(fact => fact.name === grant.name && isDeepStrictEqual(fact.identity, identity))
+        const exact = named.find(fact => fact.duplicate === false && fact.digest === grant.declarationDigest)
+        if (exact !== undefined) { linked.set(exact, grant.grantRef); continue }
+        unavailable.push({ kind: 'saved-unavailable', name: grant.name, description: '', grantRef: grant.grantRef, sourceIdentity: identity,
+          ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: grant.sourceEvidence }),
+          reason: named.some(fact => fact.duplicate) ? 'source-incompatible'
+            : named.length > 0 ? 'confirmation-required' : 'source-missing' })
+      }
+      for (const grant of saved.legacyGrants) legacy.push(this.legacyRow(grant))
+    } else {
+      for (const grant of saved.grants) legacy.push(this.legacyRow(grant))
+    }
+    for (const fact of candidates) {
+      if (fact.duplicate === true) {
+        options.push({ kind: 'incompatible', name: fact.name, description: fact.definition.description, observedSource: fact.identity,
+          reason: { code: 'duplicate-name', detail: `tool '${fact.name}' duplicates a name this Member already carries` } })
+        continue
+      }
+      const ref = linked.get(fact)
+      options.push({ kind: 'selectable', name: fact.name, description: fact.definition.description, sourceIdentity: fact.identity,
+        candidateRef: fact.candidateRef, token: fact.token, baselineDefault: false,
+        ...(ref === undefined ? {} : { savedGrantRef: ref }) })
+    }
+    options.push(...unavailable, ...legacy, ...corrupt)
+    const agent = this.deps.agent(member.memberId)
+    const mount = this.mounts.get(member.memberId)
+    const effective: AgentTeamToolEffective = agent === undefined ? { kind: 'no-live-session' as const }
+      : this.unknown.has(member.memberId) ? { kind: 'unknown' as const }
+        : { kind: 'known' as const, grants: [...(mount?.active && mount.agent === agent ? mount.bindings.values() : [])]
+          .filter(binding => this.bindingCurrent(member.memberId, mount!, binding)).map(binding => binding.grant) }
+    const failure = this.failures.get(member.memberId)
+    // Adopted legacy intent never reached the assembler, so it never asks for confirmation.
+    const confirmation = saved.grants.some(grant => {
+      const proof = this.grants.get(grant.grantRef)
+      return proof === undefined || !this.sourceCurrent(proof)
+    })
+    const mounted = mount !== undefined && mount.active && mount.agent === agent && mount.version === saved.version
+      && saved.grants.every(grant => {
+        const binding = mount.bindings.get(grant.name)
+        return binding !== undefined && binding.grant.grantRef === grant.grantRef && this.bindingCurrent(member.memberId, mount, binding)
+      })
+    const application = failure !== undefined ? { kind: 'failed' as const, detail: failure }
+      : confirmation ? { kind: 'confirmation-required' as const }
+        : agent !== undefined && (saved.grants.length === 0 && mount === undefined || mounted) ? { kind: 'applied' as const }
+          : { kind: 'pending' as const }
+    return { catalogRevision: randomUUID() as AgentTeamToolCatalogRevision, saved, effective, application, options }
+  }
+
+  private legacyRow(grant: AgentTeamLegacyToolGrant): AgentTeamLegacyToolOption {
+    return { kind: 'legacy', name: grant.name, description: '', grantRef: grant.grantRef,
+      ...(grant.sourceIdentity === undefined ? {} : { sourceIdentity: grant.sourceIdentity }),
+      ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: grant.sourceEvidence }) }
+  }
+
+  /** Reuse this Member's existing proof for the exact same source, else mint the next read's credential. */
+  private reuseOrMint(rows: Map<string, SourceProof>, memberId: AgentTeamMemberId, definition: ToolDefinition,
+    candidate: PoolToolCandidate | undefined): SourceProof {
+    const existing = rows.get(definition.name)
+    if (existing !== undefined && existing.candidate === candidate && this.sourceCurrent(existing)) return existing
+    const proof: SourceProof = { ...snapshot(definition), memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true,
+      ...(candidate === undefined ? {} : { generationId: candidate.generationId, candidate }) }
+    rows.set(definition.name, proof)
+    return proof
   }
 
   /** Resolve only this Member's exact current tokens; retained invalid grants preserve intent, not permission. */
