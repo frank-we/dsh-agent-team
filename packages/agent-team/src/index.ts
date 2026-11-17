@@ -219,9 +219,13 @@ import type {
   AgentTeamSubmitMemberModelTargetResult,
   AgentTeamTargetVersion,
   AgentTeamMemberToolOptionsRequest,
-  AgentTeamMemberToolOptionsResult,
+  AgentTeamMemberToolOptionsContract,
   AgentTeamSubmitMemberToolSelectionRequest,
   AgentTeamSubmitMemberToolSelectionResult,
+  AgentTeamMemberToolSelectionSubmission,
+  AgentTeamUnifiedToolSelectionOutcome,
+  AgentTeamSavedToolSelection,
+  AgentTeamToolGrant,
   AgentTeamView,
   AgentTeamViewRequest,
   AgentTeamInboxReminder,
@@ -478,6 +482,12 @@ export function ordinaryNoticeSummary(route: { readonly kind: 'thread' } | { rea
       : `Thread ${address.threadRef}`
   const project = route.kind === 'main' ? ` · Project ${address.projectRef}` : ''
   return `${label}: ${count} unread update${count === 1 ? '' : 's'}${project} · newest at ${newestAt}.`
+}
+
+/** Both collections of one saved selection flattened to the Client's grant names under one version. */
+function flattenSaved(saved: AgentTeamSavedToolSelection): readonly AgentTeamToolGrant[] {
+  return [...saved.grants, ...(saved.authority === 'unified' ? saved.legacyGrants : [])].map(grant => ({
+    grantRef: grant.grantRef, name: grant.name, declarationDigest: grant.declarationDigest }))
 }
 
 /** Whether two delivery contracts are the same one: every field equal, arrays equal in order. */
@@ -2316,8 +2326,9 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** Read optional global tools and the Member's saved and applied selection. */
+  /** Read one Member's unified tool catalog: one frozen contract read from real source facts. */
   @Remote('memberToolOptions')
-  async memberToolOptions(request: AgentTeamMemberToolOptionsRequest): Promise<AgentTeamMemberToolOptionsResult> {
+  async memberToolOptions(request: AgentTeamMemberToolOptionsRequest): Promise<AgentTeamMemberToolOptionsContract> {
     if (!this.isToolSelectionHuman()) throw new Error('Only the owning Human may read Member tool options')
     this.requireAccepting()
     const member = this.requireLedger().getMember(request.memberId)
@@ -2332,33 +2343,54 @@ export default class AgentTeam extends TypertRemoteService {
       this.requireAccepting()
       const latest = this.requireLedger().getMember(request.memberId)
       if (latest === undefined || latest.state === 'inactive' || latest.state === 'archived') throw new Error('Member is not editable')
-      return this.optionalTools.options(latest, forbidden)
+      return this.optionalTools.catalog(latest, forbidden)
     } finally { await lease[Symbol.asyncDispose]() }
   }
 
   /** Save only optional-tool intent; application never wakes the Member. */
   @Remote('submitMemberToolSelection')
-  async submitMemberToolSelection(request: AgentTeamSubmitMemberToolSelectionRequest): Promise<AgentTeamSubmitMemberToolSelectionResult> {
+  async submitMemberToolSelection(request: AgentTeamMemberToolSelectionSubmission): Promise<AgentTeamSubmitMemberToolSelectionResult> {
     if (!this.isToolSelectionHuman()) return { kind: 'rejected', reason: 'unauthorized' }
     if (!this.accepting || this.ledger === undefined) return { kind: 'rejected', reason: 'host-not-ready' }
+    const member = this.ledger.getMember(request.memberId)
+    if (member === undefined || member.state === 'inactive' || member.state === 'archived') {
+      return { kind: 'rejected', reason: 'member-unavailable' }
+    }
+    // Pre-unified Members keep unified editing closed until adoption (M3b.3) opens it.
+    if (member.toolSelection?.authority !== 'unified') return { kind: 'rejected', reason: 'invalid-request' }
     const write = this.commitToolSelection(request)
     this.toolSelectionWrites.add(write)
     try { return await write }
     finally { this.toolSelectionWrites.delete(write) }
   }
 
-  private async commitToolSelection(request: AgentTeamSubmitMemberToolSelectionRequest): Promise<AgentTeamSubmitMemberToolSelectionResult> {
+  private async commitToolSelection(request: AgentTeamMemberToolSelectionSubmission): Promise<AgentTeamSubmitMemberToolSelectionResult> {
     const ledger = this.requireLedger()
     const acceptance = Symbol('optional tool acceptance')
     try {
-      const outcome = await ledger.submitMemberToolSelection({ ...request, actor: agentTeamHumanActor(),
-        resolve: member => this.accepting ? this.optionalTools.resolve(acceptance, member, request.selected)
+      const outcome = await ledger.replaceUnifiedToolSelection({ ...request, actor: agentTeamHumanActor(),
+        resolve: prior => this.accepting ? this.optionalTools.resolveSubmission(prior, request)
           : { kind: 'rejected', reason: 'host-not-ready' } })
       this.optionalTools.settleAcceptance(acceptance, request.memberId)
       if (outcome.committed && outcome.value.kind === 'accepted') this.emitCommitted(outcome.value.receipt)
       if (outcome.value.kind === 'accepted' || outcome.value.kind === 'unchanged') this.optionalTools.schedule(request.memberId)
-      return outcome.value
+      return this.mapUnifiedOutcome(outcome.value)
     } finally { this.optionalTools.settleAcceptance(acceptance, request.memberId) }
+  }
+
+  /** Flatten the unified outcome for the current Client surface: conflict shows both collections' names under one version. */
+  private mapUnifiedOutcome(outcome: AgentTeamUnifiedToolSelectionOutcome): AgentTeamSubmitMemberToolSelectionResult {
+    if (outcome.kind === 'conflict') {
+      return { kind: 'conflict', saved: flattenSaved(outcome.saved), selectionVersion: outcome.selectionVersion }
+    }
+    if (outcome.kind === 'accepted') {
+      return { kind: 'accepted', saved: flattenSaved(outcome.saved), selectionVersion: outcome.saved.version,
+        receipt: outcome.receipt }
+    }
+    if (outcome.kind === 'unchanged') {
+      return { kind: 'unchanged', saved: flattenSaved(outcome.saved), selectionVersion: outcome.saved.version }
+    }
+    return outcome
   }
 
   /**

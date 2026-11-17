@@ -39,6 +39,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../../src/index.ts'
+import { installToolSourceObservation } from '../../src/tool-source-observation.ts'
 import { SqliteStorageBackend } from '../../src/vendor/storage-sqlite/index.ts'
 import type { AgentTeamMemberId, AgentTeamRequestId } from '../../src/types.ts'
 import { MemoryStorageBackend } from './memory-backend.ts'
@@ -268,6 +269,11 @@ export async function bootMemberHarness(
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  // The shipped bundle installs the tool-source observation row FIRST in its
+  // group (cordis.patch.yml), so every later registration carries its Loader
+  // entry. The harness mirrors that order here: the catalog projector only
+  // offers a global tool the observer proved.
+  installToolSourceObservation(ctx)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
   const hostDefaultState = { current: options?.hostDefaultSelection ?? { provider: 'mock', model: 'mock' } }
