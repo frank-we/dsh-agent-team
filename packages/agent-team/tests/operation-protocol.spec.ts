@@ -1156,7 +1156,9 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
       changedOutcome: 'resolved-conflict',
     },
     legacy: { normalize: 'none', repair: 'none' },
-    intent: { scopes: 'derived', inbox: 'none' },
+    // Tool selection commits leave the ledger's shared projection still; the
+    // Host advances only its private tool-catalog epoch after a real commit.
+    intent: { scopes: 'no-op', inbox: 'none' },
   },
   'team/member-tool-selection-replaced': {
     stored: memberToolSelectionReplaced,
@@ -1173,7 +1175,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
       changedOutcome: 'resolved-conflict',
     },
     legacy: { normalize: 'none', repair: 'none' },
-    intent: { scopes: 'derived', inbox: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
   },
   'team/member-model-target-submitted': {
     stored: memberModelTargetSubmitted,
