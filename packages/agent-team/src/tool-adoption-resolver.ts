@@ -19,6 +19,7 @@
  *
  * @module @contexera/dsh-agent-team/tool-adoption-resolver
  */
+import { createHash } from 'node:crypto'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ToolSourceObserver } from './tool-source-observation.ts'
 import type {
@@ -42,6 +43,8 @@ export interface AgentTeamBaselineSourceFact extends AgentTeamBaselineToolGrant 
 export interface AgentTeamLegacyGrantProof {
   /** The exact object the old grant decoded from; only this object may re-bind the grantRef. */
   readonly definition: ToolDefinition
+  /** The declaration digest the old grant decoded with, cited at decode time. */
+  readonly declarationDigest: string
 }
 
 /** The complete adoption answer: every durable payload field of the adoption operation, minus request identity. */
@@ -65,6 +68,8 @@ export interface AgentTeamAdoptionResolverDeps {
   readonly baseline: () => readonly AgentTeamBaselineSourceFact[] | undefined
   /** The Member's required tool names (policy-reserved; Team tools plus working_directory etc.). */
   readonly requiredNames: ReadonlySet<string>
+  /** The preset id the Member runs under: every baseline fact's identity must name exactly this. */
+  readonly expectedPresetId: string
   /**
    * The exact runtime proof per old optional grantRef, when the old runtime
    * still holds one. A grant without its proof can never take the proven
@@ -128,9 +133,17 @@ export function resolveAdoption(deps: AgentTeamAdoptionResolverDeps): AgentTeamA
     // fact whose object contradicts its cited digest, whose object carries a
     // different name, or that lacks the proven identity refuses the whole
     // baseline — no partial grants, no guessing which rows to keep.
+    // ar 12710's four conditions are CONJUNCTIVE, never a subset: the row
+    // name matches the object's own name, the identity names THIS Member's
+    // preset with a stable entry id, and the cited digest equals the exact
+    // object's real digest. Any miss refuses the whole baseline.
     if (fact.definition.name !== fact.name || fact.definition.name.trim() === ''
-      || fact.sourceIdentity.presetId !== depsPresetId(fact)
-      || depsMissingIdentity(fact)) {
+      || fact.sourceIdentity.kind !== 'baseline'
+      || fact.sourceIdentity.presetId !== deps.expectedPresetId
+      || fact.sourceIdentity.presetId.trim() === ''
+      || fact.sourceIdentity.pluginEntryId.trim() === ''
+      || fact.declarationDigest.trim() === ''
+      || fact.declarationDigest !== declarationDigestOf(fact.definition)) {
       return { baseline: { outcome: 'refused', reason: 'baseline-unresolved' }, grants: [], legacyGrants: [] }
     }
     // A required name never adopts a grant (the policy already carries it);
@@ -162,7 +175,13 @@ export function resolveAdoption(deps: AgentTeamAdoptionResolverDeps): AgentTeamA
     const current = deps.globalDefinition(grant.name)
     const proof = deps.legacyProofs?.get(grant.grantRef)
     const resolution = resolveLegacyGrant(deps.observer, proof, current)
-    if (resolution.outcome !== 'proven') {
+    // The saved grant's decoded digest must still equal the exact current
+    // object's real digest: an object-identical but digest-drifted grant is a
+    // stale proof and falls to legacy with the same grantRef.
+    const digestCurrent = resolution.outcome === 'proven' && current !== undefined
+      && declarationDigestOf(current) === grant.declarationDigest
+      && proof !== undefined && proof.declarationDigest === grant.declarationDigest
+    if (resolution.outcome !== 'proven' || !digestCurrent) {
       // The input grantRef survives whole into legacyGrants — zero calling
       // authority, exactly the decoded row, never re-bound by name.
       legacyGrants.push({ ...grant })
@@ -173,15 +192,12 @@ export function resolveAdoption(deps: AgentTeamAdoptionResolverDeps): AgentTeamA
   return { baseline: { outcome: 'complete', grants: baselineGrants }, grants, legacyGrants }
 }
 
-/** A fact's identity must name this Member's own preset. */
-function depsPresetId(fact: AgentTeamBaselineSourceFact): string {
-  return fact.sourceIdentity.presetId
-}
-
-/** A fact is unusable when its identity is missing either stable component. */
-function depsMissingIdentity(fact: AgentTeamBaselineSourceFact): boolean {
-  return fact.sourceIdentity.kind !== 'baseline' || fact.sourceIdentity.pluginEntryId.trim() === ''
-    || fact.declarationDigest.trim() === ''
+/** The declaration digest a fact's exact object really hashes to right now. */
+function declarationDigestOf(definition: ToolDefinition): string {
+  return createHash('sha256').update(JSON.stringify({
+    name: definition.name, description: definition.description, parameters: definition.parameters,
+    output: definition.output.schema, timeoutMs: definition.timeoutMs,
+  })).digest('hex')
 }
 
 export type { AgentTeamGlobalToolIdentityResolution }

@@ -409,8 +409,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // in one new file; no one-to-one restatement of code was found. The ceiling is
 // deliberately raised to 6040, keeping counting, traversal, exclusions and
 // citation rules unchanged. Other scopes are untouched.
+// 2026-11-17 (M3b.3a, iteration 2 rework): the conjunctive four-condition gate
+// (name / digest / exact definition / observer identity) is documented where it
+// is enforced, re-measuring `packages/agent-team/src` at 6048. The increment
+// states the conjunction and the stale-digest fall-to-legacy rule; no
+// one-to-one restatement of code was found. The ceiling is deliberately raised
+// to 6048; counting, traversal, exclusions and citation rules are unchanged.
+// Other scopes are untouched.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6040,
+  'packages/agent-team/src': 6048,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 4103,

@@ -61,6 +61,7 @@ function deps(overrides: Partial<AgentTeamAdoptionResolverDeps>): AgentTeamAdopt
     savedSelection: undefined,
     baseline: neverBaseline,
     requiredNames: new Set(['team_inbox', 'working_directory']),
+    expectedPresetId: 'team-member',
     globalDefinition: () => undefined,
     observer: noObserver,
     ...overrides,
@@ -146,7 +147,7 @@ describe('pre-unified adoption resolver', () => {
     const observer = fakeObserver(new Map([[observed, { scope: undefined, entryId: 'global-row' }]]))
     const legacyGrant = oldGrant('tool-grant:old-1', 'optional_probe', digestOf(observed))
     const legacyNameOnly = oldGrant('tool-grant:old-2', 'lost_tool', 'd'.repeat(64))
-    const proof: AgentTeamLegacyGrantProof = { definition: observed }
+    const proof: AgentTeamLegacyGrantProof = { definition: observed, declarationDigest: digestOf(observed) }
     const cases: ReadonlyArray<{
       readonly label: string
       readonly observer: AgentTeamAdoptionResolverDeps['observer']
@@ -234,12 +235,58 @@ describe('pre-unified adoption resolver', () => {
     expect(resolution.grants.map(grant => grant.name)).toEqual(['preset_tool'])
   })
 
+  it('sends a same-object but digest-drifted saved grant to legacy instead of reviving it', () => {
+    // The ar 12780 Major 1 counterexample: the object is still the exact proof
+    // object and the observer proves it, but the saved grant's decoded digest
+    // has drifted (or cites the proof's stale digest). The four conditions are
+    // conjunctive — digest drift alone sends the grantRef to legacy whole.
+    const observed = rowDefinition('optional_probe', 'The registered global row')
+    const observer = fakeObserver(new Map([[observed, { scope: undefined, entryId: 'global-row' }]]))
+    const driftedGrant = oldGrant('tool-grant:old-1', 'optional_probe', 'f'.repeat(64))
+    const proof: AgentTeamLegacyGrantProof = { definition: observed, declarationDigest: digestOf(observed) }
+    const resolution = resolveAdoption(deps({
+      baseline: () => [],
+      observer,
+      globalDefinition: name => name === 'optional_probe' ? observed : undefined,
+      legacyProofs: new Map([[driftedGrant.grantRef, proof]]),
+      savedSelection: { version: 0 as never, grants: [driftedGrant] },
+    }))
+    if (resolution.baseline.outcome !== 'complete') throw new Error('baseline refused')
+    expect(resolution.legacyGrants).toEqual([driftedGrant])
+    expect(resolution.grants).toEqual([])
+    // A proof whose own cited digest disagrees with the saved grant is equally stale.
+    const mismatchedProof: AgentTeamLegacyGrantProof = { definition: observed, declarationDigest: 'e'.repeat(64) }
+    const resolution2 = resolveAdoption(deps({
+      baseline: () => [],
+      observer,
+      globalDefinition: name => name === 'optional_probe' ? observed : undefined,
+      legacyProofs: new Map([[driftedGrant.grantRef, mismatchedProof]]),
+      savedSelection: { version: 0 as never, grants: [driftedGrant] },
+    }))
+    expect(resolution2.legacyGrants).toEqual([driftedGrant])
+    expect(resolution2.grants).toEqual([])
+  })
+
+  it('refuses the whole baseline for a foreign presetId or a digest that its object contradicts', () => {
+    // The ar 12780 Major 2 counterexample: the fact's identity must name THIS
+    // Member's preset and cite the digest its exact object really hashes to.
+    const good = rowDefinition('good_tool', 'Fine')
+    const foreign = baselineFact('tool-grant:foreign', good, 'entry-a', 'other-preset')
+    expect(resolveAdoption(deps({ baseline: () => [foreign] })).baseline)
+      .toEqual({ outcome: 'refused', reason: 'baseline-unresolved' })
+    // A wrong-but-nonempty cited digest is exactly as unusable.
+    const wrongDigest: AgentTeamBaselineSourceFact =
+      { ...baselineFact('tool-grant:drift', good, 'entry-a'), declarationDigest: 'c'.repeat(64) }
+    expect(resolveAdoption(deps({ baseline: () => [wrongDigest] })).baseline)
+      .toEqual({ outcome: 'refused', reason: 'baseline-unresolved' })
+  })
+
   it('resolves the exact-object proof four states directly, including preset-scope records that never prove global', () => {
     const definition = rowDefinition('probe', 'A probe')
     // A record at a preset lease scope is a preset-row registration, not a
     // global layer registration: a preset row can never mint a global identity.
     const presetObserver = fakeObserver(new Map([[definition, { scope: 'preset-lease-key' as never, entryId: 'some-row' }]]))
-    const proof: AgentTeamLegacyGrantProof = { definition }
+    const proof: AgentTeamLegacyGrantProof = { definition, declarationDigest: digestOf(definition) }
     expect(resolveLegacyGrant(presetObserver, proof, definition)).toEqual({ outcome: 'registration-unobserved' })
     // Object identity first: a replacement is object-replaced even with an observer.
     const replacement = rowDefinition('probe', 'A probe')
