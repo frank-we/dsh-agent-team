@@ -110,17 +110,60 @@ export function useMemberToolSelection({ memberId, workspaceId, memberToolOption
   /** The outcome the wrapped submission last recorded. Read through a call: the ref is written inside that callback. */
   const settledOutcome = (): AgentTeamSubmitMemberToolSelectionResult | undefined => lastOutcome.current
 
-  const read = useCallback(async (): Promise<void> => {
-    try {
-      const result = await memberToolOptions({ memberId })
-      setProjection(result.ok ? { kind: 'ready', value: result.value } : { kind: 'failed', message: result.error.message })
-    } catch (cause) {
-      // A rejected read (a transport that died mid-call) is the same retryable failure as an answered one: the field
-      // must not stay on "loading" for either, and the version it never read is what the save button waits for.
-      setProjection({ kind: 'failed', message: cause instanceof Error ? cause.message : String(cause) })
+  /**
+   * The read freshness controller (4b.1a): reads are grouped by a **reader epoch** and ordered by a monotone
+   * **generation** inside it. The epoch advances only when the dialog's reader identity truly changes — a different
+   * Member, Workspace, or options loader — never on an unrelated render, whose `reader.current` stays value-equal; a
+   * save's own feedback/draft/saving rerenders must not retire the authoritative re-read they trigger. Only the
+   * latest-issued generation of the current epoch may land its outcome, success and failure alike, so an out-of-order
+   * older answer is dropped whole. The epoch's cleanup retires it explicitly — unmount or a real identity switch ends
+   * every outstanding generation of the departing reader, rather than relying on React ignoring the setState — and a
+   * Member switch restarts from the loading face, so one Member's catalog is never shown for another. The draft keeps
+   * the token the Human clicked: no read, stale or fresh, rewrites it.
+   */
+  const readGeneration = useRef(0)
+  const readerEpoch = useRef(0)
+  const reader = useRef({ memberId, workspaceId, memberToolOptions })
+  if (reader.current.memberId !== memberId || reader.current.workspaceId !== workspaceId || reader.current.memberToolOptions !== memberToolOptions) {
+    // A real identity switch retires the departing reader's epoch; every generation it still owes is dead on landing.
+    readGeneration.current += 1
+    readerEpoch.current += 1
+    reader.current = { memberId, workspaceId, memberToolOptions }
+  }
+  const read = useCallback((): Promise<void> => {
+    const generation = (readGeneration.current += 1)
+    const epoch = readerEpoch.current
+    const issuer = reader.current
+    return (async () => {
+      try {
+        const result = await issuer.memberToolOptions({ memberId: issuer.memberId })
+        if (readerEpoch.current !== epoch || readGeneration.current !== generation) return
+        setProjection(result.ok ? { kind: 'ready', value: result.value } : { kind: 'failed', message: result.error.message })
+      } catch (cause) {
+        if (readerEpoch.current !== epoch || readGeneration.current !== generation) return
+        // A rejected read (a transport that died mid-call) is the same retryable failure as an answered one: the field
+        // must not stay on "loading" for either, and the version it never read is what the save button waits for.
+        setProjection({ kind: 'failed', message: cause instanceof Error ? cause.message : String(cause) })
+      }
+    })()
+  }, [])
+  // The epoch's own lifecycle: an identity switch retires the departing reader's outstanding generations and restarts
+  // from the loading face (the stale draft rides untouched until this Member's first read retires it — it is never
+  // shown, because the loading face replaces the rows); unmount retires too, so no landing can even race a live render.
+  const mountedReader = useRef(false)
+  useEffect(() => {
+    if (mountedReader.current) {
+      readGeneration.current += 1
+      readerEpoch.current += 1
+      setProjection({ kind: 'loading' })
     }
-  }, [memberToolOptions, memberId])
-  useEffect(() => { void read() }, [read])
+    mountedReader.current = true
+    read()
+    return () => {
+      readGeneration.current += 1
+      readerEpoch.current += 1
+    }
+  }, [memberId, workspaceId, memberToolOptions, read])
   // The catalog, saved intent, and application states move with the Workspace-scope invalidation stream and carry no
   // payload, so a wake means re-read. Tool invalidation itself rides the presence scope (a proof failure emits
   // `reportChanged` through the presence epoch, never a workspace commit), so the same re-read also follows a
@@ -232,6 +275,8 @@ const unlinkedSameNameRefs = (value: AgentTeamMemberToolOptionsContract, name: s
       if (result.value.kind === 'accepted' || result.value.kind === 'unchanged') {
         setDraft(previous => ({ ...previous, touched: false }))
       }
+      // The save's authoritative re-read: awaited, so the dialog's save lifecycle stays ordered behind the read that
+      // brings the Host's own projection — the accepted answer is not the applied answer.
       await read()
       return result
     },
