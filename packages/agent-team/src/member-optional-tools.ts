@@ -10,6 +10,7 @@ import { ToolSourceRetirementError } from './tool-source-pool.ts'
 import type { AgentTeamToolSourceGenerationId, PoolToolCandidate, PoolToolLease, ToolSourcePool } from './tool-source-pool.ts'
 import type {
   AgentTeamAgentMember,
+  AgentTeamBaselineToolGrant,
   AgentTeamMemberId,
   AgentTeamMemberToolOptionsContract,
   AgentTeamMemberToolOptionsResult,
@@ -29,6 +30,9 @@ import type {
   AgentTeamToolSelectionVersion,
   AgentTeamToolOption,
   AgentTeamToolSourceIdentity,
+  AgentTeamUnifiedToolGrant,
+  AgentTeamToolSelectionIntent,
+  AgentTeamToolSelectionRejection,
 } from './types.ts'
 
 interface DefinitionSnapshot {
@@ -61,6 +65,14 @@ type CandidateFact = {
   readonly identity: AgentTeamToolSourceIdentity
   readonly candidateRef: AgentTeamToolCandidateRef
 } & ({ readonly duplicate: true } | { readonly duplicate: false; readonly token: AgentTeamToolSelectionToken })
+
+/** Per-Member live snapshot registry: the one read a submission may answer against, keyed by revision. */
+interface CatalogSnapshotRecord extends AgentTeamToolCatalogSnapshot {
+  readonly memberId: AgentTeamMemberId
+  readonly minted: ReadonlySet<AgentTeamToolSelectionToken>
+  /** The producer facts this read accepted, in token order; restore answers from exactly these. */
+  readonly baseline: readonly BaselineFact[]
+}
 interface Mount {
   readonly agent: Agent
   scope: Scope
@@ -81,7 +93,37 @@ export interface MemberOptionalToolsDeps {
   readonly changed: (id: AgentTeamMemberId) => void
   /** The Host-owned source pool; `undefined` keeps the assembler on the global registry only. */
   readonly pool?: () => ToolSourcePool | undefined
+  /**
+   * The Host's read-only baseline resolution for one Member: every manageable
+   * baseline definition with its exact object and a stable Loader entry id.
+   * `undefined` states the absence of a producer, which is a stated gap — the
+   * projector then offers no baseline-default tokens and `restore` refuses.
+   */
+  readonly baseline?: (member: AgentTeamAgentMember) => readonly (AgentTeamBaselineToolGrant & {
+    /** The exact current definition the producer resolved; preset-row tools are not globally visible. */
+    readonly definition: ToolDefinition
+  })[] | undefined
 }
+
+/** One complete frozen read: the revision a submission returns plus the exact credentials it may spend. */
+export interface AgentTeamToolCatalogSnapshot {
+  readonly revision: AgentTeamToolCatalogRevision
+  /** Every current token minted by this read, with the source fact it names. */
+  readonly tokens: ReadonlyMap<AgentTeamToolSelectionToken, AgentTeamUnifiedToolGrant>
+  /** The complete `baselineDefault:true` token set of this read; restore-default must return it exactly. */
+  readonly baselineTokens: readonly AgentTeamToolSelectionToken[]
+  readonly contract: AgentTeamMemberToolOptionsContract
+}
+
+/** The producer facts one frozen read captured, for the restore answer's exact identity. */
+interface BaselineFact extends AgentTeamBaselineToolGrant {
+  readonly token: AgentTeamToolSelectionToken
+}
+
+/** Why one complete options read cannot resolve an intent; every rejection writes nothing. The
+ * vocabulary is the ledger's closed `AgentTeamToolSelectionRejection`: a resolver refusal is an
+ * ordinary submission rejection, never a new durability fact. */
+export type AgentTeamToolIntentRejection = Extract<AgentTeamToolSelectionRejection, 'invalid-request' | 'selection-expired' | 'tool-conflict'>
 
 function snapshot(definition: ToolDefinition): DefinitionSnapshot {
   const digest = createHash('sha256').update(JSON.stringify({
@@ -96,6 +138,7 @@ function snapshot(definition: ToolDefinition): DefinitionSnapshot {
 /** Explicit global-tool grants, their exact runtime proofs, and Agent-owned wrappers. */
 export class MemberOptionalTools {
   private readonly selections = new Map<AgentTeamMemberId, Map<string, SourceProof>>()
+  private readonly snapshots = new Map<AgentTeamToolCatalogRevision, CatalogSnapshotRecord>()
   private readonly grants = new Map<AgentTeamToolGrantRef, SourceProof>()
   private readonly pendingGrants = new Map<symbol, readonly { readonly grant: AgentTeamToolGrant; readonly proof: SourceProof }[]>()
   private readonly mounts = new Map<AgentTeamMemberId, Mount>()
@@ -222,6 +265,27 @@ export class MemberOptionalTools {
     }
     const candidates: CandidateFact[] = []
     const observer = observerFor()
+    // The Host's baseline producer is the only identity source for `baseline`
+    // rows: its absence is a stated gap, never a minted identity or a guessed
+    // default. Baseline facts join the candidate set like pool/global rows so
+    // the saved-grant link and the restore set share one exactness rule.
+    const baselineFacts = this.deps.baseline?.(member)
+    const baselineAccepted: BaselineFact[] = []
+    for (const grant of baselineFacts ?? []) {
+      const name = grant.name
+      // The producer cites the exact object it resolved; the registry's global
+      // view may not serve a preset-row tool, so the producer's own object is
+      // the fact, checked against its cited digest.
+      const definition = grant.definition
+      if (definition === undefined || definition.name !== name
+        || snapshot(definition).digest !== grant.declarationDigest) continue
+      const collision = forbidden.has(name) || candidates.some(offered => offered.name === name)
+      if (collision) continue
+      const proof = this.reuseOrMint(rows, member.memberId, definition, undefined)
+      baselineAccepted.push({ ...grant, token: proof.token })
+      candidates.push({ name, definition, digest: proof.digest, duplicate: false, token: proof.token,
+        candidateRef: `baseline-tool:${randomUUID()}` as AgentTeamToolCandidateRef, identity: grant.sourceIdentity })
+    }
     for (const schema of this.deps.ctx.tools.schemas()) {
       if (forbidden.has(schema.name)) continue
       const definition = this.deps.ctx.tools.get(schema.name)!
@@ -279,7 +343,8 @@ export class MemberOptionalTools {
       }
       const ref = linked.get(fact)
       options.push({ kind: 'selectable', name: fact.name, description: fact.definition.description, sourceIdentity: fact.identity,
-        candidateRef: fact.candidateRef, token: fact.token, baselineDefault: false,
+        candidateRef: fact.candidateRef, token: fact.token,
+        baselineDefault: fact.identity.kind === 'baseline',
         ...(ref === undefined ? {} : { savedGrantRef: ref }) })
     }
     options.push(...unavailable, ...legacy, ...corrupt)
@@ -304,7 +369,90 @@ export class MemberOptionalTools {
       : confirmation ? { kind: 'confirmation-required' as const }
         : agent !== undefined && (saved.grants.length === 0 && mount === undefined || mounted) ? { kind: 'applied' as const }
           : { kind: 'pending' as const }
-    return { catalogRevision: randomUUID() as AgentTeamToolCatalogRevision, saved, effective, application, options }
+    // Freeze this read: the revision names exactly these credentials, so a
+    // later submission resolves only what this read proved and minted.
+    const revision = randomUUID() as AgentTeamToolCatalogRevision
+    const tokens = new Map<AgentTeamToolSelectionToken, AgentTeamUnifiedToolGrant>()
+    for (const fact of candidates) {
+      if (fact.duplicate === true || fact.identity.kind === 'baseline') continue
+      tokens.set(fact.token, { grantRef: `tool-grant:${randomUUID()}` as AgentTeamToolGrantRef, name: fact.name,
+        declarationDigest: fact.digest, sourceIdentity: fact.identity })
+    }
+    const baselineTokens: AgentTeamToolSelectionToken[] = []
+    for (const fact of candidates) {
+      if (fact.duplicate === true || fact.identity.kind !== 'baseline') continue
+      baselineTokens.push(fact.token)
+    }
+    const record: CatalogSnapshotRecord = { memberId: member.memberId, revision, tokens, baselineTokens,
+      contract: { catalogRevision: revision, saved, effective, application, options },
+      minted: new Set([...tokens.keys(), ...baselineTokens]), baseline: baselineAccepted }
+    this.snapshots.set(revision, record)
+    return record.contract
+  }
+
+  /**
+   * Resolve one submission against one frozen read into the ledger's two
+   * collections, or a closed rejection; nothing here writes. Retained unified
+   * and legacy grants return exactly as the prior record holds them, new
+   * grants carry the exact source identity their read proved, and restore
+   * answers with the full baseline-default set only.
+   */
+  resolveSubmission(prior: AgentTeamAgentMember, submission: {
+    readonly intent: AgentTeamToolSelectionIntent
+  }): import('./types/tool-selection.ts').AgentTeamUnifiedToolSelectionResolution {
+    const rejection = (reason: AgentTeamToolIntentRejection):
+      import('./types/tool-selection.ts').AgentTeamUnifiedToolSelectionResolution => ({ kind: 'rejected', reason })
+    // A restore names its revision; a replace is answered only by the read
+    // that minted every token it selects — an unknown token is a stale read.
+    const snapshot = submission.intent.kind === 'restore-baseline-defaults'
+      ? this.snapshots.get(submission.intent.catalogRevision)
+      : [...this.snapshots.values()].find(record => {
+        if (submission.intent.kind !== 'replace') return false
+        return record.memberId === prior.memberId
+          && submission.intent.selected.every(choice => choice.kind === 'retain' || record.minted.has(choice.token))
+      })
+    if (snapshot === undefined || snapshot.memberId !== prior.memberId) return rejection('invalid-request')
+    if (submission.intent.kind === 'restore-baseline-defaults') {
+      const producer = this.deps.baseline?.(prior)
+      if (producer === undefined) return rejection('invalid-request')
+      const tokens = submission.intent.baselineTokens
+      const unique = new Set(tokens)
+      // Set equality with this read's complete defaults: missing, extra or
+      // duplicated tokens answer nothing and write nothing.
+      if (unique.size !== tokens.length || tokens.length !== snapshot.baselineTokens.length
+        || tokens.some(token => !snapshot.baselineTokens.includes(token))) return rejection('invalid-request')
+      // Restore answers with this read's own accepted facts in token order: the
+      // grantRef survives and the identity is the one the read proved.
+      return { kind: 'resolved',
+        grants: snapshot.baseline.map(grant => ({ grantRef: grant.grantRef, name: grant.name,
+          declarationDigest: grant.declarationDigest, sourceIdentity: grant.sourceIdentity })),
+        legacyGrants: [] }
+    }
+    const grants: AgentTeamUnifiedToolGrant[] = []
+    // Adopted legacy intent survives only when this submission names it.
+    const keptLegacy: AgentTeamLegacyToolGrant[] = prior.toolSelection?.authority === 'unified'
+      ? prior.toolSelection.legacyGrants.filter(grant =>
+        submission.intent.kind === 'replace' && submission.intent.selected.some(choice =>
+          choice.kind === 'retain' && choice.grantRef === grant.grantRef))
+      : []
+    for (const choice of submission.intent.kind === 'replace' ? submission.intent.selected : []) {
+      if (choice.kind === 'retain') {
+        const unified = prior.toolSelection?.authority === 'unified'
+          ? prior.toolSelection.grants.find(value => value.grantRef === choice.grantRef)
+          : undefined
+        if (unified !== undefined) { grants.push(unified); continue }
+        // Naming adopted legacy intent keeps exactly that row, unchanged.
+        if (prior.toolSelection?.authority === 'unified'
+          && prior.toolSelection.legacyGrants.some(value => value.grantRef === choice.grantRef)) continue
+        return rejection('invalid-request')
+      }
+      const grant = snapshot.tokens.get(choice.token)
+      const proof = [...this.selections.get(prior.memberId)?.values() ?? []].find(value => value.token === choice.token)
+      if (grant === undefined || proof === undefined || !this.sourceCurrent(proof)) return rejection('selection-expired')
+      if (this.deps.forbidden(prior.memberId).has(grant.name)) return rejection('tool-conflict')
+      grants.push(grant)
+    }
+    return { kind: 'resolved', grants, legacyGrants: keptLegacy }
   }
 
   private legacyRow(grant: AgentTeamLegacyToolGrant): AgentTeamLegacyToolOption {
