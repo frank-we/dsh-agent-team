@@ -12,6 +12,8 @@ import AgentTeam from '../src/index.ts'
 import { MemberOptionalTools } from '../src/member-optional-tools.ts'
 import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
 import { bootMemberHarness, ScriptedAdapter, GatedAdapter, textResponse, requestId, type MemberBootResult } from './helpers/member-boot.ts'
+import { state as rowState } from './helpers/optional-row-state.mjs'
+import { pathToFileURL } from 'node:url'
 import type { AgentTeamMemberId, AgentTeamToolChoice, AgentTeamToolSelectionVersion } from '../src/types.ts'
 
 const harnesses: MemberBootResult[] = []
@@ -49,13 +51,21 @@ async function boot() {
   expect(added.status.availability).toBe('active')
   const agent = harness.ctx.agents.get(added.status.member.sessionId)!
   const memberId = added.status.member.memberId
-  const calls: string[] = []
+  rowState.calls.length = 0
+  rowState.replacementCalls.length = 0
+  rowState.probeMode = 'done'
+  // The fixture arrives as a real Loader row, exactly like a bundle tool: only
+  // an observed registration carries the entry identity a catalog may offer.
+  await harness.ctx.loader.create({ id: 'optional-row', name: pathToFileURL(
+    new URL('./helpers/optional-row-fixture.mjs', import.meta.url).pathname).href } as never)
+  await harness.ctx.loader.await()
+  const calls = rowState.calls
   const definition = defineTool({
     name: 'optional_probe', description: 'A local behavioral fixture', parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
     execute: async () => { calls.push('executed'); return 'done' },
   })
-  const off = harness.ctx.tools.register(definition)
+  const off = () => { harness.ctx.loader.remove('optional-row') }
   return { harness, adapter, agent, memberId, calls, definition, off, team: owner(harness.ctx) }
 }
 
@@ -167,10 +177,12 @@ describe('Member optional global tools', () => {
       signal: new AbortController().signal })
     await started.promise
     off()
-    const replacementCalls: string[] = []
-    const offReplacement = harness.ctx.tools.register(defineTool({ name: 'optional_probe', description: 'A replacement fixture', parameters: {},
-      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-      execute: async () => { replacementCalls.push('called'); return 'replacement' } }))
+    // The replacement also arrives as a real Loader row: only an observed
+    // registration carries the entry identity a re-grant may be minted from.
+    await harness.ctx.loader.create({ id: 'optional-row-replacement', name: pathToFileURL(
+      new URL('./helpers/optional-row-replacement.mjs', import.meta.url).href).href } as never)
+    await harness.ctx.loader.await()
+    const replacementCalls = rowState.replacementCalls
     release.resolve()
     expect((await call).isError).toBe(true)
     offWait()
@@ -183,7 +195,6 @@ describe('Member optional global tools', () => {
     expect((await agent.ctx.tools.execute({ callId: ToolCallId('optional-new-call'), name: 'optional_probe', arguments: {}, agent,
       signal: new AbortController().signal })).isError).toBe(false)
     expect(replacementCalls).toHaveLength(1)
-    offReplacement()
   })
 
   it('preserves the current turn and applies the latest saved selection at its idle boundary', async () => {
@@ -194,8 +205,12 @@ describe('Member optional global tools', () => {
       handle: 'running-member', description: '', presetId: 'team-member', projectRefs: [] })
     const memberId = added.status.member.memberId
     const agent = harness.ctx.agents.get(added.status.member.sessionId)!
-    harness.ctx.tools.register(defineTool({ name: 'optional_probe', description: 'Turn-boundary fixture', parameters: {},
-      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'done' }))
+    rowState.calls.length = 0
+    rowState.replacementCalls.length = 0
+    rowState.probeMode = 'done'
+    await harness.ctx.loader.create({ id: 'optional-row', name: pathToFileURL(
+      new URL('./helpers/optional-row-fixture.mjs', import.meta.url).pathname).href } as never)
+    await harness.ctx.loader.await()
     const team = owner(harness.ctx)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Keep this turn running.' }], source: { kind: 'user' } }))
     await adapter.started.promise
@@ -221,8 +236,6 @@ describe('Member optional global tools', () => {
     await team.submitMemberToolSelection({ requestId: requestId('restore-save'), memberId,
       expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
-    harness.ctx.tools.register(defineTool({ name: 'optional_extra', description: 'Conflicting fixture', parameters: {},
-      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'extra' }))
     const options = await team.memberToolOptions({ memberId })
     const extra = options.options.find(option => option.name === 'optional_extra')
     if (extra?.kind !== 'selectable') throw new Error('extra fixture is unavailable')
@@ -245,18 +258,19 @@ describe('Member optional global tools', () => {
 
   it('drains a legally started body before removing the old optional surface', async () => {
     const { harness, agent, memberId, team, off } = await boot()
-    off()
-    const started = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    harness.ctx.tools.register(defineTool({ name: 'optional_probe', description: 'Held body fixture', parameters: {},
-      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-      execute: async () => { started.resolve(); await release.promise; return 'finished' } }))
     await team.submitMemberToolSelection({ requestId: requestId('drain-save'), memberId,
       expectedSelectionVersion: selectionVersion(0), intent: { kind: 'replace', selected: await choose(team, memberId) } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    // Hold the body inside the row fixture itself: the surface being removed
+    // mid-body is the Loader row's registration, not a synthetic local tool.
+    rowState.probeMode = 'held'
+    rowState.held = { started: started.resolve, release }
     const running = agent.ctx.tools.execute({ callId: ToolCallId('drain-call'), name: 'optional_probe', arguments: {}, agent,
       signal: new AbortController().signal })
     await started.promise
+    off()
     await team.submitMemberToolSelection({ requestId: requestId('drain-reset'), memberId,
       expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [] } })
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('pending') })
@@ -265,6 +279,8 @@ describe('Member optional global tools', () => {
     release.resolve()
     expect((await running).isError).toBe(false)
     await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    rowState.probeMode = 'done'
+    rowState.held = { started: null, release: null }
   })
 
   it('rebuilds wrappers for a resumed Agent but requires explicit confirmation after Host restart', async () => {
