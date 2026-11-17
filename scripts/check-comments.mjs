@@ -402,14 +402,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // reserving 3% headroom for ordinary changes; counting, traversal, exclusions and
 // citation rules are unchanged, and this rationale itself is part of the scripts
 // inventory whose ceiling is measured together with it. Other scopes are untouched.
-// 2026-11-17 (M3b.3a): the pre-unified adoption resolver adds its own module header
-// and contract comments, re-measuring `packages/agent-team/src` at 6025 comment
-// lines (+8 over the S1 gate). The increment documents the exact-fact producer
-// seam and the ar 12710 four-state vocabulary in one new file; no one-to-one
-// restatement of code was found. The ceiling is deliberately raised to
-// 6025, keeping counting, traversal, exclusions and citation rules unchanged.
+// 2026-11-17 (M3b.3a, iteration 1): the pre-unified adoption resolver adds its own
+// module header and contract comments, re-measuring `packages/agent-team/src` at
+// 6040 comment lines. The increment documents the per-row verified-fact producer
+// seam, the exact-object legacy-proof rule and the ar 12710 four-state vocabulary
+// in one new file; no one-to-one restatement of code was found. The ceiling is
+// deliberately raised to 6040, keeping counting, traversal, exclusions and
+// citation rules unchanged. Other scopes are untouched.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6025,
+  'packages/agent-team/src': 6040,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 4103,
