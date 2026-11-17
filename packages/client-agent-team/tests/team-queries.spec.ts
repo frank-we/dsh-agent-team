@@ -23,6 +23,7 @@ function hub() {
 
 const workspace = { kind: 'workspace' as const, workspaceId: 'w1' as never }
 const presence = { kind: 'presence' as const, workspaceId: 'w1' as never }
+const catalog = { kind: 'tool-catalog' as const }
 
 /**
  * Drive the continuations a resolved response queues — its landing, and the
@@ -43,6 +44,22 @@ const otherRule: TeamQueryRule = { kinds: ['workspace'], workspaceId: 'w2' as ne
 const other = (): TeamQueryIdentity<string> => ({ key: otherKey, rule: otherRule })
 
 describe('TeamQueries', () => {
+  it('keeps tool-catalog versions in their own invalidation domain', async () => {
+    const { changes, emit } = hub()
+    const queries = new TeamQueries(changes)
+    queries.subscribeChanges(catalog, () => {})
+    const key = teamQueryKey<string>('tool-catalog')
+    const identity = { key, rule: { kinds: ['tool-catalog'] as const, workspaceId: undefined } }
+    expect(await queries.read(identity, async () => 'initial')).toBe('initial')
+    emit(catalog, { type: 'changed', version: 1 })
+    expect(await queries.read(identity, async () => 'updated')).toBe('updated')
+    const beforeDuplicate = queries.diagnostics()['tool-catalog']!.superseded
+    emit(catalog, { type: 'changed', version: 1 })
+    expect(queries.diagnostics()['tool-catalog']!.superseded).toBe(beforeDuplicate)
+    emit(catalog, { type: 'changed', version: 0, baseline: true })
+    expect(await queries.read(identity, async () => 'restarted')).toBe('restarted')
+  })
+
   it('shares one in-flight read between concurrent consumers of the same query', async () => {
     const { changes } = hub()
     const queries = new TeamQueries(changes)

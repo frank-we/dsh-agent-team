@@ -123,6 +123,7 @@ class PreparedDraft implements PreparedToolSourceGeneration {
 /** Preparation inputs: the Host context whose Loader resolves rows and whose Tools service reads definitions back. */
 export interface ToolSourcePoolDeps {
   readonly ctx: Context
+  readonly changed?: () => void
 }
 
 /**
@@ -205,6 +206,7 @@ export class ToolSourcePool {
       const retiring = [...this.retiring]
       this.retiring.clear()
       for (const retired of retiring) await retired.scope?.dispose().then(() => { retired.scope = undefined })
+      if (record !== undefined) this.deps.changed?.()
     })
     this.tail = Promise.resolve()
   }
@@ -313,6 +315,7 @@ export class ToolSourcePool {
     this.record = published
     prepared.consumed = true
     if (retired !== undefined) await this.retire(retired)
+    this.deps.changed?.()
   }
 
   /** One enabled row must be started, activated, and not waiting on a missing service. */

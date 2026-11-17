@@ -3918,10 +3918,11 @@ export class AgentTeamLedger {
       case 'team/member-updated':
       case 'team/member-model-target-submitted':
       case 'team/member-tool-selection-submitted':
-      case 'team/member-tool-adopted':
-      case 'team/member-tool-selection-replaced':
       case 'team/member-removed':
         return this.memberWorkspaceScopes(operation.data.member.memberId)
+      case 'team/member-tool-adopted':
+      case 'team/member-tool-selection-replaced':
+        return []
       case 'team/member-archived':
         return this.withReleasedActivityScopes(
           this.memberWorkspaceScopes(operation.data.member.memberId),

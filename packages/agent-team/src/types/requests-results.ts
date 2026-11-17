@@ -1,5 +1,6 @@
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
 import type { Branded } from "@deepseek-ai/dsh-brand"
+import type { AgentTeamToolCatalogChangeScope } from './tool-catalog-contract.ts'
 import type {
   AgentTeamActivity,
   AgentTeamActivityRef,
@@ -1306,6 +1307,7 @@ export type AgentTeamChangeScope =
   | { readonly kind: 'thread'; readonly threadRef: AgentTeamThreadRef }
   /** Presence-only lifecycle wake (Agent running/idle/failure) with no ledger commit: members/presence subscribers refresh, while workspace catalog and scope-less Inbox subscribers stay parked. */
   | { readonly kind: 'presence'; readonly workspaceId: WorkspaceId }
+  | AgentTeamToolCatalogChangeScope
 
 /** Subscribe to lightweight invalidations; each connection starts with a current baseline. */
 export interface AgentTeamChangesRequest {

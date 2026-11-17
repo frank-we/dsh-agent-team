@@ -3,7 +3,7 @@ import type { TeamChangeStream } from './team-changes.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 
 /** The scope kinds a rule can name; `scopeLess` is the stream without a scope, whose deliveries already woke every Workspace. */
-export type TeamQueryScopeKind = 'workspace' | 'presence' | 'project' | 'thread' | 'scopeLess'
+export type TeamQueryScopeKind = 'workspace' | 'presence' | 'project' | 'thread' | 'tool-catalog' | 'scopeLess'
 
 /**
  * A query's invalidation policy in comparable form. `covers` closures are rebuilt on every render, so the rule that
@@ -79,7 +79,7 @@ export interface TeamQueryCounters {
  * Presence scopes carry the process-local presence epoch; every other scope carries the ledger's projection position.
  * Watermarks are per domain: comparing the unrelated counters would miss and invent invalidations.
  */
-type VersionDomain = 'presence' | 'projection'
+type VersionDomain = 'presence' | 'projection' | 'tool-catalog'
 
 interface QueryState<Result> {
   readonly key: TeamQueryKey<Result>
@@ -242,7 +242,8 @@ export class TeamQueries {
   private invalidate(scope: TeamChangeScope, update: TeamChangeUpdate & { readonly type: 'changed' }): void {
     if (this.folded.has(update)) return
     this.folded.add(update)
-    const domain: VersionDomain = scope?.kind === 'presence' ? 'presence' : 'projection'
+    const domain: VersionDomain = scope?.kind === 'presence' ? 'presence'
+      : scope?.kind === 'tool-catalog' ? 'tool-catalog' : 'projection'
     for (const state of this.states.values()) {
       if (!coversRule(scope, state.rule)) continue
       if (update.baseline !== true && state.invalidated[domain] === update.version) continue

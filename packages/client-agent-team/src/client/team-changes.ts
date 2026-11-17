@@ -17,6 +17,7 @@ function scopeKey(scope: TeamChangeScope): string {
     : scope.kind === 'workspace' ? `workspace:${scope.workspaceId}`
     : scope.kind === 'project' ? `project:${scope.projectRef}`
     : scope.kind === 'presence' ? `presence:${scope.workspaceId}`
+    : scope.kind === 'tool-catalog' ? 'tool-catalog'
     : `thread:${scope.threadRef}`
 }
 

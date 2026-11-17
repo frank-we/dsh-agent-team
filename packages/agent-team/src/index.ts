@@ -547,6 +547,7 @@ function sameChangeScope(left: AgentTeamChangeScope, right: AgentTeamChangeScope
   if (left.kind === 'project' && right.kind === 'project') return left.projectRef === right.projectRef
   if (left.kind === 'thread' && right.kind === 'thread') return left.threadRef === right.threadRef
   if (left.kind === 'presence' && right.kind === 'presence') return left.workspaceId === right.workspaceId
+  if (left.kind === 'tool-catalog' && right.kind === 'tool-catalog') return true
   return false
 }
 
@@ -673,7 +674,7 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly optionalForbidden = new Map<AgentTeamMemberId, ReadonlySet<string>>()
   private readonly toolSelectionWrites = new Set<Promise<AgentTeamSubmitMemberToolSelectionResult>>()
   /** The Host-owned source pool: hidden generation preparation behind the Member assembler's exact grants. */
-  private readonly toolSourcePool = new ToolSourcePool({ ctx: this.ctx })
+  private readonly toolSourcePool = new ToolSourcePool({ ctx: this.ctx, changed: () => this.invalidateToolCatalog() })
   private readonly optionalTools: MemberOptionalTools = new MemberOptionalTools({
     ctx: this.ctx,
     member: memberId => this.ledger?.getMember(memberId),
@@ -859,6 +860,10 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private presenceEpoch = 0
   private readonly changeWaiters = new Set<ChangeWaiter>()
+  private toolCatalogEpoch = 0
+  private readonly toolCatalogDefinitionIds = new WeakMap<object, number>()
+  private nextToolCatalogDefinitionId = 0
+  private toolRegistryFingerprint = ''
 
   constructor(ctx: Context, public config: Config) {
     super(ctx, 'agentTeam')
@@ -868,6 +873,12 @@ export default class AgentTeam extends TypertRemoteService {
     })
     this.ctx.on('loader/volatile-update', () => {
       this.syncHumanHandle()
+    })
+    this.ctx.on('tools/change', () => {
+      const fingerprint = this.toolCatalogFingerprint()
+      if (fingerprint === this.toolRegistryFingerprint) return
+      this.toolRegistryFingerprint = fingerprint
+      this.invalidateToolCatalog()
     })
   }
 
@@ -1377,6 +1388,7 @@ export default class AgentTeam extends TypertRemoteService {
     // would repeat the same I/O linearly during startup.
     const persistedSessions = new Set((await this.persistedSessionHeaders()).map(snapshot => snapshot.header.id))
     await this.sweepWorkspaceParticipations(ledger)
+    this.toolRegistryFingerprint = this.toolCatalogFingerprint()
     // Pre-unified adoption runs before any activation: the unified authority
     // must exist before the unified Remote editing opens for that Member, so
     // one deterministic request id per Member settles this boot's attempt (a
@@ -1488,6 +1500,7 @@ export default class AgentTeam extends TypertRemoteService {
     })
     if (result.committed && result.value.kind === 'adopted') {
       this.emitCommitted(result.value.receipt)
+      this.invalidateToolCatalog()
       this.optionalTools.adoptBaselineFacts(member.memberId, resolved.facts)
     }
     if (result.value.kind === 'adopted' || result.value.kind === 'unchanged') {
@@ -2514,7 +2527,10 @@ export default class AgentTeam extends TypertRemoteService {
         resolve: prior => this.accepting ? this.optionalTools.resolveSubmission(acceptance, prior, request)
           : { kind: 'rejected', reason: 'host-not-ready' } })
       this.optionalTools.settleAcceptance(acceptance, request.memberId)
-      if (outcome.committed && outcome.value.kind === 'accepted') this.emitCommitted(outcome.value.receipt)
+      if (outcome.committed && outcome.value.kind === 'accepted') {
+        this.emitCommitted(outcome.value.receipt)
+        this.invalidateToolCatalog()
+      }
       if (outcome.value.kind === 'accepted' || outcome.value.kind === 'unchanged') this.optionalTools.schedule(request.memberId)
       return this.mapUnifiedOutcome(outcome.value)
     } finally { this.optionalTools.settleAcceptance(acceptance, request.memberId) }
@@ -6000,9 +6016,10 @@ export default class AgentTeam extends TypertRemoteService {
    * Each waiter receives the version of its own scope's domain; nothing here advances the projection version.
    */
   private emitChanged(scopes?: readonly AgentTeamChangeScope[]): void {
-    const touchesProjection = scopes === undefined || scopes.some(scope => scope.kind !== 'presence')
+    const touchesProjection = scopes === undefined || scopes.some(scope => scope.kind !== 'presence' && scope.kind !== 'tool-catalog')
     const touchesPresence = scopes !== undefined && scopes.some(scope => scope.kind === 'presence')
-    if (!touchesProjection && !touchesPresence) return
+    const touchesToolCatalog = scopes !== undefined && scopes.some(scope => scope.kind === 'tool-catalog')
+    if (!touchesProjection && !touchesPresence && !touchesToolCatalog) return
     if (touchesPresence) this.presenceEpoch += 1
     for (const waiter of this.changeWaiters) {
       const waiterScope = waiter.scope
@@ -6017,14 +6034,40 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private changeVersionOf(scope: AgentTeamChangeScope | undefined): number {
     if (scope?.kind === 'presence') return this.presenceEpoch
+    if (scope?.kind === 'tool-catalog') return this.toolCatalogEpoch
     return this.ledger?.projectionSequence() ?? 0
   }
 
   private validateChangeScope(scope: AgentTeamChangeScope | undefined): AgentTeamChangeScope | undefined {
     if (scope === undefined) return undefined
+    if (scope.kind === 'tool-catalog') {
+      if (Object.keys(scope).length !== 1) throw new Error("change scope of kind 'tool-catalog' accepts no ref or payload")
+      return scope
+    }
     const ref = scope.kind === 'workspace' || scope.kind === 'presence' ? scope.workspaceId : scope.kind === 'project' ? scope.projectRef : scope.threadRef
     if (typeof ref !== 'string' || ref.length === 0) throw new Error(`change scope of kind '${scope.kind}' requires a non-empty ref`)
     return scope
+  }
+
+  private invalidateToolCatalog(): void {
+    if (!this.accepting) return
+    this.toolCatalogEpoch += 1
+    this.emitChanged([{ kind: 'tool-catalog' }])
+  }
+
+  private toolCatalogFingerprint(): string {
+    const rows: string[] = []
+    for (const { name } of this.ctx.tools.schemas()) {
+      const definition = this.ctx.tools.get(name)
+      if (definition === undefined) continue
+      let id = this.toolCatalogDefinitionIds.get(definition)
+      if (id === undefined) {
+        id = ++this.nextToolCatalogDefinitionId
+        this.toolCatalogDefinitionIds.set(definition, id)
+      }
+      rows.push(`${name}:${id}`)
+    }
+    return rows.sort().join('|')
   }
 
   /** Serialize one Member's lifecycle operations in submission order; a long wait inside one holds only this chain. */
