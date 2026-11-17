@@ -49,6 +49,12 @@ interface SourceProof extends DefinitionSnapshot {
    */
   readonly generationId?: AgentTeamToolSourceGenerationId
   readonly candidate?: PoolToolCandidate
+  /**
+   * Present only for a baseline fact: the object lives at the preset lease
+   * scope, invisible to the global registry view, so currentness is decided by
+   * re-asking the producer whether it still resolves this exact object.
+   */
+  readonly baselineFact?: AgentTeamBaselineToolGrant
   valid: boolean
 }
 interface Binding {
@@ -118,6 +124,8 @@ export interface AgentTeamToolCatalogSnapshot {
 /** The producer facts one frozen read captured, for the restore answer's exact identity. */
 interface BaselineFact extends AgentTeamBaselineToolGrant {
   readonly token: AgentTeamToolSelectionToken
+  /** The exact object the producer resolved for this fact; the restore re-check compares it against the producer's current one. */
+  readonly definition: ToolDefinition
 }
 
 /** Why one complete options read cannot resolve an intent; every rejection writes nothing. The
@@ -156,6 +164,19 @@ export class MemberOptionalTools {
 
   private sourceCurrent(proof: SourceProof): boolean {
     if (!proof.valid) return false
+    // A baseline fact's object lives at the preset lease scope, invisible to
+    // the global registry view: currentness is the producer still resolving
+    // this exact object with the same digest — never the global lookup.
+    if (proof.baselineFact !== undefined) {
+      const fact = this.deps.baseline?.({ memberId: proof.memberId } as AgentTeamAgentMember)
+        ?.find(grant => grant.grantRef === proof.baselineFact!.grantRef)
+      const current = fact !== undefined && fact.definition.name === proof.definition.name
+        && isDeepStrictEqual(fact.sourceIdentity, proof.baselineFact.sourceIdentity) ? fact.definition : undefined
+      if (current !== proof.definition) { proof.valid = false; return false }
+      const now = snapshot(current)
+      if (now.digest !== proof.digest) { proof.valid = false; return false }
+      return true
+    }
     // A pool proof must still be the current generation's exact object; a
     // retired generation invalidates every proof minted from it immediately.
     let current: ToolDefinition | undefined
@@ -281,7 +302,12 @@ export class MemberOptionalTools {
         || snapshot(definition).digest !== grant.declarationDigest) continue
       const collision = forbidden.has(name) || candidates.some(offered => offered.name === name)
       if (collision) continue
-      const proof = this.reuseOrMint(rows, member.memberId, definition, undefined)
+      // A baseline proof is not registry-current (the object is invisible to
+      // the global view), so it carries its fact: sourceCurrent re-asks the
+      // producer instead of the registry.
+      const proof = { ...this.reuseOrMint(rows, member.memberId, definition, undefined), baselineFact: grant }
+      proof.valid = true
+      rows.set(name, proof)
       baselineAccepted.push({ ...grant, token: proof.token })
       candidates.push({ name, definition, digest: proof.digest, duplicate: false, token: proof.token,
         candidateRef: `baseline-tool:${randomUUID()}` as AgentTeamToolCandidateRef, identity: grant.sourceIdentity })
@@ -374,7 +400,9 @@ export class MemberOptionalTools {
     const revision = randomUUID() as AgentTeamToolCatalogRevision
     const tokens = new Map<AgentTeamToolSelectionToken, AgentTeamUnifiedToolGrant>()
     for (const fact of candidates) {
-      if (fact.duplicate === true || fact.identity.kind === 'baseline') continue
+      // Baseline facts join the same token map: an ordinary replace clicking a
+      // baseline token resolves exactly like any other offered source.
+      if (fact.duplicate === true) continue
       tokens.set(fact.token, { grantRef: `tool-grant:${randomUUID()}` as AgentTeamToolGrantRef, name: fact.name,
         declarationDigest: fact.digest, sourceIdentity: fact.identity })
     }
@@ -421,6 +449,17 @@ export class MemberOptionalTools {
       // duplicated tokens answer nothing and write nothing.
       if (unique.size !== tokens.length || tokens.length !== snapshot.baselineTokens.length
         || tokens.some(token => !snapshot.baselineTokens.includes(token))) return rejection('invalid-request')
+      // Currentness re-check per token against THIS call's producer: a stale
+      // snapshot's facts never answer — the exact object, its digest and the
+      // producer's complete set must still hold right now, or nothing writes.
+      const current = new Map(producer.map(grant => [grant.grantRef, grant]))
+      if (producer.length !== snapshot.baseline.length
+        || snapshot.baseline.some(fact => {
+          const now = current.get(fact.grantRef)
+          return now === undefined || now.name !== fact.name || now.declarationDigest !== fact.declarationDigest
+            || now.definition !== fact.definition
+            || !isDeepStrictEqual(now.sourceIdentity, fact.sourceIdentity)
+        })) return rejection('selection-expired')
       // Restore answers with this read's own accepted facts in token order: the
       // grantRef survives and the identity is the one the read proved.
       return { kind: 'resolved',

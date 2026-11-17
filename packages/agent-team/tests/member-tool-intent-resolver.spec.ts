@@ -217,6 +217,77 @@ describe('Member tool intent resolver', () => {
       catalogRevision: bare.catalogRevision, baselineTokens: [] } })).toEqual({ kind: 'rejected', reason: 'invalid-request' })
   })
 
+  it('re-checks restore currentness per token against the producer of this very call', async () => {
+    const identity = { kind: 'baseline' as const, presetId: 'team-member', pluginEntryId: 'resolver-row' }
+    const probe = await boot(undefined)
+    digestOfFixtureRow = digestOf(probe.presetDefinition())
+    void probe.read()
+    // The producer is captured per boot, so a LATER boot's own row definition
+    // differs from the first read's — the stale snapshot must never answer.
+    const first = await boot(() => [{
+      grantRef: ref('tool-grant:baseline-row'), name: 'resolver_row_tool', declarationDigest: digestOfFixtureRow,
+      sourceIdentity: identity, definition: probe.presetDefinition() }])
+    const contract = first.read()
+    const baselineRow = contract.options.find(option => option.name === 'resolver_row_tool')
+    if (baselineRow?.kind !== 'selectable') throw new Error('baseline row vanished')
+    const unified: AgentTeamAgentMember = { ...member,
+      toolSelection: { authority: 'unified', version: version(1), grants: [], legacyGrants: [] } }
+    expect(first.resolve(unified, { intent: { kind: 'restore-baseline-defaults',
+      catalogRevision: contract.catalogRevision, baselineTokens: [baselineRow.token] } }).kind).toBe('resolved')
+    // A second boot serves its own exact object; the first read's revision is
+    // unknown there — a stale catalog answers nothing (zero write).
+    let secondDefinition: ToolDefinition | undefined
+    const second = await boot(() => [{
+      grantRef: ref('tool-grant:baseline-row'), name: 'resolver_row_tool', declarationDigest: digestOfFixtureRow,
+      sourceIdentity: identity, definition: secondDefinition! }])
+    secondDefinition = second.presetDefinition()
+    expect(second.resolve(unified, { intent: { kind: 'restore-baseline-defaults',
+      catalogRevision: contract.catalogRevision, baselineTokens: [baselineRow.token] } }))
+      .toEqual({ kind: 'rejected', reason: 'invalid-request' })
+    // The fresh read of the same producer restores cleanly again.
+    const freshContract = second.read()
+    const freshRow = freshContract.options.find(option => option.name === 'resolver_row_tool')
+    if (freshRow?.kind !== 'selectable') throw new Error('baseline row vanished on the fresh read')
+    expect(second.resolve(unified, { intent: { kind: 'restore-baseline-defaults',
+      catalogRevision: freshContract.catalogRevision, baselineTokens: [freshRow.token] } }).kind).toBe('resolved')
+    // Mid-flight drift in ONE boot: the read accepted the row's object, then
+    // the producer's served object changes (a replaced generation). Same
+    // revision, same token — but the current producer no longer holds that
+    // exact object with that digest, so the snapshot answers nothing.
+    let served: ToolDefinition = probe.presetDefinition()
+    const drifting = await boot(() => [{
+      grantRef: ref('tool-grant:baseline-row'), name: 'resolver_row_tool', declarationDigest: digestOf(served),
+      sourceIdentity: identity, definition: served }])
+    const driftContract = drifting.read()
+    const driftRow = driftContract.options.find(option => option.name === 'resolver_row_tool')
+    if (driftRow?.kind !== 'selectable') throw new Error('baseline row vanished before drift')
+    expect(drifting.resolve(unified, { intent: { kind: 'restore-baseline-defaults',
+      catalogRevision: driftContract.catalogRevision, baselineTokens: [driftRow.token] } }).kind).toBe('resolved')
+    served = { ...served, description: 'A replaced row tool' }
+    expect(drifting.resolve(unified, { intent: { kind: 'restore-baseline-defaults',
+      catalogRevision: driftContract.catalogRevision, baselineTokens: [driftRow.token] } }))
+      .toEqual({ kind: 'rejected', reason: 'selection-expired' })
+  })
+
+  it('resolves an ordinary replace clicking a baseline token like any other offered source', async () => {
+    const identity = { kind: 'baseline' as const, presetId: 'team-member', pluginEntryId: 'resolver-row' }
+    const probe = await boot(undefined)
+    digestOfFixtureRow = digestOf(probe.presetDefinition())
+    void probe.read()
+    const { read, resolve } = await boot(() => [{
+      grantRef: ref('tool-grant:baseline-row'), name: 'resolver_row_tool', declarationDigest: digestOfFixtureRow,
+      sourceIdentity: identity, definition: probe.presetDefinition() }])
+    const contract = read()
+    const baselineRow = contract.options.find(option => option.name === 'resolver_row_tool')
+    if (baselineRow?.kind !== 'selectable') throw new Error('baseline row vanished')
+    const unified: AgentTeamAgentMember = { ...member,
+      toolSelection: { authority: 'unified', version: version(1), grants: [], legacyGrants: [] } }
+    const resolution = resolve(unified, { intent: { kind: 'replace', selected: [{ kind: 'grant', token: baselineRow.token }] } })
+    expect(resolution).toEqual({ kind: 'resolved', grants: [
+      { grantRef: (resolution as { kind: 'resolved'; grants: readonly AgentTeamUnifiedToolGrant[] }).grants[0]!.grantRef,
+        name: 'resolver_row_tool', declarationDigest: digestOfFixtureRow, sourceIdentity: identity }], legacyGrants: [] })
+  })
+
   it('offers no row and no identity when the producer digest drifts or the name collides', async () => {
     const fake = defineContentToolFixture({ name: 'fake_row_tool', description: 'r', parameters: {}, execute: async () => [{type:'text',text:'x'}] }) as ToolDefinition
     const drifted = await boot(() => [{
