@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { bootMemberHarness, EmptyAdapter, requestId, type MemberBootResult } from './helpers/member-boot.ts'
@@ -13,13 +15,33 @@ async function boot() {
   return harness
 }
 
-async function addMember(harness: MemberBootResult, handle: string) {
+/**
+ * A second registered preset, so a preset assertion cannot pass on a single
+ * constant: the Hub ships exactly one value, `team-member`.
+ */
+async function registerCustomPreset(harness: MemberBootResult, id: string): Promise<void> {
+  await harness.ctx.agentPresets.register({ id, plugins: [
+    { id: 'member-context', name: '@contexera/dsh-agent-team/member-context' },
+    { id: 'member-time-context', name: '@contexera/dsh-agent-team/member-time-context' },
+    { id: 'team-tools', name: '@contexera/dsh-agent-team/tools' },
+    { id: 'baseline-row', name: pathToFileURL(resolve('packages/agent-team/tests/helpers/optional-row-fixture.mjs')).href },
+  ] })
+}
+
+async function addMember(harness: MemberBootResult, handle: string, presetId = 'team-member') {
   const added = await harness.ctx.agentTeam.addMember({
     requestId: requestId(`e2-add-${handle}`), workspaceId: harness.workspaceId, handle, description: '',
-    presetId: 'team-member', projectRefs: [],
+    presetId, projectRefs: [],
   })
   expect(added.status.availability).toBe('active')
   return added.status.member
+}
+
+function memberRow(harness: MemberBootResult, memberId: AgentTeamMemberId) {
+  const row = harness.ctx.agentTeam.membersForClient({ workspaceId: harness.workspaceId })
+    .find(candidate => candidate.member.memberId === memberId)
+  expect(row).toBeDefined()
+  return row!
 }
 
 describe('wired binding parity, same process only', () => {
@@ -58,34 +80,50 @@ describe('wired binding parity, same process only', () => {
     expect(after!.state).toBe('active')
     // The user-visible half: a failed re-wire abandons activation, so the row
     // must stay active rather than degrade into an unavailable Member.
-    const row = harness.ctx.agentTeam.membersForClient({ workspaceId: harness.workspaceId })
-      .find(candidate => candidate.member.memberId === member.memberId)!
-    expect(row.availability).toBe('active')
+    expect(memberRow(harness, member.memberId).availability).toBe('active')
   })
 
-  it('activation path produces a ProfileRevision carrying the input preset', async () => {
+  it('activation path carries the input preset into the ProfileRevision', async () => {
     const harness = await boot()
-    const member = await addMember(harness, 'e2-profile')
-    const revision = harness.ctx.agentTeam.profileRevisionOf(member.memberId)
-    expect(revision).toBeDefined()
-    expect(revision!.config.preset).toBe(member.presetId)
-    expect(revision!.version).toBe(1)
-    expect(revision!.createdBy).toBe('human')
+    await registerCustomPreset(harness, 'e2-profile-custom')
+    const standard = await addMember(harness, 'e2-profile-standard')
+    const custom = await addMember(harness, 'e2-profile-custom', 'e2-profile-custom')
+    const standardRevision = harness.ctx.agentTeam.profileRevisionOf(standard.memberId)
+    const customRevision = harness.ctx.agentTeam.profileRevisionOf(custom.memberId)
+    expect(standardRevision).toBeDefined()
+    expect(customRevision).toBeDefined()
+    expect(standardRevision!.config.preset).toBe('team-member')
+    // Two real activation paths, two different presets: hard-coding the preset
+    // inside the wiring keeps the first green and turns this one red.
+    expect(customRevision!.config.preset).toBe('e2-profile-custom')
+    expect(customRevision!.version).toBe(1)
+    expect(customRevision!.createdBy).toBe('human')
   })
 
-  it('does not modify old Member fields during wiring', async () => {
+  it('does not write back into the Member while wiring a re-activation', async () => {
     const harness = await boot()
     const member = await addMember(harness, 'e2-fields')
-    const before = structuredClone(member)
-    const binding = harness.ctx.agentTeam.executionBinding(member.memberId, member.workspaceId)
-    expect(binding).toBeDefined()
-    const reread = harness.ctx.agentTeam.membersForClient({ workspaceId: harness.workspaceId })
-      .find(row => row.member.memberId === member.memberId)!.member
-    expect(reread.sessionId).toBe(before.sessionId)
-    expect(reread.workspaceId).toBe(before.workspaceId)
-    expect(reread.presetId).toBe(before.presetId)
+    await harness.ctx.agentTeam.suspendMember({ requestId: requestId('e2-fields-suspend'), memberId: member.memberId })
+    // The snapshot is taken before the wiring pass, not after it: resumeMember
+    // runs a full activation, which is where synthesizeProfile() and
+    // ensure() execute. Taking it after addMember could only ever compare two
+    // post-activation projections. The Member entity is frozen, so a write-back
+    // inside the wiring throws and aborts activation instead of landing
+    // silently: the mutation used to check this case reddens it that way.
+    const before = structuredClone(memberRow(harness, member.memberId).member)
+    await harness.ctx.agentTeam.resumeMember({ requestId: requestId('e2-fields-resume'), memberId: member.memberId })
+    // Precondition: that wiring pass really ran, so the comparison is not vacuous.
+    expect(harness.ctx.agentTeam.executionBinding(member.memberId, member.workspaceId)).toBeDefined()
+    const after = memberRow(harness, member.memberId).member
+    expect(after.sessionId).toBe(before.sessionId)
+    expect(after.workspaceId).toBe(before.workspaceId)
+    expect(after.presetId).toBe(before.presetId)
+    expect(after.handle).toBe(before.handle)
   })
 
+  // C0-2 regression guard, NOT wiring evidence: this uses a test-owned ledger,
+  // so it stays green with the Host wiring removed. The C0-2 obligation to
+  // cover the Workspace dimension on the production path is still open.
   it('keeps separate bindings across Workspaces', async () => {
     const harness = await boot()
     const member = await addMember(harness, 'e2-ws')
@@ -105,5 +143,16 @@ describe('wired binding parity, same process only', () => {
       memberId: 'member:x' as AgentTeamMemberId, workspaceId: WorkspaceId('workspace:other'),
       sessionId: SessionId('session:x'),
     })).toThrow(/not origin/)
+  })
+
+  it('ensure rejects a retired binding instead of reviving it', async () => {
+    const { AgentTeamBindingLedger } = await import('../src/binding/binding-ledger.ts')
+    const ledger = new AgentTeamBindingLedger()
+    const memberId = 'member:retired' as AgentTeamMemberId
+    const alpha = WorkspaceId('workspace:alpha')
+    await ledger.create({ memberId, workspaceId: alpha, sessionId: SessionId('session:1') })
+    await ledger.retire({ memberId, workspaceId: alpha })
+    await expect(ledger.ensure({ memberId, workspaceId: alpha, sessionId: SessionId('session:2') }))
+      .rejects.toThrow(/retired/)
   })
 })

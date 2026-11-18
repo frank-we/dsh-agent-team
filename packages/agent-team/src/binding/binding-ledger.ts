@@ -42,6 +42,7 @@ export class AgentTeamBindingLedger {
     const id = key(request.memberId, request.workspaceId)
     const current = this.bindings.get(id)
     if (current === undefined) return this.create(request)
+    if (current.state === 'retired') throw new Error(`binding is retired for ${request.memberId} in ${request.workspaceId}`)
     if (current.state === 'active' && current.currentSessionId === request.sessionId) return { kind: 'committed', binding: current }
     const binding: AgentTeamWorkspaceExecutionBinding = Object.freeze({
       memberId: current.memberId, workspaceId: current.workspaceId,
