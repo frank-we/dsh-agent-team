@@ -6,6 +6,11 @@ export type * from "./types/operations.ts"
 export type * from "./types/requests-results.ts"
 export type * from "./types/tool-selection.ts"
 export type * from "./types/tool-catalog-contract.ts"
+export type * from "./types/binding.ts"
+export type * from "./types/errors.ts"
+export type * from "./types/memory.ts"
+export type * from "./types/profile.ts"
+export type * from "./types/task-context.ts"
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
