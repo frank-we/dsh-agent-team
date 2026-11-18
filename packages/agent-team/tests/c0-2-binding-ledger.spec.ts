@@ -39,6 +39,17 @@ describe('binding ledger', () => {
     expect(equiv?.generation).toBe(1)
   })
 
+  it('keeps one Member two Workspaces independent', async () => {
+    const ledger = new AgentTeamBindingLedger()
+    await ledger.create({ memberId, workspaceId: alpha, sessionId: sessionAlpha })
+    await ledger.create({ memberId, workspaceId: beta, sessionId: sessionBeta })
+    expect(ledger.read(memberId, alpha)?.currentSessionId).toBe(sessionAlpha)
+    expect(ledger.read(memberId, beta)?.currentSessionId).toBe(sessionBeta)
+    await ledger.retire({ memberId, workspaceId: alpha })
+    expect(ledger.read(memberId, alpha)?.state).toBe('retired')
+    expect(ledger.read(memberId, beta)?.state).toBe('active')
+  })
+
   it('rejects a duplicate create for the same Member and Workspace', async () => {
     const ledger = new AgentTeamBindingLedger()
     await ledger.create({ memberId, workspaceId: alpha, sessionId: sessionAlpha })
