@@ -14,7 +14,7 @@ import { AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
 import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
 import type { AgentTeamAgentMember, AgentTeamMemberId, AgentTeamToolSelectionVersion } from '../src/types.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
-import { provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { provideAgentPresetStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import { changeBaseline, nextChange } from './helpers/change-stream.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -36,7 +36,7 @@ async function harness() {
   ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [] })
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+  provideAgentPresetStub(ctx)
   ctx.provide('sessionPersistence', { list: async () => [] })
   provideQuietTokenMeter(ctx)
   await ctx.plugin(SessionProjectionRegistry)

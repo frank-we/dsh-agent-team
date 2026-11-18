@@ -15,7 +15,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './memory-backend.ts'
-import { provideQuietTokenMeter } from './team-host-fixture.ts'
+import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './team-host-fixture.ts'
 import { SqliteStorageBackend } from '../../src/vendor/storage-sqlite/index.ts'
 import AgentTeam from '../../src/index.ts'
 import { agentTeamDomainSpec } from '../../src/spec.ts'
@@ -39,8 +39,6 @@ export const beta = WorkspaceId('workspace:beta')
 /** One stable request id per logical write, so a replay asserts the same id. */
 export const requestId = (value: string): AgentTeamRequestId => value as AgentTeamRequestId
 
-const provideLoaderStub = (ctx: Context): void => { ctx.provide('loader', {} as Context['loader']) }
-
 /** Boot the Team over a memory pool: the default for anything that does not survive a restart. */
 export async function harness(
   pool = new MemoryMediaPool(),
@@ -60,7 +58,7 @@ export async function harness(
   })
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+  provideAgentPresetStub(ctx)
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
   provideLoaderStub(ctx)
@@ -82,7 +80,7 @@ export async function sqliteHarness(path: string): Promise<SqliteTeamHarness> {
   ctx.provide('workspaceRegistry', { get: (id: WorkspaceId) => ({ id, path: process.cwd(), attachSession: async () => {}, archiveSession: async () => {} }), list: () => [] })
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+  provideAgentPresetStub(ctx)
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
   provideLoaderStub(ctx)

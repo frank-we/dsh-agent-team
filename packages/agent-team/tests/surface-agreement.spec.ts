@@ -12,7 +12,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentTeamProjectRef, AgentTeamMemberActor, AgentTeamRequestId } from '../src/types.ts'
 import { isFactOnSurface, visibleTeamSurface } from '../src/surface-visibility.ts'
-import { provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 
 /**
  * Project B's load-bearing agreement: the Host's real notice rendering and the
@@ -46,11 +46,12 @@ async function harness(ordinaryDelivery?: { readonly windowMs: number; readonly 
   })
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+  provideAgentPresetStub(ctx)
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
   provideQuietTokenMeter(ctx)
   await ctx.plugin(SessionProjectionRegistry)
+  provideLoaderStub(ctx)
   const fiber = await ctx.plugin(AgentTeam,
     ordinaryDelivery === undefined ? undefined : { ordinaryDelivery } as never)
   cleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })

@@ -13,7 +13,7 @@ import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import AgentTeam from '../src/index.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
-import { provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { provideAgentPresetStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamRequestId } from '../src/types.ts'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -96,7 +96,7 @@ async function load(pool: MemoryMediaPool, adapter?: LlmAdapter | null): Promise
   })
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+  provideAgentPresetStub(ctx)
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessions', { flush: async () => true })
   ctx.provide('sessionPersistence', { list: async () => [] })

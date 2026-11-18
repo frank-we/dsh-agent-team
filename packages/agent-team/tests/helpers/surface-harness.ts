@@ -4,7 +4,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './memory-backend.ts'
-import { provideQuietTokenMeter } from './team-host-fixture.ts'
+import { provideAgentPresetStub, provideQuietTokenMeter } from './team-host-fixture.ts'
 import AgentTeam from '../../src/index.ts'
 
 export interface TeamHarness {
@@ -29,7 +29,7 @@ export async function harness(): Promise<TeamHarness> {
   })
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+  provideAgentPresetStub(ctx)
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
   // The Host reads context pressure through the token meter at its wake

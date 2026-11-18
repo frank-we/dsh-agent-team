@@ -16,7 +16,7 @@ import Storage from '@deepseek-ai/dsh-storage'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
-import { provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import AgentTeam from '../src/index.ts'
 import { HUMAN_PROFILE_SETTINGS_NAMESPACE } from '../src/human-settings.ts'
 import { humanAvatarsRoot, writeHumanAvatar } from '../src/human-avatar.ts'
@@ -77,7 +77,7 @@ async function bootHost(options: BootOptions = {}): Promise<{ readonly mutations
   ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [], archiveSession: async () => {} })
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+  provideAgentPresetStub(ctx)
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
   provideQuietTokenMeter(ctx)
@@ -123,6 +123,7 @@ async function bootHost(options: BootOptions = {}): Promise<{ readonly mutations
   // The row's config is composed from its user layer at boot, so the seed
   // carries it: a precedence rule that still reads the resolved config must
   // see what the Human stored there, not the schema defaults.
+  provideLoaderStub(ctx)
   fiber = options.user === undefined
     ? await ctx.plugin(AgentTeam)
     : await ctx.plugin(AgentTeam, options.user as never)

@@ -25,6 +25,7 @@ import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { scopeOf } from '@deepseek-ai/dsh-scope'
 import AgentTeam from '../../src/index.ts'
 import { installToolSourceObservation } from '../../src/tool-source-observation.ts'
 import { MemoryStorageBackend } from './memory-backend.ts'
@@ -132,6 +133,29 @@ export async function mountTeamMemberHost(options: TeamMemberHostOptions): Promi
   const teamFiber = await ctx.plugin(AgentTeam)
   options.cleanups.push(async () => { await ctx.fiber.dispose(); await facility.closeAll(); await rm(root, { recursive: true, force: true }) })
   return { ctx, root, workspaceId, teamFiber, otherCheckouts }
+}
+
+/**
+ * The preset registry a stubbed Host answers. No preset rows exist in these
+ * boots, so a creation-time baseline resolves against the booting Context's
+ * own scope — the same `{ key } & AsyncDisposable` shape the real registry
+ * returns, which is what the resolution acquires.
+ */
+export function provideAgentPresetStub(ctx: Context): void {
+  ctx.provide('agentPresets', {
+    mount: async () => { throw new Error('unused') },
+    acquireScope: async () => ({ key: scopeOf(ctx), [Symbol.asyncDispose]: async () => {} }),
+  } as never)
+}
+
+/**
+ * The `loader` a Host row injects. A harness that boots the Team over stubbed
+ * services must still answer the static inject or the fiber stays pending and
+ * `ctx.agentTeam` never appears; this stand-in answers presence only, and a
+ * spec that reads loader rows mounts the real `Loader` instead.
+ */
+export function provideLoaderStub(ctx: Context): void {
+  ctx.provide('loader', {} as Context['loader'])
 }
 
 /** A token meter that always reports zero usage, so pressure is never the input under test. */

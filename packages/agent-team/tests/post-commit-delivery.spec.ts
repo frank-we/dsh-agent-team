@@ -7,7 +7,7 @@ import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { changeBaseline, nextChange } from './helpers/change-stream.ts'
-import { provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import AgentTeam from '../src/index.ts'
 import { agentTeamHumanActor } from '../src/ledger.ts'
@@ -41,7 +41,7 @@ async function harness(ordinaryDelivery?: { readonly windowMs: number; readonly 
   })
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+  provideAgentPresetStub(ctx)
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
   // A deterministic durable medium for the N09 recovery flush verification:
@@ -51,6 +51,7 @@ async function harness(ordinaryDelivery?: { readonly windowMs: number; readonly 
   provideQuietTokenMeter(ctx)
   await ctx.plugin(agentTeamInvariant)
   await ctx.plugin(SessionProjectionRegistry)
+  provideLoaderStub(ctx)
   const fiber = await ctx.plugin(AgentTeam,
     ordinaryDelivery === undefined ? undefined : { ordinaryDelivery } as never)
   cleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })

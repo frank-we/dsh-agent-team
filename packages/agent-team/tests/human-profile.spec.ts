@@ -12,7 +12,7 @@ import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.
 import AgentTeam from '../src/index.ts'
 import { AgentTeamLedger, AGENT_TEAM_HUMAN_HANDLE, agentTeamHumanActor } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
-import { provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import { assertValidHumanName, HUMAN_PROFILE_DEFAULT_NAME, HUMAN_PROFILE_VERSION, normalizeHumanName, parseLegacyHumanProfile, parseRowHumanProfile } from '../src/human-profile.ts'
 import { planHostRowWrite } from '../src/host-row-settings.ts'
 import { DEFAULT_WAKE_RECYCLE } from '../src/wake-recycle.ts'
@@ -308,7 +308,7 @@ describe('host row migration on boot', () => {
     ctx.provide('workspaceRegistry', { get: () => undefined, list: () => [], archiveSession: async () => {} })
     ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
     ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-    ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
+    provideAgentPresetStub(ctx)
     ctx.provide('tools', { schemas: () => [] })
     ctx.provide('sessionPersistence', { list: async () => [] })
     provideQuietTokenMeter(ctx)
@@ -321,6 +321,7 @@ describe('host row migration on boot', () => {
     } as never)
     if (profile !== undefined) ctx.provide('profileContext', { home, dir: home, patchPath: profile.patchPath })
     await ctx.plugin(SessionProjectionRegistry)
+    provideLoaderStub(ctx)
     const fiber = await ctx.plugin(AgentTeam)
     cleanups.push(async () => { await fiber.dispose() })
     expect(home).toBe(process.env.DSH_HOME)
