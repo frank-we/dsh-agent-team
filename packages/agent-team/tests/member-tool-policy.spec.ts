@@ -192,7 +192,7 @@ async function submitNames(memberId: AgentTeamMemberId, id: string, names: reado
 }
 
 /** Mount one real Loader row carrying the `optional_probe` fixture for this test. */
-async function loadOptionalRow(ctx: ReturnType<typeof buildSharedHarness>['ctx'], id: string) {
+async function loadOptionalRow(ctx: Context, id: string) {
   await ctx.loader.create({ id, name: pathToFileURL(join(import.meta.dirname, 'helpers', 'optional-row-fixture.mjs')).href } as never)
   await ctx.loader.await()
   const off = () => { ctx.loader.remove(id) }
@@ -251,20 +251,6 @@ describe('Agent Team member tool policy', () => {
       capabilities: { tools: { allow: ['foreign_global'] } },
     })).rejects.toMatchObject({ refusal: 'tool-selection-required' })
     expect(operations.status().sequence).toBe(before) // zero durable write
-  })
-
-  it('treats an unknown creation allow name as filtered input, never unified authority', async () => {
-    useAdapter(new EmptyAdapter())
-    const { ctx, workspaceId } = shared
-    const member = await addMember(ctx, workspaceId, 'u-drift', {
-      tools: { allow: ['tool-renamed-away', 'ordinary_tool'] },
-    })
-    const read = await ownerTools.read(member.memberId)
-    expect(read.saved.grants.map(grant => grant.name)).toEqual(['ordinary_tool'])
-    expect(read.saved.legacyGrants).toEqual([])
-    expect(ctx.agentTeam.membersForClient({ workspaceId })
-      .find(row => row.member.memberId === member.memberId)?.capabilityWarnings).toBeUndefined()
-    expect(read.options.some(row => row.name === 'tool-renamed-away')).toBe(false)
   })
 
   it('hides late own-scope tools from model requests and rejects direct and nested calls', async () => {
@@ -396,25 +382,37 @@ describe('Agent Team member tool policy', () => {
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
   })
 
-  it('rejects a same-name replacement without adopting it during a capability edit', async () => {
+  it('rejects a same-name replacement without adopting it', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId } = shared
-    const member = await addMember(ctx, workspaceId, 't18-shadow')
+    const member = await addMember(ctx, workspaceId, 'u-shadow')
     const agent = liveAgent(ctx, member)
-    const body = vi.fn(async () => [{ type: 'text' as const, text: 'replacement executed' }])
-    testCleanups.push(agent.ctx.tools.register(defineContentToolFixture({
-      name: 'ordinary_tool', description: 'replacement', parameters: {}, execute: body,
-    })))
-    await ctx.agentTeam.updateMember({
-      requestId: requestId('t18-edit'), memberId: member.memberId, handle: 't18-shadow', description: 'Policy member',
-      capabilities: { tools: { allow: ['ordinary_tool'] } },
-    })
-    await expect(ctx.systemPrompt.assemble({ scope: agent })).rejects.toThrow(/replaced.*ordinary_tool/)
-    const result = await ctx.tools.execute({
-      signal: new AbortController().signal, agent, name: 'ordinary_tool', arguments: {}, callId: ToolCallId('t18-call'),
-    })
-    expect(result.isError).toBe(true)
-    expect(body).not.toHaveBeenCalled()
+    // A granted optional row is the surface the runtime verifies by identity:
+    // swap the object behind its name and the Member must refuse it.
+    await loadOptionalRow(ctx, 'u-shadow-row')
+    const read = await ownerTools.read(member.memberId)
+    const probe = selectable(read, 'optional_probe')
+    const accepted = await ownerTools.submit({ requestId: requestId('u-shadow-grant'), memberId: member.memberId,
+      expectedSelectionVersion: read.saved.version,
+      intent: { kind: 'replace', selected: [{ kind: 'grant', token: probe.token }] } })
+    expect(accepted.kind).toBe('accepted')
+    await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
+
+    const original = ctx.tools.get('optional_probe', agent as never)!
+    const replacement = { ...original, description: 'replacement' }
+    const realGet = ctx.tools.get.bind(ctx.tools)
+    const lookup = vi.spyOn(ctx.tools, 'get').mockImplementation(((name: string, scope?: never) =>
+      name === 'optional_probe' && scope === agent ? replacement : realGet(name, scope)) as typeof ctx.tools.get)
+    try {
+      await expect(ctx.systemPrompt.assemble({ scope: agent })).rejects.toThrow(/replaced.*optional_probe/i)
+      const result = await ctx.tools.execute({ signal: new AbortController().signal, agent,
+        name: 'optional_probe', arguments: {}, callId: ToolCallId('u-shadow-call') })
+      expect(result.isError).toBe(true)
+      // The saved grant still names the declaration the Member really carries:
+      // the swapped object was never adopted.
+      expect((await ownerTools.read(member.memberId)).saved.grants
+        .find(grant => grant.name === 'optional_probe')?.declarationDigest).toBeDefined()
+    } finally { lookup.mockRestore() }
   })
 
   it.each(['before', 'after'] as const)('keeps Members usable when the official Team plugin loads %s Member activation', async timing => {
@@ -516,130 +514,115 @@ describe('Agent Team member tool policy', () => {
     expect(await realpath(ctx.workingDirectory.get(agent.session)!)).toBe(await realpath(otherWorkspace))
   })
 
-  it('drops unknown allow-list names at activation with a diagnostic warning digest', async () => {
+  it('treats an unknown creation allow name as filtered input, never unified authority', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId } = shared
-    // 'tool-renamed-away' simulates a Harness upgrade rename: committed as
-    // pure intent, dropped at activation, never fatal.
-    const drifted = await addMember(ctx, workspaceId, 't2-drifted', { tools: { allow: ['tool-renamed-away', 'ordinary_tool'] } })
-    const driftedAgent = liveAgent(ctx, drifted)
-    expect(toolNames(ctx, driftedAgent)).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool'].sort())
-    const status = ctx.agentTeam.membersForClient({ workspaceId }).find(item => item.member.memberId === drifted.memberId)
-    expect(status?.availability).toBe('active')
-    expect(status?.capabilityWarnings).toEqual([
-      expect.objectContaining({
-        name: 'tool-renamed-away',
-        knownNames: expect.arrayContaining([...AGENT_TEAM_TOOL_NAMES, 'ordinary_tool', 'spare_tool']),
-      }),
-    ])
-    // A clean re-edit clears the warnings together with the override.
-    const edited = await ctx.agentTeam.updateMember({ requestId: requestId('clear-drift'), memberId: drifted.memberId, handle: 't2-drifted', description: 'Cleaned up', capabilities: null })
-    expect(edited.status.member.capabilities).toBeUndefined()
-    expect(edited.status.capabilityWarnings).toBeUndefined()
+    // 'tool-renamed-away' simulates a Harness upgrade rename: the creation
+    // allow keeps it as a replayable filter, it grants nothing, and it warns
+    // about nothing because a unified selection has no capability warnings.
+    const drifted = await addMember(ctx, workspaceId, 'u-drift-2', { tools: { allow: ['tool-renamed-away', 'ordinary_tool'] } })
+    const read = await ownerTools.read(drifted.memberId)
+    expect(read.saved.grants.map(grant => grant.name)).toEqual(['ordinary_tool'])
+    expect(read.saved.authority === 'unified' ? read.saved.legacyGrants : []).toEqual([])
+    expect(ctx.agentTeam.membersForClient({ workspaceId })
+      .find(row => row.member.memberId === drifted.memberId)?.capabilityWarnings).toBeUndefined()
+    expect(read.options.some(row => row.name === 'tool-renamed-away')).toBe(false)
   })
 
-  it('restores the same restricted surface across suspend, resume, and Host restart', async () => {
+  it('restores the saved selection in-process, then requires a current token after cold Host restart', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId, teamFiber } = shared
-    const other = await addMember(ctx, workspaceId, 't3-other')
-    const narrow = await addMember(ctx, workspaceId, 't3-narrow', { tools: { allow: ['ordinary_tool'] } })
+    const other = await addMember(ctx, workspaceId, 'u-cold-other')
+    const narrow = await addMember(ctx, workspaceId, 'u-cold', { tools: { allow: ['ordinary_tool'] } })
 
-    const suspended = await ctx.agentTeam.suspendMember({ requestId: requestId('suspend'), memberId: narrow.memberId })
-    expect(suspended.status.availability, JSON.stringify(suspended.status)).toBe('suspended')
-    const resumed = await ctx.agentTeam.resumeMember({ requestId: requestId('resume'), memberId: narrow.memberId })
-    // Carry the full status (diagnostic included) into the failure text: a
-    // lifecycle race here is otherwise invisible in CI logs.
-    expect(resumed.status.availability, JSON.stringify(resumed.status)).toBe('active')
-    // Reactivation re-applied the stored intent: the roster says so from the
-    // same real surface the schema read below verifies.
-    expect(resumed.status.capabilityState).toBe('applied')
-    expect(toolNames(ctx, liveAgent(ctx, narrow))).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool'].sort())
+    // A suspended Member has no live surface: the stored intent survives and
+    // the application waits for the next activation.
+    await ctx.agentTeam.suspendMember({ requestId: requestId('u-cold-suspend'), memberId: narrow.memberId })
+    const suspended = await ownerTools.read(narrow.memberId)
+    expect(suspended.effective).toEqual({ kind: 'no-live-session' })
+    expect(suspended.application).toEqual({ kind: 'pending' })
+    await ctx.agentTeam.resumeMember({ requestId: requestId('u-cold-resume'), memberId: narrow.memberId })
+    await vi.waitFor(async () => expect((await ownerTools.read(narrow.memberId)).application.kind).toBe('applied'))
     // The sibling never moved.
     expect(toolNames(ctx, liveAgent(ctx, other))).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool', 'spare_tool'].sort())
 
-    // Host restart: disposal releases restriction state; replay plus
-    // reactivation rebuild the same restricted surface from durable intent.
+    // Host restart: the durable selection replays, but its tokens were
+    // process-local, so the surface is not claimed as applied.
     await teamFiber.dispose()
     await ctx.plugin(AgentTeam)
-    const restored = ctx.agentTeam.membersForClient({ workspaceId }).find(item => item.member.memberId === narrow.memberId)
-    expect(restored?.availability, JSON.stringify(restored)).toBe('active')
-    expect(restored?.capabilityState).toBe('applied')
-    expect(toolNames(ctx, liveAgent(ctx, narrow))).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool'].sort())
+    const cold = await ownerTools.read(narrow.memberId)
+    expect(cold.saved.version).toBe(1)
+    expect(cold.saved.grants.map(grant => grant.name)).toEqual(['ordinary_tool'])
+    expect(cold.application.kind).toBe('confirmation-required')
+    expect(toolNames(ctx, liveAgent(ctx, narrow))).not.toContain('ordinary_tool')
+
+    // Only a current token reconfirms it: a retain would be a stale intent.
+    const reconfirmed = await ownerTools.submit({
+      requestId: requestId('u-cold-confirm'), memberId: narrow.memberId,
+      expectedSelectionVersion: cold.saved.version,
+      intent: replaceNames(cold, ['ordinary_tool'], new Set(['ordinary_tool'])),
+    })
+    expect(reconfirmed.kind).toBe('accepted')
+    await vi.waitFor(async () => expect((await ownerTools.read(narrow.memberId)).application.kind).toBe('applied'))
+    expect(toolNames(ctx, liveAgent(ctx, narrow))).toContain('ordinary_tool')
   })
 
-  it('live-applies an allow-list edit at the turn boundary in the same Session', async () => {
-    const adapter = new ScriptedAdapter()
-    useAdapter(adapter)
+  it('uses unified result kinds and keeps required tools across replace', async () => {
+    useAdapter(new EmptyAdapter())
     const { ctx, workspaceId } = shared
-    const narrow = await addMember(ctx, workspaceId, 't4-narrow', { tools: { allow: ['ordinary_tool'] } })
-    const agent = liveAgent(ctx, narrow)
-
-    // While the Member is idle, the edit applies immediately: same Session,
-    // the next request schemas recomputed from the new restriction.
-    const widened = await ctx.agentTeam.updateMember({
-      requestId: requestId('widen'), memberId: narrow.memberId, handle: 't4-narrow', description: 'Policy member',
-      capabilities: { tools: { allow: ['ordinary_tool', 'spare_tool'] } },
-    })
-    expect(widened.status.member.capabilities).toEqual({ tools: { allow: ['ordinary_tool', 'spare_tool'] } })
-    expect(widened.status.member.sessionId).toBe(narrow.sessionId)
+    const member = await addMember(ctx, workspaceId, 'u-results', { tools: { allow: ['ordinary_tool'] } })
+    const agent = liveAgent(ctx, member)
+    const first = await submitNames(member.memberId, 'u-results-wide', ['ordinary_tool', 'spare_tool'])
+    await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
     expect(toolNames(ctx, agent)).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool', 'spare_tool'].sort())
 
-    // The next model turn sees the widened surface in its request tools and
-    // can call the newly visible tool.
-    adapter.enqueue(toolCallResponse('call-1', 'spare_tool', {}))
-    adapter.enqueue([
-      { type: 'block-start', index: 0, blockType: 'text' },
-      { type: 'text-delta', index: 0, text: 'done' },
-      { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } },
-      { type: 'usage', usage: { inputTokens: 10, outputTokens: 4 } },
-      { type: 'finish', reason: { kind: 'stop' } },
-    ])
-    const idle = waitForIdle(ctx, agent)
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'use the spare tool' }], source: { kind: 'user' } }))
-    await idle
-    const lastRequest = adapter.requests.at(-1)
-    expect(lastRequest?.tools?.map(tool => tool.name)).toContain('spare_tool')
+    // Re-submitting the accepted set under a new id changes nothing at all.
+    const current = await ownerTools.read(member.memberId)
+    const unchanged = await ownerTools.submit({ requestId: requestId('u-results-same'), memberId: member.memberId,
+      expectedSelectionVersion: current.saved.version, intent: replaceNames(current, ['ordinary_tool', 'spare_tool']) })
+    expect(unchanged.kind).toBe('unchanged')
+    if (unchanged.kind !== 'unchanged') throw new Error(`expected an unchanged selection, got ${unchanged.kind}`)
+    expect(unchanged.selectionVersion).toBe(first.selectionVersion)
+
+    // Clearing every revocable row leaves exactly the required surface.
+    const cleared = await ownerTools.submit({ requestId: requestId('u-results-clear'), memberId: member.memberId,
+      expectedSelectionVersion: first.selectionVersion, intent: { kind: 'replace', selected: [] } })
+    expect(cleared.kind).toBe('accepted')
+    await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
+    expect(toolNames(ctx, agent)).toEqual(MEMBER_TOOL_NAMES)
   })
 
-  it('waits for a running turn, then applies the swap in the same Session while later lifecycle operations queue behind it', async () => {
+  it('commits during a running turn but applies only at its idle boundary', async () => {
     const adapter = new GatedAdapter()
     useAdapter(adapter)
     const { ctx, workspaceId } = shared
-    const narrow = await addMember(ctx, workspaceId, 't5-narrow', { tools: { allow: ['ordinary_tool'] } })
-    const agent = liveAgent(ctx, narrow)
+    const member = await addMember(ctx, workspaceId, 'u-running', { tools: { allow: ['ordinary_tool'] } })
+    const agent = liveAgent(ctx, member)
 
-    // Open a held turn so the edit lands while the agent is running.
     const turnDone = waitForIdle(ctx, agent)
     const running = waitForRunning(ctx, agent)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'run' }], source: { kind: 'user' } }))
     await running
 
-    const edit = ctx.agentTeam.updateMember({
-      requestId: requestId('narrow-wait'), memberId: narrow.memberId, handle: 't5-narrow', description: 'Policy member',
-      capabilities: { tools: { allow: ['ordinary_tool', 'spare_tool'] } },
-    })
-    // The edit is parked behind the running turn: it cannot resolve while the
-    // agent is still working, and lifecycle operations queue behind the edit.
-    const suspending = ctx.agentTeam.suspendMember({ requestId: requestId('suspend-after-edit'), memberId: narrow.memberId })
-    const raced = await Promise.race([edit.then(() => 'settled'), new Promise<string>(resolve => { setTimeout(() => resolve('pending'), 50) })])
-    expect(raced).toBe('pending')
+    // The submission is durable while the turn runs, applies nothing yet, and
+    // opens no model request of its own.
+    const requestsBefore = adapter.requests.length
+    await submitNames(member.memberId, 'u-running-wide', ['ordinary_tool', 'spare_tool'])
+    expect((await ownerTools.read(member.memberId)).application.kind).toBe('pending')
+    expect(toolNames(ctx, agent)).not.toContain('spare_tool')
+    expect(adapter.requests.length).toBe(requestsBefore)
 
-    // Release the turn: the boundary applies the swap in the same Session,
-    // then the queued suspend runs after it.
     adapter.release()
-    const settled = await edit
-    expect(settled.status.availability).toBe('active')
-    expect(settled.status.member.sessionId).toBe(narrow.sessionId)
-    expect(settled.status.member.capabilities).toEqual({ tools: { allow: ['ordinary_tool', 'spare_tool'] } })
-    expect(toolNames(ctx, agent)).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool', 'spare_tool'].sort())
-    const suspended = await suspending
-    expect(suspended.status.availability).toBe('suspended')
     await turnDone
+    await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
+    expect(toolNames(ctx, agent)).toContain('spare_tool')
 
-    // Resume applies the stored intent at the next activation.
-    const resumed = await ctx.agentTeam.resumeMember({ requestId: requestId('resume-after-wait'), memberId: narrow.memberId })
-    expect(resumed.status.availability).toBe('active')
-    expect(toolNames(ctx, liveAgent(ctx, narrow))).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool', 'spare_tool'].sort())
+    // A suspended Member keeps the durable intent and loses the effect.
+    await ctx.agentTeam.suspendMember({ requestId: requestId('u-running-suspend'), memberId: member.memberId })
+    const stopped = await ownerTools.read(member.memberId)
+    expect(stopped.saved.version).toBe(2)
+    expect(stopped.effective).toEqual({ kind: 'no-live-session' })
+    expect(stopped.application).toEqual({ kind: 'pending' })
   })
 
   it('keeps Team tools hidden from ordinary sessions outside the preset', async () => {
