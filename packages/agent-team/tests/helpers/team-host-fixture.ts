@@ -26,6 +26,7 @@ import SkillRegistry from '@deepseek-ai/dsh-skill'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../../src/index.ts'
+import { installToolSourceObservation } from '../../src/tool-source-observation.ts'
 import { MemoryStorageBackend } from './memory-backend.ts'
 
 /** The repository root, the walk a preset-health resolution and a real profile install both start from. */
@@ -105,6 +106,11 @@ export async function mountTeamMemberHost(options: TeamMemberHostOptions): Promi
   // itself where a test needs the allow-list union to have something real.
   if (options.workingDirectory === 'real') await ctx.plugin(ToolWorkingDirectory)
   await ctx.plugin(SkillRegistry)
+  // The shipped bundle installs the tool-source observation row FIRST in its
+  // group (cordis.patch.yml), before the preset rows register any tool: a
+  // baseline can only prove a global row's Loader entry through that seam, so
+  // this boot mirrors the shipped order rather than mounting it after.
+  installToolSourceObservation(ctx)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })

@@ -39,6 +39,8 @@ export const beta = WorkspaceId('workspace:beta')
 /** One stable request id per logical write, so a replay asserts the same id. */
 export const requestId = (value: string): AgentTeamRequestId => value as AgentTeamRequestId
 
+const provideLoaderStub = (ctx: Context): void => { ctx.provide('loader', {} as Context['loader']) }
+
 /** Boot the Team over a memory pool: the default for anything that does not survive a restart. */
 export async function harness(
   pool = new MemoryMediaPool(),
@@ -61,6 +63,7 @@ export async function harness(
   ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
+  provideLoaderStub(ctx)
   provideQuietTokenMeter(ctx)
   await ctx.plugin(SessionProjectionRegistry)
   const fiber = config === undefined ? await ctx.plugin(AgentTeam) : await ctx.plugin(AgentTeam, config)
@@ -82,6 +85,7 @@ export async function sqliteHarness(path: string): Promise<SqliteTeamHarness> {
   ctx.provide('agentPresets', { mount: async () => { throw new Error('unused') } })
   ctx.provide('tools', { schemas: () => [] })
   ctx.provide('sessionPersistence', { list: async () => [] })
+  provideLoaderStub(ctx)
   provideQuietTokenMeter(ctx)
   await ctx.plugin(SessionProjectionRegistry)
   const fiber = await ctx.plugin(AgentTeam)
