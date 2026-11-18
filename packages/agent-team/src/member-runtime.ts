@@ -74,7 +74,6 @@ export interface MemberRuntimeDeps {
   readonly liveMemberContext: (memberId: AgentTeamMemberId) => Context
   /** Explicit optional definitions; absence keeps the baseline-only policy. */
   readonly optionalDefinitions?: (memberId: AgentTeamMemberId, scope: ScopeKey) => ReadonlyMap<string, ToolDefinition>
-  /** The unified declarations this Member currently stores, or nothing when it has no unified selection: the assemble check verifies them because they are neither the enforced allow-list nor an optional wrapper. */
   readonly savedGrants?: (memberId: AgentTeamMemberId) => readonly { readonly name: string; readonly declarationDigest: string }[]
   /** Agent ids with a turn in flight; shared by reference with the service. */
   readonly runningAgents: ReadonlySet<SessionId>
@@ -171,12 +170,8 @@ export class MemberRuntime {
         if (tools.get(name, scope) !== definition) throw new Error(`Team Member optional tool replaced: ${name}`)
         allow.add(name)
       }
-      // A unified selection's granted rows are neither the enforced allow-list
-      // nor optional wrappers, so the two checks above never see them: an object
-      // swapped behind a granted name would reach the model unreported. Verify
-      // every granted declaration the Member currently stores, comparing the
-      // live object's digest rather than its identity, so a copy that really
-      // carries the granted declaration still passes.
+      // Declaration-surface only (the digest excludes `execute`); extends the sole live check,
+      // `enforcedToolAllow` bindings, to unified grants. No live object is ever "replaced".
       for (const grant of this.deps.savedGrants?.(memberId) ?? []) {
         if (allow.has(grant.name)) continue
         const live = tools.get(grant.name, scope)

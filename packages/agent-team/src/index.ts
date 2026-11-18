@@ -670,8 +670,6 @@ export default class AgentTeam extends TypertRemoteService {
     liveMemberContext: memberId => this.liveContextFor(memberId),
     runningAgents: this.runningAgents,
     optionalDefinitions: (memberId, agent) => this.optionalTools.definitions(memberId, agent),
-    // The assemble check verifies the granted declarations the Member stores; a selection write is
-    // durable before its effect, so this reads the intent the next assembly must be able to vouch for.
     savedGrants: memberId => {
       const selection = this.requireLedger().getMember(memberId)?.toolSelection
       return selection?.authority === 'unified' ? selection.grants : []
