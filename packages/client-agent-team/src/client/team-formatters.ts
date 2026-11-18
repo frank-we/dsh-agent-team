@@ -23,6 +23,7 @@ const RISK_CLASS_KEYS = {
   'runtime': ['riskClassRuntime', 'riskRuntime'],
   'activation': ['riskClassActivation', 'riskActivation'],
   'capability-apply': ['riskClassCapabilityApply', 'riskCapabilityApply'],
+  'optional-tools-apply': ['riskClassOptionalToolsApply', 'riskOptionalToolsApply'],
   'notification-stopped': ['riskClassNotificationStopped', 'riskNotificationStopped'],
   'route-admission-paused': ['riskClassRouteAdmissionPaused', 'riskRouteAdmissionPaused'],
 } as const satisfies Record<AgentTeamMemberDiagnosticClass, readonly [TeamKey, TeamKey]>

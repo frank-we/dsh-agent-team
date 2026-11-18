@@ -158,6 +158,7 @@ export type AgentTeamMemberDiagnosticClass =
   | 'runtime' // live runtime or compaction failure
   | 'activation' // unclassified activation failure
   | 'capability-apply' // post-commit configuration apply failed at the runtime
+  | 'optional-tools-apply' // a saved selection's tool effect failed to converge; the roster projects it with the accepted write's receipt so an operator can retry
   | 'notification-stopped' // the Member's automatic notification retry is stopped pending explicit recovery
   | 'route-admission-paused' // route migration paused this Session's new normal; input stays pending (M05)
 

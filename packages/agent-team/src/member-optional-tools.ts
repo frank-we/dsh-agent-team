@@ -606,6 +606,10 @@ export class MemberOptionalTools {
     catch (error) { this.deps.ctx.logger.warn(`Optional tool state invalidation failed: ${error instanceof Error ? error.message : String(error)}`) }
   }
 
+  failureOf(memberId: AgentTeamMemberId): string | undefined {
+    return this.failures.get(memberId)
+  }
+
   selectionInstalled(memberId: AgentTeamMemberId, agent: ScopeKey): boolean {
     const mount = this.mounts.get(memberId)
     const version = this.deps.member(memberId)?.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion

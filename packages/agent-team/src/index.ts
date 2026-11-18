@@ -676,6 +676,7 @@ export default class AgentTeam extends TypertRemoteService {
       return selection?.authority === 'unified' ? selection.grants : []
     },
   })
+  private readonly memberSelectionReceipts = new Map<AgentTeamMemberId, { readonly requestId: string; readonly operationId: string }>()
   private readonly optionalForbidden = new Map<AgentTeamMemberId, ReadonlySet<string>>()
   private readonly toolSelectionWrites = new Set<Promise<AgentTeamSubmitMemberToolSelectionResult>>()
   /** The Host-owned source pool: hidden generation preparation behind the Member assembler's exact grants. */
@@ -2241,6 +2242,7 @@ export default class AgentTeam extends TypertRemoteService {
         await this.ctx.workspaceRegistry.archiveSession(member.sessionId)
       }
     } else if (member.state === 'inactive') {
+      this.memberSelectionReceipts.delete(member.memberId)
       await this.memberRuntime.cleanupRemovedMember(member)
     }
   }
@@ -2533,6 +2535,9 @@ export default class AgentTeam extends TypertRemoteService {
           : { kind: 'rejected', reason: 'host-not-ready' } })
       this.optionalTools.settleAcceptance(acceptance, request.memberId)
       if (outcome.committed && outcome.value.kind === 'accepted') {
+        this.memberSelectionReceipts.set(request.memberId, {
+          requestId: outcome.value.receipt.requestId, operationId: outcome.value.receipt.operationId,
+        })
         this.emitCommitted(outcome.value.receipt)
         this.invalidateToolCatalog()
       }
@@ -4725,6 +4730,19 @@ export default class AgentTeam extends TypertRemoteService {
       return Object.freeze({
         member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.capabilityApply,
         ...(capabilityWarnings === undefined ? {} : { capabilityWarnings }),
+      })
+    }
+    const toolEffectFailure = this.optionalTools.failureOf(member.memberId)
+    if (toolEffectFailure !== undefined) {
+      const receipt = this.memberSelectionReceipts.get(member.memberId)
+      const correlation = receipt === undefined ? '' : ` requestId='${receipt.requestId}' operationId='${receipt.operationId}'`
+      return Object.freeze({
+        member, availability: 'active', presence: 'error', capabilityState,
+        diagnostic: Object.freeze({
+          class: 'optional-tools-apply' as const,
+          detail: `${toolEffectFailure}${correlation}`,
+          sessionId: handle.agent.session.id,
+        }),
       })
     }
     const capabilityWarnings = this.memberRuntime.capabilityWarningsFor(member.memberId)
