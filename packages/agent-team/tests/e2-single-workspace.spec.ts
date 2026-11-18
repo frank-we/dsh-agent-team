@@ -155,4 +155,22 @@ describe('wired binding parity, same process only', () => {
     await expect(ledger.ensure({ memberId, workspaceId: alpha, sessionId: SessionId('session:2') }))
       .rejects.toThrow(/retired/)
   })
+
+  it('ensure advances the generation when the session changes', async () => {
+    const { AgentTeamBindingLedger } = await import('../src/binding/binding-ledger.ts')
+    const ledger = new AgentTeamBindingLedger()
+    const memberId = 'member:generation' as AgentTeamMemberId
+    const alpha = WorkspaceId('workspace:alpha')
+    const s1 = SessionId('session:1')
+    const s2 = SessionId('session:2')
+    await ledger.create({ memberId, workspaceId: alpha, sessionId: s1 })
+    // Same session: the idempotent branch returns the stored binding as it is.
+    const same = await ledger.ensure({ memberId, workspaceId: alpha, sessionId: s1 })
+    expect(same.binding.generation).toBe(1)
+    // Recycled session: this is the replacement branch, the reachable production
+    // path after a session recycle hands a new sessionId to the activation call.
+    const swapped = await ledger.ensure({ memberId, workspaceId: alpha, sessionId: s2 })
+    expect(swapped.binding.generation).toBe(2)
+    expect(swapped.binding.currentSessionId).toBe(s2)
+  })
 })
