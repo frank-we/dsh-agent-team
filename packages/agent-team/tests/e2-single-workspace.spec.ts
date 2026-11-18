@@ -174,3 +174,97 @@ describe('wired binding parity, same process only', () => {
     expect(swapped.binding.currentSessionId).toBe(s2)
   })
 })
+
+describe('profile revision refresh, same process only', () => {
+  it('derives the revision from the stored row at activation', async () => {
+    const harness = await boot()
+    await registerCustomPreset(harness, 'f6-activation-preset')
+    const added = await harness.ctx.agentTeam.addMember({
+      requestId: requestId('f6-activation'), workspaceId: harness.workspaceId, handle: 'f6-activation', description: '',
+      presetId: 'f6-activation-preset', projectRefs: [],
+      model: { provider: 'mock', model: 'f6-pinned' },
+      capabilities: { skills: { allow: ['alpha'] } },
+    })
+    expect(added.status.availability).toBe('active')
+    const stored = memberRow(harness, added.status.member.memberId).member
+    // Non-default input facts: comparing against an unset field would pass on a
+    // revision that never refreshed at all.
+    expect(stored.presetId).toBe('f6-activation-preset')
+    expect(stored.model).toEqual({ provider: 'mock', model: 'f6-pinned' })
+    const revision = harness.ctx.agentTeam.profileRevisionOf(stored.memberId)
+    expect(revision).toBeDefined()
+    expect(revision!.config.preset).toBe(stored.presetId)
+    expect(revision!.config.model).toEqual(stored.model)
+    expect(revision!.config.skills).toEqual(stored.capabilities?.skills?.allow ?? [])
+  })
+
+  it('refreshes the revision after a model edit through updateMember', async () => {
+    const harness = await boot()
+    const member = await addMember(harness, 'f6-model-edit')
+    const team = harness.ctx.agentTeam
+    await team.updateMember({
+      requestId: requestId('f6-model-edit-call'), memberId: member.memberId,
+      handle: member.handle, description: member.description,
+      model: { provider: 'mock', model: 'f6-switched' },
+    })
+    expect(memberRow(harness, member.memberId).member.model).toEqual({ provider: 'mock', model: 'f6-switched' })
+    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ provider: 'mock', model: 'f6-switched' })
+  })
+
+  it('refreshes the revision when a submission outside updateMember moves the stored model', async () => {
+    const harness = await boot()
+    const member = await addMember(harness, 'f6-legacy-model')
+    const team = harness.ctx.agentTeam
+    // The legacy Host entry writes `member.model` through the ledger without
+    // passing `updateMember`, so a refresh wired only into the edit entry would
+    // leave this revision stale.
+    const delegate = team as unknown as { delegateMemberModelSubmission(request: unknown, memberId: string): Promise<unknown> }
+    await delegate.delegateMemberModelSubmission({ provider: 'mock', model: 'f6-legacy' }, member.memberId)
+    expect(memberRow(harness, member.memberId).member.model).toEqual({ provider: 'mock', model: 'f6-legacy' })
+    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ provider: 'mock', model: 'f6-legacy' })
+    // The edit-entry submission remote is the other writer of the same fact.
+    const target = team.memberModelTarget({ memberId: member.memberId, workspaceId: member.workspaceId })
+    await team.submitMemberModelTarget({
+      requestId: requestId('f6-remote-model'), memberId: member.memberId,
+      model: { provider: 'mock', model: 'f6-remote' }, expectedTargetVersion: target.targetVersion,
+    })
+    expect(memberRow(harness, member.memberId).member.model).toEqual({ provider: 'mock', model: 'f6-remote' })
+    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ provider: 'mock', model: 'f6-remote' })
+  })
+
+  it('refreshes the revision after a capability edit', async () => {
+    const harness = await boot()
+    const member = await addMember(harness, 'f6-capability')
+    const team = harness.ctx.agentTeam
+    // `capabilities.skills`, not `.tools`: every Member the Host creates starts
+    // with a unified toolSelection, and a tools write is refused outright
+    // (tool-selection-required) instead of reaching the refresh. The skills
+    // field exercises the same branch of the refresh, which derives the whole
+    // config from `current.capabilities`.
+    expect(member.capabilities).toBeUndefined()
+    await team.updateMember({
+      requestId: requestId('f6-capability-call'), memberId: member.memberId,
+      handle: member.handle, description: member.description,
+      capabilities: { skills: { allow: ['alpha'] } },
+    })
+    expect(memberRow(harness, member.memberId).member.capabilities?.skills?.allow).toEqual(['alpha'])
+    expect(team.profileRevisionOf(member.memberId)!.config.skills).toEqual(['alpha'])
+  })
+
+  it('refreshes the revision when a suspended Member is edited', async () => {
+    const harness = await boot()
+    const member = await addMember(harness, 'f6-suspended')
+    const team = harness.ctx.agentTeam
+    // A suspended Member has no live handle, so the edit never enters the
+    // live-apply branch: a refresh wired inside it would leave this stale.
+    await team.suspendMember({ requestId: requestId('f6-suspended-suspend'), memberId: member.memberId })
+    expect(memberRow(harness, member.memberId).availability).toBe('suspended')
+    await team.updateMember({
+      requestId: requestId('f6-suspended-call'), memberId: member.memberId,
+      handle: member.handle, description: member.description,
+      model: { provider: 'mock', model: 'f6-suspended-model' },
+    })
+    expect(memberRow(harness, member.memberId).member.model).toEqual({ provider: 'mock', model: 'f6-suspended-model' })
+    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ provider: 'mock', model: 'f6-suspended-model' })
+  })
+})

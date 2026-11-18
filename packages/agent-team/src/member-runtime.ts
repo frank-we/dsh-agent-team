@@ -105,6 +105,16 @@ export class MemberRuntime {
     return this.profileRevisions.get(memberId)
   }
 
+  refreshProfileRevision(member: AgentTeamAgentMember): AgentTeamProfileRevision {
+    const revision = synthesizeProfile({
+      memberId: member.memberId, presetId: member.presetId,
+      ...(member.model === undefined ? {} : { model: member.model }),
+      ...(member.capabilities === undefined ? {} : { capabilities: member.capabilities }),
+    })
+    this.profileRevisions.set(member.memberId, revision)
+    return revision
+  }
+
   /** One Member's live capability warnings, if any; runtime-derived, never persisted. */
   capabilityWarningsFor(memberId: AgentTeamMemberId): readonly AgentTeamCapabilityWarning[] | undefined {
     return this.capabilityWarnings.get(memberId)
@@ -112,11 +122,7 @@ export class MemberRuntime {
 
   /** Restrict every Member to its preset tools; a stored allow-list can only narrow them, retaining Team tools and `working_directory`. Returns the scope the live registration now describes, which is the identity a caller must present to have that registration cleaned up. */
   applyMemberToolPolicy(agentCtx: Context, member: AgentTeamAgentMember): ScopeKey | undefined {
-    this.profileRevisions.set(member.memberId, synthesizeProfile({
-      memberId: member.memberId, presetId: member.presetId,
-      ...(member.model === undefined ? {} : { model: member.model }),
-      ...(member.capabilities === undefined ? {} : { capabilities: member.capabilities }),
-    }))
+    this.refreshProfileRevision(member)
     const scope = scopeOf(agentCtx)
     // The cached bindings are a description of the surface of the scope that built them, and the execution guard and prompt filter are registered on that scope alone: bindings that outlived their own Agent (an activation that failed or rolled back after mounting them) must never be adopted by the next Agent, whose own scope would otherwise keep none of the Team's guards.
     const cached = this.memberToolBindings.get(member.memberId)
