@@ -1626,6 +1626,8 @@ export default class AgentTeam extends TypertRemoteService {
       })
       if (result.committed && (result.value.kind === 'accepted' || result.value.kind === 'unchanged')) {
         this.writeModelEcho(member.memberId, selection)
+        const current = this.requireLedger().getMember(member.memberId)
+        if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
       }
       if (result.committed && result.value.kind === 'accepted') this.emitCommitted(result.value.operationReceipt)
       return result.value
@@ -2456,6 +2458,7 @@ export default class AgentTeam extends TypertRemoteService {
       // Apply and report the currently accepted member instead (lifecycle calls serialize).
       const current = this.requireLedger().getMember(request.memberId)
       if (current === undefined) throw new Error(`Agent Member '${request.memberId}' no longer exists`)
+      this.memberRuntime.refreshProfileRevision(current)
       const active = this.handles.get(request.memberId)
       let effect: AgentTeamMemberEffect = 'deferred:no-live-handle'
       if (active !== undefined) {
@@ -2635,6 +2638,8 @@ export default class AgentTeam extends TypertRemoteService {
         // answer writes the same value: an explicit resubmission heals a
         // missed echo without moving the version.
         this.writeModelEcho(request.memberId, request.model)
+        const current = this.requireLedger().getMember(request.memberId)
+        if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
       }
       if (outcome.committed && outcome.value.kind === 'accepted') {
         this.emitCommitted(outcome.value.operationReceipt)
