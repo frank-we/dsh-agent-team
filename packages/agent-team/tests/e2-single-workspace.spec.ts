@@ -22,7 +22,7 @@ async function addMember(harness: MemberBootResult, handle: string) {
   return added.status.member
 }
 
-describe('single-workspace equivalence through real activation', () => {
+describe('wired binding parity, same process only', () => {
   it('wired binding matches projector output from the old Member fields', async () => {
     const harness = await boot()
     const first = await addMember(harness, 'e2-a')
