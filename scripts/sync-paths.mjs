@@ -33,6 +33,7 @@ const own = {
   '@contexera/dsh-agent-team/human-settings': ['./packages/agent-team/src/human-settings.ts'],
   '@contexera/dsh-agent-team/recovery-hints': ['./packages/agent-team/src/recovery-hints.ts'],
   '@contexera/dsh-agent-team/member-skills': ['./packages/agent-team/src/member-skills.ts'],
+  '@contexera/dsh-agent-team/tool-sources': ['./packages/agent-team/src/tool-source-observation.ts'],
   '@contexera/dsh-agent-team/tools': ['./packages/tool-agent-team/src/index.ts'],
   '@contexera/dsh-agent-team/client': ['./packages/client-agent-team/src/client/index.ts'],
 }
@@ -83,6 +84,7 @@ const buildOwn = {
   '@contexera/dsh-agent-team/mentions': ['./packages/agent-team/lib/types/mentions.d.ts'],
   '@contexera/dsh-agent-team/human-settings': ['./packages/agent-team/lib/types/human-settings.d.ts'],
   '@contexera/dsh-agent-team/member-skills': ['./packages/agent-team/lib/types/member-skills.d.ts'],
+  '@contexera/dsh-agent-team/tool-sources': ['./packages/agent-team/lib/types/tool-source-observation.d.ts'],
   '@contexera/dsh-agent-team/tools': ['./packages/tool-agent-team/lib/types/index.d.ts'],
   '@contexera/dsh-agent-team/client': ['./packages/client-agent-team/lib/types/client/index.d.ts'],
 }

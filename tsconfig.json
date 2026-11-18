@@ -62,6 +62,9 @@
       "@contexera/dsh-agent-team/member-skills": [
         "./packages/agent-team/src/member-skills.ts"
       ],
+      "@contexera/dsh-agent-team/tool-sources": [
+        "./packages/agent-team/src/tool-source-observation.ts"
+      ],
       "@contexera/dsh-agent-team/tools": [
         "./packages/tool-agent-team/src/index.ts"
       ],
