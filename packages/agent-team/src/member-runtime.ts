@@ -75,6 +75,7 @@ export interface MemberRuntimeDeps {
   /** Explicit optional definitions; absence keeps the baseline-only policy. */
   readonly optionalDefinitions?: (memberId: AgentTeamMemberId, scope: ScopeKey) => ReadonlyMap<string, ToolDefinition>
   readonly savedGrants?: (memberId: AgentTeamMemberId) => readonly { readonly name: string; readonly declarationDigest: string }[]
+  readonly selectionInstalled?: (memberId: AgentTeamMemberId, scope: ScopeKey) => boolean
   /** Agent ids with a turn in flight; shared by reference with the service. */
   readonly runningAgents: ReadonlySet<SessionId>
 }
@@ -170,12 +171,13 @@ export class MemberRuntime {
         if (tools.get(name, scope) !== definition) throw new Error(`Team Member optional tool replaced: ${name}`)
         allow.add(name)
       }
-      // Declaration-surface only (the digest excludes `execute`); extends the sole live check,
-      // `enforcedToolAllow` bindings, to unified grants. No live object is ever "replaced".
+      // Reports replaced on declaration-digest mismatch; same-declaration
+      // implementation swaps and pending intents are not replacements.
+      const installed = scope === undefined || (this.deps.selectionInstalled?.(memberId, scope) ?? true)
       for (const grant of this.deps.savedGrants?.(memberId) ?? []) {
         if (allow.has(grant.name)) continue
         const live = tools.get(grant.name, scope)
-        if (live === undefined || declarationDigestOf(live) === grant.declarationDigest) continue
+        if (live === undefined || !installed || declarationDigestOf(live) === grant.declarationDigest) continue
         throw new Error(`Team Member tool replaced: ${grant.name}`)
       }
       const schemas = new Map(tools.schemas(scope).map(schema => [schema.name, schema]))

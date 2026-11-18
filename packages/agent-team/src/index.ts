@@ -670,6 +670,7 @@ export default class AgentTeam extends TypertRemoteService {
     liveMemberContext: memberId => this.liveContextFor(memberId),
     runningAgents: this.runningAgents,
     optionalDefinitions: (memberId, agent) => this.optionalTools.definitions(memberId, agent),
+    selectionInstalled: (memberId, agent) => this.optionalTools.selectionInstalled(memberId, agent),
     savedGrants: memberId => {
       const selection = this.requireLedger().getMember(memberId)?.toolSelection
       return selection?.authority === 'unified' ? selection.grants : []
