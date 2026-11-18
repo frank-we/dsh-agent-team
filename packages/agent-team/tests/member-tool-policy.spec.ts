@@ -382,6 +382,10 @@ describe('Agent Team member tool policy', () => {
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
   })
 
+  // KNOWN RED (product gap: assemble hook does not cover unified saved grants). ar ruled on 2026-11-18
+  // that `system-prompt/assemble` verifies replacements only for `enforcedToolAllow` and
+  // `optionalDefinitions`, so an object swapped behind a granted name is not reported. The fix is the
+  // product card task:46a96e92; this case is its gate, so neither the assertion nor its surface moves.
   it('rejects a same-name replacement without adopting it', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId } = shared
@@ -617,12 +621,13 @@ describe('Agent Team member tool policy', () => {
     await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
     expect(toolNames(ctx, agent)).toContain('spare_tool')
 
-    // A suspended Member keeps the durable intent and loses the effect.
+    // A suspended Member keeps the durable intent, loses the effect, and —
+    // like any teardown — outlives the proofs that attested the surface.
     await ctx.agentTeam.suspendMember({ requestId: requestId('u-running-suspend'), memberId: member.memberId })
     const stopped = await ownerTools.read(member.memberId)
     expect(stopped.saved.version).toBe(2)
     expect(stopped.effective).toEqual({ kind: 'no-live-session' })
-    expect(stopped.application).toEqual({ kind: 'pending' })
+    expect(stopped.application).toEqual({ kind: 'confirmation-required' })
   })
 
   it('keeps Team tools hidden from ordinary sessions outside the preset', async () => {
