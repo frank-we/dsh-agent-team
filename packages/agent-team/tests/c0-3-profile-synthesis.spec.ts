@@ -39,7 +39,7 @@ describe('profile synthesis', () => {
     })
   })
 
-  it('preserves every old config field', () => {
+  it('preserves preset and copies source values', () => {
     const revision = synthesizeProfile(member)
     expect(revision.config.preset).toBe(member.presetId)
     expect(revision.config.model).toEqual(member.model)
