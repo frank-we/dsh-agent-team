@@ -30,6 +30,7 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
 import { MemberOptionalTools } from './member-optional-tools.ts'
+import { AgentTeamBindingLedger, AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
 import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
@@ -234,6 +235,8 @@ import type {
   AgentTeamView,
   AgentTeamViewRequest,
   AgentTeamInboxReminder,
+  AgentTeamWorkspaceExecutionBinding,
+  AgentTeamProfileRevision,
 } from './types.ts'
 
 export { agentTeamDomainSpec, agentTeamOperationSchema } from './spec.ts'
@@ -677,6 +680,7 @@ export default class AgentTeam extends TypertRemoteService {
     },
   })
   private readonly memberSelectionReceipts = new Map<AgentTeamMemberId, { readonly requestId: string; readonly operationId: string }>()
+  private readonly executionBindings = new AgentTeamBindingLedger()
   private readonly optionalForbidden = new Map<AgentTeamMemberId, ReadonlySet<string>>()
   private readonly toolSelectionWrites = new Set<Promise<AgentTeamSubmitMemberToolSelectionResult>>()
   /** The Host-owned source pool: hidden generation preparation behind the Member assembler's exact grants. */
@@ -2490,6 +2494,14 @@ export default class AgentTeam extends TypertRemoteService {
   private isToolSelectionHuman(): boolean {
     return this.ctx.invocation?.peer.principal.kind === 'owner'
       && this.ctx.get('agents')?.currentInitiator() === undefined
+  }
+
+  executionBinding(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamWorkspaceExecutionBinding | undefined {
+    return this.executionBindings.read(memberId, workspaceId)
+  }
+
+  profileRevisionOf(memberId: AgentTeamMemberId): AgentTeamProfileRevision | undefined {
+    return this.memberRuntime.profileRevisionFor(memberId)
   }
 
   /** Read optional global tools and the Member's saved and applied selection. */
@@ -4519,6 +4531,7 @@ export default class AgentTeam extends TypertRemoteService {
         return
       }
       this.handles.set(member.memberId, created)
+      await this.executionBindings.ensure({ memberId: member.memberId, workspaceId: member.workspaceId, sessionId: member.sessionId })
       this.optionalTools.schedule(member.memberId)
       this.memberIdle.status(member.memberId, created.agent.status, Date.now())
       this.modelSelections.set(member.memberId, selectionRef)
