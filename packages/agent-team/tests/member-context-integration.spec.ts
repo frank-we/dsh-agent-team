@@ -319,6 +319,41 @@ describe('Team Member private memory composition', () => {
     await ctx.fiber.dispose()
   })
 
+  it.each([
+    ['absent', async (memoryFile: string) => { await rm(memoryFile) }, 'memory.md is absent'],
+    ['unreadable', async (memoryFile: string) => { await rm(memoryFile); await mkdir(memoryFile) }, 'memory.md is currently unreadable'],
+    ['over-budget', async (memoryFile: string) => { await writeFile(memoryFile, Buffer.alloc(16 * 1024 + 1, 'x')) }, 'exceeds the 16 KiB context budget'],
+  ])('recovers the complete index after an unavailable notice when %s clears', async (_state, broken, marker) => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: '' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))[3]).toContain('index v1')
+
+    await broken(memoryFile)
+    expect(texts(await step(ctx, agent))[0]).toContain(marker)
+    // The notice tells the Member none of its earlier memory may be used; restoring the very bytes
+    // the last baseline carried must still hand the index back, not settle on that notice.
+    await rm(memoryFile, { recursive: true, force: true })
+    await writeFile(memoryFile, 'index v1')
+    const recovered = texts(await step(ctx, agent))
+    expect(recovered).toHaveLength(1)
+    expect(recovered[0]).toContain('index v1')
+    expect(recovered[0]).toContain('complete replacement')
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
   it('states absent, unreadable, and over-budget memory anomalies with their entry point', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)

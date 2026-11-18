@@ -100,10 +100,12 @@ async function memberContextMessages(
   const workspaces = renderMemberWorkspaces(host.workspacesForAgent(agent))
   if (visible.workspaces !== workspaces) messages.push(injectionMessage({ category: 'workspaces' }, workspaces))
 
-  // Only a complete baseline carrying the same digest proves the model already holds this index; a retired `update` notice names one without carrying it.
+  // Only a complete baseline with this digest proves the model holds the index; an unavailable notice forbids using any earlier one, and a retired `update` notice carries none.
   const digest = memoryDigest(memory)
   const available = memory.kind === 'index' && memory.raw.byteLength <= MAX_MEMORY_BYTES
-  const stale = available ? visible.latestBaselineDigest !== digest : visible.latestMemoryDigest !== digest
+  const stale = available
+    ? visible.latestBaselineDigest !== digest || visible.latestMemoryVariant === 'unavailable'
+    : visible.latestMemoryDigest !== digest
   if (stale) {
     const text = renderMemberMemoryState(memory, memoryPath)
     const variant = available ? 'baseline' : 'unavailable'
@@ -123,8 +125,9 @@ interface VisibleMemberContext {
   identity?: string
   ownership?: string
   workspaces?: string
-  /** Digest carried by the newest memory event, of any variant, whose visible text is still the text it was written with. */
+  /** Digest and variant carried by the newest memory event whose visible text is still the text it was written with. */
   latestMemoryDigest?: string
+  latestMemoryVariant?: 'baseline' | 'unavailable' | 'update'
   /** Digest carried by the newest visible complete baseline whose text survived; only this can stand in for the current index. */
   latestBaselineDigest?: string
 }
@@ -152,6 +155,7 @@ function visibleMemberContext(agent: Agent): VisibleMemberContext {
     if (tag.category === 'memory') {
       if (createHash('sha256').update(text).digest('hex') !== tag.textDigest) continue
       visible.latestMemoryDigest ??= tag.digest
+      visible.latestMemoryVariant ??= tag.variant
       if (tag.variant === 'baseline') visible.latestBaselineDigest ??= tag.digest
     } else {
       visible[tag.category] ??= text
