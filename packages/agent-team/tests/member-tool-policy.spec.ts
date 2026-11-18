@@ -785,6 +785,9 @@ describe('Agent Team member tool policy', () => {
     expect(failed.application).toMatchObject({ kind: 'failed', detail: expect.any(String) })
     const failedRow = ctx.agentTeam.membersForClient({ workspaceId })
       .find(row => row.member.memberId === member.memberId)
+    // KNOWN VACUOUS (product gap: the unified face projects no roster diagnostic).
+    // This line only proves the retired capability-apply class is not resurrected;
+    // it does NOT prove a routable diagnostic exists. Gap under ar ruling.
     expect(failedRow?.diagnostic?.class).not.toBe('capability-apply')
 
     shadow()
