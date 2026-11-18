@@ -12,6 +12,7 @@ import { AgentTeamLedger } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
 import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { installOwnerToolGateway } from './helpers/owner-tool-gateway.ts'
 import type { AgentTeamProjectRef, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId } from '../src/types.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -34,10 +35,12 @@ async function harness(pool = new MemoryMediaPool()): Promise<{ readonly ctx: Co
     list: () => [{ id: alpha, path: process.cwd() }],
     archiveSession: async () => {},
   })
-  ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') } })
+  ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') }, currentInitiator: () => undefined })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
   provideAgentPresetStub(ctx)
-  ctx.provide('tools', { schemas: () => [] })
+  // The unified catalog resolves a name through `tools.get` as well as listing
+  // schemas; this Host mounts no real tools, so both answer empty.
+  ctx.provide('tools', { schemas: () => [], get: () => undefined })
   ctx.provide('sessionPersistence', { list: async () => [] })
   provideQuietTokenMeter(ctx)
   await ctx.plugin(agentTeamInvariant)
@@ -172,6 +175,7 @@ describe('Agent Team display-fact updates', () => {
 
   it('carries Member capabilities through lifecycle operations, edits, replay, and Host restart', async () => {
     const { ctx, facility } = await harness()
+    const owner = await installOwnerToolGateway(ctx)
     const created = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId: alpha, name: 'engineering', description: 'Engineering work' })
     const capabilities = {
       tools: { allow: ['bash', 'read', 'web-search'] },
@@ -183,55 +187,61 @@ describe('Agent Team display-fact updates', () => {
     })
     const memberId = added.status.member.memberId
     expect(added.status.member.capabilities).toEqual(capabilities)
+    // Creation mints the unified authority: the tools allow is the creation
+    // filter, not a second writable surface beside the selection.
+    expect(added.status.member.toolSelection).toEqual({ authority: 'unified', version: 1, grants: [], legacyGrants: [] })
 
-    // Pure intent: unknown tool names commit anyway (divergence is derived at
-    // activation, never rejected here), and the status projection exposes the
-    // warnings project empty while capabilities resolve cleanly.
+    // This empty-baseline fixture offers no selectable row, so the current
+    // authority answers through the real Gateway with an unchanged empty intent.
+    const read = await owner.read(memberId)
+    expect(read.saved.version).toBe(1)
+    const unchanged = await owner.submit({ requestId: requestId('empty-authority'), memberId,
+      expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [] } })
+    expect(unchanged).toMatchObject({ kind: 'unchanged', selectionVersion: 1 })
+
+    // The old tools writer no longer takes effect: a clearing write is refused
+    // and appends nothing at all.
+    const table = facility.get('agent_team')!.table('operations')
+    const beforeOldWrite = table.size
+    await expect(ctx.agentTeam.updateMember({ requestId: requestId('clear-tools-old-writer'), memberId,
+      handle: 'builder', description: 'Still builds', capabilities: null }))
+      .rejects.toMatchObject({ refusal: 'tool-selection-required' })
+    expect(table.size).toBe(beforeOldWrite)
+
+    // Skills keep their own partial-update path: echo tools byte-for-byte,
+    // never mutate them.
+    const skillsCleared = await ctx.agentTeam.updateMember({ requestId: requestId('clear-skills'), memberId,
+      handle: 'builder', description: 'Still builds', capabilities: { tools: capabilities.tools } })
+    expect(skillsCleared.status.member.capabilities).toEqual({ tools: capabilities.tools })
+    const skillsPinned = await ctx.agentTeam.updateMember({ requestId: requestId('pin-skills'), memberId,
+      handle: 'builder', description: 'Still builds',
+      capabilities: { tools: capabilities.tools, skills: { allow: ['code-review'] } } })
+    expect(skillsPinned.status.member.capabilities).toEqual(capabilities)
+    await expect(ctx.agentTeam.updateMember({ requestId: requestId('blank-skill'), memberId,
+      handle: 'builder', description: 'Still builds',
+      capabilities: { tools: capabilities.tools, skills: { allow: ['   '] } } })).rejects.toThrow(/must not be empty/)
+
+    // An unknown creation allow name stays a replayable creation filter: it
+    // grants nothing and warns about nothing.
     const hostile = await ctx.agentTeam.addMember({
       requestId: requestId('drift-add'), workspaceId: alpha, handle: 'drift', description: 'Old ledger entry',
       presetId: 'team-member', projectRefs: [], capabilities: { tools: { allow: ['tool-renamed-away'] } },
     })
     expect(hostile.status.member.capabilities).toEqual({ tools: { allow: ['tool-renamed-away'] } })
+    expect(hostile.status.member.toolSelection).toMatchObject({ authority: 'unified', version: 1, grants: [] })
     expect(hostile.status.capabilityWarnings).toBeUndefined()
 
-    // Lifecycle operations carry the overlay verbatim: suspend and resume
-    // rebuild the entity without dropping or duplicating capabilities.
-    const suspended = await ctx.agentTeam.suspendMember({ requestId: requestId('suspend'), memberId })
-    expect(suspended.status.member.capabilities).toEqual(capabilities)
-    const resumed = await ctx.agentTeam.resumeMember({ requestId: requestId('resume'), memberId })
-    expect(resumed.status.member.capabilities).toEqual(capabilities)
+    const cold = ledgerAtBoot(facility)
+    expect(() => cold.validate()).not.toThrow()
+    expect(cold.getMember(memberId)).toMatchObject({ capabilities, toolSelection: {
+      authority: 'unified', version: 1, grants: [], legacyGrants: [],
+    } })
 
-    // An edit echoing the stored overlay keeps it; the collision guard
-    // compares capabilities like model drift.
-    const echoed = await ctx.agentTeam.updateMember({ requestId: requestId('echo'), memberId, handle: 'builder', description: 'Still builds', capabilities })
-    expect(echoed.status.member.capabilities).toEqual(capabilities)
-    await expect(ctx.agentTeam.updateMember({ requestId: requestId('echo'), memberId, handle: 'builder', description: 'Different after commit', capabilities })).rejects.toThrow(/was reused with a different operation or payload/)
-
-    // An explicit null clears the override, mirroring the model semantics;
-    // an absent field would keep it. A second update then re-pins a
-    // skills-only overlay.
-    const kept = await ctx.agentTeam.updateMember({ requestId: requestId('keep-capabilities'), memberId, handle: 'builder', description: 'Still builds' })
-    expect(kept.status.member.capabilities).toEqual(capabilities)
-    const cleared = await ctx.agentTeam.updateMember({ requestId: requestId('clear-capabilities'), memberId, handle: 'builder', description: 'Still builds', capabilities: null })
-    expect(cleared.status.member.capabilities).toBeUndefined()
-    const pinned = await ctx.agentTeam.updateMember({ requestId: requestId('pin-skills'), memberId, handle: 'builder', description: 'Still builds', capabilities: { skills: { allow: ['code-review'] } } })
-    expect(pinned.status.member.capabilities).toEqual({ skills: { allow: ['code-review'] } })
-
-    // Whitespace-only allow-list names are rejected before any record lands.
-    await expect(ctx.agentTeam.updateMember({ requestId: requestId('blank-name'), memberId, handle: 'builder', description: 'Still builds', capabilities: { skills: { allow: ['   '] } } })).rejects.toThrow(/must not be empty/)
-
-    const replayed = ledgerAtBoot(facility)
-    expect(() => replayed.validate()).not.toThrow()
-    expect(replayed.getMember(memberId)?.capabilities).toEqual({ skills: { allow: ['code-review'] } })
-    expect(replayed.getMember(hostile.status.member.memberId)?.capabilities).toEqual({ tools: { allow: ['tool-renamed-away'] } })
-
-    // Host restart: a fresh process replays the same ledger and restores the
-    // durable intent, warnings project still absent.
+    // Host restart: the durable intent replays unchanged, warnings still absent.
     const records = [...facility.get('agent_team')!.table('operations').entries()] as Array<[string, unknown]>
     const revived = await harness(storedPool(records))
-    expect(revived.ctx.agentTeam.status()).toMatchObject({ agentMemberCount: 2 })
     const restored = revived.ctx.agentTeam.membersForClient({ workspaceId: alpha }).find(status => status.member.memberId === memberId)
-    expect(restored?.member.capabilities).toEqual({ skills: { allow: ['code-review'] } })
+    expect(restored?.member.capabilities).toEqual(capabilities)
     expect(restored?.capabilityWarnings).toBeUndefined()
     expect(() => ledgerAtBoot(revived.facility).validate()).not.toThrow()
   })

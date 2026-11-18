@@ -15,6 +15,7 @@ import * as OfficialTeamTools from '@deepseek-ai/dsh-experimental-tool-agent-tea
 import AgentTeam, { AGENT_TEAM_TOOL_NAMES } from '../src/index.ts'
 import type { AgentTeamMemberCapabilities, AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
 import { mountTeamMemberHost, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { installOwnerToolGateway, replaceNames, selectable, type OwnerToolGateway } from './helpers/owner-tool-gateway.ts'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { textResponse } from './helpers/member-boot.ts'
 
@@ -169,10 +170,35 @@ function buildSharedHarness() {
 // reused `add-<handle>` requestId would idempotently return another test's
 // Member, and a reused handle would fail availability. Grep `t[1-7]-` to audit.
 let shared: Awaited<ReturnType<typeof buildSharedHarness>>
+let ownerTools: OwnerToolGateway
 
 beforeAll(async () => {
   shared = await buildSharedHarness()
+  ownerTools = await installOwnerToolGateway(shared.ctx)
 })
+
+/** Submit one Human replace through the real owner gateway and require acceptance. */
+async function submitNames(memberId: AgentTeamMemberId, id: string, names: readonly string[], forceGrant = new Set<string>()) {
+  const read = await ownerTools.read(memberId)
+  const result = await ownerTools.submit({
+    requestId: requestId(id), memberId,
+    expectedSelectionVersion: read.saved.version,
+    intent: replaceNames(read, names, forceGrant),
+  })
+  expect(result.kind).toBe('accepted')
+  if (result.kind !== 'accepted') throw new Error(`selection refused: ${JSON.stringify(result)}`)
+  expect(result.selectionVersion).toBe(read.saved.version + 1)
+  return result
+}
+
+/** Mount one real Loader row carrying the `optional_probe` fixture for this test. */
+async function loadOptionalRow(ctx: ReturnType<typeof buildSharedHarness>['ctx'], id: string) {
+  await ctx.loader.create({ id, name: pathToFileURL(join(import.meta.dirname, 'helpers', 'optional-row-fixture.mjs')).href } as never)
+  await ctx.loader.await()
+  const off = () => { ctx.loader.remove(id) }
+  testCleanups.push(off)
+  return off
+}
 
 /** Register one adapter for this test only; disposed in `afterEach`. */
 function useAdapter(adapter: LlmAdapter): void {
@@ -202,21 +228,43 @@ function liveAgent(ctx: Context, facts: MemberFacts): Agent {
 }
 
 describe('Agent Team member tool policy', () => {
-  it('excludes Host tools by default and cannot opt into them through a Member allow-list', async () => {
+  it('keeps unobserved Host tools outside unified authority and refuses the old writer', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId } = shared
-    const dispose = ctx.tools.register(defineContentToolFixture({
+    testCleanups.push(ctx.tools.register(defineContentToolFixture({
       name: 'foreign_global', description: 'foreign', parameters: {},
       execute: async () => [{ type: 'text', text: 'foreign executed' }],
-    }))
-    testCleanups.push(dispose)
-    const base = await addMember(ctx, workspaceId, 't16-default')
-    expect(toolNames(ctx, liveAgent(ctx, base))).not.toContain('foreign_global')
-    const narrow = await addMember(ctx, workspaceId, 't16-narrow', { tools: { allow: ['foreign_global', 'ordinary_tool'] } })
-    expect(toolNames(ctx, liveAgent(ctx, narrow))).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool'].sort())
-    expect(ctx.agentTeam.membersForClient({ workspaceId }).find(item => item.member.memberId === narrow.memberId)
-      ?.capabilityWarnings?.map(warning => warning.name)).toEqual(['foreign_global'])
-    expect(ctx.tools.schemas().map(tool => tool.name)).toContain('foreign_global')
+    })))
+    const member = await addMember(ctx, workspaceId, 'u-host', {
+      tools: { allow: ['foreign_global', 'ordinary_tool'] },
+    })
+    const read = await ownerTools.read(member.memberId)
+    expect(read.saved).toMatchObject({ authority: 'unified', version: 1 })
+    expect(read.saved.grants.map(grant => grant.name)).toEqual(['ordinary_tool'])
+    expect(read.options.some(row => row.kind === 'selectable' && row.name === 'foreign_global')).toBe(false)
+    expect(toolNames(ctx, liveAgent(ctx, member))).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool'].sort())
+    const operations = (ctx.agentTeam as unknown as { requireLedger(): { status(): { sequence: number } } }).requireLedger()
+    const before = operations.status().sequence
+    await expect(ctx.agentTeam.updateMember({
+      requestId: requestId('u-host-old-writer'), memberId: member.memberId,
+      handle: 'u-host', description: 'Policy member',
+      capabilities: { tools: { allow: ['foreign_global'] } },
+    })).rejects.toMatchObject({ refusal: 'tool-selection-required' })
+    expect(operations.status().sequence).toBe(before) // zero durable write
+  })
+
+  it('treats an unknown creation allow name as filtered input, never unified authority', async () => {
+    useAdapter(new EmptyAdapter())
+    const { ctx, workspaceId } = shared
+    const member = await addMember(ctx, workspaceId, 'u-drift', {
+      tools: { allow: ['tool-renamed-away', 'ordinary_tool'] },
+    })
+    const read = await ownerTools.read(member.memberId)
+    expect(read.saved.grants.map(grant => grant.name)).toEqual(['ordinary_tool'])
+    expect(read.saved.legacyGrants).toEqual([])
+    expect(ctx.agentTeam.membersForClient({ workspaceId })
+      .find(row => row.member.memberId === member.memberId)?.capabilityWarnings).toBeUndefined()
+    expect(read.options.some(row => row.name === 'tool-renamed-away')).toBe(false)
   })
 
   it('hides late own-scope tools from model requests and rejects direct and nested calls', async () => {

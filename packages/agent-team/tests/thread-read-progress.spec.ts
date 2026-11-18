@@ -210,17 +210,61 @@ describe('AgentTeam durable Thread read progress', () => {
     const { read, records } = await committedHumanRead()
     const snapshots = reshapeReads(records, operation => fabricateLegacyThreadReadSnapshot(operation.data as AgentTeamThreadReadReceipt, read))
     const pool = storedPool(snapshots)
+    const before = [...pool.media.get('agent_team')!.tables.get('operations')!.entries()]
+    const beforeOps = before.map(([, operation]) => operation as AgentTeamOperation)
+    const memberAdded = beforeOps.find(operation => operation.kind === 'team/member-added')
+    if (memberAdded?.kind !== 'team/member-added') throw new Error('expected legacy Member fixture')
+    const oldRead = beforeOps.find(operation => operation.kind === 'team/thread-read')
+    if (oldRead?.kind !== 'team/thread-read' || !isThreadReadSnapshot(oldRead.data)) throw new Error('expected legacy snapshot')
+    const tail = beforeOps.at(-1)!
+
     const revived = await harness(pool)
     revived.ctx.agentTeam.validateLedger()
+    const after = [...pool.media.get('agent_team')!.tables.get('operations')!.entries()]
+    const afterOps = after.map(([, operation]) => operation as AgentTeamOperation)
 
-    // Loading normalizes the projection, never the record: an installation that
-    // upgrades keeps every ledger byte it already committed, and the legacy
-    // read stays a legacy read.
-    expect([...pool.media.get('agent_team')!.tables.get('operations')!.entries()]).toEqual(snapshots)
-    const stored = [...pool.media.get('agent_team')!.tables.get('operations')!.values()]
-      .map(operation => operation as AgentTeamOperation).find(operation => operation.kind === 'team/thread-read')
-    if (stored?.kind !== 'team/thread-read') throw new Error('expected the Thread read record to survive the boot')
-    expect(isThreadReadSnapshot(stored.data)).toBe(true)
+    // The Host adopts a pre-unified fixture Member exactly once at startup: the
+    // appended record is that adoption, not a rewrite of the Thread read.
+    expect(afterOps.map(operation => operation.kind)).toEqual([
+      ...beforeOps.map(operation => operation.kind),
+      'team/member-tool-adopted',
+    ])
+    expect(after).toHaveLength(before.length + 1)
+    expect(after.slice(0, before.length)).toEqual(before) // every old record unchanged
+    const storedRead = afterOps.find(operation => operation.operationId === oldRead.operationId)
+    expect(storedRead).toEqual(oldRead)
+    expect(isThreadReadSnapshot((storedRead as AgentTeamThreadReadOperation).data)).toBe(true)
+
+    const adopted = afterOps.at(-1)!
+    expect(adopted).toMatchObject({
+      kind: 'team/member-tool-adopted',
+      sequence: tail.sequence + 1,
+      previousOperationId: tail.operationId,
+      requestId: `agent-team:tool-adoption:v1:${memberAdded.data.member.memberId}`,
+      actor: { kind: 'human', memberId: 'member:human', handle: 'human' },
+      data: {
+        allowSnapshot: [],
+        member: {
+          memberId: memberAdded.data.member.memberId,
+          toolSelection: { authority: 'unified', version: 1, grants: [], legacyGrants: [] },
+        },
+        adoption: {
+          memberId: memberAdded.data.member.memberId,
+          expectedSelectionVersion: 0,
+          allowSnapshot: [],
+          baseline: { outcome: 'complete', grants: [] },
+          grants: [], legacyGrants: [],
+        },
+      },
+    })
+
+    // Idempotent startup: a unified Member is skipped; no second adoption.
+    const once = structuredClone(after)
+    await revived.fiber.dispose()
+    const secondPool = storedPool(after)
+    const second = await harness(secondPool)
+    second.ctx.agentTeam.validateLedger()
+    expect([...secondPool.media.get('agent_team')!.tables.get('operations')!.entries()]).toEqual(once)
   })
 
   it('replays frozen snapshots and slim receipts into the same projections, mixed or uniform', async () => {
