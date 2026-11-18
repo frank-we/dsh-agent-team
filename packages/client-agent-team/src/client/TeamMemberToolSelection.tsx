@@ -450,9 +450,8 @@ function CatalogRow({ option, checked, held, blocked, pendingRemoval, toggle, re
 }
 
 const tagOrigin = (option: AgentTeamToolCatalogOption | undefined, t: TeamSidebarProps['t']): string | undefined => {
-  if (option === undefined) return undefined
-  const identity = option.kind === 'incompatible' ? option.observedSource
-    : option.kind === 'corrupt-unavailable' ? undefined
+  const identity = option === undefined || option.kind === 'corrupt-unavailable' || option.kind === 'incompatible'
+    ? undefined
     : option.sourceIdentity
   if (identity === undefined) return undefined
   switch (identity.kind) {
@@ -486,9 +485,7 @@ export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandid
   readonly vanishedGrants: readonly DraftToolGrant[]
   readonly t: TeamSidebarProps['t']
 }) {
-  // The directory keyword filter (dialog-local): a live match over names and their descriptions. It narrows the rows
-  // the Human reads; the draft, the tags, and every saved fact stay exactly as they were. The state lives at the top
-  // of the component — never inside a conditional branch — so the hook order cannot depend on a read's outcome.
+  // The directory keyword filter (dialog-local); its state lives at the component top, never a conditional branch, so the hook order cannot depend on a read's outcome.
   const [search, setSearch] = useState('')
   return (
     <div className={createCss.field} data-team-tool-selection>

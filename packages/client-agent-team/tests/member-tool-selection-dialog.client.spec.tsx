@@ -21,7 +21,6 @@ import type {
   AgentTeamToolGrantRef,
   AgentTeamToolSelectionToken,
 } from '@contexera/dsh-agent-team/types'
-import { vi } from 'vitest'
 import { runtimeWithTeam } from './harness.tsx'
 
 usePinnedBrowserLanguages('zh-CN')
@@ -701,7 +700,7 @@ describe('edit-Agent unified tool area', () => {
     await b.runtime.dispose()
   })
 
-  it('keeps the directory keyword across a reader-identity switch: the search state lives at the component top', async () => {
+  it('keeps the directory keyword across a read failure and its retry: the search state lives at the component top', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     b.seedToolOptions([selectable('working_directory', { evidence: true }), selectable('timer_agent')])
     const dialog = await openEditor(b)
@@ -710,22 +709,46 @@ describe('edit-Agent unified tool area', () => {
     const search = within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement
     fireEvent.change(search, { target: { value: 'working' } })
     await waitFor(() => { expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull() })
-    // A reader-identity switch is the only path that puts the field back on its loading face while the dialog stands
-    // open: a fresh loader reference retires the reader and restarts from loading. The keyword must survive it.
-    const reader = (b as unknown as { memberToolOptions: unknown }).memberToolOptions
-    ;(b as unknown as { memberToolOptions: unknown }).memberToolOptions = vi.fn(reader as (...args: unknown[]) => unknown)
-    fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: 'builder-x' } })
-    fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: 'builder' } })
+    // The failed face is the one render where this field's fiber carries no hook at all — and it is reachable in
+    // the open dialog through a failed read. The field must survive the round-trip: the search state is a
+    // top-level hook, so a failed→ready cycle never resets it. (A catalog wake alone never faces the failure —
+    // the read only lands ready or failed.)
+    b.failToolOptions('catalog read lost')
     b.publishToolCatalogUpdate()
     await b.changeSubscriptionsReady()
-    await new Promise(resolve => { setTimeout(resolve, 30) })
-    // The keyword survives: the search state is a top-level hook, so a loading round-trip never resets it.
-    await waitFor(() => { expect((within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement).value).toBe('working') })
+    await waitFor(() => { expect(within(region).getByRole('button', { name: '重试' })).toBeTruthy() })
+    expect(within(region).queryByRole('searchbox', { name: '搜索工具名或来源' })).toBeNull()
+    b.failToolOptions(undefined)
+    fireEvent.click(within(region).getByRole('button', { name: '重试' }))
+    await waitFor(() => { expect(toolCheckbox(dialog, 'working_directory')).toBeTruthy() })
+    const restored = within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement
+    expect(restored.value).toBe('working')
     await b.runtime.dispose()
   })
 
-  it('keeps the catalog honest on a failed tool-catalog stream: the re-read lands after recovery', async () => {
+  it('names a saved-unavailable retained tag from its recorded sourceIdentity instead of dropping the origin', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'saved-unavailable', name: 'old_probe', description: '已保存但已失源', grantRef: grantRef('saved:old_probe'),
+        sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-old' }, reason: 'source-missing' },
+    ])
+    b.seedToolState({ saved: unified(2, ['old_probe']), effective: { kind: 'unknown' }, application: { kind: 'pending' } })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'old_probe').checked).toBe(true) })
+    // The retained grant is drafted from open: its tag keeps the recorded preset origin even though the row itself
+    // can no longer be served by that source.
+    const tags = within(region).getByRole('list', { name: '已选工具' })
+    expect(tags.textContent).toContain('【old_probe | team-member】')
+    expect(within(tags).getByRole('button', { name: '移除 【old_probe | team-member】' })).toBeTruthy()
+    // Removing through the tag edits the draft only: the row clears, nothing was submitted.
+    fireEvent.click(within(tags).getByRole('button', { name: '移除 【old_probe | team-member】' }))
+    expect((toolCheckbox(dialog, 'old_probe') as HTMLInputElement).checked).toBe(false)
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
+  it('keeps the catalog honest on a failed tool-catalog stream: the re-read lands after recovery', async () => {    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openEditor(b)
     const region = toolRegion(dialog)
     await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })

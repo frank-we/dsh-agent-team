@@ -276,24 +276,19 @@
   min-width: 0;
 }
 
-/* This editor's panes shrink their own children at 390×844: the shared Input wrap is an inline-flex whose bare
-   <input> carries a ~176px intrinsic floor, and the directory's long sentences carry their own — both become the
-   pane's min-content unless released here, so the floor lives inside this dialog alone (the create forms and the
-   shared Modal keep theirs). */
+.editorPane .field,
 .editorPane .input {
   min-width: 0;
-  width: 0;
-  flex: 1;
 }
 
+/* CJK kinsoku: a line-final closing bracket (」】）) can never start the next line, so the breaker hangs it past the
+   edge instead of wrapping — one full-width character of right padding keeps that hang inside the box. */
 .editorPane .field > span:first-child,
-.editorPane small {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
+.editorPane small,
+.editorPane p,
 .editorPane .toolOption span {
   min-width: 0;
+  padding-right: 1em;
   overflow-wrap: anywhere;
 }
 
