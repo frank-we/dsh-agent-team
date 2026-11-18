@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -91,6 +92,23 @@ function texts(messages: readonly UserMessage[]): string[] {
   return messages.map(message => message.content[0]?.type === 'text' ? message.content[0].text : '')
 }
 
+function digestOf(body: string): string {
+  return createHash('sha256').update(Buffer.from(body)).digest('hex')
+}
+
+/** A stale-copy notice exactly as builds before the replacement-baseline contract wrote it. */
+function legacyNotice(digest: string): UserMessage {
+  const text = '<team-member-private-memory>\nPrivate memory update: the earlier private-memory context no longer represents the latest memory.md.\n</team-member-private-memory>'
+  return createUserMessage({
+    content: [{ type: 'text', text }],
+    source: {
+      kind: memberContext.name,
+      form: 'instructions',
+      memberContext: { category: 'memory', variant: 'update', digest, textDigest: digestOf(text) },
+    },
+  })
+}
+
 async function mount(ctx: Context): Promise<void> {
   const loader = Object.create(Loader.prototype) as Loader
   const plugin = loader.unwrapExports(memberContext) as Parameters<Context['plugin']>[0]
@@ -138,7 +156,7 @@ describe('Team Member private memory composition', () => {
     expect(plugin.inject).toBeUndefined()
   })
 
-  it('reports a memory edit once as a stale-copy notice and never resends other categories', async () => {
+  it('appends the complete replacement index on the step after memory.md changes, then stays quiet', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)
     const memoryFile = join(root, 'memory.md')
@@ -154,15 +172,18 @@ describe('Team Member private memory composition', () => {
       ownedProjectsForAgent: () => owned,
     } as never)
     await mount(ctx)
-    await step(ctx, agent)
+    const start = texts(await step(ctx, agent))
+    expect(start).toHaveLength(4)
+    expect(start[3]).toContain('index v1')
 
     await writeFile(memoryFile, 'index v2')
-    const update = await step(ctx, agent)
-    expect(update).toHaveLength(1)
-    expect(texts(update)[0]).toContain('Private memory update')
-    expect(texts(update)[0]).toContain('no longer represents the latest memory.md')
-    expect(texts(update)[0]).toContain(`Memory index: ${root}/memory.md`)
-    expect(texts(update)[0]).not.toContain('index v2')
+    const replacement = texts(await step(ctx, agent))
+    expect(replacement).toHaveLength(1)
+    expect(replacement[0]).toContain('index v2')
+    expect(replacement[0]).toContain('complete replacement')
+    expect(replacement[0]).toContain(`Memory index: ${root}/memory.md`)
+    expect(replacement[0]).not.toContain('Private memory update')
+    expect(replacement[0]).not.toContain('index v1')
     expect(await step(ctx, agent)).toEqual([])
 
     owned = [{ projectRef: 'project:alpha', name: 'alpha', workspaceId: 'workspace:default' }]
@@ -170,6 +191,46 @@ describe('Team Member private memory composition', () => {
     expect(texts(granted)).toHaveLength(1)
     expect(texts(granted)[0]).toContain('You own these Projects:\n- alpha project:alpha (Workspace workspace:default)')
     expect(texts(granted)[0]).not.toContain('Private memory')
+    await ctx.fiber.dispose()
+  })
+
+  it('gives a fresh generation the current complete index without copying the surface it replaced', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const members = new Set<Agent>()
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => members.has(subject)
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+
+    const retired = Session.create(SessionId('session:member-context-generation-1'))
+    const predecessor = agentWithSession(ctx, retired)
+    members.add(predecessor)
+    expect(texts(await step(ctx, predecessor))).toHaveLength(4)
+    await writeFile(memoryFile, 'index v2')
+    expect(texts(await step(ctx, predecessor))).toHaveLength(1)
+
+    const successorId = SessionId('session:member-context-generation-2')
+    const successor = Session.create(successorId, undefined, {
+      ...retired.header, id: successorId, parentSession: retired.id,
+    })
+    expect(successor.surface.nodes).toHaveLength(0)
+    expect(successor.header.parentSession).toBe(retired.id)
+    const generation = agentWithSession(ctx, successor)
+    members.add(generation)
+
+    const first = texts(await step(ctx, generation))
+    expect(first).toHaveLength(4)
+    expect(first[3]).toContain('index v2')
+    expect(first[3]).toContain('complete replacement')
+    expect(await step(ctx, generation)).toEqual([])
     await ctx.fiber.dispose()
   })
 
@@ -210,7 +271,7 @@ describe('Team Member private memory composition', () => {
     await ctx.fiber.dispose()
   })
 
-  it('restores every category after a compaction, and the full index when only a stale notice survives', async () => {
+  it('restores every category after a compaction, and the full current index when only a legacy notice survives', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)
     const memoryFile = join(root, 'memory.md')
@@ -229,14 +290,16 @@ describe('Team Member private memory composition', () => {
     await writeFile(memoryFile, 'index v2')
     await step(ctx, agent)
 
-    // A compaction keeps only the stale notice: that notice is not the complete index.
+    // A log written by an older build carries a stale-copy notice for v2; compaction keeps
+    // that notice and drops every complete baseline, so the notice is all that survives.
+    agent.session.append('user/message', legacyNotice(digestOf('index v2')), { surfaceOp: 'append' })
     const nodes = agent.session.surface.nodes
     agent.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'compacted summary' }],
       source: { kind: memberContext.name, form: 'instructions' },
     }), {
-      surfaceOp: { op: 'replace', startSeq: SessionSeq(nodes[0]!), endSeq: SessionSeq(nodes[3]!) },
-      sourceEventSeqs: nodes.slice(0, 4).map(sequence => SessionSeq(sequence)),
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(nodes[0]!), endSeq: SessionSeq(nodes[4]!) },
+      sourceEventSeqs: nodes.slice(0, 5).map(sequence => SessionSeq(sequence)),
     })
     const afterNoticeOnly = await step(ctx, agent)
     expect(afterNoticeOnly).toHaveLength(4)
@@ -245,12 +308,14 @@ describe('Team Member private memory composition', () => {
     expect(ownership).toContain('You own no Projects.')
     expect(workspaces).toContain('workspace:default')
     expect(memory).toContain('index v2')
+    expect(memory).toContain('complete replacement')
     expect(memory).not.toContain('Private memory update')
 
     compactSurface(agent, 'compacted summary again')
     const afterFullCompaction = await step(ctx, agent)
     expect(afterFullCompaction).toHaveLength(4)
     expect(texts(afterFullCompaction)[3]).toContain('index v2')
+    expect(await step(ctx, agent)).toEqual([])
     await ctx.fiber.dispose()
   })
 
@@ -320,9 +385,10 @@ describe('Team Member private memory composition', () => {
 
     expect([start, idle, edited, granted, idleAgain, recovered].map(messages => messages.length)).toEqual([4, 0, 1, 1, 0, 4])
     const injected = [start, edited, granted, recovered].flatMap(messages => texts(messages))
-    // Identity, ownership, and participation are re-sent only by the compaction recovery; memory carries the newer baseline.
+    // Identity, ownership, and participation are re-sent only by the compaction recovery; memory
+    // carries its own replacement baseline, and the recovery replays the same current one.
     expect(injected).toHaveLength(10)
-    expect(new Set(injected).size).toBe(7)
+    expect(new Set(injected).size).toBe(6)
     await ctx.fiber.dispose()
   })
 
@@ -410,11 +476,12 @@ describe('Team Member private memory composition', () => {
     await writeFile(memoryFile, 'index v2')
     const updated = texts(await step(ctx, reloaded))
     expect(updated).toHaveLength(1)
-    expect(updated[0]).toContain('Private memory update')
+    expect(updated[0]).toContain('index v2')
+    expect(updated[0]).toContain('complete replacement')
     await ctx.fiber.dispose()
   })
 
-  it('compares the newest memory event when a file returns to an earlier state', async () => {
+  it('compares the newest complete baseline when a file returns to an earlier state', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)
     const memoryFile = join(root, 'memory.md')
@@ -436,12 +503,43 @@ describe('Team Member private memory composition', () => {
     await writeFile(memoryFile, 'index v1')
     const reverted = texts(await step(ctx, agent))
     expect(reverted).toHaveLength(1)
-    expect(reverted[0]).toContain('Private memory update')
+    expect(reverted[0]).toContain('index v1')
+    expect(reverted[0]).toContain('complete replacement')
     expect(await step(ctx, agent)).toEqual([])
     await ctx.fiber.dispose()
   })
 
-  it('lets a newer baseline outrank an older matching update digest', async () => {
+  it('treats a legacy stale-copy notice as no baseline and supplies the current complete index', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: '' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    await step(ctx, agent)
+
+    // Builds before the replacement-baseline contract answered an edit with this notice, so the
+    // newest memory row carries the current digest while the index bytes never reached the context.
+    await writeFile(memoryFile, 'index v2')
+    agent.session.append('user/message', legacyNotice(digestOf('index v2')), { surfaceOp: 'append' })
+    const supplied = texts(await step(ctx, agent))
+    expect(supplied).toHaveLength(1)
+    expect(supplied[0]).toContain('index v2')
+    expect(supplied[0]).toContain('complete replacement')
+    expect(supplied[0]).not.toContain('Private memory update')
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps a legacy stale-copy notice from forcing or blocking a replacement', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)
     const memoryFile = join(root, 'memory.md')
@@ -459,26 +557,21 @@ describe('Team Member private memory composition', () => {
     await step(ctx, agent)
 
     await writeFile(memoryFile, 'index v2')
-    expect(texts(await step(ctx, agent))).toHaveLength(1)
-    await writeFile(memoryFile, 'index v3')
-    const baseline = agent.session.surface.nodes[3]!
-    agent.session.append('user/message', createUserMessage({
-      content: [{ type: 'text', text: 'baseline compacted; old update retained' }],
-      source: { kind: 'user' },
-    }), {
-      surfaceOp: { op: 'replace', startSeq: SessionSeq(baseline), endSeq: SessionSeq(baseline) },
-      sourceEventSeqs: [SessionSeq(baseline)],
-    })
-    expect(texts(await step(ctx, agent))[0]).toContain('index v3')
+    expect(texts(await step(ctx, agent))[0]).toContain('index v2')
+    // An older build wrote this notice for the bytes that are already on the surface as a
+    // complete baseline; the surviving baseline is what satisfies the step, not the notice.
+    agent.session.append('user/message', legacyNotice(digestOf('index v2')), { surfaceOp: 'append' })
+    expect(await step(ctx, agent)).toEqual([])
 
-    await writeFile(memoryFile, 'index v2')
+    await writeFile(memoryFile, 'index v3')
     const changed = texts(await step(ctx, agent))
     expect(changed).toHaveLength(1)
-    expect(changed[0]).toContain('Private memory update')
+    expect(changed[0]).toContain('index v3')
+    expect(changed[0]).not.toContain('Private memory update')
     await ctx.fiber.dispose()
   })
 
-  it('reads projected text and rejects a pruned baseline or update as memory evidence', async () => {
+  it('reads projected text and rejects a pruned baseline as memory evidence', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)
     const memoryFile = join(root, 'memory.md')
@@ -506,11 +599,12 @@ describe('Team Member private memory composition', () => {
 
     await writeFile(memoryFile, 'index v2')
     expect(texts(await step(ctx, agent))).toHaveLength(1)
-    const updateSeq = agent.session.surface.nodes.at(-1)!
-    agent.session.append('test/prune-member-context', { seqs: [updateSeq] })
+    const replacementSeq = agent.session.surface.nodes.at(-1)!
+    agent.session.append('test/prune-member-context', { seqs: [replacementSeq] })
     const resent = texts(await step(ctx, agent))
     expect(resent).toHaveLength(1)
-    expect(resent[0]).toContain('Private memory update')
+    expect(resent[0]).toContain('index v2')
+    expect(resent[0]).toContain('complete replacement')
     await ctx.fiber.dispose()
   })
 

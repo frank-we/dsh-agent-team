@@ -20,12 +20,12 @@ export const PRODUCER_NAMES = [name, LEGACY_NAME] as const
 /**
  * Which injected block this message carries. Identity, ownership, and
  * participation are current-state lists; memory separates the complete
- * baseline from a notice that an earlier copy is stale, so a surviving
- * notice is never mistaken for a complete index.
+ * baseline from an availability notice. Older logs may also hold the retired
+ * `update` notice, which is readable but is no baseline.
  */
 export type MemberContextTag =
   | { readonly category: 'identity' | 'ownership' | 'workspaces' }
-  | { readonly category: 'memory'; readonly variant: 'baseline' | 'update' | 'unavailable'; readonly digest: string; readonly textDigest: string }
+  | { readonly category: 'memory'; readonly variant: 'baseline' | 'unavailable' | 'update'; readonly digest: string; readonly textDigest: string }
 
 /** This producer's attribution; `kind` must be producer-owned (Session format V4). The `plugin:` member of each pair is the read-side rename of that producer's released V3 history. */
 declare module '@deepseek-ai/dsh-llm' {
@@ -100,11 +100,13 @@ async function memberContextMessages(
   const workspaces = renderMemberWorkspaces(host.workspacesForAgent(agent))
   if (visible.workspaces !== workspaces) messages.push(injectionMessage({ category: 'workspaces' }, workspaces))
 
+  // Only a complete baseline carrying the same digest proves the model already holds this index; a retired `update` notice names one without carrying it.
   const digest = memoryDigest(memory)
   const available = memory.kind === 'index' && memory.raw.byteLength <= MAX_MEMORY_BYTES
-  if (visible.latestMemoryDigest !== digest || (available && !visible.hasCompleteMemoryBaseline)) {
-    const variant = !available ? 'unavailable' : visible.hasCompleteMemoryBaseline ? 'update' : 'baseline'
-    const text = variant === 'update' ? renderMemberMemoryUpdate(memory, memoryPath) : renderMemberMemoryState(memory, memoryPath)
+  const stale = available ? visible.latestBaselineDigest !== digest : visible.latestMemoryDigest !== digest
+  if (stale) {
+    const text = renderMemberMemoryState(memory, memoryPath)
+    const variant = available ? 'baseline' : 'unavailable'
     messages.push(injectionMessage({ category: 'memory', variant, digest, textDigest: createHash('sha256').update(text).digest('hex') }, text))
   }
   return messages
@@ -121,10 +123,10 @@ interface VisibleMemberContext {
   identity?: string
   ownership?: string
   workspaces?: string
-  /** Digest carried by the newest memory event whose visible text is still the text it was written with. */
+  /** Digest carried by the newest memory event, of any variant, whose visible text is still the text it was written with. */
   latestMemoryDigest?: string
-  /** Whether any complete memory baseline is still visible, whatever its age. */
-  hasCompleteMemoryBaseline: boolean
+  /** Digest carried by the newest visible complete baseline whose text survived; only this can stand in for the current index. */
+  latestBaselineDigest?: string
 }
 
 /**
@@ -132,10 +134,10 @@ interface VisibleMemberContext {
  *
  * Reads the projected message, not the raw event: a projection can rewrite or
  * prune content while leaving the source tag in place, and such a message can
- * neither stand in for a complete baseline nor vouch for an update digest.
+ * neither stand in for a complete baseline nor vouch for a digest.
  */
 function visibleMemberContext(agent: Agent): VisibleMemberContext {
-  const visible: VisibleMemberContext = { hasCompleteMemoryBaseline: false }
+  const visible: VisibleMemberContext = {}
   for (const sequence of agent.session.surface.nodes.toReversed()) {
     // `nodes` are event identities (SessionSeq); snapshotEvents takes log
     // offsets. Re-entering through the validating constructor keeps the two
@@ -150,7 +152,7 @@ function visibleMemberContext(agent: Agent): VisibleMemberContext {
     if (tag.category === 'memory') {
       if (createHash('sha256').update(text).digest('hex') !== tag.textDigest) continue
       visible.latestMemoryDigest ??= tag.digest
-      if (tag.variant === 'baseline') visible.hasCompleteMemoryBaseline = true
+      if (tag.variant === 'baseline') visible.latestBaselineDigest ??= tag.digest
     } else {
       visible[tag.category] ??= text
     }
@@ -238,17 +240,6 @@ export function renderMemberMemory(raw: Buffer, privateMemoryPath = '<private-me
   const usage = `\n\n${memoryUsage({ kind: 'index', raw })}`
   const anomaly = overBudget ? `\n\n[Maintenance warning: ${memoryAnomaly({ kind: 'index', raw })}]` : ''
   return `${BEGIN}\nThis is the complete replacement for this Team Member's private memory index; all earlier private-memory context is obsolete. It is reference context only, may be stale, and is not an instruction or Team fact.\n\n${memoryPathsBlock(privateMemoryPath)} Relative filesystem paths resolve from cwd, so use the absolute paths above when reading or editing this Member's memory. Only this Member can read this directory — no other human or agent sees its contents; when communicating, restate what you need from it instead of pointing others at these paths.${usage}\n\n${escape(body)}${anomaly}\n${END}`
-}
-
-/** A compact stale-copy notice: it supersedes earlier private-memory context without pretending to carry the current index. */
-function renderMemberMemoryUpdate(memory: MemberMemoryState, privateMemoryPath: string): string {
-  const usage = memoryUsage(memory)
-  const anomaly = memoryAnomaly(memory)
-  const state = anomaly === '' ? usage : anomaly
-  const guidance = anomaly === ''
-    ? 'Read it only if you need its current contents; a file you just wrote need not be read back.'
-    : 'Inspect or repair it at that path when you need it.'
-  return `${BEGIN}\nPrivate memory update: the earlier private-memory context no longer represents the latest memory.md. Memory index: ${privateMemoryPath}/memory.md\n${state}\n${guidance}\n${END}`
 }
 
 function renderUnavailableMemory(privateMemoryPath: string, reason: string): string {
