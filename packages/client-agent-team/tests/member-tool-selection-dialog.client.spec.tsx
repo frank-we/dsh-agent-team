@@ -748,7 +748,8 @@ describe('edit-Agent unified tool area', () => {
     await b.runtime.dispose()
   })
 
-  it('keeps the catalog honest on a failed tool-catalog stream: the re-read lands after recovery', async () => {    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+  it('keeps the catalog honest on a failed tool-catalog stream: the re-read lands after recovery', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openEditor(b)
     const region = toolRegion(dialog)
     await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
