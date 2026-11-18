@@ -39,6 +39,11 @@ describe('profile synthesis', () => {
     })
   })
 
+  it('uses the input preset, not a hardcoded one', () => {
+    const other = { ...member, presetId: 'preset-from-another-member' }
+    expect(synthesizeProfile(other).config.preset).toBe('preset-from-another-member')
+  })
+
   it('preserves preset and copies source values', () => {
     const revision = synthesizeProfile(member)
     expect(revision.config.preset).toBe(member.presetId)
