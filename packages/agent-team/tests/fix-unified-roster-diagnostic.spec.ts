@@ -96,4 +96,16 @@ describe('unified roster diagnostic', () => {
       .find(row => row.member.memberId === memberId)!
     expect(suspended.diagnostic).toBeUndefined()
   })
+
+  it('does NOT project diagnostic when enabled and no tool effect failed', async () => {
+    const { harness, memberId, team } = await boot()
+    // Enabled and never failed: this row reaches the projection block, so the guard
+    // itself decides. The suspend case above returns earlier and cannot witness it.
+    // No submit, no shadow, no lifecycle transition.
+    const row = harness.ctx.agentTeam.membersForClient({ workspaceId: harness.workspaceId })
+      .find(candidate => candidate.member.memberId === memberId)!
+    expect(row.availability).toBe('active')
+    expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied')
+    expect(row.diagnostic).toBeUndefined()
+  })
 })
