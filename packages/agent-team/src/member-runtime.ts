@@ -23,6 +23,8 @@ import type {
 import * as memberSkills from './member-skills.ts'
 import type { MemberSkillProviderMount } from './member-skills.ts'
 import { declarationDigestOf } from './tool-adoption-resolver.ts'
+import { synthesizeProfile } from './profile/profile-synthesis.ts'
+import type { AgentTeamProfileRevision } from './types/profile.ts'
 
 /** Result of waiting for a turn boundary: `waited` if a running turn had to finish first, `idle` if the Member was already between turns. */
 export type TurnBoundary = 'waited' | 'idle'
@@ -95,8 +97,13 @@ export class MemberRuntime {
   private readonly skillProviderMounts = new Map<AgentTeamMemberId, MemberSkillProviderMount>()
   /** The scope whose surface each Member's current tool-policy registration describes. A registration is only ever valid for the Agent scope that built it, so this identity — never a "was mounted" flag — decides both reuse and cleanup. */
   private readonly toolPolicyScopes = new Map<AgentTeamMemberId, ScopeKey>()
+  private readonly profileRevisions = new Map<AgentTeamMemberId, AgentTeamProfileRevision>()
 
   constructor(private readonly deps: MemberRuntimeDeps) {}
+
+  profileRevisionFor(memberId: AgentTeamMemberId): AgentTeamProfileRevision | undefined {
+    return this.profileRevisions.get(memberId)
+  }
 
   /** One Member's live capability warnings, if any; runtime-derived, never persisted. */
   capabilityWarningsFor(memberId: AgentTeamMemberId): readonly AgentTeamCapabilityWarning[] | undefined {
@@ -105,6 +112,11 @@ export class MemberRuntime {
 
   /** Restrict every Member to its preset tools; a stored allow-list can only narrow them, retaining Team tools and `working_directory`. Returns the scope the live registration now describes, which is the identity a caller must present to have that registration cleaned up. */
   applyMemberToolPolicy(agentCtx: Context, member: AgentTeamAgentMember): ScopeKey | undefined {
+    this.profileRevisions.set(member.memberId, synthesizeProfile({
+      memberId: member.memberId, presetId: member.presetId,
+      ...(member.model === undefined ? {} : { model: member.model }),
+      ...(member.capabilities === undefined ? {} : { capabilities: member.capabilities }),
+    }))
     const scope = scopeOf(agentCtx)
     // The cached bindings are a description of the surface of the scope that built them, and the execution guard and prompt filter are registered on that scope alone: bindings that outlived their own Agent (an activation that failed or rolled back after mounting them) must never be adopted by the next Agent, whose own scope would otherwise keep none of the Team's guards.
     const cached = this.memberToolBindings.get(member.memberId)
