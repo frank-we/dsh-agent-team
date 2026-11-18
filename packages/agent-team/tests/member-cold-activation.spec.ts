@@ -166,4 +166,56 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('reports the recycle window as a rollover read from the binding, before the new Session is live', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-10-20T08:00:00Z'))
+      const adapter = new ScriptedAdapter()
+      const { ctx, workspaceId, pressureState } = await realHarness(adapter)
+      const project = await ctx.agentTeam.createProject({ requestId: requestId('f5-window-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
+      const added = await ctx.agentTeam.addMember({ requestId: requestId('f5-window-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
+      const memberId = added.status.member.memberId
+      const sessionId = added.status.member.sessionId
+      const agent = ctx.agents.get(sessionId)!
+      adapter.enqueue(textResponse('First look done.'))
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
+      await agent.whenIdle()
+      pressureState.bySession.set(sessionId, 130_000)
+      await vi.advanceTimersByTimeAsync(61 * 60_000)
+
+      // Sampling rides the commit event: the recycle receipt is dispatched
+      // before the retired generation is disposed and dropped, so a read taken
+      // here still finds the previous handle live under the successor row.
+      const sampled: string[] = []
+      const stopSampling = ctx.on('agent-team/committed', () => {
+        const row = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
+        if (row === undefined || row.member.sessionId === sessionId) return
+        sampled.push(`${row.availability}:${row.diagnostic?.class ?? 'none'}`)
+      })
+      try {
+        adapter.enqueue(textResponse('Read the waking message in the fresh context.'))
+        await ctx.agentTeam.startThread({ kind: 'discussion', requestId: requestId('f5-window-message'), workspaceId, projectRef: project.project.projectRef, body: '@builder Please pick this up now' })
+        const successor = await vi.waitFor(() => {
+          const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
+          if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
+          return current.member.sessionId
+        }, { timeout: 20_000 })
+        await waitForArchive(ctx, sessionId)
+        await vi.waitFor(() => {
+          const availability = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)?.availability
+          if (availability !== 'active') throw new Error(`member not active yet: ${availability}`)
+        }, { timeout: 20_000 })
+
+        expect(sampled).toContain('unavailable:rollover')
+        const settled = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!
+        expect(settled.availability).toBe('active')
+        expect(ctx.agentTeam.executionBinding(memberId, workspaceId)?.currentSessionId).toBe(String(successor))
+      } finally {
+        stopSampling()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

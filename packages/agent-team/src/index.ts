@@ -2337,6 +2337,7 @@ export default class AgentTeam extends TypertRemoteService {
         active.agent.cancel({ kind: 'disposed' }, { keepInbox: true })
         return result
       })
+      await this.executionBindings.ensure({ memberId, workspaceId: stored.workspaceId, sessionId: plan.newSessionId })
       this.emitCommitted(recycled.value.receipt)
       if (active === undefined) await this.archiveRetiredSession(plan.previousSessionId)
       else await this.retireMemberGeneration(memberId, active, plan.previousSessionId)
@@ -4729,7 +4730,8 @@ export default class AgentTeam extends TypertRemoteService {
     // the previous Session. The Member stays visible but must not report the
     // new binding as active — a Client following the row would otherwise open
     // a Session that does not exist yet.
-    if (handle.agent.id !== member.sessionId) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState, diagnostic: { class: 'rollover' as const, detail: 'context rollover in progress' } })
+    const boundSessionId = this.executionBinding(member.memberId, member.workspaceId)?.currentSessionId
+    if (boundSessionId !== undefined && handle.agent.id !== boundSessionId) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState, diagnostic: { class: 'rollover' as const, detail: 'context rollover in progress' } })
     if (this.ctx.agentPresets.composedPreset(handle.agent.ctx) === undefined) {
       return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: { class: 'preset-composition' as const, detail: ORPHANED_MEMBER_DIAGNOSTIC } })
     }
