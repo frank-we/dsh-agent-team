@@ -8,7 +8,7 @@ const memberId = 'member:c0-3' as AgentTeamMemberId
 
 const member: AgentTeamLegacyProfileFacts = {
   memberId,
-  presetId: 'team-member',
+  presetId: 'preset-from-legacy-member',
   model: { provider: 'mock', model: 'pinned', reasoningEffort: 'high' },
   capabilities: { skills: { allow: ['code-review'] }, tools: { allow: ['bash', 'read'] } },
 }
@@ -32,7 +32,7 @@ describe('profile synthesis', () => {
     expect(revision).toMatchObject({
       createdBy: 'human', version: 1,
       config: {
-        preset: 'team-member',
+        preset: 'preset-from-legacy-member',
         model: { provider: 'mock', model: 'pinned', reasoningEffort: 'high' },
         skills: ['code-review'], tools: ['bash', 'read'],
       },
@@ -47,6 +47,18 @@ describe('profile synthesis', () => {
     expect(revision.config.tools).toEqual(member.capabilities?.tools?.allow)
   })
 
+  it('copies instead of aliasing the source arrays and model', () => {
+    const skills = member.capabilities!.skills!.allow as string[]
+    const tools = member.capabilities!.tools!.allow as string[]
+    const model = member.model!
+    const revision = synthesizeProfile(member)
+    expect(revision.config.skills).not.toBe(skills)
+    expect(revision.config.tools).not.toBe(tools)
+    expect(revision.config.model).not.toBe(model)
+    expect(Object.isFrozen(skills)).toBe(false)
+    expect(Object.isFrozen(tools)).toBe(false)
+  })
+
   it('writes nothing back to the source Member', () => {
     const before = structuredClone(member)
     synthesizeProfile(member)
@@ -54,7 +66,12 @@ describe('profile synthesis', () => {
   })
 
   it('is deterministic for the same input', () => {
-    expect(synthesizeProfile(member).revisionId).toBe(synthesizeProfile(member).revisionId)
+    const first = synthesizeProfile(member)
+    const second = synthesizeProfile(member)
+    expect(first.revisionId).toBe(second.revisionId)
+    // The revision carries no wall clock: a `new Date()` here would not be the epoch.
+    expect(first.createdAt).toBe('1970-01-01T00:00:00.000Z')
+    expect(first).toEqual(second)
   })
 
   it('keeps absent fields absent instead of defaulting them', () => {
@@ -62,12 +79,5 @@ describe('profile synthesis', () => {
     expect(rev3.config.model).toBeUndefined()
     expect(rev3.config.skills).toEqual([])
     expect(rev3.config.tools).toEqual([])
-  })
-
-  it('leaves the legacy capabilities and preset untouched', () => {
-    const before = structuredClone(member)
-    synthesizeProfile(member)
-    expect(member.capabilities).toEqual(before.capabilities)
-    expect(member.presetId).toBe(before.presetId)
   })
 })
