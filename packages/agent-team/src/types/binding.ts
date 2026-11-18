@@ -1,0 +1,17 @@
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import type { AgentTeamMemberId } from './entities.ts'
+
+export interface AgentTeamWorkspaceExecutionBinding {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly currentSessionId: SessionId
+  readonly generation: number
+  readonly state: 'active' | 'suspended' | 'retired'
+}
+
+export interface AgentTeamBindingCreate {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly sessionId: SessionId
+}
