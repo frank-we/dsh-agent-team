@@ -31,6 +31,9 @@ describe('binding ledger', () => {
     expect(ledger.read(memberId, alpha)?.state).toBe('retired')
   })
 
+  // Smoke only: the SPEC's equivalence clause cannot hold on the shared key that
+  // cases 1-3 already advanced, so this re-creates a fresh ledger and asserts a
+  // subset of case 1. It carries no weight; the real equivalence is E2's.
   it('keeps the single-workspace binding equivalent to the old single Session', async () => {
     const ledger = new AgentTeamBindingLedger()
     await ledger.create({ memberId, workspaceId: alpha, sessionId: sessionAlpha })
