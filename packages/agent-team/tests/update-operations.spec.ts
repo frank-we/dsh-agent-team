@@ -231,11 +231,18 @@ describe('Agent Team display-fact updates', () => {
     expect(hostile.status.member.toolSelection).toMatchObject({ authority: 'unified', version: 1, grants: [] })
     expect(hostile.status.capabilityWarnings).toBeUndefined()
 
+    // capabilities is durable intent: suspend/resume carries it verbatim
+    const suspended = await ctx.agentTeam.suspendMember({ requestId: requestId('f-a-suspend'), memberId })
+    expect(suspended.status.member.capabilities).toEqual(capabilities)
+    const resumed = await ctx.agentTeam.resumeMember({ requestId: requestId('f-a-resume'), memberId })
+    expect(resumed.status.member.capabilities).toEqual(capabilities)
+
     const cold = ledgerAtBoot(facility)
     expect(() => cold.validate()).not.toThrow()
     expect(cold.getMember(memberId)).toMatchObject({ capabilities, toolSelection: {
       authority: 'unified', version: 1, grants: [], legacyGrants: [],
     } })
+    expect(cold.getMember(hostile.status.member.memberId)?.capabilities).toEqual({ tools: { allow: ['tool-renamed-away'] } })
 
     // Host restart: the durable intent replays unchanged, warnings still absent.
     const records = [...facility.get('agent_team')!.table('operations').entries()] as Array<[string, unknown]>
