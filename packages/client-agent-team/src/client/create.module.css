@@ -201,7 +201,7 @@
   display: grid;
   gap: 2px;
   margin: 0;
-  max-height: 220px;
+  max-height: 320px;
   overflow-y: auto;
   padding: 0;
 }
@@ -234,7 +234,7 @@
 }
 
 .dialogContent {
-  max-height: min(70vh, 560px);
+  max-height: min(80vh, 720px);
   overflow-y: auto;
 }
 
@@ -245,6 +245,115 @@
 
   .memberPicker,
   .toolPicker {
-    max-height: 180px;
+    max-height: 260px;
   }
+}
+
+/* The edit-Agent dialog reads wider and taller than the shared 380px card: its two-pane form lays out a searchable,
+   scrollable directory that long names and descriptions must not squeeze. Width and height only move this dialog —
+   create dialogs and the shared Modal keep their published sizes; at 390 the card already fills the viewport, so the
+   narrow branch grows no further and never trades height for horizontal overflow. */
+.editorDialog {
+  width: min(880px, 100%);
+}
+
+/* AC-P1 two-column edit form: the left pane keeps the name/description/model fields and their states, the right
+   pane is the tools area alone, and the footer still drives the whole form. minmax(0, 1fr) makes each pane a
+   zero-floor track so long identifiers wrap inside their own column instead of widening the other one; the two
+   panes stay side by side at 390×844 too — the split is a product shape, not a breakpoint — and this grid belongs
+   to this editor alone (the shared Modal and the create forms keep theirs). */
+.editorGrid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.editorPane {
+  align-content: start;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+/* This editor's panes shrink their own children at 390×844: the shared Input wrap is an inline-flex whose bare
+   <input> carries a ~176px intrinsic floor, and the directory's long sentences carry their own — both become the
+   pane's min-content unless released here, so the floor lives inside this dialog alone (the create forms and the
+   shared Modal keep theirs). */
+.editorPane .input {
+  min-width: 0;
+  width: 0;
+  flex: 1;
+}
+
+.editorPane .field > span:first-child,
+.editorPane small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.editorPane .toolOption span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Selected-tool tags: the tools pane opens with one removable tag per drafted choice at its top. Removing a tag
+   edits the draft only — the save path applies it, nothing happens immediately — and every drafted row gets its
+   tag with its proven origin stated, so removal stays reachable for rows the directory can no longer serve. */
+.toolTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.toolTag {
+  align-items: center;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: 11px;
+  gap: 2px;
+  line-height: 16px;
+  max-width: 100%;
+  padding: 1px 3px 1px 8px;
+}
+
+.toolTagText {
+  color: var(--dsw-alias-label-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toolTagRemove {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  height: 18px;
+  justify-content: center;
+  padding: 0;
+  width: 18px;
+}
+
+.toolTagRemove:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.toolTagRemove:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.toolTagRemove:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.toolSearch {
+  display: grid;
 }

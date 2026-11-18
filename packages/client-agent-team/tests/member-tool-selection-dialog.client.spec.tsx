@@ -21,6 +21,7 @@ import type {
   AgentTeamToolGrantRef,
   AgentTeamToolSelectionToken,
 } from '@contexera/dsh-agent-team/types'
+import { vi } from 'vitest'
 import { runtimeWithTeam } from './harness.tsx'
 
 usePinnedBrowserLanguages('zh-CN')
@@ -618,6 +619,108 @@ describe('edit-Agent unified tool area', () => {
     // The new row arrives unselected (新增项不自动进入 saved), and the Human's own click keeps its intent.
     expect(toolCheckbox(dialog, 'new_pool_tool').checked).toBe(false)
     expect(toolCheckbox(dialog, 'timer_agent_run').checked).toBe(true)
+    await b.runtime.dispose()
+  })
+
+  it('filters the directory through a keyword search over names and descriptions, and states no match honestly', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      selectable('working_directory', { evidence: true }),
+      selectable('timer_agent'),
+    ])
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'working_directory')).toBeTruthy() })
+    const search = within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement
+    // A real keystroke narrows the rows: the keyword finds its row and drops the others.
+    fireEvent.change(search, { target: { value: 'working' } })
+    await waitFor(() => { expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull() })
+    expect(within(region).getByRole('checkbox', { name: 'working_directory' })).toBeTruthy()
+    // No match states itself instead of rendering a silent empty picker.
+    fireEvent.change(search, { target: { value: '没有这样的工具' } })
+    expect(within(region).queryByRole('checkbox', { name: 'working_directory' })).toBeNull()
+    expect(region.textContent).toContain('没有匹配的工具')
+    // Clearing restores the full directory; the search never touches the draft.
+    fireEvent.change(search, { target: { value: '' } })
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
+    expect(region.textContent).not.toContain('没有匹配的工具')
+    fireEvent.click(toolCheckbox(dialog, 'working_directory'))
+    expect(within(region).getByRole('list', { name: '已选工具' }).textContent).toContain('working_directory')
+    fireEvent.change(search, { target: { value: 'timer' } })
+    expect(within(region).getByRole('list', { name: '已选工具' }).textContent).toContain('working_directory')
+    fireEvent.change(search, { target: { value: '' } })
+    await b.runtime.dispose()
+  })
+
+  it('shows each drafted tag with its proven origin and carries it into the removal control', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'selectable', name: 'read', description: '读文件', sourceIdentity: { kind: 'baseline', presetId: 'standard', pluginEntryId: 'entry-read' },
+        candidateRef: candidateRef('candidate:read'), token: tokenOf('seed-token:read'), baselineDefault: false },
+      selectable('timer_agent'),
+      { kind: 'legacy', name: 'lost_tool', description: 'adoption 后不可核的旧意图', grantRef: grantRef('tool-grant:lost') },
+    ])
+    b.seedToolState({ saved: unified(2, [], [{ grantRef: 'tool-grant:lost', name: 'lost_tool' }]) })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'read')).toBeTruthy() })
+    // The baseline row names its preset, the pool row its row id, and a sourceless legacy intent keeps the bare name.
+    fireEvent.click(toolCheckbox(dialog, 'read'))
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
+    const tags = within(region).getByRole('list', { name: '已选工具' })
+    expect(tags.textContent).toContain('【read | standard】')
+    expect(tags.textContent).toContain('【timer_agent | row:timer_agent】')
+    // A legacy intent with no decodable source keeps the bare name: the tag never invents an origin.
+    expect(tags.textContent).toContain('lost_tool')
+    expect(tags.textContent).not.toContain('【lost_tool')
+    expect(within(tags).getByRole('button', { name: '移除 【read | standard】' })).toBeTruthy()
+    expect(within(tags).getByRole('button', { name: '移除 【timer_agent | row:timer_agent】' })).toBeTruthy()
+    // Removing through the tag edits the draft only: the checkbox clears, the row stays, nothing was submitted.
+    fireEvent.click(within(tags).getByRole('button', { name: '移除 【read | standard】' }))
+    expect((toolCheckbox(dialog, 'read') as HTMLInputElement).checked).toBe(false)
+    expect(within(region).queryByRole('button', { name: '移除 【read | standard】' })).toBeNull()
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
+  it('keeps a global-layer draft tag honest with its layer wording and a sourceless row bare', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'selectable', name: 'bash', description: '全局命令', sourceIdentity: { kind: 'global', pluginEntryId: 'entry-bash' },
+        candidateRef: candidateRef('candidate:bash'), token: tokenOf('seed-token:bash'), baselineDefault: false },
+      { kind: 'selectable', name: 'unnamed_source', description: '来源缺失的样本', sourceIdentity: { kind: 'pool', rowId: 'row:unnamed' },
+        candidateRef: candidateRef('candidate:unnamed'), token: tokenOf('seed-token:unnamed'), baselineDefault: false },
+    ])
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'bash')).toBeTruthy() })
+    fireEvent.click(toolCheckbox(dialog, 'bash'))
+    const tags = within(region).getByRole('list', { name: '已选工具' })
+    expect(tags.textContent).toContain('【bash | 全局】')
+    expect(tags.textContent).not.toContain('【bash | row:')
+    await b.runtime.dispose()
+  })
+
+  it('keeps the directory keyword across a reader-identity switch: the search state lives at the component top', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([selectable('working_directory', { evidence: true }), selectable('timer_agent')])
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'working_directory')).toBeTruthy() })
+    const search = within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement
+    fireEvent.change(search, { target: { value: 'working' } })
+    await waitFor(() => { expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull() })
+    // A reader-identity switch is the only path that puts the field back on its loading face while the dialog stands
+    // open: a fresh loader reference retires the reader and restarts from loading. The keyword must survive it.
+    const reader = (b as unknown as { memberToolOptions: unknown }).memberToolOptions
+    ;(b as unknown as { memberToolOptions: unknown }).memberToolOptions = vi.fn(reader as (...args: unknown[]) => unknown)
+    fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: 'builder-x' } })
+    fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: 'builder' } })
+    b.publishToolCatalogUpdate()
+    await b.changeSubscriptionsReady()
+    await new Promise(resolve => { setTimeout(resolve, 30) })
+    // The keyword survives: the search state is a top-level hook, so a loading round-trip never resets it.
+    await waitFor(() => { expect((within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement).value).toBe('working') })
     await b.runtime.dispose()
   })
 
