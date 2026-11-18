@@ -3,7 +3,7 @@ import type { AgentTeamMemberId } from './entities.ts'
 export interface AgentTeamProfileConfig {
   readonly persona: string
   readonly preset: string
-  readonly model: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
+  readonly model?: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
   readonly skills: readonly string[]
   readonly tools: readonly string[]
   readonly permissions: {
