@@ -44,6 +44,34 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     return { boot, member, sessionId: member.sessionId as SessionId }
   }
 
+  function gatedPlan(boot: MemberBootResult, member: AgentTeamAgentMember, sessionId: SessionId) {
+    return async (during?: () => Promise<void>): Promise<{ plan: WakeRecyclePlan; entered: boolean }> => {
+      const realOpen = boot.ctx.sessionPersistence.open.bind(boot.ctx.sessionPersistence)
+      let release: (() => void) | undefined
+      const held = new Promise<void>(resolve => { release = resolve })
+      let entered: (() => void) | undefined
+      const reached = new Promise<void>(resolve => { entered = resolve })
+      let opened = false
+      boot.ctx.sessionPersistence.open = async (id, access, options) => {
+        if (id === sessionId) {
+          opened = true
+          entered?.()
+          await held
+        }
+        return realOpen(id, access, options)
+      }
+      try {
+        const pending = planner(boot).planWakeForMember(member, undefined)
+        await reached
+        await during?.()
+        release?.()
+        return { plan: await pending, entered: opened }
+      } finally {
+        boot.ctx.sessionPersistence.open = realOpen
+      }
+    }
+  }
+
   it('prices the Session the Binding names, not the stale Member field', async () => {
     const { boot, member, sessionId } = await coldBoot()
     const binding = boot.ctx.agentTeam.executionBinding(member.memberId, boot.workspaceId)
@@ -56,8 +84,8 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     expect(boot.ctx.agentTeam.members().find(entry => entry.member.memberId === member.memberId)?.member.sessionId).toBe(sessionId)
 
     boot.pressureState.bySession.set(sessionId, 40_000)
-    const warm = await planner(boot).planWakeForMember(stale, undefined)
-    expect(warm).toEqual({ action: 'resume', reason: 'context_below_threshold' })
+    const small = await planner(boot).planWakeForMember(stale, undefined)
+    expect(small).toEqual({ action: 'resume', reason: 'context_below_threshold' })
 
     boot.pressureState.failFor.add(sessionId)
     const unpriced = await planner(boot).planWakeForMember(stale, undefined)
@@ -69,12 +97,37 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     expect(restored.action).toBe('recycle')
   })
 
+  it('plans a live generation from the Binding and keeps a warm log on its own generation', async () => {
+    const { boot, member, sessionId } = await coldBoot()
+    const live = boot.ctx.agents.get(sessionId)!
+    const staleLive = { ...member, sessionId: SessionId('wrong-old-field') }
+    boot.pressureState.bySession.set(sessionId, 200_000)
+    const coldHigh = await planner(boot).planWakeForMember(staleLive, live)
+    expect(coldHigh.action).toBe('recycle')
+    expect(coldHigh.action === 'recycle' ? coldHigh.contextTokens : undefined).toBe(200_000)
+
+    boot.pressureState.bySession.set(sessionId, 40_000)
+    const coldSmall = await planner(boot).planWakeForMember(staleLive, live)
+    expect(coldSmall).toEqual({ action: 'resume', reason: 'context_below_threshold' })
+
+    const warm = await coldBoot(10 * 60_000)
+    warm.boot.pressureState.bySession.set(warm.sessionId, 200_000)
+    const warmPlan = await planner(warm.boot).planWakeForMember({ ...warm.member, sessionId: SessionId('wrong-old-field') }, undefined)
+    expect(warmPlan).toEqual({ action: 'resume', reason: 'cache_possibly_warm' })
+    const warmLive = await planner(warm.boot).planWakeForMember({ ...warm.member, sessionId: SessionId('wrong-old-field') }, warm.boot.ctx.agents.get(warm.sessionId)!)
+    expect(warmLive).toEqual({ action: 'resume', reason: 'cache_possibly_warm' })
+  })
+
   it('keeps the generation when no active Binding can plan it', async () => {
     const { boot, member, sessionId } = await coldBoot()
     boot.pressureState.bySession.set(sessionId, 130_000)
     const foreignAgent = { id: SessionId('another-live-session') } as unknown as Agent
     const wrongAgent = await planner(boot).planWakeForMember(member, foreignAgent)
     expect(wrongAgent).toEqual({ action: 'resume', reason: 'facts_unavailable' })
+
+    const elsewhere = { ...member, workspaceId: 'not-the-origin-workspace' as WorkspaceId }
+    const noBinding = await planner(boot).planWakeForMember(elsewhere, undefined)
+    expect(noBinding).toEqual({ action: 'resume', reason: 'facts_unavailable' })
 
     const bindings = boot.ctx.agentTeam['executionBindings'] as unknown as {
       retire(request: { memberId: AgentTeamAgentMember['memberId']; workspaceId: WorkspaceId }): Promise<unknown>
@@ -88,35 +141,40 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     expect(boot.ctx.agents.get(sessionId)).toBeDefined()
   })
 
-  it('drops the plan when the Binding moves on during the stored read', async () => {
+  it('drops the plan when the same Session is re-bound to a new generation during the read', async () => {
     const { boot, member, sessionId } = await coldBoot()
     boot.pressureState.bySession.set(sessionId, 130_000)
-    const realOpen = boot.ctx.sessionPersistence.open.bind(boot.ctx.sessionPersistence)
-    let release: (() => void) | undefined
-    const held = new Promise<void>(resolve => { release = resolve })
-    let entered: (() => void) | undefined
-    const reached = new Promise<void>(resolve => { entered = resolve })
-    let gated = false
-    boot.ctx.sessionPersistence.open = async (id, access, options) => {
-      if (gated && id === sessionId) {
-        entered?.()
-        await held
-      }
-      return realOpen(id, access, options)
+    const bindings = boot.ctx.agentTeam['executionBindings'] as unknown as {
+      replace(request: { memberId: AgentTeamAgentMember['memberId']; workspaceId: WorkspaceId; sessionId: SessionId }): Promise<unknown>
     }
+    const gated = gatedPlan(boot, member, sessionId)
 
-    gated = true
-    const pending = planner(boot).planWakeForMember(member, undefined)
-    await reached
-    const successor = SessionId('agent-team-recycle-during-read')
-    await boot.ctx.agentTeam['executionBindings'].replace({ memberId: member.memberId, workspaceId: boot.workspaceId, sessionId: successor })
-    release?.()
-    expect(await pending).toEqual({ action: 'resume', reason: 'facts_unavailable' })
+    const unchanged = await gated()
+    expect(unchanged.entered).toBe(true)
+    expect(unchanged.plan.action).toBe('recycle')
 
-    gated = false
-    await boot.ctx.agentTeam['executionBindings'].replace({ memberId: member.memberId, workspaceId: boot.workspaceId, sessionId: sessionId })
-    const steady = await planner(boot).planWakeForMember(member, undefined)
-    expect(steady.action).toBe('recycle')
+    const generationOnly = await gated(async () => {
+      await bindings.replace({ memberId: member.memberId, workspaceId: boot.workspaceId, sessionId })
+    })
+    expect(generationOnly.entered).toBe(true)
+    expect(generationOnly.plan).toEqual({ action: 'resume', reason: 'facts_unavailable' })
+    expect(boot.ctx.agentTeam.executionBinding(member.memberId, boot.workspaceId)).toMatchObject({ currentSessionId: sessionId, generation: 2, state: 'active' })
+  })
+
+  it('drops the plan when the Binding is retired during the read', async () => {
+    const { boot, member, sessionId } = await coldBoot()
+    boot.pressureState.bySession.set(sessionId, 130_000)
+    const bindings = boot.ctx.agentTeam['executionBindings'] as unknown as {
+      retire(request: { memberId: AgentTeamAgentMember['memberId']; workspaceId: WorkspaceId }): Promise<unknown>
+    }
+    const gated = gatedPlan(boot, member, sessionId)
+
+    const stateOnly = await gated(async () => {
+      await bindings.retire({ memberId: member.memberId, workspaceId: boot.workspaceId })
+    })
+    expect(stateOnly.entered).toBe(true)
+    expect(stateOnly.plan).toEqual({ action: 'resume', reason: 'facts_unavailable' })
+    expect(boot.ctx.agentTeam.executionBinding(member.memberId, boot.workspaceId)).toMatchObject({ currentSessionId: sessionId, state: 'retired' })
   })
 
   it('seeds the origin Binding on the first legacy activation and never reseeds it', async () => {
@@ -128,12 +186,11 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
 
     const seeded = await activeMember(boot)
     const seededBinding = boot.ctx.agentTeam.executionBinding(seeded.memberId, boot.workspaceId)
-    expect(seededBinding).toEqual({ memberId: seeded.memberId, workspaceId: boot.workspaceId, currentSessionId: seeded.memberId === undefined ? undefined : seeded.sessionId, generation: 1, state: 'active' })
+    expect(seededBinding).toEqual({ memberId: seeded.memberId, workspaceId: boot.workspaceId, currentSessionId: seeded.sessionId, generation: 1, state: 'active' })
 
     await boot.ctx.agentTeam.suspendMember({ requestId: requestId('wake-reader-suspend'), memberId: seeded.memberId })
     adapter.enqueue(textResponse('Resumed into the same generation.'))
     await boot.ctx.agentTeam.resumeMember({ requestId: requestId('wake-reader-resume'), memberId: seeded.memberId })
     expect(boot.ctx.agentTeam.executionBinding(seeded.memberId, boot.workspaceId)).toEqual(seededBinding)
-
   })
 })
