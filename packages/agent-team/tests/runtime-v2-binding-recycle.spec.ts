@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isDeepStrictEqual } from 'node:util'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -598,6 +599,56 @@ describe('durable origin Binding recycle with input recovery', () => {
       expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === retiredPriorId)?.[1]).success, 'the forged recycle must be parser-legal').toBe(true)
       expect(() => ledgerAtBoot(test), 'a retired Binding cannot be the prior of a recycle').toThrow(/invalid Member Binding recycling/)
       await table.delete(retiredPriorId)
+      expect(() => ledgerAtBoot(test), 'the repaired history must replay').not.toThrow()
+    } finally { await cleanup(test) }
+  })
+
+  it('rejects a recycle whose Member snapshot was rewritten on the medium', async () => {
+    const test = await harness(new MemoryMediaPool(), [alpha, beta])
+    try {
+      const ledger = ledgerAtBoot(test)
+      const { member } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'snapshot-create')
+      await ledger.recycleExecutionBinding({ requestId: requestId('snapshot-recycle'), actor: host, memberId: member.memberId,
+        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:snapshot-next'), inputFromSeq: offset(4) })
+      expect(() => ledgerAtBoot(test), 'the untouched history must replay').not.toThrow()
+
+      const table = operationTable(test)
+      const [recycleKey, recycleRaw] = recordOf(test, 'team/member-binding-recycled')
+      if (recycleRaw.kind !== 'team/member-binding-recycled') throw new Error('the recycle record must be on the medium')
+      // The Binding and the previous facts stay exactly as committed, and every
+      // forgery keeps `member.sessionId === binding.currentSessionId`, so the only
+      // broken invariant is the field it names. The parser checks shape alone, so
+      // a forged record reaches replay, and replay's same-source comparison is the
+      // only guard that reads those fields. That this comparison is the sole
+      // interceptor is not proven here — it is carried by an out-of-tree mutation
+      // reading (delete the comparison in `ledger.ts` ⇒ all three forgeries replay
+      // cleanly and the narrow suite stays green). This case asserts only that a
+      // rewritten snapshot is refused; it does not self-prove the guard.
+      const genuine = recycleRaw.data.member
+      const forgeries = [
+        { label: 'handle', patch: { handle: 'renamed-on-the-medium' } },
+        { label: 'state', patch: { state: 'suspended' as const } },
+        { label: 'capabilities', patch: { capabilities: { tools: { allow: ['forged-tool'] } } } },
+      ]
+      for (const forgery of forgeries) {
+        const member = { ...genuine, ...forgery.patch }
+        expect(Object.keys(forgery.patch), `the ${forgery.label} forgery moves exactly one field`).toHaveLength(1)
+        expect(member.sessionId, `the ${forgery.label} forgery keeps the snapshot in step with its Binding`)
+          .toBe(recycleRaw.data.binding.currentSessionId)
+        // Moving one field is not enough: the forgery must also differ from what
+        // the projection already holds, or the same-source comparison has nothing
+        // to see and the case would pass without proving anything.
+        expect(isDeepStrictEqual(member, genuine), `the ${forgery.label} forgery really differs from the stored snapshot`)
+          .toBe(false)
+        const forged = { ...recycleRaw, data: { ...recycleRaw.data, member } }
+        expect(agentTeamOperationSchema.safeParse(forged).success,
+          `the forged ${forgery.label} snapshot must stay parser-legal, so replay is what stops it`).toBe(true)
+        await table.put(recycleKey, forged)
+        expect(() => ledgerAtBoot(test), `a rewritten Member ${forgery.label} must not replay`)
+          .toThrow(/invalid Member Binding recycling/)
+      }
+      await table.put(recycleKey, recycleRaw)
       expect(() => ledgerAtBoot(test), 'the repaired history must replay').not.toThrow()
     } finally { await cleanup(test) }
   })
