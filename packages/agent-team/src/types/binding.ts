@@ -1,4 +1,4 @@
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamHostActor, AgentTeamMemberId, AgentTeamRequestId } from './entities.ts'
 import type { AgentTeamOperationReceipt } from './requests-results.ts'
@@ -52,4 +52,21 @@ export interface AgentTeamAuthorizedRetireExecutionBindingRequest {
 export interface AgentTeamBindingTransitionResult {
   readonly receipt: AgentTeamOperationReceipt
   readonly binding: AgentTeamWorkspaceExecutionBinding
+}
+
+export interface AgentTeamAuthorizedRecycleExecutionBindingRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly actor: AgentTeamHostActor
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly expectedSessionId: SessionId
+  readonly expectedGeneration: number
+  readonly sessionId: SessionId
+  readonly inputFromSeq?: SessionLogOffset | undefined
+}
+
+export interface AgentTeamExecutionTransition {
+  readonly previousSessionId: SessionId
+  readonly targetSessionId: SessionId
+  readonly inputFromSeq?: SessionLogOffset | undefined
 }

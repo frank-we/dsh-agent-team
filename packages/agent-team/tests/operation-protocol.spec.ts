@@ -31,6 +31,7 @@ import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { AgentTeamLedger, agentTeamHumanActor, threadReadTargetOf } from '../src/ledger.ts'
@@ -304,6 +305,18 @@ const memberBindingRetired: Op<'team/member-binding-retired'> = {
     binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-next' as SessionId, generation: 2, state: 'retired' },
     previousSessionId: 'session:protocol-binding-next' as SessionId,
     previousGeneration: 2,
+  },
+}
+
+const memberBindingRecycled: Op<'team/member-binding-recycled'> = {
+  ...opBase('operation:protocol-binding-recycled', 'request:protocol-member-binding-recycled', 49, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-recycled',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-successor' as SessionId, generation: 2, state: 'active' },
+    previousSessionId: 'session:protocol-binding' as SessionId,
+    previousGeneration: 1,
+    inputFromSeq: 0 as SessionLogOffset,
   },
 }
 
@@ -1333,6 +1346,37 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
       }),
       changed: () => ledger.recordRouteAdmissionPaused({
         actor: hostActor, attemptId: routePaused.data.attempt.attemptId, stage: 'capacity-unknown', detail: routePaused.data.detail,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-recycled': {
+    stored: memberBindingRecycled,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.recycleExecutionBinding({
+          requestId: memberBindingRecycled.requestId,
+          actor: hostActor,
+          memberId: memberBindingRecycled.data.binding.memberId,
+          workspaceId: memberBindingRecycled.data.binding.workspaceId,
+          expectedSessionId: memberBindingRecycled.data.previousSessionId,
+          expectedGeneration: memberBindingRecycled.data.previousGeneration,
+          sessionId: memberBindingRecycled.data.binding.currentSessionId,
+          inputFromSeq: memberBindingRecycled.data.inputFromSeq,
+        })
+        expect(out.value.binding, 'the recycle mapper answers with the stored record').toEqual(memberBindingRecycled.data.binding)
+        return out
+      },
+      changed: () => ledger.recycleExecutionBinding({
+        requestId: memberBindingRecycled.requestId,
+        actor: hostActor,
+        memberId: memberBindingRecycled.data.binding.memberId,
+        workspaceId: memberBindingRecycled.data.binding.workspaceId,
+        expectedSessionId: memberBindingRecycled.data.previousSessionId,
+        expectedGeneration: memberBindingRecycled.data.previousGeneration,
+        sessionId: memberBindingRecycled.data.binding.currentSessionId,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

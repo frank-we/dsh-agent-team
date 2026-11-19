@@ -542,6 +542,14 @@ const retiredBindingDataSchema = z.object({
   previousGeneration: bindingGenerationSchema,
 }).strict().refine(data => data.binding.currentSessionId === data.previousSessionId && data.binding.generation === data.previousGeneration, 'retirement must keep the Session and generation of the previous Binding')
 
+const recycledBindingDataSchema = z.object({
+  binding: replacedBindingSchema,
+  previousSessionId: sessionIdSchema,
+  previousGeneration: bindingGenerationSchema,
+  inputFromSeq: sessionLogOffsetSchema.optional(),
+}).strict().refine(data => data.binding.generation === data.previousGeneration + 1, 'recycling must advance the generation by exactly one')
+  .refine(data => data.binding.currentSessionId !== data.previousSessionId, 'recycling must move the Binding onto a different Session')
+
 /** Closed Agent Team operation union before occurrence stamping. */
 const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -583,6 +591,12 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-binding-retired'),
     data: retiredBindingDataSchema,
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-binding-recycled'),
+    data: recycledBindingDataSchema,
   }).strict(),
   z.object({
     ...operationBase,
