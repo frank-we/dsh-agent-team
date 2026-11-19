@@ -100,7 +100,9 @@ export class AgentTeamLegacyProjector {
       workspaceId: this.originWorkspaceId,
       sessionId: projected.currentSessionId,
     })
-    return { binding: created.value.binding, committed: created.committed, receipt: created.value.receipt }
+    return created.committed
+      ? { binding: created.value.binding, committed: true, receipt: created.value.receipt }
+      : { binding: created.value.binding, committed: false }
   }
 
   project(member: AgentTeamLegacyMemberFacts): AgentTeamWorkspaceExecutionBinding {

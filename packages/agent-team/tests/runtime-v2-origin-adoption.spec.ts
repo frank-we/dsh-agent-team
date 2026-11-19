@@ -78,6 +78,11 @@ describe('origin Binding adoption through the one legacy Projector', () => {
       const expected = { memberId: member.memberId, workspaceId: alpha, currentSessionId: member.sessionId, generation: 1, state: 'active' }
       expect(first.binding).toEqual(expected)
       expect(second.binding).toEqual(expected)
+      const winner = first.committed ? first : second
+      const loser = first.committed ? second : first
+      expect(winner.receipt, 'the committing side carries its own receipt').toBeDefined()
+      expect(loser.receipt, 'a side that committed nothing carries no receipt, exactly like the already-present path').toBeUndefined()
+      expect({ ...loser }, 'both non-committing sides share one shape').toEqual({ binding: expected, committed: false })
       expect(operationCount(ledger)).toBe(head + 1)
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)).toEqual(expected)
 
