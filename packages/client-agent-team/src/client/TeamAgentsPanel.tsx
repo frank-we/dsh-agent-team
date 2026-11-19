@@ -18,6 +18,7 @@ import { TeamSidebarSection } from './TeamSidebarSection.tsx'
 import { AgentEditorDialog, ModelPickerField, sameModel, warmModelCatalog } from './TeamMemberEditor.tsx'
 import { TeamAgentImport } from './TeamAgentImport.tsx'
 import createCss from './create.module.css'
+import { archiveKey, departuresOf, withdrawKey } from './departures.ts'
 import css from './sidebar.module.css'
 
 /**
@@ -312,9 +313,16 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   const [rowAlert, setRowAlert] = useState<string>()
   const [archivePending, setArchivePending] = useState(false)
   const [archiveStalled, setArchiveStalled] = useState(false)
-  const archiveRequest = useRef<ReturnType<typeof mintRequestId>>()
   const withdrawing = workspaceId !== status.member.workspaceId
-  /** A stalled request admits no dismissal: closing would drop the escape and leave a duplicate-submit window. */
+  const departureKey = withdrawing
+    ? withdrawKey({ workspaceId, memberId: status.member.memberId })
+    : archiveKey({ memberId: status.member.memberId })
+  /** The Client instance's departure coordinator: the flight belongs here, not to this row. */
+  const departures = departuresOf(withdrawing ? leaveWorkspace : archiveMember)
+  /**
+   * Only a request whose fate is still unknown blocks dismissal. Once the stall window has passed the reader can
+   * leave; the submission itself stays refused for as long as the flight lives.
+   */
   const archiveLocked = archivePending && !archiveStalled
   useEffect(() => {
     if (!archivePending) return
@@ -346,18 +354,12 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       setRowAlert(t('restartFailed', { message: cause instanceof Error ? cause.message : String(cause) }))
     }
   }
-  const archive = async (): Promise<void> => {
-    if (archivePending) return
-    setArchivePending(true)
-    setArchiveStalled(false)
-    setRowAlert(undefined)
-    archiveRequest.current ??= mintRequestId()
-    const request = { requestId: archiveRequest.current, memberId: status.member.memberId }
+  /** Show what a flight settled into — the same two outcomes the submitting row would have shown. */
+  const settleArchive = async (submission: Promise<{ readonly ok: boolean; readonly error?: { readonly message: string } }>): Promise<void> => {
     try {
-      const result = withdrawing ? await leaveWorkspace({ ...request, workspaceId }) : await archiveMember(request)
-      if (!result.ok) throw new Error(result.error.message)
+      const result = await submission
+      if (!result.ok) throw new Error(result.error?.message ?? '')
       setArchiving(false)
-      archiveRequest.current = undefined
       await onUpdated()
     } catch (cause) {
       setRowAlert(cause instanceof Error ? cause.message : String(cause))
@@ -366,6 +368,24 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       setArchiveStalled(false)
     }
   }
+  const archive = async (): Promise<void> => {
+    if (archivePending) return
+    setArchivePending(true)
+    setArchiveStalled(false)
+    setRowAlert(undefined)
+    // Identity belongs to the coordinator: a flight still running under this key answers with its own promise, so a
+    // second confirm after a Workspace round trip never issues a second write.
+    const request = { requestId: mintRequestId(), memberId: status.member.memberId }
+    await settleArchive(withdrawing ? leaveWorkspace({ ...request, workspaceId }) : archiveMember(request))
+  }
+  // A row mounted after the one that submitted can still be the one the answer arrives at.
+  useEffect(() => {
+    const flight = departures?.flight(departureKey)
+    if (flight === undefined) return
+    setArchivePending(true)
+    if (Date.now() - flight.startedAt >= ARCHIVE_STALL_MS) setArchiveStalled(true)
+    void settleArchive(flight.promise as Promise<{ readonly ok: boolean; readonly error?: { readonly message: string } }>)
+  }, [departureKey, departures])
   return (
     <>
       <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || undefined}>
@@ -410,6 +430,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
         >
           <p className={createCss.error}>{t(withdrawing ? 'withdrawAgentNotice' : 'archiveAgentNotice', { name: status.member.handle })}</p>
           {!withdrawing && status.workspaceIds.length > 1 && <p>{t('archiveOtherWorkspaces', { count: status.workspaceIds.length - 1 })}</p>}
+          {archiveStalled && <p className={css.editHint} role="status">{t('archiveStalledNotice')}</p>}
           {rowAlert !== undefined && <p className={createCss.error} role="alert">{rowAlert}</p>}
         </Modal>
       )}

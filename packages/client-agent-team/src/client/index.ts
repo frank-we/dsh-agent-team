@@ -64,6 +64,7 @@ import { TEAM_PANEL_ID, TeamNavigation } from './navigation.ts'
 import { TeamChangeStream, TeamReadStream, type TeamChangeListener, type TeamChangeScope } from './team-changes.ts'
 import { TeamQueries, teamQueryKey, type TeamQueryIdentity, type WorkspaceScopeKind } from './team-queries.ts'
 import { TeamDraftStore } from './drafts.ts'
+import { archiveKey, withDepartures, withdrawKey } from './departures.ts'
 import { TeamPanelIcon } from './TeamPanelIcon.tsx'
 import { TeamConversation } from './TeamConversation.tsx'
 import { TeamWorkspaceBrowser } from './TeamWorkspaceBrowser.tsx'
@@ -231,9 +232,11 @@ function teamSharedRemotes(
     memberToolOptions: (request: AgentTeamMemberToolOptionsRequest) => ctx.remote.agentTeam.memberToolOptions(request),
     submitMemberToolSelection: (request: AgentTeamMemberToolSelectionSubmission) => ctx.remote.agentTeam.submitMemberToolSelection(request),
     recoverMember: (request: AgentTeamRecoverMemberRequest) => ctx.remote.agentTeam.recoverMember(request),
-    archiveMember: (request: AgentTeamArchiveMemberRequest) => ctx.remote.agentTeam.archiveMember(request),
+    // A departure outlives the row that submitted it: the panel remounts on every Workspace switch, so these two
+    // join the call already in flight instead of issuing a second write for the same Member.
+    archiveMember: withDepartures(ctx, (request: AgentTeamArchiveMemberRequest) => ctx.remote.agentTeam.archiveMember(request), archiveKey),
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => ctx.remote.agentTeam.joinWorkspace(request),
-    leaveWorkspace: (request: AgentTeamLeaveWorkspaceRequest) => ctx.remote.agentTeam.leaveWorkspace(request),
+    leaveWorkspace: withDepartures(ctx, (request: AgentTeamLeaveWorkspaceRequest) => ctx.remote.agentTeam.leaveWorkspace(request), withdrawKey),
     // The Host-scoped catalog needs no live Member, so suspended ones stay editable too.
     loadModels: () => ctx.remote.session.modelCatalog(),
     openMemberSession: (sessionId: AgentTeamClientMemberStatus['member']['sessionId'], reportFailure?: (message: string) => void) => {

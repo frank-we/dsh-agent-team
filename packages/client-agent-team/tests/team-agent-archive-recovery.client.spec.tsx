@@ -66,3 +66,88 @@ describe('archive dialog recoverability', () => {
     await b.runtime.dispose()
   })
 })
+
+describe('a departure outlives the row that submitted it', () => {
+  /** Switch Workspaces through the selector, so the keyed panel really remounts. */
+  async function switchTo(b: Bench, title: string, workspaceId: string): Promise<void> {
+    await waitFor(() => {
+      fireEvent.click(b.view.getByRole('button', { name: /^工作区，/ }))
+      fireEvent.click(within(document.body).getByRole('menuitem', { name: title }))
+      expect(b.runtime.ctx.teamNavigation.getSnapshot().workspaceId).toBe(workspaceId)
+    })
+    await b.view.findByRole('button', { name: `工作区，${title}` })
+  }
+
+  it('joins the one in-flight archive after a Workspace round trip instead of writing twice', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openArchive(b)
+    const held = Promise.withResolvers<{ readonly ok: true; readonly value: object }>()
+    b.archiveMember.mockReturnValue(held.promise as never)
+    fireEvent.click(confirmOf(dialog))
+    expect(b.archiveMember).toHaveBeenCalledTimes(1)
+    const submitted = b.archiveMember.mock.calls[0]![0]
+
+    // Leave the page entirely: the panel remounts on the way back, losing every row-local state.
+    vi.advanceTimersByTime(ARCHIVE_STALL_MS)
+    await waitFor(() => { expect(within(dialog).getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(false) })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(b.view.queryByRole('dialog', { name: '归档 Agent：builder' })).toBeNull())
+    await switchTo(b, 'Beta', 'w2')
+    await switchTo(b, 'Alpha', 'w1')
+
+    // The remounted row has no local state, so this is exactly where ar's counterexample reached a second write:
+    // confirming again must join the one flight instead of minting another request for the same Member.
+    const reopened = await openArchive(b)
+    fireEvent.click(confirmOf(reopened))
+    expect(b.archiveMember).toHaveBeenCalledTimes(1)
+    expect(b.archiveMember.mock.calls[0]![0]).toEqual(submitted)
+    // And the row says so: it adopted a flight that has already outlived the stall window, so the dialog shows
+    // the notice and refuses the submission while the operation is still running.
+    expect(within(reopened).getByRole('status').textContent).toContain('请求还没有返回')
+    expect(confirmOf(reopened).hasAttribute('disabled')).toBe(true)
+
+    // The original call keeps settling, and its outcome reaches the row that is looking at it now — closing
+    // the dialog was never a cancellation.
+    held.resolve({ ok: true, value: {} })
+    await waitFor(() => expect(b.view.queryByRole('dialog', { name: '归档 Agent：builder' })).toBeNull())
+    expect(b.archiveMember).toHaveBeenCalledTimes(1)
+    await b.runtime.dispose()
+  })
+
+  it('covers the withdraw entry the same way, keeping its Workspace in the key', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    await b.joinWorkspace({ memberId: 'member:worker', workspaceId: 'w2' })
+    const held = Promise.withResolvers<{ readonly ok: true; readonly value: object }>()
+    b.leaveWorkspace.mockReturnValue(held.promise as never)
+    await b.view.findByText('worker')
+    fireEvent.click(b.view.getByRole('button', { name: 'worker 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '从此 Workspace 撤回' }))
+    const dialog = await b.view.findByRole('dialog', { name: '撤回 worker？' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '从此 Workspace 撤回' }))
+    expect(b.leaveWorkspace).toHaveBeenCalledTimes(1)
+    const submitted = b.leaveWorkspace.mock.calls[0]![0]
+
+    // The same stall window governs this entry: it releases the dialog, not the submission.
+    expect(within(dialog).getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(true)
+    vi.advanceTimersByTime(ARCHIVE_STALL_MS)
+    await waitFor(() => { expect(within(dialog).getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(false) })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(b.view.queryByRole('dialog', { name: '撤回 worker？' })).toBeNull())
+    fireEvent.click(b.view.getByRole('button', { name: 'worker 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '从此 Workspace 撤回' }))
+    const reopened = await b.view.findByRole('dialog', { name: '撤回 worker？' })
+    // The remounted row adopted the flight: the submission is refused while it lives (the stall window has
+    // already elapsed for this one, so only the dismissal is free) and still exactly one write happened.
+    expect(within(reopened).getByRole('button', { name: '从此 Workspace 撤回' }).hasAttribute('disabled')).toBe(true)
+    expect(within(reopened).getByRole('status').textContent).toContain('请求还没有返回')
+    expect(b.leaveWorkspace).toHaveBeenCalledTimes(1)
+
+    held.resolve({ ok: true, value: {} })
+    await waitFor(() => expect(b.view.queryByRole('dialog', { name: '撤回 worker？' })).toBeNull())
+    expect(b.leaveWorkspace.mock.calls[0]![0]).toEqual(submitted)
+    expect(b.archiveMember).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+})
