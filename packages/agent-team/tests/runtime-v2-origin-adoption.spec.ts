@@ -59,6 +59,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
       expect(again.committed).toBe(false)
       expect(again.binding).toEqual(out.binding)
       expect(again.receipt, 'a pure read must not invent a receipt').toBeUndefined()
+      expect({ ...again }, 'the pure-read side carries no receipt key at all').toStrictEqual({ binding: out.binding, committed: false })
       expect(operationCount(cold)).toBe(head + 1)
       expect(bindingCreates(test)).toHaveLength(1)
       cold.validate()
@@ -82,7 +83,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
       const loser = first.committed ? second : first
       expect(winner.receipt, 'the committing side carries its own receipt').toBeDefined()
       expect(loser.receipt, 'a side that committed nothing carries no receipt, exactly like the already-present path').toBeUndefined()
-      expect({ ...loser }, 'both non-committing sides share one shape').toEqual({ binding: expected, committed: false })
+      expect({ ...loser }, 'both non-committing sides share one shape, key for key').toStrictEqual({ binding: expected, committed: false })
       expect(operationCount(ledger)).toBe(head + 1)
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)).toEqual(expected)
 
