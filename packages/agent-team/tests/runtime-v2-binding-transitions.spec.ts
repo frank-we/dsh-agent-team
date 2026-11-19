@@ -453,8 +453,8 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
         { data: { previousGeneration: 2 ** 53 } },
         { data: { previousSessionId: '' } },
         { data: { previousState: 'active' } },
-        { data: { previousGeneration: 0, binding: { generation: 1 } } },
-        { data: { previousGeneration: -1, binding: { generation: 0 } } },
+        { binding: { generation: 1 }, data: { previousGeneration: 0 } },
+        { binding: { generation: 0 }, data: { previousGeneration: -1 } },
       ]
       for (const patch of rejectedReplacements) {
         expect(agentTeamOperationSchema.safeParse(withReplacement(patch)).success, `replacement must reject ${JSON.stringify(patch)}`).toBe(false)
@@ -573,12 +573,14 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       const retiredPrior = { sessionId: sessionOf('session:replay-next'), generation: 2 }
       const reviveId = await append(appended(retiredPrior,
         { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:revived'), generation: 3, state: 'active' }), 'revive')
+      expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === reviveId)?.[1]).success, 'the forged replacement must be parser-legal').toBe(true)
       expect(() => ledgerAtBoot(test), 'a retired Binding cannot be replaced').toThrow(/invalid Member Binding replacement/)
       await table.delete(reviveId)
 
       const twiceId = await append({ kind: 'team/member-binding-retired',
         data: { binding: { memberId: member.memberId, workspaceId: alpha, currentSessionId: retiredPrior.sessionId, generation: 2, state: 'retired' },
           previousSessionId: retiredPrior.sessionId, previousGeneration: 2 } }, 'twice')
+      expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === twiceId)?.[1]).success, 'the forged retirement must be parser-legal').toBe(true)
       expect(() => ledgerAtBoot(test), 'an already retired Binding cannot retire again').toThrow(/invalid Member Binding retirement/)
       await table.delete(twiceId)
       expect(() => ledgerAtBoot(test), 'the repaired history must replay').not.toThrow()
