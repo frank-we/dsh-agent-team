@@ -518,7 +518,7 @@ const createdBindingSchema = z.object({
   state: z.literal('active'),
 }).strict()
 
-const bindingGenerationSchema = z.number().int().refine(value => Number.isSafeInteger(value), 'generation must be a safe integer')
+const bindingGenerationSchema = z.number().int().positive().refine(value => Number.isSafeInteger(value), 'generation must be a safe integer')
 
 const replacedBindingSchema = z.object({
   memberId: memberIdSchema,

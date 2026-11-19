@@ -10,7 +10,7 @@ import type { TeamHarness } from './helpers/host-harness.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
 import { agentTeamOperationSchema } from '../src/spec.ts'
-import type { AgentTeamHostActor, AgentTeamOperation } from '../src/types.ts'
+import type { AgentTeamHostActor, AgentTeamOperation, AgentTeamOperationId } from '../src/types.ts'
 import type { AgentTeamMemberId } from '../src/types/entities.ts'
 
 const host: AgentTeamHostActor = agentTeamHostActor()
@@ -190,6 +190,10 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
 
       await expect(ledger.retireExecutionBinding({ ...request, requestId: requestId('retire-again') }))
         .rejects.toThrow(/cannot retire a retired Binding/)
+      await expect(ledger.retireExecutionBinding({ ...request, expectedGeneration: 2 }))
+        .rejects.toThrow(/was reused with a different operation or payload/)
+      await expect(ledger.retireExecutionBinding({ ...request, expectedSessionId: sessionOf('session:elsewhere') }))
+        .rejects.toThrow(/was reused with a different operation or payload/)
       expect(operationCount(ledger)).toBe(head)
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)?.state).toBe('retired')
     } finally { await cleanup(test) }
@@ -369,9 +373,19 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       expect(departed.committed).toBe(true)
       expect(departed.value.binding).toEqual({ memberId: member.memberId, workspaceId: beta, currentSessionId: betaSession, generation: 1, state: 'retired' })
 
+      const archivedMember = (await addLedgerMember(ledger, undefined)).member
+      await createRequest(ledger, archivedMember.memberId, alpha, archivedMember.sessionId, 'cleanup-bind-archived')
+      await ledger.archiveMember({ requestId: requestId('cleanup-archive'), actor: agentTeamHumanActor(), memberId: archivedMember.memberId })
+      expect(ledger.getMember(archivedMember.memberId)?.state).toBe('archived')
+      const archived = await ledger.retireExecutionBinding({ requestId: requestId('cleanup-retire-archived'), actor: host,
+        memberId: archivedMember.memberId, workspaceId: alpha, expectedSessionId: archivedMember.sessionId, expectedGeneration: 1 })
+      expect(archived.committed).toBe(true)
+      expect(archived.value.binding).toEqual({ memberId: archivedMember.memberId, workspaceId: alpha, currentSessionId: archivedMember.sessionId, generation: 1, state: 'retired' })
+
       const cold = ledgerAtBoot(test)
       expect(bindingOf(cold, member.memberId, alpha)?.state).toBe('retired')
       expect(bindingOf(cold, member.memberId, beta)?.state).toBe('retired')
+      expect(bindingOf(cold, archivedMember.memberId, alpha)).toEqual(archived.value.binding)
       cold.validate()
     } finally { await cleanup(test) }
   })
@@ -439,6 +453,8 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
         { data: { previousGeneration: 2 ** 53 } },
         { data: { previousSessionId: '' } },
         { data: { previousState: 'active' } },
+        { data: { previousGeneration: 0, binding: { generation: 1 } } },
+        { data: { previousGeneration: -1, binding: { generation: 0 } } },
       ]
       for (const patch of rejectedReplacements) {
         expect(agentTeamOperationSchema.safeParse(withReplacement(patch)).success, `replacement must reject ${JSON.stringify(patch)}`).toBe(false)
@@ -459,6 +475,8 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
         { data: { previousGeneration: retired.data.previousGeneration + 1 } },
         { data: { previousSessionId: 'session:parser-elsewhere' } },
         { data: { previousState: 'active' } },
+        { binding: { generation: 0 }, data: { previousGeneration: 0 } },
+        { binding: { generation: -1 }, data: { previousGeneration: -1 } },
       ]
       for (const patch of rejectedRetirements) {
         expect(agentTeamOperationSchema.safeParse(withRetirement(patch)).success, `retirement must reject ${JSON.stringify(patch)}`).toBe(false)
@@ -471,10 +489,14 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
   })
 
   it('rejects a stored transition the prior projection cannot justify', async () => {
-    const test = await harness()
+    const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
       const { member } = await addLedgerMember(ledger, undefined)
+      const other = (await addLedgerMember(ledger, undefined)).member
+      await ledger.joinWorkspace({ requestId: requestId('replay-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: other.memberId })
+      await createRequest(ledger, other.memberId, alpha, other.sessionId, 'replay-other-alpha')
+      await createRequest(ledger, other.memberId, beta, sessionOf('session:replay-other-beta'), 'replay-other-beta')
       await createRequest(ledger, member.memberId, alpha, member.sessionId, 'replay-create')
       await ledger.replaceExecutionBinding({ requestId: requestId('replay-replace'), actor: host, memberId: member.memberId, workspaceId: alpha,
         expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:replay-next') })
@@ -502,6 +524,8 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       await table.put(retireKey, retireRaw)
       expect(() => ledgerAtBoot(test), 'the repaired history must replay').not.toThrow()
 
+      await table.put(replaceKey, { ...replaceRaw, actor: agentTeamHumanActor() })
+      expect(() => ledgerAtBoot(test), 'a non-Host transition record must not replay').toThrow(/invalid Member Binding replacement authority/)
       // Only replay can refuse these: the parser never sees an injected record
       // on boot, so a medium that holds a record the schema would reject still
       // has to be refused by the prior-projection guard.
@@ -512,6 +536,51 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       await table.put(retireKey, { ...retireRaw, data: { ...retireRaw.data, binding: { ...retireRaw.data.binding, currentSessionId: sessionOf('session:moved') } } })
       expect(() => ledgerAtBoot(test), 'a retirement cannot move the Session it retires').toThrow(/invalid Member Binding retirement/)
       await table.put(retireKey, retireRaw)
+      expect(() => ledgerAtBoot(test), 'the repaired history must replay').not.toThrow()
+
+      const append = async (fields: Record<string, unknown>, suffix: string): Promise<string> => {
+        const last = recordsOf(test).map(([, operation]) => operation).sort((left, right) => left.sequence - right.sequence).at(-1)!
+        const copy = { ...last, actor: host, ...fields, operationId: `operation:injected-${suffix}` as AgentTeamOperationId,
+          requestId: requestId(`injected-${suffix}`), sequence: last.sequence + 1, previousOperationId: last.operationId } as unknown as AgentTeamOperation
+        await table.put(copy.operationId, copy)
+        return copy.operationId
+      }
+      const appended = (previous: { readonly sessionId: SessionId; readonly generation: number }, binding: Record<string, unknown>) => ({
+        kind: 'team/member-binding-replaced', data: { binding, previousSessionId: previous.sessionId, previousGeneration: previous.generation },
+      })
+
+      await ledger.suspendMember({ requestId: requestId('replay-suspend'), actor: agentTeamHumanActor(), memberId: other.memberId })
+      const suspendedId = await append(appended({ sessionId: other.sessionId, generation: 1 },
+        { memberId: other.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:twin'), generation: 2, state: 'active' }), 'suspended')
+      expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === suspendedId)?.[1]).success, 'the forged replacement must be parser-legal').toBe(true)
+      expect(() => ledgerAtBoot(test), 'a suspended Member cannot have replaced a Binding').toThrow(/invalid Member Binding replacement/)
+      await table.delete(suspendedId)
+
+      await ledger.resumeMember({ requestId: requestId('replay-resume'), actor: agentTeamHumanActor(), memberId: other.memberId })
+      await ledger.leaveWorkspace({ requestId: requestId('replay-leave'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: other.memberId })
+      const departedId = await append(appended({ sessionId: sessionOf('session:replay-other-beta'), generation: 1 },
+        { memberId: other.memberId, workspaceId: beta, currentSessionId: sessionOf('session:twin-beta'), generation: 2, state: 'active' }), 'departed')
+      expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === departedId)?.[1]).success, 'the forged replacement must be parser-legal').toBe(true)
+      expect(() => ledgerAtBoot(test), 'a Member that left the Workspace cannot have replaced its Binding').toThrow(/invalid Member Binding replacement/)
+      await table.delete(departedId)
+
+      const activePrior = { sessionId: other.sessionId, generation: 1 }
+      const stateId = await append(appended(activePrior,
+        { memberId: other.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:twin'), generation: 2, state: 'suspended' }), 'state')
+      expect(() => ledgerAtBoot(test), 'a replacement can only produce an active Binding').toThrow(/invalid Member Binding replacement/)
+      await table.delete(stateId)
+
+      const retiredPrior = { sessionId: sessionOf('session:replay-next'), generation: 2 }
+      const reviveId = await append(appended(retiredPrior,
+        { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:revived'), generation: 3, state: 'active' }), 'revive')
+      expect(() => ledgerAtBoot(test), 'a retired Binding cannot be replaced').toThrow(/invalid Member Binding replacement/)
+      await table.delete(reviveId)
+
+      const twiceId = await append({ kind: 'team/member-binding-retired',
+        data: { binding: { memberId: member.memberId, workspaceId: alpha, currentSessionId: retiredPrior.sessionId, generation: 2, state: 'retired' },
+          previousSessionId: retiredPrior.sessionId, previousGeneration: 2 } }, 'twice')
+      expect(() => ledgerAtBoot(test), 'an already retired Binding cannot retire again').toThrow(/invalid Member Binding retirement/)
+      await table.delete(twiceId)
       expect(() => ledgerAtBoot(test), 'the repaired history must replay').not.toThrow()
 
       const withoutCreation = recordsOf(test).filter(([, operation]) => operation.kind !== 'team/member-binding-created')
