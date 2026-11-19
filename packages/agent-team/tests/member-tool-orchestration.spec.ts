@@ -130,18 +130,31 @@ describe('Member tool creation and startup orchestration', () => {
     }
     await ledger.addMember({ requestId: requestId('startup-adoption-add'), actor: agentTeamHumanActor(), member,
       workspaceId: member.workspaceId, handle: member.handle, description: '', presetId, projectRefs: [] })
-    const before = ledger.status().sequence
+    const operations = () => [...harness.storageDomain.get('agent_team')!.table('operations').entries()]
+      .map(([, operation]) => operation as { readonly kind: string; readonly data?: { readonly binding?: { readonly memberId?: string } } })
+    const recordsBefore = operations().length
+    const appended = (kind: string) => operations().slice(recordsBefore).filter(record => record.kind === kind)
     await harness.teamFiber.dispose()
     const firstFiber = await harness.ctx.plugin(AgentTeam)
     const afterFirst = (harness.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger().status().sequence
-    expect(afterFirst).toBe(before + 1)
+    // This startup appends the tool adoption it always did, plus the durable
+    // Binding this slice adopts for a Member that has none. This Member's Session
+    // was never persisted, so the adoption came through the mount-success path;
+    // the upgrade path is the one the next assertion guards.
+    expect(appended('team/member-tool-adopted'), 'the startup adoption is appended once').toHaveLength(1)
+    expect(appended('team/member-binding-created'), 'and the missing Binding is adopted once').toHaveLength(1)
+    expect(appended('team/member-binding-created').map(record => record.data?.binding?.memberId),
+      'the adopted Binding names this Member').toEqual([member.memberId])
     const firstMember = harness.ctx.agentTeam.members().find(status => status.member.memberId === member.memberId)!.member
     expect(firstMember.toolSelection).toMatchObject({ authority: 'unified', version: 1,
       grants: [{ grantRef: `tool-grant:baseline-${adoptedRow.name}`, name: adoptedRow.name, declarationDigest }] })
     await firstFiber.dispose()
     await harness.ctx.plugin(AgentTeam)
     const replayedLedger = (harness.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
-    expect(replayedLedger.status().sequence).toBe(afterFirst)
+    // The adoption is once-only: this Member's Session is now persisted, so the
+    // upgrade path finds the Binding this startup already committed and appends
+    // nothing. (With that commit missing, this startup is the one that supplies it.)
+    expect(replayedLedger.status().sequence, 'a later startup appends no second adoption').toBe(afterFirst)
     expect(replayedLedger.getMember(member.memberId)!.toolSelection).toEqual(firstMember.toolSelection)
   })
 

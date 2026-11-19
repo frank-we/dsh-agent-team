@@ -544,6 +544,7 @@ const retiredBindingDataSchema = z.object({
 
 const recycledBindingDataSchema = z.object({
   binding: replacedBindingSchema,
+  member: memberSchema,
   previousSessionId: sessionIdSchema,
   previousGeneration: bindingGenerationSchema,
   inputFromSeq: sessionLogOffsetSchema.optional(),

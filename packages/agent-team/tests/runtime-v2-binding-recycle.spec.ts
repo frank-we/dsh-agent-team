@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isDeepStrictEqual } from 'node:util'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +12,7 @@ import type { TeamHarness } from './helpers/host-harness.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
 import { agentTeamOperationSchema } from '../src/spec.ts'
-import type { AgentTeamHostActor, AgentTeamOperation, AgentTeamOperationId } from '../src/types.ts'
+import type { AgentTeamAgentMember, AgentTeamHostActor, AgentTeamOperation, AgentTeamOperationId } from '../src/types.ts'
 import type { AgentTeamMemberId } from '../src/types/entities.ts'
 
 const host: AgentTeamHostActor = agentTeamHostActor()
@@ -48,7 +49,7 @@ const substituteWrites = (test: TeamHarness): string[] => recordsOf(test)
   .map(([, operation]) => operation.kind)
   .filter(kind => kind === 'team/member-session-recycled' || kind === 'team/member-binding-replaced')
 
-/** Size of every projection index a Binding recycle must never touch. */
+/** Size of every projection index a Binding recycle must never touch, except the recovery index it feeds. */
 const otherFacts = (ledger: AgentTeamLedger) => {
   const { state } = ledger as unknown as { readonly state: {
     readonly claims: Map<string, unknown>
@@ -65,9 +66,14 @@ const otherFacts = (ledger: AgentTeamLedger) => {
     claims: state.claims.size, tasks: state.tasks.size, attention: state.attention.size,
     directMarkers: state.directMarkers.size, activityMarkers: state.activityMarkers.size,
     reminderMarkers: state.reminderMarkers.size, memberships: state.memberships.size,
-    sessionTransitions: state.sessionTransitions.size, threads: state.threads.size,
+    threads: state.threads.size,
   }
 }
+
+/** Members a recycle record must never invent or drop: the same Member, on the Session its Binding names. */
+const memberSessionOf = (ledger: AgentTeamLedger) => [...(ledger as unknown as { readonly state: {
+  readonly sessionTransitions: Map<string, { readonly previousSessionId: string }> } }).state.sessionTransitions.entries()]
+  .map(([memberId, transition]) => [memberId, transition.previousSessionId] as const)
 
 const createRequest = (ledger: AgentTeamLedger, memberId: AgentTeamMemberId, workspaceId: WorkspaceId, sessionId: SessionId, id: string) => (
   ledger.createExecutionBinding({ requestId: requestId(id), actor: host, memberId, workspaceId, sessionId })
@@ -94,15 +100,13 @@ describe('durable origin Binding recycle with input recovery', () => {
       const cold = ledgerAtBoot(test)
       expect(bindingOf(cold, member.memberId, alpha), 'a new reader reads the recycled Binding').toEqual(out.value.binding)
       expect(cold.runtimeMemberOf(member.memberId), 'the runtime Member projects the bound Session').toEqual({ ...member, sessionId: sessionOf('session:successor') })
-      expect(cold.getMember(member.memberId), 'the stored Member snapshot keeps its own Session field').toEqual(member)
+      expect(cold.getMember(member.memberId), 'the recycle advances the stored Session and keeps every other Member field').toEqual({ ...member, sessionId: sessionOf('session:successor') })
       const transition = cold.executionTransitionOf(member.memberId, alpha)
       expect(transition, 'the recovery step names the retired Session, the target and the cutoff')
         .toEqual({ previousSessionId: member.sessionId, targetSessionId: sessionOf('session:successor'), inputFromSeq: 0 })
-      // The target comes from this record's Binding, never from the Member's stored Session field:
-      // the snapshot is untouched, so deriving it there would answer the Session the recycle retired.
-      expect(transition!.targetSessionId, 'the target is the new Session').toBe(request.sessionId)
-      expect(cold.getMember(member.memberId)!.sessionId, 'the stored Member still names the retired Session').toBe(transition!.previousSessionId)
-      expect(transition!.targetSessionId, 'target and previous are different facts').not.toBe(transition!.previousSessionId)
+      expect(cold.getMember(member.memberId)!.sessionId, 'the stored Member and its Binding name one Session').toBe(transition!.targetSessionId)
+      expect(cold.lastTransitionForMember(member.memberId), 'the legacy recovery reader is fed by the same record')
+        .toEqual({ previousSessionId: member.sessionId, targetSessionId: sessionOf('session:successor'), inputFromSeq: 0 })
       expect(cold.status().operationCount).toBe(head + 1)
       expect(bindingKinds(test)).toEqual(['team/member-binding-created', 'team/member-binding-recycled'])
       expect(substituteWrites(test), 'one recycle is one record: no legacy Session swap and no extra replacement stand in for it').toEqual([])
@@ -168,12 +172,14 @@ describe('durable origin Binding recycle with input recovery', () => {
       const cold = ledgerAtBoot(test)
       expect(bindingOf(cold, member.memberId, alpha)).toEqual({ memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:alpha-successor'), generation: 2, state: 'active' })
       expect(bindingOf(cold, member.memberId, beta), 'the other Workspace Binding is exact').toEqual(betaBefore)
-      expect(cold.getMember(member.memberId), 'a recycle never rewrites the stored Member').toEqual(member)
+      expect(cold.getMember(member.memberId), 'only the origin Session moves; every other Member field is preserved').toEqual({ ...member, sessionId: sessionOf('session:alpha-successor') })
       expect(cold.runtimeMemberOf(member.memberId)?.sessionId, 'the runtime Member follows the origin Binding only').toBe(sessionOf('session:alpha-successor'))
       expect(cold.workspacesOf(member.memberId)).toEqual([alpha, beta])
-      expect(otherFacts(cold)).toEqual(facts)
-      expect(cold.previousSessionForMember(member.memberId), 'the legacy transition reader is not fed by a recycle').toBeUndefined()
-      expect(cold.lastTransitionForMember(member.memberId), 'the legacy recovery reader is not fed by a recycle').toBeUndefined()
+      expect(otherFacts(cold), 'Claims, Tasks, Threads, Attention and Inbox are untouched').toEqual(facts)
+      expect(memberSessionOf(cold), 'the recovery index gains exactly this Member').toEqual([[member.memberId, member.sessionId]])
+      expect(cold.previousSessionForMember(member.memberId), 'the lineage reader names the Session the successor replaces').toBe(member.sessionId)
+      expect(cold.lastTransitionForMember(member.memberId), 'the legacy recovery reader is fed by the same record')
+        .toEqual({ previousSessionId: member.sessionId, targetSessionId: sessionOf('session:alpha-successor'), inputFromSeq: 7 })
     } finally { await cleanup(test) }
   })
 
@@ -523,7 +529,9 @@ describe('durable origin Binding recycle with input recovery', () => {
       await table.put(recycleKey, { ...recycleRaw, data: { ...recycleRaw.data, previousGeneration: 1, binding: { ...recycleRaw.data.binding, generation: 3 } } })
       expect(() => ledgerAtBoot(test)).toThrow(/invalid Member Binding recycling/)
 
-      await table.put(recycleKey, { ...recycleRaw, data: { ...recycleRaw.data, binding: { ...recycleRaw.data.binding, currentSessionId: recycleRaw.data.previousSessionId } } })
+      await table.put(recycleKey, { ...recycleRaw, data: { ...recycleRaw.data,
+        binding: { ...recycleRaw.data.binding, currentSessionId: recycleRaw.data.previousSessionId },
+        member: { ...recycleRaw.data.member, sessionId: recycleRaw.data.previousSessionId } } })
       expect(() => ledgerAtBoot(test), 'a recycle cannot keep the Session it retires').toThrow(/invalid Member Binding recycling/)
 
       await table.put(recycleKey, { ...recycleRaw, actor: agentTeamHumanActor() })
@@ -538,14 +546,20 @@ describe('durable origin Binding recycle with input recovery', () => {
         await table.put(copy.operationId, copy)
         return copy.operationId
       }
-      const recycledShape = (previous: { readonly sessionId: SessionId; readonly generation: number }, binding: Record<string, unknown>) => ({
-        kind: 'team/member-binding-recycled', data: { binding, previousSessionId: previous.sessionId, previousGeneration: previous.generation },
+      const recycledShape = (previous: { readonly sessionId: SessionId; readonly generation: number }, binding: Record<string, unknown>, base: AgentTeamAgentMember, extra: Record<string, unknown> = {}) => ({
+        kind: 'team/member-binding-recycled',
+        data: {
+          binding,
+          member: { ...base, sessionId: binding.currentSessionId },
+          previousSessionId: previous.sessionId, previousGeneration: previous.generation,
+          ...extra,
+        },
       })
 
       // parser-legal but the prior projection cannot justify: a suspended Member cannot have recycled.
       await ledger.suspendMember({ requestId: requestId('replay-suspend'), actor: agentTeamHumanActor(), memberId: other.memberId })
       const suspendedId = await append(recycledShape({ sessionId: other.sessionId, generation: 1 },
-        { memberId: other.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:twin'), generation: 2, state: 'active' }), 'suspended')
+        { memberId: other.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:twin'), generation: 2, state: 'active' }, other), 'suspended')
       expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === suspendedId)?.[1]).success, 'the forged recycle must be parser-legal').toBe(true)
       expect(() => ledgerAtBoot(test), 'a suspended Member cannot have recycled a Binding').toThrow(/invalid Member Binding recycling/)
       await table.delete(suspendedId)
@@ -553,7 +567,7 @@ describe('durable origin Binding recycle with input recovery', () => {
 
       // parser-legal but the prior projection cannot justify: a non-origin Workspace recycle.
       const nonOriginId = await append(recycledShape({ sessionId: sessionOf('session:replay-other-beta'), generation: 1 },
-        { memberId: other.memberId, workspaceId: beta, currentSessionId: sessionOf('session:beta-twin'), generation: 2, state: 'active' }), 'nonorigin')
+        { memberId: other.memberId, workspaceId: beta, currentSessionId: sessionOf('session:beta-twin'), generation: 2, state: 'active' }, other), 'nonorigin')
       expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === nonOriginId)?.[1]).success, 'the forged recycle must be parser-legal').toBe(true)
       expect(() => ledgerAtBoot(test), 'a non-origin Workspace recycle cannot replay').toThrow(/invalid Member Binding recycling/)
       await table.delete(nonOriginId)
@@ -564,15 +578,14 @@ describe('durable origin Binding recycle with input recovery', () => {
       const genuine = { sessionId: sessionOf('session:replay-next'), generation: 2 } as const
       // Records the parser itself rejects can only reach replay through the medium.
       const badStateId = await append(recycledShape(genuine,
-        { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:bad-state'), generation: 3, state: 'suspended' }), 'bad-state')
+        { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:bad-state'), generation: 3, state: 'suspended' }, member), 'bad-state')
       expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === badStateId)?.[1]).success, 'a non-active recycle is not parser-legal').toBe(false)
       expect(() => ledgerAtBoot(test), 'a recycle record whose result is not active must not replay').toThrow(/invalid Member Binding recycling/)
       await table.delete(badStateId)
 
-      const badCutoffId = await append({ ...recycledShape(genuine,
-        { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:bad-cutoff'), generation: 3, state: 'active' }),
-        data: { binding: { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:bad-cutoff'), generation: 3, state: 'active' },
-          previousSessionId: genuine.sessionId, previousGeneration: genuine.generation, inputFromSeq: -1 } }, 'bad-cutoff')
+      const badCutoffId = await append(recycledShape(genuine,
+        { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:bad-cutoff'), generation: 3, state: 'active' }, member,
+        { inputFromSeq: -1 }), 'bad-cutoff')
       expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === badCutoffId)?.[1]).success, 'a negative cutoff is not parser-legal').toBe(false)
       expect(() => ledgerAtBoot(test), 'a recycle record with a negative cutoff must not replay').toThrow(/invalid Member Binding recycling/)
       await table.delete(badCutoffId)
@@ -582,10 +595,60 @@ describe('durable origin Binding recycle with input recovery', () => {
       await ledger.retireExecutionBinding({ requestId: requestId('replay-retire'), actor: host, memberId: member.memberId,
         workspaceId: alpha, expectedSessionId: genuine.sessionId, expectedGeneration: genuine.generation })
       const retiredPriorId = await append(recycledShape(genuine,
-        { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:retired-prior'), generation: 3, state: 'active' }), 'retired-prior')
+        { memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:retired-prior'), generation: 3, state: 'active' }, member), 'retired-prior')
       expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === retiredPriorId)?.[1]).success, 'the forged recycle must be parser-legal').toBe(true)
       expect(() => ledgerAtBoot(test), 'a retired Binding cannot be the prior of a recycle').toThrow(/invalid Member Binding recycling/)
       await table.delete(retiredPriorId)
+      expect(() => ledgerAtBoot(test), 'the repaired history must replay').not.toThrow()
+    } finally { await cleanup(test) }
+  })
+
+  it('rejects a recycle whose Member snapshot was rewritten on the medium', async () => {
+    const test = await harness(new MemoryMediaPool(), [alpha, beta])
+    try {
+      const ledger = ledgerAtBoot(test)
+      const { member } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'snapshot-create')
+      await ledger.recycleExecutionBinding({ requestId: requestId('snapshot-recycle'), actor: host, memberId: member.memberId,
+        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:snapshot-next'), inputFromSeq: offset(4) })
+      expect(() => ledgerAtBoot(test), 'the untouched history must replay').not.toThrow()
+
+      const table = operationTable(test)
+      const [recycleKey, recycleRaw] = recordOf(test, 'team/member-binding-recycled')
+      if (recycleRaw.kind !== 'team/member-binding-recycled') throw new Error('the recycle record must be on the medium')
+      // The Binding and the previous facts stay exactly as committed, and every
+      // forgery keeps `member.sessionId === binding.currentSessionId`, so the only
+      // broken invariant is the field it names. The parser checks shape alone, so
+      // a forged record reaches replay, and replay's same-source comparison is the
+      // only guard that reads those fields. That this comparison is the sole
+      // interceptor is not proven here — it is carried by an out-of-tree mutation
+      // reading (delete the comparison in `ledger.ts` ⇒ all three forgeries replay
+      // cleanly and the narrow suite stays green). This case asserts only that a
+      // rewritten snapshot is refused; it does not self-prove the guard.
+      const genuine = recycleRaw.data.member
+      const forgeries = [
+        { label: 'handle', patch: { handle: 'renamed-on-the-medium' } },
+        { label: 'state', patch: { state: 'suspended' as const } },
+        { label: 'capabilities', patch: { capabilities: { tools: { allow: ['forged-tool'] } } } },
+      ]
+      for (const forgery of forgeries) {
+        const member = { ...genuine, ...forgery.patch }
+        expect(Object.keys(forgery.patch), `the ${forgery.label} forgery moves exactly one field`).toHaveLength(1)
+        expect(member.sessionId, `the ${forgery.label} forgery keeps the snapshot in step with its Binding`)
+          .toBe(recycleRaw.data.binding.currentSessionId)
+        // Moving one field is not enough: the forgery must also differ from what
+        // the projection already holds, or the same-source comparison has nothing
+        // to see and the case would pass without proving anything.
+        expect(isDeepStrictEqual(member, genuine), `the ${forgery.label} forgery really differs from the stored snapshot`)
+          .toBe(false)
+        const forged = { ...recycleRaw, data: { ...recycleRaw.data, member } }
+        expect(agentTeamOperationSchema.safeParse(forged).success,
+          `the forged ${forgery.label} snapshot must stay parser-legal, so replay is what stops it`).toBe(true)
+        await table.put(recycleKey, forged)
+        expect(() => ledgerAtBoot(test), `a rewritten Member ${forgery.label} must not replay`)
+          .toThrow(/invalid Member Binding recycling/)
+      }
+      await table.put(recycleKey, recycleRaw)
       expect(() => ledgerAtBoot(test), 'the repaired history must replay').not.toThrow()
     } finally { await cleanup(test) }
   })
@@ -602,10 +665,11 @@ describe('durable origin Binding recycle with input recovery', () => {
         expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:scope-next'), inputFromSeq: offset(1) })
 
       const [, record] = recordOf(test, 'team/member-binding-recycled')
-      expect(ledger.changeScopesOf(record), 'only the target Workspace wakes').toEqual([{ kind: 'workspace', workspaceId: alpha }])
-      expect(Object.keys(record.data).sort(), 'no claims, inbox, or thread payload').toEqual(['binding', 'inputFromSeq', 'previousGeneration', 'previousSessionId'])
+      expect(ledger.changeScopesOf(record), 'a recycle moves the Member row, so every Workspace it participates in wakes; the Binding itself stays origin-owned')
+        .toEqual([{ kind: 'workspace', workspaceId: alpha }, { kind: 'workspace', workspaceId: beta }])
+      expect(Object.keys(record.data).sort(), 'no claims, inbox, or thread payload').toEqual(['binding', 'inputFromSeq', 'member', 'previousGeneration', 'previousSessionId'])
       expect(otherFacts(ledger), 'Claims, Tasks, Threads, Attention and Inbox are untouched').toEqual(facts)
-      expect(ledger.getMember(member.memberId), 'the stored Member is untouched').toEqual(member)
+      expect(ledger.getMember(member.memberId), 'the stored Member advances on the Session and keeps every other field').toEqual({ ...member, sessionId: sessionOf('session:scope-next') })
     } finally { await cleanup(test) }
   })
 
