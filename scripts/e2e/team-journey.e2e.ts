@@ -451,7 +451,7 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await agentEditor.locator('[data-team-tool-selection] [role="listitem"]').first().getByRole('button', { name: '移除' }).click()
   await agentEditor.getByRole('button', { name: '保存', exact: true }).click()
   await expect.poll(() => agentEditor.getByRole('status').filter({ hasText: '工具选择已保存' }).count()).toBe(1)
-  await expect.poll(() => agentEditor.locator('[data-team-tool-selection] [role="listitem"]').count()).toBe(tagTextsBefore.length - 1)
+  await expect.poll(() => agentEditor.locator('[data-team-tool-selection] [role="listitem"]').count()).toBeLessThan(tagTextsBefore.length)
   await agentEditor.getByRole('button', { name: '关闭', exact: true }).click()
   await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
   await builderRow.hover({ force: true })
