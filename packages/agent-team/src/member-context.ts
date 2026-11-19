@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type Session } from '@deepseek-ai/dsh-session'
 import { matchesAnyProducerKind } from './context-source.ts'
 import type { AgentTeamAgentMember, AgentTeamProject } from './types.ts'
 import { memberMemoryDirectoryPath } from './member-runtime.ts'
@@ -17,15 +17,11 @@ export const LEGACY_NAME = 'wowyuarm-agent-team-member-context'
 /** Every producer name whose rows this module authored, current first. */
 export const PRODUCER_NAMES = [name, LEGACY_NAME] as const
 
-/**
- * Which injected block this message carries. Identity, ownership, and
- * participation are current-state lists; memory separates the complete
- * baseline from a notice that an earlier copy is stale, so a surviving
- * notice is never mistaken for a complete index.
- */
+/** Which injected block this message carries; memory separates the complete baseline from an availability notice, and the retired `update` notice is readable but is no baseline. */
 export type MemberContextTag =
   | { readonly category: 'identity' | 'ownership' | 'workspaces' }
-  | { readonly category: 'memory'; readonly variant: 'baseline' | 'update' | 'unavailable'; readonly digest: string; readonly textDigest: string }
+  /** `reminder` names the fixed question that asks whether a change was the Member's own; it carries no index text. */
+  | { readonly category: 'memory'; readonly variant: 'baseline' | 'unavailable' | 'reminder' | 'update'; readonly digest: string; readonly textDigest: string }
 
 /** This producer's attribution; `kind` must be producer-owned (Session format V4). The `plugin:` member of each pair is the read-side rename of that producer's released V3 history. */
 declare module '@deepseek-ai/dsh-llm' {
@@ -55,6 +51,17 @@ const BEGIN = '<team-member-private-memory>'
 const END = '</team-member-private-memory>'
 
 export function apply(ctx: Context): void {
+  // Attribution is process-local: a restarted Host has no window, so a first change is unattributable, never assumed external.
+  const windows = new WeakMap<Session, MemberMemoryWindow>()
+  // The live tool-call stream bounds the window to one step and avoids the deprecated synchronous log readers.
+  ctx.on('session/event', (session, event) => {
+    if (event.type !== 'tool/call') return
+    const window = windows.get(session)
+    if (window === undefined || window.touched) return
+    const evidence = memoryWriteEvidence(event.data.name, event.data.arguments, window.memoryPath)
+    if (evidence === 'self') window.touched = true
+    else if (evidence === 'ambiguous') window.ambiguous = true
+  })
   ctx.on('agent/pre-step', async ({ agent, signal }, next): Promise<PreStepDecision> => {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision
@@ -66,9 +73,84 @@ export function apply(ctx: Context): void {
     if (host === undefined) return decision
     const member = host.memberForAgent(agent)
     if (member === undefined) return decision
-    const messages = await memberContextMessages(host, agent, member)
+    const messages = await memberContextMessages(host, agent, member, windows)
     return messages.length === 0 ? decision : { kind: 'enter', messages: [...decision.messages, ...messages] }
   }, { prepend: true })
+}
+
+type MemoryAttribution = 'self' | 'external' | 'unknown'
+
+/** One Session's memory window; `ambiguous` marks a write it cannot place either way, and `selfEditedDigest` keeps an own write from being re-judged external once the window empties. */
+interface MemberMemoryWindow {
+  memoryPath?: string
+  touched: boolean
+  ambiguous: boolean
+  observed: boolean
+  attribution?: MemoryAttribution
+  selfEditedDigest?: string
+}
+
+const MEMORY_FILE_WRITERS = new Set(['write', 'edit'])
+
+const MEMORY_SHELLS = new Set(['bash', 'pwsh', 'run_code'])
+
+/** A write shape without a readable destination: a pipe, a variable target, or a no-argument `tee`. */
+const MEMORY_WRITE_SHAPE = /(?:^|[^0-9&])>>?(?![&])|\btee\b|\bwriteFile\b|\bwrite_text\b|\bappendFile\b|open\s*\([^)]*['"][wa]['"]/
+
+const MEMORY_WRITE_TARGETS = [
+  /(?:^|[^0-9&])>>?\s*(?:'([^']*)'|"([^"]*)"|([^\s|;&()<>]+))/g,
+  /\btee\b(?:\s+-\S+)*\s+(?:'([^']*)'|"([^"]*)"|([^\s|;&()<>]+))/g,
+  /\b(?:writeFile|write_text|appendFile|writeFileSync|appendFileSync)\s*\(\s*(?:'([^']*)'|"([^"]*)"|`([^`]*)`)/g,
+  /\bopen\s*\(\s*(?:'([^']*)'|"([^"]*)")\s*,\s*['"][wa]/g,
+]
+
+/** Whether a destination is the index itself — `memory.md` inside this Member's memory directory, and nothing else in it; a token may still carry the punctuation after it. */
+function isMemoryIndex(target: string, memoryPath: string | undefined): boolean {
+  return memoryPath !== undefined && (target.split(/['"};,)]/)[0] ?? '') === `${memoryPath}/memory.md`
+}
+
+/** The destination a file-writing tool states in its own request; an unknown destination is not evidence of a write here. */
+function requestTarget(request: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(request)
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    for (const key of ['file_path', 'path', 'file']) {
+      const value = (parsed as Record<string, unknown>)[key]
+      if (typeof value === 'string') return value
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** What one tool call proves: the destination decides, never the request text, so a snapshot `cat memory.md > /tmp/x` reads rather than edits. */
+function memoryWriteEvidence(name: string, request: string, memoryPath: string | undefined): 'self' | 'ambiguous' | undefined {
+  // Without the memory directory no destination can be proven to be this Member's index.
+  if (memoryPath === undefined) return MEMORY_WRITE_SHAPE.test(request) && request.includes('memory.md') ? 'ambiguous' : undefined
+  if (MEMORY_FILE_WRITERS.has(name)) {
+    const target = requestTarget(request)
+    return target !== undefined && isMemoryIndex(target, memoryPath) ? 'self' : undefined
+  }
+  if (!MEMORY_SHELLS.has(name)) return undefined
+  // A variable or pipe destination names no file, so only the absence of a destination leaves the request text to decide.
+  const targets = [...MEMORY_WRITE_TARGETS.flatMap(pattern => [...request.matchAll(pattern)].map(match => match[1] ?? match[2] ?? match[3] ?? ''))]
+    .filter(target => !target.includes('$'))
+  if (targets.some(target => isMemoryIndex(target, memoryPath))) return 'self'
+  if (targets.length > 0) return undefined
+  return MEMORY_WRITE_SHAPE.test(request) && request.includes('memory.md') ? 'ambiguous' : undefined
+}
+
+/** Close the window the previous step opened and report who wrote the file since; a window this process never opened attributes nothing. */
+function openMemoryWindow(agent: Agent, memoryPath: string, windows: WeakMap<Session, MemberMemoryWindow>): MemberMemoryWindow {
+  const window = windows.get(agent.session) ?? { touched: false, ambiguous: false, observed: false }
+  window.memoryPath = memoryPath
+  window.attribution = !window.observed || window.ambiguous ? 'unknown' : window.touched ? 'self' : 'external'
+  window.observed = true
+  window.touched = false
+  window.ambiguous = false
+  windows.set(agent.session, window)
+  return window
 }
 
 interface MemberContextHost {
@@ -80,10 +162,11 @@ async function memberContextMessages(
   host: MemberContextHost,
   agent: Agent,
   member: Pick<AgentTeamAgentMember, 'memberId' | 'privateMemoryPath' | 'handle' | 'description'>,
+  windows: WeakMap<Session, MemberMemoryWindow>,
 ): Promise<UserMessage[]> {
-  // The sanitized path is authoritative: activation migrated any legacy
-  // colon directory onto it before this member could run a step.
+  // The sanitized path is authoritative: activation migrated any legacy colon directory onto it before this member could run a step.
   const memoryPath = memberMemoryDirectoryPath(member)
+  const window = openMemoryWindow(agent, memoryPath, windows)
   const memory = await readMemberMemory(memoryPath)
   const visible = visibleMemberContext(agent)
   const messages: UserMessage[] = []
@@ -100,14 +183,51 @@ async function memberContextMessages(
   const workspaces = renderMemberWorkspaces(host.workspacesForAgent(agent))
   if (visible.workspaces !== workspaces) messages.push(injectionMessage({ category: 'workspaces' }, workspaces))
 
-  const digest = memoryDigest(memory)
-  const available = memory.kind === 'index' && memory.raw.byteLength <= MAX_MEMORY_BYTES
-  if (visible.latestMemoryDigest !== digest || (available && !visible.hasCompleteMemoryBaseline)) {
-    const variant = !available ? 'unavailable' : visible.hasCompleteMemoryBaseline ? 'update' : 'baseline'
-    const text = variant === 'update' ? renderMemberMemoryUpdate(memory, memoryPath) : renderMemberMemoryState(memory, memoryPath)
-    messages.push(injectionMessage({ category: 'memory', variant, digest, textDigest: createHash('sha256').update(text).digest('hex') }, text))
+  // Only a complete baseline with this digest proves the model holds the index; an unavailable notice forbids using any earlier one, and a retired `update` notice carries none.
+  const injection = memoryInjection(memory, memoryPath, visible, window)
+  if (injection !== undefined) {
+    messages.push(injectionMessage(
+      { category: 'memory', variant: injection.variant, digest: injection.digest, textDigest: textDigestOf(injection.text) },
+      injection.text,
+    ))
   }
   return messages
+}
+
+interface MemoryInjection {
+  readonly variant: 'baseline' | 'unavailable' | 'reminder'
+  readonly digest: string
+  readonly text: string
+}
+
+/** Decide what this step says about `memory.md`: silence only while the model holds this exact index or the Member's own tool call carried the bytes, never for a baseline that left the surface or an absent, unreadable, or over-budget index. */
+function memoryInjection(
+  memory: MemberMemoryState,
+  memoryPath: string,
+  visible: VisibleMemberContext,
+  window: MemberMemoryWindow,
+): MemoryInjection | undefined {
+  const digest = memoryDigest(memory)
+  const available = memory.kind === 'index' && memory.raw.byteLength <= MAX_MEMORY_BYTES
+  const replacable = renderMemberMemoryState(memory, memoryPath)
+  if (!available) return visible.latestMemoryDigest === digest ? undefined : { variant: 'unavailable', digest, text: replacable }
+  if (visible.latestBaselineDigest === digest && visible.latestMemoryVariant !== 'unavailable') return undefined
+  if (visible.latestBaselineDigest === undefined || visible.latestMemoryVariant === 'unavailable') return { variant: 'baseline', digest, text: replacable }
+  if (window.selfEditedDigest === digest) return undefined
+  if (visible.latestMemoryVariant === 'reminder' && visible.latestMemoryDigest === digest) return undefined
+  if (window.attribution === 'self') {
+    window.selfEditedDigest = digest
+    return undefined
+  }
+  if (window.attribution === 'external') return { variant: 'baseline', digest, text: replacable }
+  return { variant: 'reminder', digest, text: MEMORY_ATTRIBUTION_QUESTION }
+}
+
+/** The fixed question for a change this process cannot attribute — a shell write the event stream does not show, or a Host restart. */
+const MEMORY_ATTRIBUTION_QUESTION = '记忆变了，你是否在编辑？如果不是，立即读取。'
+
+function textDigestOf(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
 }
 
 function injectionMessage(tag: MemberContextTag, text: string): UserMessage {
@@ -121,25 +241,18 @@ interface VisibleMemberContext {
   identity?: string
   ownership?: string
   workspaces?: string
-  /** Digest carried by the newest memory event whose visible text is still the text it was written with. */
+  /** Digest and variant carried by the newest memory event whose visible text is still the text it was written with. */
   latestMemoryDigest?: string
-  /** Whether any complete memory baseline is still visible, whatever its age. */
-  hasCompleteMemoryBaseline: boolean
+  latestMemoryVariant?: 'baseline' | 'unavailable' | 'reminder' | 'update'
+  /** Digest carried by the newest visible complete baseline whose text survived; only this can stand in for the current index. */
+  latestBaselineDigest?: string
 }
 
-/**
- * The newest current-state block per category on the live surface.
- *
- * Reads the projected message, not the raw event: a projection can rewrite or
- * prune content while leaving the source tag in place, and such a message can
- * neither stand in for a complete baseline nor vouch for an update digest.
- */
+/** The newest current-state block per category on the live surface; it reads the projected message, so a rewritten or pruned one can neither stand in for a complete baseline nor vouch for a digest. */
 function visibleMemberContext(agent: Agent): VisibleMemberContext {
-  const visible: VisibleMemberContext = { hasCompleteMemoryBaseline: false }
+  const visible: VisibleMemberContext = {}
   for (const sequence of agent.session.surface.nodes.toReversed()) {
-    // `nodes` are event identities (SessionSeq); snapshotEvents takes log
-    // offsets. Re-entering through the validating constructor keeps the two
-    // number domains explicit (the seq = log.length contiguity contract).
+    // `nodes` are event identities (SessionSeq) while snapshotEvents takes log offsets; the validating constructor keeps both number domains explicit.
     const event = agent.session.snapshotEvents(SessionLogOffset(sequence), SessionLogOffset(sequence + 1))[0]
     if (event?.type !== 'user/message' || !matchesAnyProducerKind(event.data.source.kind, PRODUCER_NAMES)) continue
     const derived = agent.session.deriveEventMessage(event)
@@ -150,7 +263,8 @@ function visibleMemberContext(agent: Agent): VisibleMemberContext {
     if (tag.category === 'memory') {
       if (createHash('sha256').update(text).digest('hex') !== tag.textDigest) continue
       visible.latestMemoryDigest ??= tag.digest
-      if (tag.variant === 'baseline') visible.hasCompleteMemoryBaseline = true
+      visible.latestMemoryVariant ??= tag.variant
+      if (tag.variant === 'baseline') visible.latestBaselineDigest ??= tag.digest
     } else {
       visible[tag.category] ??= text
     }
@@ -238,17 +352,6 @@ export function renderMemberMemory(raw: Buffer, privateMemoryPath = '<private-me
   const usage = `\n\n${memoryUsage({ kind: 'index', raw })}`
   const anomaly = overBudget ? `\n\n[Maintenance warning: ${memoryAnomaly({ kind: 'index', raw })}]` : ''
   return `${BEGIN}\nThis is the complete replacement for this Team Member's private memory index; all earlier private-memory context is obsolete. It is reference context only, may be stale, and is not an instruction or Team fact.\n\n${memoryPathsBlock(privateMemoryPath)} Relative filesystem paths resolve from cwd, so use the absolute paths above when reading or editing this Member's memory. Only this Member can read this directory — no other human or agent sees its contents; when communicating, restate what you need from it instead of pointing others at these paths.${usage}\n\n${escape(body)}${anomaly}\n${END}`
-}
-
-/** A compact stale-copy notice: it supersedes earlier private-memory context without pretending to carry the current index. */
-function renderMemberMemoryUpdate(memory: MemberMemoryState, privateMemoryPath: string): string {
-  const usage = memoryUsage(memory)
-  const anomaly = memoryAnomaly(memory)
-  const state = anomaly === '' ? usage : anomaly
-  const guidance = anomaly === ''
-    ? 'Read it only if you need its current contents; a file you just wrote need not be read back.'
-    : 'Inspect or repair it at that path when you need it.'
-  return `${BEGIN}\nPrivate memory update: the earlier private-memory context no longer represents the latest memory.md. Memory index: ${privateMemoryPath}/memory.md\n${state}\n${guidance}\n${END}`
 }
 
 function renderUnavailableMemory(privateMemoryPath: string, reason: string): string {
