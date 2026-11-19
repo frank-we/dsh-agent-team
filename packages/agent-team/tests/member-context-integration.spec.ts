@@ -861,6 +861,88 @@ describe('Team Member private memory composition', () => {
     await ctx.fiber.dispose()
   })
 
+  it('injects the complete index when a shell read the path but redirected the snapshot elsewhere', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // Snapshotting the index is a read: the redirect writes /tmp, not memory.md, so
+    // the outside change must still reach the model as a baseline.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'bash', JSON.stringify({ command: `cat ${memoryFile} > /tmp/snapshot.txt` }))
+    const replacement = texts(await step(ctx, agent))
+    expect(replacement).toHaveLength(1)
+    expect(replacement[0]).toContain('index v2')
+    expect(replacement[0]).toContain('complete replacement')
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('injects the complete index when a file write to another path only mentions it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // The written target decides, not the text: notes about the index are not an edit of it.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'write', JSON.stringify({ file_path: '/tmp/notes.md', content: `remember ${memoryFile}` }))
+    const replacement = texts(await step(ctx, agent))
+    expect(replacement).toHaveLength(1)
+    expect(replacement[0]).toContain('index v2')
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('asks the fixed question when a shell named the path but its write destination is unreadable', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // The redirect lands in a variable, so neither the writing tool nor the target can
+    // vouch for the edit: the conservative answer is the question, not a guess.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'bash', JSON.stringify({ command: `grep -c index ${memoryFile} > "$OUT"` }))
+    expect(texts(await step(ctx, agent))).toEqual([ATTRIBUTION_QUESTION])
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
   it('asks the fixed question once when a restarted Host cannot attribute the change', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)

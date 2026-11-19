@@ -58,8 +58,9 @@ export function apply(ctx: Context): void {
     if (event.type !== 'tool/call') return
     const window = windows.get(session)
     if (window === undefined || window.touched) return
-    if (!writesMemory(event.data.name, event.data.arguments, window.memoryPath)) return
-    window.touched = true
+    const evidence = memoryWriteEvidence(event.data.name, event.data.arguments, window.memoryPath)
+    if (evidence === 'self') window.touched = true
+    else if (evidence === 'ambiguous') window.ambiguous = true
   })
   ctx.on('agent/pre-step', async ({ agent, signal }, next): Promise<PreStepDecision> => {
     const decision = await next()
@@ -79,10 +80,11 @@ export function apply(ctx: Context): void {
 
 type MemoryAttribution = 'self' | 'external' | 'unknown'
 
-/** One Session's memory window; `selfEditedDigest` keeps an index the Member wrote from being re-judged external once the window empties. */
+/** One Session's memory window; `ambiguous` marks a write it cannot place either way, and `selfEditedDigest` keeps an own write from being re-judged external once the window empties. */
 interface MemberMemoryWindow {
   memoryPath?: string
   touched: boolean
+  ambiguous: boolean
   observed: boolean
   attribution?: MemoryAttribution
   selfEditedDigest?: string
@@ -92,28 +94,61 @@ const MEMORY_FILE_WRITERS = new Set(['write', 'edit'])
 
 const MEMORY_SHELLS = new Set(['bash', 'pwsh', 'run_code'])
 
-/** Shell and code writing shapes: a redirect, `tee`, or a code-level write call; `2>&1` alone is not one. */
-const MEMORY_WRITE_EVIDENCE = /(?:^|[^0-9&])>>?(?![&])|\btee\b|\bwriteFile\b|\bwrite_text\b|\bappendFile\b|open\([^)]*['"][wa]['"]/
+/** A write shape without a readable destination: a pipe, a variable target, or a no-argument `tee`. */
+const MEMORY_WRITE_SHAPE = /(?:^|[^0-9&])>>?(?![&])|\btee\b|\bwriteFile\b|\bwrite_text\b|\bappendFile\b|open\s*\([^)]*['"][wa]['"]/
 
-/** Whether a tool request names the memory index — by its fixed filename, or by the directory once one step has taught it. */
-function mentionsMemory(request: string, memoryPath: string | undefined): boolean {
-  return request.includes('memory.md') || (memoryPath !== undefined && request.includes(memoryPath))
+const MEMORY_WRITE_TARGETS = [
+  /(?:^|[^0-9&])>>?\s*(?:'([^']*)'|"([^"]*)"|([^\s|;&()<>]+))/g,
+  /\btee\b(?:\s+-\S+)*\s+(?:'([^']*)'|"([^"]*)"|([^\s|;&()<>]+))/g,
+  /\b(?:writeFile|write_text|appendFile|writeFileSync|appendFileSync)\s*\(\s*(?:'([^']*)'|"([^"]*)"|`([^`]*)`)/g,
+  /\bopen\s*\(\s*(?:'([^']*)'|"([^"]*)")\s*,\s*['"][wa]/g,
+]
+
+/** Whether a destination names the memory index — by its fixed filename, or by the directory once one step has taught it. */
+function mentionsMemory(target: string, memoryPath: string | undefined): boolean {
+  return target.includes('memory.md') || (memoryPath !== undefined && target.includes(memoryPath))
 }
 
-/** Whether this tool call is proof the Member wrote the index itself: the file writers by name, the shells only with writing evidence. */
-function writesMemory(name: string, request: string, memoryPath: string | undefined): boolean {
-  if (!MEMORY_FILE_WRITERS.has(name) && !MEMORY_SHELLS.has(name)) return false
-  if (!mentionsMemory(request, memoryPath)) return false
-  return MEMORY_FILE_WRITERS.has(name) || MEMORY_WRITE_EVIDENCE.test(request)
+/** The destination a file-writing tool states in its own request; an unknown destination is not evidence of a write here. */
+function requestTarget(request: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(request)
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    for (const key of ['file_path', 'path', 'file']) {
+      const value = (parsed as Record<string, unknown>)[key]
+      if (typeof value === 'string') return value
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** What one tool call proves: the destination decides, never the request text, so a snapshot `cat memory.md > /tmp/x` reads rather than edits. */
+function memoryWriteEvidence(name: string, request: string, memoryPath: string | undefined): 'self' | 'ambiguous' | undefined {
+  if (MEMORY_FILE_WRITERS.has(name)) {
+    const target = requestTarget(request)
+    return target !== undefined && mentionsMemory(target, memoryPath) ? 'self' : undefined
+  }
+  if (!MEMORY_SHELLS.has(name)) return undefined
+  // A destination that is a variable or a pipe names no file, so the write could
+  // have landed anywhere; only the absence of any destination leaves the request
+  // text to decide which file this shell was about.
+  const targets = [...MEMORY_WRITE_TARGETS.flatMap(pattern => [...request.matchAll(pattern)].map(match => match[1] ?? match[2] ?? match[3] ?? ''))]
+    .filter(target => !target.includes('$'))
+  if (targets.some(target => mentionsMemory(target, memoryPath))) return 'self'
+  if (targets.length > 0) return undefined
+  return MEMORY_WRITE_SHAPE.test(request) && mentionsMemory(request, memoryPath) ? 'ambiguous' : undefined
 }
 
 /** Close the window the previous step opened and report who wrote the file since; a window this process never opened attributes nothing. */
 function openMemoryWindow(agent: Agent, memoryPath: string, windows: WeakMap<Session, MemberMemoryWindow>): MemberMemoryWindow {
-  const window = windows.get(agent.session) ?? { touched: false, observed: false }
+  const window = windows.get(agent.session) ?? { touched: false, ambiguous: false, observed: false }
   window.memoryPath = memoryPath
-  window.attribution = !window.observed ? 'unknown' : window.touched ? 'self' : 'external'
+  window.attribution = !window.observed || window.ambiguous ? 'unknown' : window.touched ? 'self' : 'external'
   window.observed = true
   window.touched = false
+  window.ambiguous = false
   windows.set(agent.session, window)
   return window
 }
