@@ -96,6 +96,7 @@ import type {
   AgentTeamMemberBindingCreatedOperation,
   AgentTeamMemberBindingReplacedOperation,
   AgentTeamMemberBindingRetiredOperation,
+  AgentTeamMemberBindingRecycledOperation,
   AgentTeamMemberWorkspaceLeftOperation,
   AgentTeamMessage,
   AgentTeamMessageRef,
@@ -216,8 +217,10 @@ import type {
   AgentTeamAuthorizedCreateExecutionBindingRequest,
   AgentTeamCreateExecutionBindingResult,
   AgentTeamAuthorizedReplaceExecutionBindingRequest,
+  AgentTeamAuthorizedRecycleExecutionBindingRequest,
   AgentTeamAuthorizedRetireExecutionBindingRequest,
   AgentTeamBindingTransitionResult,
+  AgentTeamExecutionTransition,
 } from './types.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { resolveBodyMentions } from './mentions.ts'
@@ -497,6 +500,7 @@ interface Projection {
   /** Member ↔ Workspace participation relation: the Workspace authorization set, seeded by member-added with the Member's default Workspace. */
   readonly participations: Map<AgentTeamMemberId, Set<WorkspaceId>>
   readonly executionBindings: Map<string, AgentTeamWorkspaceExecutionBinding>
+  readonly bindingRecycles: Map<string, AgentTeamMemberBindingRecycledOperation>
   readonly memberships: Map<AgentTeamProjectRef, Set<AgentTeamMemberId>>
   readonly claims: Map<AgentTeamClaimRef, AgentTeamClaim>
   readonly tasks: Map<AgentTeamTaskRef, AgentTeamTask>
@@ -643,7 +647,7 @@ function isAuditOnlyOperation(operation: AgentTeamOperation): operation is Extra
 function emptyProjection(): Projection {
   return { byRequest: new Map(), byOperation: new Map(), ordered: [], occurredAtBySequence: new Map(), projects: new Map(), members: new Map(), participations: new Map(), memberships: new Map(),
     claims: new Map(), tasks: new Map(), threads: new Map(), attention: new Map(), directMarkers: new Map(), activityMarkers: new Map(),
-    executionBindings: new Map(),
+    executionBindings: new Map(), bindingRecycles: new Map(),
     reminderMarkers: new Map(), reminderEpisodes: new Map(), taskStatusBaselines: new Map(), orderedFacts: [], claimsByTask: new Map(), claimCreatedSequenceByRef: new Map(), factsByThread: new Map(), projectRefByThread: new Map(), mentionsByMessage: new Map(), messageCountByThread: new Map(),
     messagesByRef: new Map(),
     attentionByThread: new Map(), sessionTransitions: new Map(),
@@ -2063,6 +2067,63 @@ export class AgentTeamLedger {
 
   executionBindingOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamWorkspaceExecutionBinding | undefined {
     return this.state.executionBindings.get(bindingKey(memberId, workspaceId))
+  }
+
+  recycleExecutionBinding(request: AgentTeamAuthorizedRecycleExecutionBindingRequest): Promise<AgentTeamLedgerResult<AgentTeamBindingTransitionResult>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameExecutionBindingRecycle(existing, request)
+        return this.resolved(this.bindingTransitionResult(existing))
+      }
+      if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Member Binding recycling requires Host authority')
+      if (request.inputFromSeq !== undefined && (!Number.isSafeInteger(request.inputFromSeq) || request.inputFromSeq < 0)) throw new Error('Member Binding recycling requires a non-negative input log offset')
+      const member = this.requireMember(request.memberId)
+      if (member.state !== 'enabled') throw new Error(`Agent Member '${member.memberId}' cannot recycle a Binding: ${member.state}`)
+      if (member.workspaceId !== request.workspaceId) throw new Error(`Agent Member '${member.memberId}' does not originate in Workspace '${request.workspaceId}'`)
+      if (!this.participatesIn(member.memberId, request.workspaceId)) throw new Error(`Agent Member '${member.memberId}' does not participate in Workspace '${request.workspaceId}'`)
+      const held = this.state.executionBindings.get(bindingKey(member.memberId, request.workspaceId))
+      if (held === undefined) throw new Error(`Agent Member '${member.memberId}' has no Binding in Workspace '${request.workspaceId}' to recycle`)
+      if (held.state !== 'active') throw new Error(`Agent Member '${member.memberId}' cannot recycle a ${held.state} Binding in Workspace '${request.workspaceId}'`)
+      if (held.currentSessionId !== request.expectedSessionId || held.generation !== request.expectedGeneration) throw new Error(`Agent Member '${member.memberId}' holds a different Binding in Workspace '${request.workspaceId}' than the one this request expects`)
+      if (request.sessionId === held.currentSessionId) throw new Error(`Agent Member '${member.memberId}' already runs Session '${request.sessionId}' in Workspace '${request.workspaceId}'`)
+      const generation = held.generation + 1
+      if (!Number.isSafeInteger(generation)) throw new Error(`Agent Member '${member.memberId}' has exhausted the Binding generations of Workspace '${request.workspaceId}'`)
+      const operation: AgentTeamMemberBindingRecycledOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/member-binding-recycled',
+        data: Object.freeze({
+          binding: Object.freeze({
+            memberId: member.memberId, workspaceId: request.workspaceId,
+            currentSessionId: request.sessionId, generation, state: 'active' as const,
+          }),
+          previousSessionId: held.currentSessionId, previousGeneration: held.generation,
+          ...(request.inputFromSeq === undefined ? {} : { inputFromSeq: request.inputFromSeq }),
+        }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.bindingTransitionResult(operation))
+    })
+  }
+
+  executionTransitionOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamExecutionTransition | undefined {
+    const record = this.state.bindingRecycles.get(bindingKey(memberId, workspaceId))
+    const bound = this.state.executionBindings.get(bindingKey(memberId, workspaceId))
+    if (record === undefined || bound === undefined || bound.state !== 'active') return undefined
+    if (bound.generation !== record.data.binding.generation || bound.currentSessionId !== record.data.binding.currentSessionId) return undefined
+    return Object.freeze({
+      previousSessionId: record.data.previousSessionId,
+      targetSessionId: record.data.binding.currentSessionId,
+      ...(record.data.inputFromSeq === undefined ? {} : { inputFromSeq: record.data.inputFromSeq }),
+    })
+  }
+
+  runtimeMemberOf(memberId: AgentTeamMemberId): AgentTeamAgentMember | undefined {
+    const member = this.state.members.get(memberId)
+    if (member === undefined) return undefined
+    const bound = this.state.executionBindings.get(bindingKey(memberId, member.workspaceId))
+    if (bound === undefined) return undefined
+    return Object.freeze({ ...member, sessionId: bound.currentSessionId })
   }
 
   /**
@@ -4042,6 +4103,7 @@ export class AgentTeamLedger {
       case 'team/member-binding-created':
       case 'team/member-binding-replaced':
       case 'team/member-binding-retired':
+      case 'team/member-binding-recycled':
         return [{ kind: 'workspace', workspaceId: operation.data.binding.workspaceId }]
       case 'team/member-workspace-left':
         return this.withReleasedActivityScopes(
@@ -4237,6 +4299,7 @@ export class AgentTeamLedger {
       case 'team/member-binding-created':
       case 'team/member-binding-replaced':
       case 'team/member-binding-retired':
+      case 'team/member-binding-recycled':
         return []
       default:
         return assertUnhandledKind(operation)
@@ -5140,6 +5203,22 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/member-binding-recycled') {
+      const { binding, previousSessionId, previousGeneration, inputFromSeq } = operation.data
+      if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Binding recycling authority')
+      const member = projection.members.get(binding.memberId)
+      const prior = projection.executionBindings.get(bindingKey(binding.memberId, binding.workspaceId))
+      if (member === undefined || member.state !== 'enabled' || member.workspaceId !== binding.workspaceId
+        || !this.participatesInFrom(projection, binding.memberId, binding.workspaceId)
+        || prior === undefined || prior.state !== 'active'
+        || prior.currentSessionId !== previousSessionId || prior.generation !== previousGeneration
+        || binding.state !== 'active' || binding.generation !== previousGeneration + 1
+        || binding.currentSessionId === previousSessionId
+        || (inputFromSeq !== undefined && (!Number.isSafeInteger(inputFromSeq) || inputFromSeq < 0))) {
+        throw new Error('invalid Member Binding recycling')
+      }
+      return
+    }
     if (operation.kind === 'team/member-binding-retired') {
       const { binding, previousSessionId, previousGeneration } = operation.data
       if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Binding retirement authority')
@@ -5805,6 +5884,12 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/member-binding-replaced' || operation.kind === 'team/member-binding-retired') {
       const { binding } = operation.data
       target.executionBindings.set(bindingKey(binding.memberId, binding.workspaceId), binding)
+      return
+    }
+    if (operation.kind === 'team/member-binding-recycled') {
+      const { binding } = operation.data
+      target.executionBindings.set(bindingKey(binding.memberId, binding.workspaceId), binding)
+      target.bindingRecycles.set(bindingKey(binding.memberId, binding.workspaceId), operation)
       return
     }
     assertUnhandledKind(operation)
@@ -7952,6 +8037,14 @@ export class AgentTeamLedger {
       || operation.data.binding.currentSessionId !== request.sessionId) this.throwRequestCollision(request.requestId)
   }
 
+  private assertSameExecutionBindingRecycle(operation: AgentTeamOperation, request: AgentTeamAuthorizedRecycleExecutionBindingRequest): asserts operation is AgentTeamMemberBindingRecycledOperation {
+    if (operation.kind !== 'team/member-binding-recycled' || !this.sameActor(operation.actor, request.actor)
+      || operation.data.binding.memberId !== request.memberId || operation.data.binding.workspaceId !== request.workspaceId
+      || operation.data.previousSessionId !== request.expectedSessionId || operation.data.previousGeneration !== request.expectedGeneration
+      || operation.data.binding.currentSessionId !== request.sessionId
+      || operation.data.inputFromSeq !== request.inputFromSeq) this.throwRequestCollision(request.requestId)
+  }
+
   private assertSameExecutionBindingRetire(operation: AgentTeamOperation, request: AgentTeamAuthorizedRetireExecutionBindingRequest): asserts operation is AgentTeamMemberBindingRetiredOperation {
     if (operation.kind !== 'team/member-binding-retired' || !this.sameActor(operation.actor, request.actor)
       || operation.data.binding.memberId !== request.memberId || operation.data.binding.workspaceId !== request.workspaceId
@@ -8199,7 +8292,7 @@ export class AgentTeamLedger {
     return Object.freeze({ receipt: this.receipt(operation), binding: operation.data.binding })
   }
 
-  private bindingTransitionResult(operation: AgentTeamMemberBindingReplacedOperation | AgentTeamMemberBindingRetiredOperation): AgentTeamBindingTransitionResult {
+  private bindingTransitionResult(operation: AgentTeamMemberBindingReplacedOperation | AgentTeamMemberBindingRetiredOperation | AgentTeamMemberBindingRecycledOperation): AgentTeamBindingTransitionResult {
     return Object.freeze({ receipt: this.receipt(operation), binding: operation.data.binding })
   }
 
