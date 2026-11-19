@@ -278,6 +278,13 @@ const memberWorkspaceJoined: Op<'team/member-workspace-joined'> = {
   data: { workspaceId: beta, memberId },
 }
 
+const memberBindingCreated: Op<'team/member-binding-created'> = {
+  ...opBase('operation:protocol-binding', 'request:protocol-member-binding-created', 46, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-created',
+  data: { binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding' as SessionId, generation: 1, state: 'active' } },
+}
+
 const memberWorkspaceLeft: Op<'team/member-workspace-left'> = {
   ...opBase('operation:protocol-16', 'request:protocol-member-workspace-left', 16),
   previousOperationId,
@@ -1342,6 +1349,32 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         actor: human,
         workspaceId: gamma,
         memberId: memberWorkspaceJoined.data.memberId,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-created': {
+    stored: memberBindingCreated,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.createExecutionBinding({
+          requestId: memberBindingCreated.requestId,
+          actor: hostActor,
+          memberId: memberBindingCreated.data.binding.memberId,
+          workspaceId: memberBindingCreated.data.binding.workspaceId,
+          sessionId: memberBindingCreated.data.binding.currentSessionId,
+        })
+        expect(out.value.binding, 'the Binding mapper answers with the stored record').toEqual(memberBindingCreated.data.binding)
+        return out
+      },
+      changed: () => ledger.createExecutionBinding({
+        requestId: memberBindingCreated.requestId,
+        actor: hostActor,
+        memberId: memberBindingCreated.data.binding.memberId,
+        workspaceId: memberBindingCreated.data.binding.workspaceId,
+        sessionId: 'session:protocol-binding-changed' as SessionId,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

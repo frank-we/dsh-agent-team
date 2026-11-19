@@ -28,6 +28,7 @@ import type {
   AgentTeamModelSelection,
   AgentTeamReceiptRef,
 } from "./entities.ts"
+import type { AgentTeamWorkspaceExecutionBinding } from "./binding.ts"
 
 /** The first durable operation in every Agent Team ledger. */
 export interface AgentTeamInitializedOperation extends AgentTeamOperationBase {
@@ -55,6 +56,11 @@ export interface AgentTeamMemberAddedOperation extends AgentTeamOperationBase {
     readonly member: AgentTeamAgentMember
     readonly projectRefs: readonly AgentTeamProjectRef[]
   }
+}
+
+export interface AgentTeamMemberBindingCreatedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-binding-created'
+  readonly data: { readonly binding: AgentTeamWorkspaceExecutionBinding }
 }
 
 /** Durable suspension of one existing Agent Member. */
@@ -699,6 +705,7 @@ export type AgentTeamOperation =
   | AgentTeamInitializedOperation
   | AgentTeamProjectCreatedOperation
   | AgentTeamMemberAddedOperation
+  | AgentTeamMemberBindingCreatedOperation
   | AgentTeamMemberSuspendedOperation
   | AgentTeamMemberResumedOperation
   | AgentTeamMemberArchivedOperation

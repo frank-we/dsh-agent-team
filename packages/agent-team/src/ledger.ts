@@ -93,6 +93,7 @@ import type {
   AgentTeamMemberSuspendedOperation,
   AgentTeamMemberUpdatedOperation,
   AgentTeamMemberWorkspaceJoinedOperation,
+  AgentTeamMemberBindingCreatedOperation,
   AgentTeamMemberWorkspaceLeftOperation,
   AgentTeamMessage,
   AgentTeamMessageRef,
@@ -209,6 +210,9 @@ import type {
   AgentTeamMemberToolSelectionSubmittedOperation,
   AgentTeamView,
   AgentTeamViewRequest,
+  AgentTeamWorkspaceExecutionBinding,
+  AgentTeamAuthorizedCreateExecutionBindingRequest,
+  AgentTeamCreateExecutionBindingResult,
 } from './types.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { resolveBodyMentions } from './mentions.ts'
@@ -487,6 +491,7 @@ interface Projection {
   readonly members: Map<AgentTeamMemberId, AgentTeamAgentMember>
   /** Member ↔ Workspace participation relation: the Workspace authorization set, seeded by member-added with the Member's default Workspace. */
   readonly participations: Map<AgentTeamMemberId, Set<WorkspaceId>>
+  readonly executionBindings: Map<string, AgentTeamWorkspaceExecutionBinding>
   readonly memberships: Map<AgentTeamProjectRef, Set<AgentTeamMemberId>>
   readonly claims: Map<AgentTeamClaimRef, AgentTeamClaim>
   readonly tasks: Map<AgentTeamTaskRef, AgentTeamTask>
@@ -633,6 +638,7 @@ function isAuditOnlyOperation(operation: AgentTeamOperation): operation is Extra
 function emptyProjection(): Projection {
   return { byRequest: new Map(), byOperation: new Map(), ordered: [], occurredAtBySequence: new Map(), projects: new Map(), members: new Map(), participations: new Map(), memberships: new Map(),
     claims: new Map(), tasks: new Map(), threads: new Map(), attention: new Map(), directMarkers: new Map(), activityMarkers: new Map(),
+    executionBindings: new Map(),
     reminderMarkers: new Map(), reminderEpisodes: new Map(), taskStatusBaselines: new Map(), orderedFacts: [], claimsByTask: new Map(), claimCreatedSequenceByRef: new Map(), factsByThread: new Map(), projectRefByThread: new Map(), mentionsByMessage: new Map(), messageCountByThread: new Map(),
     messagesByRef: new Map(),
     attentionByThread: new Map(), sessionTransitions: new Map(),
@@ -720,6 +726,10 @@ function controlReceiptKey(memberId: string, activityRef: string | undefined, op
 /** One Main stream Attention period's identity, as the projection's flat key. */
 function mainAttentionKey(memberId: AgentTeamMemberId, projectRef: AgentTeamProjectRef): string {
   return `${memberId}|${projectRef}`
+}
+
+function bindingKey(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): string {
+  return `${memberId}|${workspaceId}`
 }
 
 export function isThreadReadSnapshot(data: AgentTeamThreadReadData): data is AgentTeamThreadReadSnapshot {
@@ -1955,6 +1965,37 @@ export class AgentTeamLedger {
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.workspaceJoinResult(operation))
     })
+  }
+
+  createExecutionBinding(request: AgentTeamAuthorizedCreateExecutionBindingRequest): Promise<AgentTeamLedgerResult<AgentTeamCreateExecutionBindingResult>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameExecutionBindingCreate(existing, request)
+        return this.resolved(this.executionBindingResult(existing))
+      }
+      if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Member Binding creation requires Host authority')
+      const member = this.requireMember(request.memberId)
+      if (member.state !== 'enabled') throw new Error(`Agent Member '${member.memberId}' cannot bind a Session: ${member.state}`)
+      if (!this.participatesIn(member.memberId, request.workspaceId)) throw new Error(`Agent Member '${member.memberId}' does not participate in Workspace '${request.workspaceId}'`)
+      const key = bindingKey(member.memberId, request.workspaceId)
+      const held = this.state.executionBindings.get(key)
+      if (held !== undefined) throw new Error(`Agent Member '${member.memberId}' already has a Binding in Workspace '${request.workspaceId}' (${held.state})`)
+      const operation: AgentTeamMemberBindingCreatedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/member-binding-created',
+        data: Object.freeze({ binding: Object.freeze({
+          memberId: member.memberId, workspaceId: request.workspaceId,
+          currentSessionId: request.sessionId, generation: 1, state: 'active' as const,
+        }) }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.executionBindingResult(operation))
+    })
+  }
+
+  executionBindingOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamWorkspaceExecutionBinding | undefined {
+    return this.state.executionBindings.get(bindingKey(memberId, workspaceId))
   }
 
   /**
@@ -3931,6 +3972,8 @@ export class AgentTeamLedger {
         )
       case 'team/member-workspace-joined':
         return [{ kind: 'workspace', workspaceId: operation.data.workspaceId }]
+      case 'team/member-binding-created':
+        return [{ kind: 'workspace', workspaceId: operation.data.binding.workspaceId }]
       case 'team/member-workspace-left':
         return this.withReleasedActivityScopes(
           [{ kind: 'workspace', workspaceId: operation.data.workspaceId }],
@@ -4122,6 +4165,7 @@ export class AgentTeamLedger {
       case 'team/route-admission-paused':
       case 'team/project-owner-added':
       case 'team/project-owner-removed':
+      case 'team/member-binding-created':
         return []
       default:
         return assertUnhandledKind(operation)
@@ -4999,6 +5043,18 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/member-binding-created') {
+      const { binding } = operation.data
+      if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Binding creation authority')
+      const member = projection.members.get(binding.memberId)
+      if (member === undefined || member.state !== 'enabled'
+        || !this.participatesInFrom(projection, binding.memberId, binding.workspaceId)
+        || projection.executionBindings.has(bindingKey(binding.memberId, binding.workspaceId))
+        || binding.generation !== 1 || binding.state !== 'active') {
+        throw new Error('invalid Member Binding creation')
+      }
+      return
+    }
     assertUnhandledKind(operation)
   }
 
@@ -5642,6 +5698,11 @@ export class AgentTeamLedger {
       // A Main stream Attention row is private state, not an observation log:
       // only the delta moves, so replay re-derives the same standing.
       this.applyInboxDelta(target, operation.data.inbox)
+      return
+    }
+    if (operation.kind === 'team/member-binding-created') {
+      const { binding } = operation.data
+      target.executionBindings.set(bindingKey(binding.memberId, binding.workspaceId), binding)
       return
     }
     assertUnhandledKind(operation)
@@ -7776,6 +7837,12 @@ export class AgentTeamLedger {
       || operation.data.workspaceId !== request.workspaceId || operation.data.memberId !== request.memberId) this.throwRequestCollision(request.requestId)
   }
 
+  private assertSameExecutionBindingCreate(operation: AgentTeamOperation, request: AgentTeamAuthorizedCreateExecutionBindingRequest): asserts operation is AgentTeamMemberBindingCreatedOperation {
+    if (operation.kind !== 'team/member-binding-created' || !this.sameActor(operation.actor, request.actor)
+      || operation.data.binding.memberId !== request.memberId || operation.data.binding.workspaceId !== request.workspaceId
+      || operation.data.binding.currentSessionId !== request.sessionId) this.throwRequestCollision(request.requestId)
+  }
+
   private assertSameProjectArchival(operation: AgentTeamOperation, request: AgentTeamAuthorizedArchiveProjectRequest): asserts operation is AgentTeamProjectArchivedOperation {
     if (operation.kind !== 'team/project-archived' || !this.sameActor(operation.actor, request.actor)
       || operation.data.workspaceId !== request.workspaceId || operation.data.project.projectRef !== request.projectRef) this.throwRequestCollision(request.requestId)
@@ -8010,6 +8077,10 @@ export class AgentTeamLedger {
 
   private workspaceJoinResult(operation: AgentTeamMemberWorkspaceJoinedOperation): AgentTeamJoinWorkspaceResult {
     return Object.freeze({ receipt: this.receipt(operation), memberId: operation.data.memberId, workspaceId: operation.data.workspaceId })
+  }
+
+  private executionBindingResult(operation: AgentTeamMemberBindingCreatedOperation): AgentTeamCreateExecutionBindingResult {
+    return Object.freeze({ receipt: this.receipt(operation), binding: operation.data.binding })
   }
 
   private workspaceLeaveResult(operation: AgentTeamMemberWorkspaceLeftOperation): AgentTeamLeaveWorkspaceResult {

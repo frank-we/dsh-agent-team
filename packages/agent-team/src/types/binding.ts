@@ -1,6 +1,7 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import type { AgentTeamMemberId } from './entities.ts'
+import type { AgentTeamHostActor, AgentTeamMemberId, AgentTeamRequestId } from './entities.ts'
+import type { AgentTeamOperationReceipt } from './requests-results.ts'
 
 export interface AgentTeamWorkspaceExecutionBinding {
   readonly memberId: AgentTeamMemberId
@@ -14,4 +15,17 @@ export interface AgentTeamBindingCreate {
   readonly memberId: AgentTeamMemberId
   readonly workspaceId: WorkspaceId
   readonly sessionId: SessionId
+}
+
+export interface AgentTeamAuthorizedCreateExecutionBindingRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly actor: AgentTeamHostActor
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly sessionId: SessionId
+}
+
+export interface AgentTeamCreateExecutionBindingResult {
+  readonly receipt: AgentTeamOperationReceipt
+  readonly binding: AgentTeamWorkspaceExecutionBinding
 }
