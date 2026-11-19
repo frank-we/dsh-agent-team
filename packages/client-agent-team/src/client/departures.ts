@@ -29,11 +29,12 @@ export interface DepartureFlight {
   readonly promise: Promise<unknown>
 }
 
-/** One Client instance's departures, keyed so two Members — or one Member in two Workspaces — never share a slot. */export interface DepartureCoordinator {
+/** One Client instance's departures, keyed so two Members — or one Member in two Workspaces — never share a slot. */
+export interface DepartureCoordinator {
   /**
    * Join the flight already running under `key`, or start one.
    * @param key - departure identity: the kind plus the Member (and Workspace, for a withdraw).
-   * @param requestId - the caller's idempotency key, used only when no flight or retry key is already held.
+   * @param requestId - the caller's idempotency key, used when no flight is running under `key`.
    * @param start - issues the Remote call for the given request id.
    * @returns the promise of the one call now responsible for this departure.
    */

@@ -28,6 +28,13 @@ async function openArchive(b: Bench): Promise<HTMLElement> {
 
 const confirmOf = (dialog: HTMLElement): HTMLElement => within(dialog).getByRole('button', { name: '归档' }) as HTMLElement
 
+async function openWithdraw(b: Bench): Promise<HTMLElement> {
+  await b.view.findByText('worker')
+  fireEvent.click(b.view.getByRole('button', { name: 'worker 的操作' }))
+  fireEvent.click(await within(document.body).findByRole('menuitem', { name: '从此 Workspace 撤回' }))
+  return await b.view.findByRole('dialog', { name: '撤回 worker？' }) as HTMLElement
+}
+
 describe('archive dialog recoverability', () => {
   it('refuses dismissal only while the request is plausibly alive', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -115,7 +122,7 @@ describe('a departure outlives the row that submitted it', () => {
     await b.runtime.dispose()
   })
 
-  it('covers the withdraw entry the same way, keeping its Workspace in the key', async () => {
+  it('keeps the withdraw flight through a real Workspace roundtrip, not a same-row reopen', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
     await b.joinWorkspace({ memberId: 'member:worker', workspaceId: 'w2' })
@@ -135,18 +142,20 @@ describe('a departure outlives the row that submitted it', () => {
     await waitFor(() => { expect(within(dialog).getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(false) })
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(b.view.queryByRole('dialog', { name: '撤回 worker？' })).toBeNull())
-    fireEvent.click(b.view.getByRole('button', { name: 'worker 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '从此 Workspace 撤回' }))
-    const reopened = await b.view.findByRole('dialog', { name: '撤回 worker？' })
+    // A real roundtrip: the keyed panel unmounts, so the row that comes back has no local state at all.
+    await switchTo(b, 'Alpha', 'w1')
+    await switchTo(b, 'Beta', 'w2')
+    const reopened = await openWithdraw(b)
     // The remounted row adopted the flight: the submission is refused while it lives (the stall window has
     // already elapsed for this one, so only the dismissal is free) and still exactly one write happened.
     expect(within(reopened).getByRole('button', { name: '从此 Workspace 撤回' }).hasAttribute('disabled')).toBe(true)
     expect(within(reopened).getByRole('status').textContent).toContain('请求还没有返回')
+    fireEvent.click(within(reopened).getByRole('button', { name: '从此 Workspace 撤回' }))
     expect(b.leaveWorkspace).toHaveBeenCalledTimes(1)
+    expect(b.leaveWorkspace.mock.calls[0]![0]).toEqual(submitted)
 
     held.resolve({ ok: true, value: {} })
     await waitFor(() => expect(b.view.queryByRole('dialog', { name: '撤回 worker？' })).toBeNull())
-    expect(b.leaveWorkspace.mock.calls[0]![0]).toEqual(submitted)
     expect(b.archiveMember).not.toHaveBeenCalled()
     await b.runtime.dispose()
   })
@@ -238,6 +247,56 @@ describe('a successor window never inherits a stale lock', () => {
     fireEvent.click(confirmOf(next))
     await waitFor(() => expect(b.archiveMember).toHaveBeenCalledTimes(2))
     expect(b.archiveMember.mock.calls[1]![0].requestId).not.toBe(first.requestId)
+    await b.runtime.dispose()
+  })
+})
+
+describe('late outcomes stay with their own object', () => {
+  /** Move to another Workspace through the selector, so the keyed panel really remounts. */
+  async function gotoWorkspace(b: Bench, title: string, workspaceId: string): Promise<void> {
+    await waitFor(() => {
+      fireEvent.click(b.view.getByRole('button', { name: /^工作区，/ }))
+      fireEvent.click(within(document.body).getByRole('menuitem', { name: title }))
+      expect(b.runtime.ctx.teamNavigation.getSnapshot().workspaceId).toBe(workspaceId)
+    })
+    await b.view.findByRole('button', { name: `工作区，${title}` })
+  }
+
+  it('does not close, unlock or alert the Beta dialog when the Alpha archive settles late', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    type Answer = { readonly ok: true; readonly value: object } | { readonly ok: false; readonly error: { readonly message: string } }
+    const alpha = Promise.withResolvers<Answer>()
+    const beta = Promise.withResolvers<Answer>()
+    b.archiveMember.mockReturnValueOnce(alpha.promise as never).mockReturnValueOnce(beta.promise as never)
+    // Two different Members, one per Workspace: each confirmation owns its own flight.
+    const alphaDialog = await openArchive(b)
+    fireEvent.click(confirmOf(alphaDialog))
+    // The Alpha flight stays pending; the stall window is what lets its dialog close without settling it.
+    vi.advanceTimersByTime(ARCHIVE_STALL_MS)
+    await waitFor(() => { expect(within(alphaDialog).getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(false) })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(b.view.queryByRole('dialog')).toBeNull())
+    await gotoWorkspace(b, 'Beta', 'w2')
+    await b.view.findByText('builder')
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '归档' }))
+    const betaDialog = await b.view.findByRole('dialog', { name: '归档 Agent：builder' }) as HTMLElement
+    fireEvent.click(confirmOf(betaDialog))
+    expect(b.archiveMember).toHaveBeenCalledTimes(2)
+    expect(b.archiveMember.mock.calls[0]![0].memberId).toBe('member:builder')
+    expect(b.archiveMember.mock.calls[1]![0].memberId).toBe('member:builder-beta')
+
+    // Alpha's failure lands while Beta is still pending: Beta must be untouched by it.
+    alpha.resolve({ ok: false, error: { message: 'belongs to Alpha only' } })
+    await waitFor(() => expect(b.view.queryByRole('alert')).toBeNull())
+    expect(document.body.contains(betaDialog)).toBe(true)
+    expect(confirmOf(betaDialog).hasAttribute('disabled')).toBe(true)
+    expect(within(betaDialog).queryByRole('alert')).toBeNull()
+
+    // Beta's own answer is the only one that may close its dialog.
+    beta.resolve({ ok: true, value: {} })
+    await waitFor(() => expect(document.body.contains(betaDialog)).toBe(false))
     await b.runtime.dispose()
   })
 })

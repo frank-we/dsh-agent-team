@@ -383,7 +383,6 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       setRowAlert(t('restartFailed', { message: cause instanceof Error ? cause.message : String(cause) }))
     }
   }
-  /** Show what a flight settled into — the same two outcomes the submitting row would have shown. */
   /**
    * Submit one confirmation and report its outcome to the window that is still looking.
    * @param requestId - the identity this confirmation window owns.
