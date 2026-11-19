@@ -285,6 +285,28 @@ const memberBindingCreated: Op<'team/member-binding-created'> = {
   data: { binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding' as SessionId, generation: 1, state: 'active' } },
 }
 
+const memberBindingReplaced: Op<'team/member-binding-replaced'> = {
+  ...opBase('operation:protocol-binding-replaced', 'request:protocol-member-binding-replaced', 47, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-replaced',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-next' as SessionId, generation: 2, state: 'active' },
+    previousSessionId: 'session:protocol-binding' as SessionId,
+    previousGeneration: 1,
+  },
+}
+
+const memberBindingRetired: Op<'team/member-binding-retired'> = {
+  ...opBase('operation:protocol-binding-retired', 'request:protocol-member-binding-retired', 48, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-retired',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-next' as SessionId, generation: 2, state: 'retired' },
+    previousSessionId: 'session:protocol-binding-next' as SessionId,
+    previousGeneration: 2,
+  },
+}
+
 const memberWorkspaceLeft: Op<'team/member-workspace-left'> = {
   ...opBase('operation:protocol-16', 'request:protocol-member-workspace-left', 16),
   previousOperationId,
@@ -1375,6 +1397,64 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         memberId: memberBindingCreated.data.binding.memberId,
         workspaceId: memberBindingCreated.data.binding.workspaceId,
         sessionId: 'session:protocol-binding-changed' as SessionId,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-replaced': {
+    stored: memberBindingReplaced,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.replaceExecutionBinding({
+          requestId: memberBindingReplaced.requestId,
+          actor: hostActor,
+          memberId: memberBindingReplaced.data.binding.memberId,
+          workspaceId: memberBindingReplaced.data.binding.workspaceId,
+          expectedSessionId: memberBindingReplaced.data.previousSessionId,
+          expectedGeneration: memberBindingReplaced.data.previousGeneration,
+          sessionId: memberBindingReplaced.data.binding.currentSessionId,
+        })
+        expect(out.value.binding, 'the replacement mapper answers with the stored record').toEqual(memberBindingReplaced.data.binding)
+        return out
+      },
+      changed: () => ledger.replaceExecutionBinding({
+        requestId: memberBindingReplaced.requestId,
+        actor: hostActor,
+        memberId: memberBindingReplaced.data.binding.memberId,
+        workspaceId: memberBindingReplaced.data.binding.workspaceId,
+        expectedSessionId: memberBindingReplaced.data.previousSessionId,
+        expectedGeneration: memberBindingReplaced.data.previousGeneration,
+        sessionId: 'session:protocol-binding-other' as SessionId,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-retired': {
+    stored: memberBindingRetired,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.retireExecutionBinding({
+          requestId: memberBindingRetired.requestId,
+          actor: hostActor,
+          memberId: memberBindingRetired.data.binding.memberId,
+          workspaceId: memberBindingRetired.data.binding.workspaceId,
+          expectedSessionId: memberBindingRetired.data.binding.currentSessionId,
+          expectedGeneration: memberBindingRetired.data.binding.generation,
+        })
+        expect(out.value.binding, 'the retirement mapper answers with the stored record').toEqual(memberBindingRetired.data.binding)
+        return out
+      },
+      changed: () => ledger.retireExecutionBinding({
+        requestId: memberBindingRetired.requestId,
+        actor: hostActor,
+        memberId: memberBindingRetired.data.binding.memberId,
+        workspaceId: memberBindingRetired.data.binding.workspaceId,
+        expectedSessionId: memberBindingRetired.data.binding.currentSessionId,
+        expectedGeneration: memberBindingRetired.data.previousGeneration - 1,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },
