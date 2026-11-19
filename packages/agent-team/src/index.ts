@@ -967,13 +967,21 @@ export default class AgentTeam extends TypertRemoteService {
    * only a generation that passed them is priced, because pricing rebuilds a cold Session (a whole-log replay).
    */
   private async planWakeForMember(member: AgentTeamAgentMember, agent: Agent | undefined): Promise<WakeRecyclePlan> {
-    const stored = agent === undefined ? await this.sessionReader.read(member.sessionId) : undefined
+    const unavailable: WakeRecyclePlan = { action: 'resume', reason: 'facts_unavailable' }
+    const bound = this.executionBinding(member.memberId, member.workspaceId)
+    if (bound === undefined || bound.state !== 'active') return unavailable
+    if (agent !== undefined && agent.id !== bound.currentSessionId) return unavailable
+    const sessionId = bound.currentSessionId
+    const stored = agent === undefined ? await this.sessionReader.read(sessionId) : undefined
+    const settled = this.executionBinding(member.memberId, member.workspaceId)
+    if (settled === undefined || settled.state !== 'active'
+      || settled.currentSessionId !== sessionId || settled.generation !== bound.generation) return unavailable
     const events = agent !== undefined ? agent.session.ownEvents() : stored?.ok === true ? stored.inspection.events : undefined
     const plan = this.cheapWakePlan(events)
     if (plan.action !== 'measure-context') return plan
     const contextTokens = agent !== undefined
       ? this.measureLiveContext(agent)
-      : stored?.ok === true ? this.measureStoredContext(member.sessionId, stored.inspection) : null
+      : stored?.ok === true ? this.measureStoredContext(sessionId, stored.inspection) : null
     return decideWakeRecycle({ config: this.wakeRecycleConfig(), facts: { hasPriorGeneration: true, lastActivityAtMs: lastActivityTime(events ?? []), contextTokens }, nowMs: Date.now() })
   }
 
@@ -4273,6 +4281,10 @@ export default class AgentTeam extends TypertRemoteService {
       // A restart or resume meets the same wake boundary a message does: a cold stored generation is replaced instead of resumed.
       // A planned activation of a successor (`forkedFrom`) never re-decides; the swap that built it already did.
       if (forkedFrom === undefined && persisted) {
+        if (this.executionBinding(member.memberId, member.workspaceId) === undefined) {
+          const projected = new AgentTeamLegacyProjector(member.workspaceId).project(member)
+          await this.executionBindings.create({ memberId: projected.memberId, workspaceId: projected.workspaceId, sessionId: projected.currentSessionId })
+        }
         const plan = await this.planWakeForMember(member, undefined)
         if (plan.action === 'recycle') {
           this.ctx.logger.info(`agent-team: activating ${this.memberScope(member.memberId, member.sessionId)} swaps its cold generation: idle ${plan.idleMs}ms over ${plan.thresholds.idleMs}ms, context ${plan.contextTokens} over ${plan.thresholds.minContextTokens}`)
