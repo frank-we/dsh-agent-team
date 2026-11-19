@@ -378,62 +378,54 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
       title={t('editAgent')}
       description={`@${status.member.handle}`}
       closeLabel={t('close')}
+      className={createCss.editorDialog!}
       contentClassName={createCss.dialogContent!}
       footer={<><Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button><Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0 || targetUnavailable || toolsUnavailable}>{saving ? t('editSaving') : t('editSave')}</Button></>}
     >
-      <form id="team-agent-edit-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
-        <label className={createCss.field}>
-          <span>{t('agentName')}</span>
-          <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} autoFocus />
-        </label>
-        <label className={createCss.field}>
-          <span>{t('agentDescription')}{t('optionalSuffix')}</span>
-          <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
-        </label>
-        <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
-        {/*
-          The unified tool area, under the model picker. The same dialog save button drives its narrow `replace`
-          submission: a saved name retains its grant, a new name grants through this read's token, and an omitted
-          removable row is dropped (an empty set is an explicit clear, never a hidden restore). "Restore the current
-          baseline defaults" is its own button with its own intent. The four facts inside — the catalog rows, saved,
-          effective, application — render as four; `unknown` and `no-live-session` never read as an empty applied set.
-        */}
-        <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
-        {/*
-          The target's own states, under the picker. `saved`, `echoed onto the current Session binding`, and `applied`
-          are three different facts and are rendered as three: the echo is about the Session, not about the pending
-          submission, and neither of them claims the model has been used. The Member's capability state is a fourth
-          fact this dialog does not speak about, so the two vocabularies never merge.
-        */}
-        <div className={createCss.field} data-team-model-target>
-          {projection.kind === 'loading' && <small className={css.editHint}>{t('targetLoading')}</small>}
-          {projection.kind === 'failed' && (
-            <p className={css.editHint}>
-              <span role="alert">{t('targetLoadFailed', { message: projection.message })}</span>
-              {' '}
-              <Button size="sm" variant="outline" disabled={saving} onClick={() => { void readTarget() }}>{t('retry')}</Button>
-            </p>
-          )}
-          {projection.kind === 'ready' && <>
-            <small className={css.editHint}>{t(applicationLocaleKey(projection.value.application))}</small>
-            <small className={css.editHint}>{t(echoLocaleKey(projection.value.echo))}</small>
-          </>}
-          {feedback !== undefined && feedback.severity === 'success' && <p role="status" className={css.editHint}>{t(feedback.key)}</p>}
-          {feedback !== undefined && feedback.severity === 'conflict' && <>
-            <p role="status" className={css.editHint}>{t(feedback.key)}</p>
-            <p className={css.editHint}>{t('targetConflictCurrent', {
-              target: feedback.currentTarget === null || feedback.currentTarget === undefined
-                ? t('modelFollowDefault')
-                : `${feedback.currentTarget.provider} / ${feedback.currentTarget.model}`,
-              version: String(feedback.currentTargetVersion ?? ''),
-            })}</p>
-          </>}
-          {feedback !== undefined && feedback.severity === 'rejection' && <p role="alert" className={createCss.error}>{t(feedback.key)}</p>}
-          {notice !== undefined && <p role="alert" className={createCss.error}>{notice}</p>}
+      <form id="team-agent-edit-form" className={createCss.editorGrid} onSubmit={event => { void submit(event) }}>
+      <div className={createCss.editorPane}>
+          <label className={createCss.field}>
+            <span>{t('agentName')}</span>
+            <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} autoFocus />
+          </label>
+          <label className={createCss.field}>
+            <span>{t('agentDescription')}{t('optionalSuffix')}</span>
+            <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
+          </label>
+          <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
+          <div className={createCss.field} data-team-model-target>
+            {projection.kind === 'loading' && <small className={css.editHint}>{t('targetLoading')}</small>}
+            {projection.kind === 'failed' && (
+              <p className={css.editHint}>
+                <span role="alert">{t('targetLoadFailed', { message: projection.message })}</span>
+                {' '}
+                <Button size="sm" variant="outline" disabled={saving} onClick={() => { void readTarget() }}>{t('retry')}</Button>
+              </p>
+            )}
+            {projection.kind === 'ready' && <>
+              <small className={css.editHint}>{t(applicationLocaleKey(projection.value.application))}</small>
+              <small className={css.editHint}>{t(echoLocaleKey(projection.value.echo))}</small>
+            </>}
+            {feedback !== undefined && feedback.severity === 'success' && <p role="status" className={css.editHint}>{t(feedback.key)}</p>}
+            {feedback !== undefined && feedback.severity === 'conflict' && <>
+              <p role="status" className={css.editHint}>{t(feedback.key)}</p>
+              <p className={css.editHint}>{t('targetConflictCurrent', {
+                target: feedback.currentTarget === null || feedback.currentTarget === undefined
+                  ? t('modelFollowDefault')
+                  : `${feedback.currentTarget.provider} / ${feedback.currentTarget.model}`,
+                version: String(feedback.currentTargetVersion ?? ''),
+              })}</p>
+            </>}
+            {feedback !== undefined && feedback.severity === 'rejection' && <p role="alert" className={createCss.error}>{t(feedback.key)}</p>}
+            {notice !== undefined && <p role="alert" className={createCss.error}>{notice}</p>}
+          </div>
+          {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
+          {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
         </div>
-        {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
-        {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
-        {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
+        <div className={createCss.editorPane}>
+          <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
+          {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
+        </div>
       </form>
     </Modal>
   )

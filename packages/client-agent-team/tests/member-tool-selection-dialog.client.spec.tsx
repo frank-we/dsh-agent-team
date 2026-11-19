@@ -621,6 +621,133 @@ describe('edit-Agent unified tool area', () => {
     await b.runtime.dispose()
   })
 
+  it('filters the directory through a keyword search over names and descriptions, and states no match honestly', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      selectable('working_directory', { evidence: true }),
+      selectable('timer_agent'),
+    ])
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'working_directory')).toBeTruthy() })
+    const search = within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement
+    // A real keystroke narrows the rows: the keyword finds its row and drops the others.
+    fireEvent.change(search, { target: { value: 'working' } })
+    await waitFor(() => { expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull() })
+    expect(within(region).getByRole('checkbox', { name: 'working_directory' })).toBeTruthy()
+    // No match states itself instead of rendering a silent empty picker.
+    fireEvent.change(search, { target: { value: '没有这样的工具' } })
+    expect(within(region).queryByRole('checkbox', { name: 'working_directory' })).toBeNull()
+    expect(region.textContent).toContain('没有匹配的工具')
+    // Clearing restores the full directory; the search never touches the draft.
+    fireEvent.change(search, { target: { value: '' } })
+    await waitFor(() => { expect(toolCheckbox(dialog, 'timer_agent')).toBeTruthy() })
+    expect(region.textContent).not.toContain('没有匹配的工具')
+    fireEvent.click(toolCheckbox(dialog, 'working_directory'))
+    expect(within(region).getByRole('list', { name: '已选工具' }).textContent).toContain('working_directory')
+    fireEvent.change(search, { target: { value: 'timer' } })
+    expect(within(region).getByRole('list', { name: '已选工具' }).textContent).toContain('working_directory')
+    fireEvent.change(search, { target: { value: '' } })
+    await b.runtime.dispose()
+  })
+
+  it('shows each drafted tag with its proven origin and carries it into the removal control', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'selectable', name: 'read', description: '读文件', sourceIdentity: { kind: 'baseline', presetId: 'standard', pluginEntryId: 'entry-read' },
+        candidateRef: candidateRef('candidate:read'), token: tokenOf('seed-token:read'), baselineDefault: false },
+      selectable('timer_agent'),
+      { kind: 'legacy', name: 'lost_tool', description: 'adoption 后不可核的旧意图', grantRef: grantRef('tool-grant:lost') },
+    ])
+    b.seedToolState({ saved: unified(2, [], [{ grantRef: 'tool-grant:lost', name: 'lost_tool' }]) })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'read')).toBeTruthy() })
+    // The baseline row names its preset, the pool row its row id, and a sourceless legacy intent keeps the bare name.
+    fireEvent.click(toolCheckbox(dialog, 'read'))
+    fireEvent.click(toolCheckbox(dialog, 'timer_agent'))
+    const tags = within(region).getByRole('list', { name: '已选工具' })
+    expect(tags.textContent).toContain('【read | standard】')
+    expect(tags.textContent).toContain('【timer_agent | row:timer_agent】')
+    // A legacy intent with no decodable source keeps the bare name: the tag never invents an origin.
+    expect(tags.textContent).toContain('lost_tool')
+    expect(tags.textContent).not.toContain('【lost_tool')
+    expect(within(tags).getByRole('button', { name: '移除 【read | standard】' })).toBeTruthy()
+    expect(within(tags).getByRole('button', { name: '移除 【timer_agent | row:timer_agent】' })).toBeTruthy()
+    // Removing through the tag edits the draft only: the checkbox clears, the row stays, nothing was submitted.
+    fireEvent.click(within(tags).getByRole('button', { name: '移除 【read | standard】' }))
+    expect((toolCheckbox(dialog, 'read') as HTMLInputElement).checked).toBe(false)
+    expect(within(region).queryByRole('button', { name: '移除 【read | standard】' })).toBeNull()
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
+  it('keeps a global-layer draft tag honest with its layer wording and a sourceless row bare', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'selectable', name: 'bash', description: '全局命令', sourceIdentity: { kind: 'global', pluginEntryId: 'entry-bash' },
+        candidateRef: candidateRef('candidate:bash'), token: tokenOf('seed-token:bash'), baselineDefault: false },
+      { kind: 'selectable', name: 'unnamed_source', description: '来源缺失的样本', sourceIdentity: { kind: 'pool', rowId: 'row:unnamed' },
+        candidateRef: candidateRef('candidate:unnamed'), token: tokenOf('seed-token:unnamed'), baselineDefault: false },
+    ])
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'bash')).toBeTruthy() })
+    fireEvent.click(toolCheckbox(dialog, 'bash'))
+    const tags = within(region).getByRole('list', { name: '已选工具' })
+    expect(tags.textContent).toContain('【bash | 全局】')
+    expect(tags.textContent).not.toContain('【bash | row:')
+    await b.runtime.dispose()
+  })
+
+  it('keeps the directory keyword across a read failure and its retry: the search state lives at the component top', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([selectable('working_directory', { evidence: true }), selectable('timer_agent')])
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'working_directory')).toBeTruthy() })
+    const search = within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement
+    fireEvent.change(search, { target: { value: 'working' } })
+    await waitFor(() => { expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull() })
+    // The failed face is the one render where this field's fiber carries no hook at all — and it is reachable in
+    // the open dialog through a failed read. The field must survive the round-trip: the search state is a
+    // top-level hook, so a failed→ready cycle never resets it. (A catalog wake alone never faces the failure —
+    // the read only lands ready or failed.)
+    b.failToolOptions('catalog read lost')
+    b.publishToolCatalogUpdate()
+    await b.changeSubscriptionsReady()
+    await waitFor(() => { expect(within(region).getByRole('button', { name: '重试' })).toBeTruthy() })
+    expect(within(region).queryByRole('searchbox', { name: '搜索工具名或来源' })).toBeNull()
+    b.failToolOptions(undefined)
+    fireEvent.click(within(region).getByRole('button', { name: '重试' }))
+    await waitFor(() => { expect(toolCheckbox(dialog, 'working_directory')).toBeTruthy() })
+    const restored = within(region).getByRole('searchbox', { name: '搜索工具名或来源' }) as HTMLInputElement
+    expect(restored.value).toBe('working')
+    await b.runtime.dispose()
+  })
+
+  it('names a saved-unavailable retained tag from its recorded sourceIdentity instead of dropping the origin', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      { kind: 'saved-unavailable', name: 'old_probe', description: '已保存但已失源', grantRef: grantRef('saved:old_probe'),
+        sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-old' }, reason: 'source-missing' },
+    ])
+    b.seedToolState({ saved: unified(2, ['old_probe']), effective: { kind: 'unknown' }, application: { kind: 'pending' } })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'old_probe').checked).toBe(true) })
+    // The retained grant is drafted from open: its tag keeps the recorded preset origin even though the row itself
+    // can no longer be served by that source.
+    const tags = within(region).getByRole('list', { name: '已选工具' })
+    expect(tags.textContent).toContain('【old_probe | team-member】')
+    expect(within(tags).getByRole('button', { name: '移除 【old_probe | team-member】' })).toBeTruthy()
+    // Removing through the tag edits the draft only: the row clears, nothing was submitted.
+    fireEvent.click(within(tags).getByRole('button', { name: '移除 【old_probe | team-member】' }))
+    expect((toolCheckbox(dialog, 'old_probe') as HTMLInputElement).checked).toBe(false)
+    expect(b.submitMemberToolSelection).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
   it('keeps the catalog honest on a failed tool-catalog stream: the re-read lands after recovery', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openEditor(b)

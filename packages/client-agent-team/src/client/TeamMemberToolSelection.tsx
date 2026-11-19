@@ -13,7 +13,7 @@ import type {
   AgentTeamToolSelectionToken,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { mintRequestId } from './requests.ts'
 import {
@@ -449,6 +449,18 @@ function CatalogRow({ option, checked, held, blocked, pendingRemoval, toggle, re
   )
 }
 
+const tagOrigin = (option: AgentTeamToolCatalogOption | undefined, t: TeamSidebarProps['t']): string | undefined => {
+  const identity = option === undefined || option.kind === 'corrupt-unavailable' || option.kind === 'incompatible'
+    ? undefined
+    : option.sourceIdentity
+  if (identity === undefined) return undefined
+  switch (identity.kind) {
+    case 'baseline': return identity.presetId
+    case 'pool': return identity.rowId
+    case 'global': return t('toolTagGlobal')
+  }
+}
+
 /** The unified tool area, its six row classes, and its facts; the states above them belong to the dialog's shared region. */
 export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandidate, toggleSelectable, toggleRetainRow, toggleCorruptRemoval, dropDraftGrant, blockedCandidates, disabled, feedback, retry, restoreAvailable, onRestoreDefaults, vanishedGrants, t }: {
   readonly projection: ToolSelectionProjection
@@ -473,6 +485,8 @@ export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandid
   readonly vanishedGrants: readonly DraftToolGrant[]
   readonly t: TeamSidebarProps['t']
 }) {
+  // The directory keyword filter (dialog-local); its state lives at the component top, never a conditional branch, so the hook order cannot depend on a read's outcome.
+  const [search, setSearch] = useState('')
   return (
     <div className={createCss.field} data-team-tool-selection>
       <span>{t('memberTools')}</span>
@@ -489,10 +503,81 @@ export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandid
         const effective = effectiveLocale(value.effective)
         const application = toolApplicationKey(value.application)
         const saved = savedGrants(value.saved)
+        const needle = search.trim().toLowerCase()
+        const matches = (option: AgentTeamToolCatalogOption): boolean => needle === ''
+          || option.name.toLowerCase().includes(needle)
+          || (option.description !== '' && option.description.toLowerCase().includes(needle))
+        const matchesName = (name: string): boolean => needle === '' || name.toLowerCase().includes(needle)
+        const visibleOptions = value.options.filter(matches)
+        // Whether the keyword is active yet matches nothing: the readable state is the sentence, never a bare list.
+        const noMatches = needle !== ''
+          && visibleOptions.length === 0
+          && !vanishedGrants.some(grant => matchesName(grant.name))
         return <>
           {value.options.length === 0 && saved.length === 0 && <small className={css.editHint}>{t('toolsEmpty')}</small>}
+          {(draft.retains.length > 0 || draft.grants.length > 0 || draft.removals.length > 0) && (() => {
+            const retainRows = draft.retains.flatMap(ref => {
+              const row = value.options.find(option => option.kind === 'legacy' || option.kind === 'saved-unavailable' ? option.grantRef === ref : option.kind === 'selectable' && option.savedGrantRef === ref)
+              const name = row === undefined ? saved.find(grant => grant.grantRef === ref)?.name ?? ref : row.name
+              return [{ ref, name, origin: tagOrigin(row, t) }]
+            })
+            const grantRows = draft.grants.map(grant => {
+              const row = value.options.find(option => option.kind === 'selectable' && option.candidateRef === grant.candidateRef)
+              return { ref: grant.candidateRef, name: grant.name, origin: tagOrigin(row, t) }
+            })
+            const removalRows = draft.removals.flatMap(ref => {
+              const row = value.options.find(option => option.kind === 'corrupt-unavailable' ? option.grantRef === ref : option.kind === 'selectable' && option.savedGrantRef === ref)
+              const name = row === undefined ? saved.find(grant => grant.grantRef === ref)?.name ?? ref : row.name
+              return [{ ref, name, origin: tagOrigin(row, t) }]
+            })
+            return (
+              <div className={createCss.toolTags!} role="list" aria-label={t('toolsSelectedTags')}>
+                {[...retainRows, ...grantRows, ...removalRows].map(row => {
+                  const text = row.origin === undefined ? row.name : `【${row.name} | ${row.origin}】`
+                  return (
+                    <span key={String(row.ref)} className={createCss.toolTag!} role="listitem">
+                      <span className={createCss.toolTagText!}>{text}</span>
+                      <button
+                        type="button"
+                        className={createCss.toolTagRemove!}
+                        aria-label={t('toolsTagRemove', { name: text })}
+                        disabled={disabled}
+                        onClick={() => {
+                          if (draft.removals.includes(row.ref as AgentTeamToolGrantRef)) {
+                            const corruptRow = value.options.find(option => option.kind === 'corrupt-unavailable' && option.grantRef === row.ref)
+                            if (corruptRow !== undefined && corruptRow.kind === 'corrupt-unavailable') toggleCorruptRemoval(corruptRow, false)
+                            return
+                          }
+                          if (draft.grants.some(grant => grant.candidateRef === row.ref)) { dropDraftGrant(row.ref as AgentTeamToolCandidateRef); return }
+                          const retainRow = value.options.find(option =>
+                            (option.kind === 'legacy' || option.kind === 'saved-unavailable') && option.grantRef === row.ref)
+                          if (retainRow !== undefined && (retainRow.kind === 'legacy' || retainRow.kind === 'saved-unavailable')) toggleRetainRow(retainRow, false)
+                          else {
+                            const selectableRow = value.options.find(option => option.kind === 'selectable' && option.savedGrantRef === row.ref)
+                            if (selectableRow !== undefined && selectableRow.kind === 'selectable') toggleSelectable(selectableRow, row.ref as AgentTeamToolGrantRef, false)
+                          }
+                        }}
+                      >×</button>
+                    </span>
+                  )
+                })}
+              </div>
+            )
+          })()}
+          <div className={createCss.toolSearch!}>
+            <Input
+              type="search"
+              className={createCss.input!}
+              aria-label={t('toolSearchPlaceholder')}
+              placeholder={t('toolSearchPlaceholder')}
+              value={search}
+              disabled={disabled}
+              onChange={event => { setSearch(event.currentTarget.value) }}
+            />
+          </div>
+          {noMatches && <small className={css.editHint}>{t('toolsNoMatch')}</small>}
           <div className={createCss.toolPicker!} role="group" aria-label={t('memberTools')}>
-            {value.options.map(option => {
+            {visibleOptions.map(option => {
               const held = option.kind === 'selectable' ? heldRefs.get(option.candidateRef) : undefined
               const blocked = option.kind === 'selectable' && blockedCandidates.has(option.candidateRef)
               const checked = option.kind === 'selectable'
@@ -518,7 +603,7 @@ export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandid
                 />
               )
             })}
-            {vanishedGrants.map(grant => (
+            {vanishedGrants.filter(grant => matchesName(grant.name)).map(grant => (
               <label key={`vanished:${grant.candidateRef}`} className={createCss.toolOption!} data-tool-row="vanished">
                 <input
                   type="checkbox"
