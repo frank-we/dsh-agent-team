@@ -429,8 +429,7 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   const draftedToolRows = await agentEditor.locator('[data-team-tool-selection] [role="listitem"]').count()
   expect(await agentEditor.getByRole('button', { name: '移除' }).count()).toBe(draftedToolRows)
   await expect.poll(() => agentEditor.getByRole('button', { name: '添加' }).count()).toBe(0)
-  // The picker lists the Host catalog grouped by provider with no live Session
-  // round-trip.
+  // The picker lists the Host catalog grouped by provider, no live round-trip.
   const modelTrigger = agentEditor.getByRole('button', { name: '模型', exact: true })
   await modelTrigger.waitFor()
   await expect.poll(() => modelTrigger.textContent()).toBe('跟随全局默认')
@@ -446,10 +445,28 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await modelMenu.getByRole('menuitem', { name: '跟随全局默认' }).click()
   await expect.poll(() => page.locator('[role="menu"]').count()).toBe(0)
   await page.screenshot({ path: join(UI04_SHOTS, 'agent-edit-modal.png'), fullPage: true })
+  // A save round trip: the removal dirties the tools so the save path runs,
+  // and the rows must come back without the removed tag.
+  const tagTextsBefore = await agentEditor.locator('[data-team-tool-selection] [role="listitem"]').allInnerTexts()
+  await agentEditor.locator('[data-team-tool-selection] [role="listitem"]').first().getByRole('button', { name: '移除' }).click()
+  await agentEditor.getByRole('button', { name: '保存', exact: true }).click()
+  await expect.poll(() => agentEditor.getByRole('status').filter({ hasText: '工具选择已保存' }).count()).toBe(1)
+  await expect.poll(() => agentEditor.locator('[data-team-tool-selection] [role="listitem"]').count()).toBe(tagTextsBefore.length - 1)
   await agentEditor.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+  await builderRow.hover({ force: true })
+  await builderRow.getByRole('button', { name: 'builder 的操作' }).click()
+  await page.getByRole('menuitem', { name: '编辑 Agent' }).click()
+  const reopenedEditor = page.getByRole('dialog', { name: '编辑 Agent' })
+  await reopenedEditor.waitFor()
+  await expect.poll(() => reopenedEditor.locator('[data-team-tool-selection] [role="list"]').count()).toBe(1)
+  const tagTextsAfter = await reopenedEditor.locator('[data-team-tool-selection] [role="listitem"]').allInnerTexts()
+  expect(tagTextsAfter).toHaveLength(tagTextsBefore.length - 1)
+  expect([...tagTextsAfter].sort()).toEqual([...tagTextsBefore.slice(1)].sort())
+  await reopenedEditor.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
 
-  // Row menus omit any clear-context entry: the Host recycles a Member's
-  // generation at its wake boundary.
+  // Row menus omit any clear-context entry: the Host recycles generations.
   await builderRow.hover()
   await builderRow.getByRole('button', { name: 'builder 的操作' }).click()
   await page.getByRole('menuitem', { name: '编辑 Agent' }).waitFor()
