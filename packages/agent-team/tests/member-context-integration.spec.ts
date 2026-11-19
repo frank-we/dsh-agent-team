@@ -808,6 +808,59 @@ describe('Team Member private memory composition', () => {
     await ctx.fiber.dispose()
   })
 
+  it('injects the complete index when a shell only read the path the Member named', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // A shell that only names the path — a `cat` or `ls` — is not proof of a write, so
+    // an outside change in the same window still has to arrive as a baseline.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'bash', JSON.stringify({ command: `cat ${memoryFile}` }))
+    const replacement = texts(await step(ctx, agent))
+    expect(replacement).toHaveLength(1)
+    expect(replacement[0]).toContain('index v2')
+    expect(replacement[0]).toContain('complete replacement')
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('stays silent when a shell redirect is the write that produced the new index', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'bash', JSON.stringify({ command: `printf 'index v2' > ${memoryFile}` }))
+    expect(await step(ctx, agent)).toEqual([])
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
   it('asks the fixed question once when a restarted Host cannot attribute the change', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)

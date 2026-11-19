@@ -58,8 +58,7 @@ export function apply(ctx: Context): void {
     if (event.type !== 'tool/call') return
     const window = windows.get(session)
     if (window === undefined || window.touched) return
-    const { name, arguments: request } = event.data
-    if (!MEMORY_WRITING_TOOLS.has(name) || !mentionsMemory(request, window.memoryPath)) return
+    if (!writesMemory(event.data.name, event.data.arguments, window.memoryPath)) return
     window.touched = true
   })
   ctx.on('agent/pre-step', async ({ agent, signal }, next): Promise<PreStepDecision> => {
@@ -89,11 +88,23 @@ interface MemberMemoryWindow {
   selfEditedDigest?: string
 }
 
-/** The file writers plus the shells that can reach the file directly. */
-const MEMORY_WRITING_TOOLS = new Set(['write', 'edit', 'bash', 'pwsh', 'run_code'])
+const MEMORY_FILE_WRITERS = new Set(['write', 'edit'])
 
+const MEMORY_SHELLS = new Set(['bash', 'pwsh', 'run_code'])
+
+/** Shell and code writing shapes: a redirect, `tee`, or a code-level write call; `2>&1` alone is not one. */
+const MEMORY_WRITE_EVIDENCE = /(?:^|[^0-9&])>>?(?![&])|\btee\b|\bwriteFile\b|\bwrite_text\b|\bappendFile\b|open\([^)]*['"][wa]['"]/
+
+/** Whether a tool request names the memory index — by its fixed filename, or by the directory once one step has taught it. */
 function mentionsMemory(request: string, memoryPath: string | undefined): boolean {
   return request.includes('memory.md') || (memoryPath !== undefined && request.includes(memoryPath))
+}
+
+/** Whether this tool call is proof the Member wrote the index itself: the file writers by name, the shells only with writing evidence. */
+function writesMemory(name: string, request: string, memoryPath: string | undefined): boolean {
+  if (!MEMORY_FILE_WRITERS.has(name) && !MEMORY_SHELLS.has(name)) return false
+  if (!mentionsMemory(request, memoryPath)) return false
+  return MEMORY_FILE_WRITERS.has(name) || MEMORY_WRITE_EVIDENCE.test(request)
 }
 
 /** Close the window the previous step opened and report who wrote the file since; a window this process never opened attributes nothing. */
@@ -154,9 +165,7 @@ interface MemoryInjection {
   readonly text: string
 }
 
-/**
- * Decide what this step says about `memory.md`: silence only while the model holds this exact index or the Member's own tool call carried the bytes, never for a baseline that left the surface or an index that is absent, unreadable, or over budget.
- */
+/** Decide what this step says about `memory.md`: silence only while the model holds this exact index or the Member's own tool call carried the bytes, never for a baseline that left the surface or an absent, unreadable, or over-budget index. */
 function memoryInjection(
   memory: MemberMemoryState,
   memoryPath: string,
@@ -204,11 +213,7 @@ interface VisibleMemberContext {
   latestBaselineDigest?: string
 }
 
-/**
- * The newest current-state block per category on the live surface. Reads the
- * projected message, not the raw event: a projection can rewrite or prune
- * content while leaving the source tag in place, and such a message can neither stand in for a complete baseline nor vouch for a digest.
- */
+/** The newest current-state block per category on the live surface; it reads the projected message, so a rewritten or pruned one can neither stand in for a complete baseline nor vouch for a digest. */
 function visibleMemberContext(agent: Agent): VisibleMemberContext {
   const visible: VisibleMemberContext = {}
   for (const sequence of agent.session.surface.nodes.toReversed()) {
