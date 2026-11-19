@@ -139,6 +139,9 @@ describe('origin Binding adoption through the one legacy Projector', () => {
       const out = await new AgentTeamLegacyProjector(alpha).adopt(ledger, member.memberId)
       expect(out.committed).toBe(true)
       expect(out.binding.workspaceId).toBe(alpha)
+      await expect(new AgentTeamLegacyProjector(beta).adopt(ledger, member.memberId),
+        'origin rejection runs before the already-present shortcut, even when the Member holds a Binding in this Workspace')
+        .rejects.toThrow(/not origin/)
       expect(bindingOf(ledger, member.memberId, beta), 'the joined Workspace Binding is untouched').toEqual(betaBefore)
       expect(operationCount(ledger)).toBe(head + 1)
       expect(bindingCreates(test)).toHaveLength(2)
