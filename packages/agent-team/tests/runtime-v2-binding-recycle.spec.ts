@@ -177,6 +177,19 @@ describe('durable origin Binding recycle with input recovery', () => {
     } finally { await cleanup(test) }
   })
 
+  it('reads no runtime Member when only a non-origin Binding exists', async () => {
+    const test = await harness(new MemoryMediaPool(), [alpha, beta])
+    try {
+      const ledger = ledgerAtBoot(test)
+      const { member } = await addLedgerMember(ledger, undefined)
+      await ledger.joinWorkspace({ requestId: requestId('origin-only-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
+      await createRequest(ledger, member.memberId, beta, sessionOf('session:beta-only'), 'orchid-bind-beta')
+      expect(bindingOf(ledger, member.memberId, beta)).toBeDefined()
+      expect(bindingOf(ledger, member.memberId, alpha), 'the origin Workspace has no Binding').toBeUndefined()
+      expect(ledger.runtimeMemberOf(member.memberId), 'the runtime Member reads the origin Binding alone, so its absence answers nothing').toBeUndefined()
+    } finally { await cleanup(test) }
+  })
+
   it('refuses to recycle a non-origin Workspace even when a legal Binding exists there', async () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
