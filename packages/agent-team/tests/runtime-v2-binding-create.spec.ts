@@ -133,6 +133,24 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     } finally { await cleanup(test) }
   })
 
+  it('writes nothing for a suspended Member that still participates in the Workspace', async () => {
+    const test = await harness()
+    try {
+      const ledger = ledgerAtBoot(test)
+      const { member } = await addLedgerMember(ledger, undefined)
+      await ledger.suspendMember({ requestId: requestId('suspend'), actor: agentTeamHumanActor(), memberId: member.memberId })
+      const suspended = ledger.status()
+      expect(ledger.participatesIn(member.memberId, alpha), 'suspension keeps the participation relation').toBe(true)
+      const head = operationCount(ledger)
+      await expect(ledger.createExecutionBinding({ requestId: requestId('suspended-bind'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId }))
+        .rejects.toThrow(/cannot bind a Session/)
+      expect(operationCount(ledger)).toBe(head)
+      expect(bindingOf(ledger, member.memberId, alpha)).toBeUndefined()
+      expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)).toBeUndefined()
+      expect(ledger.status()).toEqual(suspended)
+    } finally { await cleanup(test) }
+  })
+
   it('commits once when two request ids race for the same key', async () => {
     const test = await harness()
     try {
