@@ -104,9 +104,9 @@ const MEMORY_WRITE_TARGETS = [
   /\bopen\s*\(\s*(?:'([^']*)'|"([^"]*)")\s*,\s*['"][wa]/g,
 ]
 
-/** Whether a destination names the memory index — by its fixed filename, or by the directory once one step has taught it. */
-function mentionsMemory(target: string, memoryPath: string | undefined): boolean {
-  return target.includes('memory.md') || (memoryPath !== undefined && target.includes(memoryPath))
+/** Whether a destination is the index itself — `memory.md` inside this Member's memory directory, and nothing else in it; a token may still carry the punctuation after it. */
+function isMemoryIndex(target: string, memoryPath: string | undefined): boolean {
+  return memoryPath !== undefined && (target.split(/['"};,)]/)[0] ?? '') === `${memoryPath}/memory.md`
 }
 
 /** The destination a file-writing tool states in its own request; an unknown destination is not evidence of a write here. */
@@ -126,19 +126,19 @@ function requestTarget(request: string): string | undefined {
 
 /** What one tool call proves: the destination decides, never the request text, so a snapshot `cat memory.md > /tmp/x` reads rather than edits. */
 function memoryWriteEvidence(name: string, request: string, memoryPath: string | undefined): 'self' | 'ambiguous' | undefined {
+  // Without the memory directory no destination can be proven to be this Member's index.
+  if (memoryPath === undefined) return MEMORY_WRITE_SHAPE.test(request) && request.includes('memory.md') ? 'ambiguous' : undefined
   if (MEMORY_FILE_WRITERS.has(name)) {
     const target = requestTarget(request)
-    return target !== undefined && mentionsMemory(target, memoryPath) ? 'self' : undefined
+    return target !== undefined && isMemoryIndex(target, memoryPath) ? 'self' : undefined
   }
   if (!MEMORY_SHELLS.has(name)) return undefined
-  // A destination that is a variable or a pipe names no file, so the write could
-  // have landed anywhere; only the absence of any destination leaves the request
-  // text to decide which file this shell was about.
+  // A variable or pipe destination names no file, so only the absence of a destination leaves the request text to decide.
   const targets = [...MEMORY_WRITE_TARGETS.flatMap(pattern => [...request.matchAll(pattern)].map(match => match[1] ?? match[2] ?? match[3] ?? ''))]
     .filter(target => !target.includes('$'))
-  if (targets.some(target => mentionsMemory(target, memoryPath))) return 'self'
+  if (targets.some(target => isMemoryIndex(target, memoryPath))) return 'self'
   if (targets.length > 0) return undefined
-  return MEMORY_WRITE_SHAPE.test(request) && mentionsMemory(request, memoryPath) ? 'ambiguous' : undefined
+  return MEMORY_WRITE_SHAPE.test(request) && request.includes('memory.md') ? 'ambiguous' : undefined
 }
 
 /** Close the window the previous step opened and report who wrote the file since; a window this process never opened attributes nothing. */

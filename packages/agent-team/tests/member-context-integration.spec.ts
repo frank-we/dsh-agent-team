@@ -917,6 +917,61 @@ describe('Team Member private memory composition', () => {
     await ctx.fiber.dispose()
   })
 
+  it('injects the complete index when a shell writes a same-named file outside the memory directory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // The same filename elsewhere is another file: only this Member's own index can
+    // prove the Member wrote the index.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'bash', JSON.stringify({ command: 'printf x > /tmp/other/memory.md' }))
+    const replacement = texts(await step(ctx, agent))
+    expect(replacement).toHaveLength(1)
+    expect(replacement[0]).toContain('index v2')
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('injects the complete index when a file write lands in the memory directory but not on the index', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // A note next to the index is not the index: the directory alone proves nothing.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'write', JSON.stringify({ file_path: join(root, 'notes', 'x.md'), content: 'note' }))
+    const replacement = texts(await step(ctx, agent))
+    expect(replacement).toHaveLength(1)
+    expect(replacement[0]).toContain('index v2')
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
   it('asks the fixed question when a shell named the path but its write destination is unreadable', async () => {
     const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
     roots.push(root)
