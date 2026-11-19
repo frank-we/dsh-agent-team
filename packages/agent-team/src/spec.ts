@@ -510,6 +510,14 @@ const threadReadSnapshotDataSchema = z.object({
   inbox: inboxDeltaSchema,
 }).strict().transform(omitUndefined)
 
+const executionBindingSchema = z.object({
+  memberId: memberIdSchema,
+  workspaceId: workspaceIdSchema,
+  currentSessionId: sessionIdSchema,
+  generation: z.number().int().positive(),
+  state: z.enum(['active', 'suspended', 'retired']),
+}).strict()
+
 /** Closed Agent Team operation union before occurrence stamping. */
 const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -533,6 +541,12 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-added'),
     data: z.object({ member: memberSchema, projectRefs: z.array(projectRefSchema) }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-binding-created'),
+    data: z.object({ binding: executionBindingSchema }).strict(),
   }).strict(),
   z.object({
     ...operationBase,
