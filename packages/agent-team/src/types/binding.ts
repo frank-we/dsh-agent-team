@@ -29,3 +29,27 @@ export interface AgentTeamCreateExecutionBindingResult {
   readonly receipt: AgentTeamOperationReceipt
   readonly binding: AgentTeamWorkspaceExecutionBinding
 }
+
+export interface AgentTeamAuthorizedReplaceExecutionBindingRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly actor: AgentTeamHostActor
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly expectedSessionId: SessionId
+  readonly expectedGeneration: number
+  readonly sessionId: SessionId
+}
+
+export interface AgentTeamAuthorizedRetireExecutionBindingRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly actor: AgentTeamHostActor
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly expectedSessionId: SessionId
+  readonly expectedGeneration: number
+}
+
+export interface AgentTeamBindingTransitionResult {
+  readonly receipt: AgentTeamOperationReceipt
+  readonly binding: AgentTeamWorkspaceExecutionBinding
+}

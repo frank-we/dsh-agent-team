@@ -518,6 +518,30 @@ const createdBindingSchema = z.object({
   state: z.literal('active'),
 }).strict()
 
+const bindingGenerationSchema = z.number().int().refine(value => Number.isSafeInteger(value), 'generation must be a safe integer')
+
+const replacedBindingSchema = z.object({
+  memberId: memberIdSchema,
+  workspaceId: workspaceIdSchema,
+  currentSessionId: sessionIdSchema,
+  generation: bindingGenerationSchema,
+  state: z.literal('active'),
+}).strict()
+
+const retiredBindingSchema = replacedBindingSchema.extend({ state: z.literal('retired') })
+
+const replacedBindingDataSchema = z.object({
+  binding: replacedBindingSchema,
+  previousSessionId: sessionIdSchema,
+  previousGeneration: bindingGenerationSchema,
+}).strict().refine(data => data.binding.generation === data.previousGeneration + 1, 'replacement must advance the generation by exactly one')
+
+const retiredBindingDataSchema = z.object({
+  binding: retiredBindingSchema,
+  previousSessionId: sessionIdSchema,
+  previousGeneration: bindingGenerationSchema,
+}).strict().refine(data => data.binding.currentSessionId === data.previousSessionId && data.binding.generation === data.previousGeneration, 'retirement must keep the Session and generation of the previous Binding')
+
 /** Closed Agent Team operation union before occurrence stamping. */
 const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
   z.object({
@@ -547,6 +571,18 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-binding-created'),
     data: z.object({ binding: createdBindingSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-binding-replaced'),
+    data: replacedBindingDataSchema,
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-binding-retired'),
+    data: retiredBindingDataSchema,
   }).strict(),
   z.object({
     ...operationBase,
