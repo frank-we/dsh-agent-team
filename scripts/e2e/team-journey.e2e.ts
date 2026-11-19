@@ -420,7 +420,14 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await page.getByRole('menuitem', { name: '编辑 Agent' }).click()
   const agentEditor = page.getByRole('dialog', { name: '编辑 Agent' })
   await agentEditor.waitFor()
-  await expect.poll(() => agentEditor.getByRole('button', { name: '移除' }).count()).toBe(0)
+  // Drafted tools render as one removable tag per selected row; the tag list
+  // exists once the tool selection projection has landed, and the removal
+  // buttons must match its rows one for one. Both counts presume the member
+  // holds at least one tool.
+  await expect.poll(() => agentEditor.locator('[data-team-tool-selection] [role="list"]').count()).toBe(1)
+  await expect.poll(() => agentEditor.locator('[data-team-tool-selection] [role="listitem"]').count()).toBeGreaterThan(0)
+  const draftedToolRows = await agentEditor.locator('[data-team-tool-selection] [role="listitem"]').count()
+  expect(await agentEditor.getByRole('button', { name: '移除' }).count()).toBe(draftedToolRows)
   await expect.poll(() => agentEditor.getByRole('button', { name: '添加' }).count()).toBe(0)
   // The picker lists the Host catalog grouped by provider with no live Session
   // round-trip.

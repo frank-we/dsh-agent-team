@@ -234,8 +234,14 @@
 }
 
 .dialogContent {
-  max-height: min(80vh, 720px);
+  max-height: min(70vh, 560px);
   overflow-y: auto;
+}
+
+/* The edit-Agent dialog alone reads taller than the other five users of the shared .dialogContent: the two-pane
+   form needs the extra room, and scoping keeps the create and archive dialogs at their published sizes. */
+.editorDialog .dialogContent {
+  max-height: min(80vh, 720px);
 }
 
 @media (max-width: 600px) {
@@ -243,16 +249,26 @@
     max-height: calc(100vh - 180px);
   }
 
+  /* Same value as the shared rule above, restated per descendant: the scoped
+     desktop cap must not out-cascade the narrow branch at 390. */
+  .editorDialog .dialogContent {
+    max-height: calc(100vh - 180px);
+  }
+
   .memberPicker,
   .toolPicker {
+    max-height: 180px;
+  }
+
+  .editorDialog .toolPicker {
     max-height: 260px;
   }
 }
 
-/* The edit-Agent dialog reads wider and taller than the shared 380px card: its two-pane form lays out a searchable,
-   scrollable directory that long names and descriptions must not squeeze. Width and height only move this dialog —
-   create dialogs and the shared Modal keep their published sizes; at 390 the card already fills the viewport, so the
-   narrow branch grows no further and never trades height for horizontal overflow. */
+/* The edit-Agent dialog reads wider than the shared 380px card: its two-pane form lays out a searchable, scrollable
+   directory that long names and descriptions must not squeeze. Width and height only move this dialog — create
+   dialogs and the shared Modal keep their published sizes; at 390 the card already fills the viewport, so the narrow
+   branch grows no further and never trades height for horizontal overflow. */
 .editorDialog {
   width: min(880px, 100%);
 }
