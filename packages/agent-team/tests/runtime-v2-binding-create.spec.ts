@@ -7,6 +7,7 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
 import { addLedgerMember, agentTeamHumanActor, alpha, beta, harness, ledgerAtBoot, requestId, sqliteHarness } from './helpers/host-harness.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
+import { agentTeamOperationSchema } from '../src/spec.ts'
 import type { AgentTeamHostActor } from '../src/types.ts'
 import type { AgentTeamMemberId } from '../src/types/entities.ts'
 import type { AgentTeamOperation, AgentTeamOperationId } from '../src/types.ts'
@@ -166,6 +167,38 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
       expect(operationCount(ledger)).toBe(head + 1)
       const winner = bindingOf(ledgerAtBoot(test), member.memberId, alpha)
       expect([sessionOf('session:race-a'), sessionOf('session:race-b')]).toContain(winner?.currentSessionId)
+    } finally { await cleanup(test) }
+  })
+
+  it('pins the creation record through the real operation parser: generation 1, state active, no unknown fields', async () => {
+    const test = await harness()
+    try {
+      const ledger = ledgerAtBoot(test)
+      const { member } = await addLedgerMember(ledger, undefined)
+      await ledger.createExecutionBinding({ requestId: requestId('bind-contract'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      const record = [...test.facility.get('agent_team')!.table('operations').entries()]
+        .map(([, operation]) => operation as AgentTeamOperation)
+        .find(operation => operation.kind === 'team/member-binding-created')
+      if (record === undefined || record.kind !== 'team/member-binding-created') throw new Error('the Binding record must be on the medium')
+      expect(agentTeamOperationSchema.safeParse(record).success, 'the committed creation record must parse').toBe(true)
+
+      const withBinding = (patch: Record<string, unknown>) => ({ ...record, data: { binding: { ...record.data.binding, ...patch } } })
+      const rejected = [
+        { generation: 2 },
+        { generation: 0 },
+        { generation: 1.5 },
+        { state: 'suspended' },
+        { state: 'retired' },
+        { generationTwin: 1 },
+        { memberId: 'not-a-member' },
+      ]
+      for (const patch of rejected) {
+        expect(agentTeamOperationSchema.safeParse(withBinding(patch)).success, `creation must reject ${JSON.stringify(patch)}`).toBe(false)
+      }
+      const withExtra = { ...record, data: { ...record.data, binding: { ...record.data.binding, unexpected: true } } }
+      expect(agentTeamOperationSchema.safeParse(withExtra).success, 'creation must reject an unknown Binding field').toBe(false)
+      const withTopLevel = { ...record, unexpected: true }
+      expect(agentTeamOperationSchema.safeParse(withTopLevel).success, 'creation must reject an unknown operation field').toBe(false)
     } finally { await cleanup(test) }
   })
 
