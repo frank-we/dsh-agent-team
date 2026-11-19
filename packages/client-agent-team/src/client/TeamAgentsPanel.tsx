@@ -20,6 +20,14 @@ import { TeamAgentImport } from './TeamAgentImport.tsx'
 import createCss from './create.module.css'
 import css from './sidebar.module.css'
 
+/**
+ * How long an archive/withdraw request may stay in flight before the dialog admits it is stuck.
+ * Nothing below the Client bounds this call: the Remote declares no cancellation `signal`, and the
+ * transport's only settle paths are a response, a socket failure, or a mount abort. A request can
+ * therefore outlive its usefulness without ever rejecting, and the dialog must not be the trap.
+ */
+export const ARCHIVE_STALL_MS = 20_000
+
 interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly loadMembers: TeamSidebarProps['loadMembers']
   readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
@@ -303,8 +311,16 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   const [archiving, setArchiving] = useState(false)
   const [rowAlert, setRowAlert] = useState<string>()
   const [archivePending, setArchivePending] = useState(false)
+  const [archiveStalled, setArchiveStalled] = useState(false)
   const archiveRequest = useRef<ReturnType<typeof mintRequestId>>()
   const withdrawing = workspaceId !== status.member.workspaceId
+  /** A stalled request admits no dismissal: closing would drop the escape and leave a duplicate-submit window. */
+  const archiveLocked = archivePending && !archiveStalled
+  useEffect(() => {
+    if (!archivePending) return
+    const timer = setTimeout(() => { setArchiveStalled(true) }, ARCHIVE_STALL_MS)
+    return () => { clearTimeout(timer) }
+  }, [archivePending])
   // The Host steers a live session, rebuilds an orphaned composition, or re-runs a failed activation.
   const recover = async (): Promise<void> => {
     try {
@@ -333,6 +349,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   const archive = async (): Promise<void> => {
     if (archivePending) return
     setArchivePending(true)
+    setArchiveStalled(false)
     setRowAlert(undefined)
     archiveRequest.current ??= mintRequestId()
     const request = { requestId: archiveRequest.current, memberId: status.member.memberId }
@@ -346,6 +363,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       setRowAlert(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setArchivePending(false)
+      setArchiveStalled(false)
     }
   }
   return (
@@ -381,12 +399,12 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       {archiving && (
         <Modal
           open
-          onClose={() => { if (!archivePending) setArchiving(false) }}
+          onClose={() => { if (!archiveLocked) setArchiving(false) }}
           title={t(withdrawing ? 'withdrawAgentTitle' : 'archiveAgentTitle', { name: status.member.handle })}
           closeLabel={t('close')}
           contentClassName={createCss.dialogContent!}
           footer={<>
-            <Button variant="outline" disabled={archivePending} onClick={() => { setArchiving(false) }}>{t('cancel')}</Button>
+            <Button variant="outline" disabled={archiveLocked} onClick={() => { setArchiving(false) }}>{t('cancel')}</Button>
             <Button variant="primary" disabled={archivePending} onClick={() => { void archive() }}>{t(withdrawing ? 'withdrawAgent' : 'archiveAgentConfirm')}</Button>
           </>}
         >
