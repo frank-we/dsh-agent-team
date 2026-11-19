@@ -215,3 +215,29 @@ describe('confirmation window versus running flight', () => {
     await b.runtime.dispose()
   })
 })
+
+describe('a successor window never inherits a stale lock', () => {
+  it('lets a new confirmation submit after a settled success whose roster refresh is still pending', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openArchive(b)
+    await b.changeSubscriptionsReady()
+    // The archive itself commits; the follow-up roster read is what stalls, then fails.
+    const refresh = Promise.withResolvers<{ readonly ok: false; readonly error: { readonly message: string } }>()
+    b.members.mockReturnValue(refresh.promise as never)
+    fireEvent.click(confirmOf(dialog))
+    await waitFor(() => expect(document.body.contains(dialog)).toBe(false))
+    // The row is still on screen because its refresh never landed, so the window can be opened again.
+    const next = await openArchive(b)
+    const first = b.archiveMember.mock.calls[0]![0]
+    refresh.resolve({ ok: false, error: { message: 'roster read offline' } })
+    await waitFor(() => expect(b.view.getByRole('alert').textContent).toContain('roster read offline'))
+    expect(document.body.contains(next)).toBe(true)
+    // No request is pending any more, so the successor must be submittable — and under its own identity.
+    await waitFor(() => expect(confirmOf(next).hasAttribute('disabled')).toBe(false))
+    b.archiveMember.mockResolvedValueOnce({ ok: false, error: { message: 'already archived' } } as never)
+    fireEvent.click(confirmOf(next))
+    await waitFor(() => expect(b.archiveMember).toHaveBeenCalledTimes(2))
+    expect(b.archiveMember.mock.calls[1]![0].requestId).not.toBe(first.requestId)
+    await b.runtime.dispose()
+  })
+})

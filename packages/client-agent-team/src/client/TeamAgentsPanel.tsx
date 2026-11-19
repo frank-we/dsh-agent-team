@@ -340,9 +340,17 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
     const timer = setTimeout(() => { setArchiveStalled(true) }, remaining)
     return () => { clearTimeout(timer) }
   }, [archivePending])
-  /** Open the confirmation window: it observes the flight already running, or starts as a new intent. */
+  /**
+   * Open the confirmation window: it observes the flight already running, or starts as a new intent. The pending
+   * lock is re-derived from the coordinator, never inherited: a previous window's finalizer that skips on identity
+   * must not leave a successor locked with no request behind it.
+   */
   const openArchive = (): void => {
-    intentId.current = departures?.flight(departureKey)?.requestId ?? mintRequestId()
+    const flight = departures?.flight(departureKey)
+    intentId.current = flight?.requestId ?? mintRequestId()
+    observedFlight.current = flight
+    setArchivePending(flight !== undefined)
+    setArchiveStalled(flight === undefined ? false : Date.now() - flight.startedAt >= ARCHIVE_STALL_MS)
     setArchiving(true)
   }
   /** Close the window. A settled window ends its intent; a pending one only stops being watched. */
