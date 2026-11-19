@@ -2328,12 +2328,15 @@ export default class AgentTeam extends TypertRemoteService {
           throw new Error(`the context recycle is refused: this Member now owns jobs that would not survive the switch (${blockingJobs.join(', ')})`)
         }
       }
-      const commit = (inputFromSeq?: SessionLogOffset) => this.requireLedger().recycleMemberSession({
+      const bound = this.requireLedger().executionBindingOf(memberId, stored.workspaceId)
+      if (bound === undefined || bound.state !== 'active') throw new Error(`Agent Member '${stored.handle}' holds no active Binding to recycle in Workspace '${stored.workspaceId}'`)
+      const commit = (inputFromSeq?: SessionLogOffset) => this.requireLedger().recycleExecutionBinding({
         requestId: plan.requestId,
         workspaceId: stored.workspaceId,
         memberId,
-        previousSessionId: plan.previousSessionId,
-        newSessionId: plan.newSessionId,
+        expectedSessionId: bound.currentSessionId,
+        expectedGeneration: bound.generation,
+        sessionId: plan.newSessionId,
         actor: agentTeamHostActor(),
         ...(inputFromSeq === undefined ? {} : { inputFromSeq }),
       })
@@ -2345,19 +2348,22 @@ export default class AgentTeam extends TypertRemoteService {
         active.agent.cancel({ kind: 'disposed' }, { keepInbox: true })
         return result
       })
-      await this.executionBindings.ensure({ memberId, workspaceId: stored.workspaceId, sessionId: plan.newSessionId })
       this.emitCommitted(recycled.value.receipt)
       if (active === undefined) await this.archiveRetiredSession(plan.previousSessionId)
       else await this.retireMemberGeneration(memberId, active, plan.previousSessionId)
       // Linear succession: the new Session's lineage parent is the one it
       // replaces. Activation defers the Inbox wake until input replay completes.
-      await this.activateMember(recycled.value.member, undefined, undefined, plan.previousSessionId, { deferNotify: true })
+      const successor = this.requireLedger().getMember(memberId)
+      if (successor === undefined || successor.sessionId !== plan.newSessionId) {
+        throw new Error(`Agent Member '${stored.handle}' committed a Binding whose Member record does not name its successor`)
+      }
+      await this.activateMember(successor, undefined, undefined, plan.previousSessionId, { deferNotify: true })
       const reactivated = this.handles.get(memberId)
       if (reactivated === undefined) {
         throw new Error(`Agent Member '${stored.handle}' failed to activate its next context: ${this.memberFailures.get(memberId)?.activation ?? 'unknown error'}`)
       }
-      const notifications = this.requireLedger().notificationFacts(recycled.value.member.memberId)
-      if (notifications.length > 0 || this.requireLedger().mainNotificationFacts(recycled.value.member.memberId).length > 0) {
+      const notifications = this.requireLedger().notificationFacts(memberId)
+      if (notifications.length > 0 || this.requireLedger().mainNotificationFacts(memberId).length > 0) {
         this.notifyMember(reactivated.agent, {
           kind: 'transition',
           requestId: plan.requestId,
@@ -2509,7 +2515,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   executionBinding(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamWorkspaceExecutionBinding | undefined {
-    return this.executionBindings.read(memberId, workspaceId)
+    return this.ledger?.executionBindingOf(memberId, workspaceId)
   }
 
   profileRevisionOf(memberId: AgentTeamMemberId): AgentTeamProfileRevision | undefined {
@@ -4281,10 +4287,7 @@ export default class AgentTeam extends TypertRemoteService {
       // A restart or resume meets the same wake boundary a message does: a cold stored generation is replaced instead of resumed.
       // A planned activation of a successor (`forkedFrom`) never re-decides; the swap that built it already did.
       if (forkedFrom === undefined && persisted) {
-        if (this.executionBinding(member.memberId, member.workspaceId) === undefined) {
-          const projected = new AgentTeamLegacyProjector(member.workspaceId).project(member)
-          await this.executionBindings.create({ memberId: projected.memberId, workspaceId: projected.workspaceId, sessionId: projected.currentSessionId })
-        }
+        await new AgentTeamLegacyProjector(member.workspaceId).adopt(this.requireLedger(), member.memberId)
         const plan = await this.planWakeForMember(member, undefined)
         if (plan.action === 'recycle') {
           this.ctx.logger.info(`agent-team: activating ${this.memberScope(member.memberId, member.sessionId)} swaps its cold generation: idle ${plan.idleMs}ms over ${plan.thresholds.idleMs}ms, context ${plan.contextTokens} over ${plan.thresholds.minContextTokens}`)
@@ -4548,8 +4551,8 @@ export default class AgentTeam extends TypertRemoteService {
         this.abandonActivation(member, created, setupAdmission, selected, toolPolicyScope)
         return
       }
+      await new AgentTeamLegacyProjector(member.workspaceId).adopt(this.requireLedger(), member.memberId)
       this.handles.set(member.memberId, created)
-      await this.executionBindings.ensure({ memberId: member.memberId, workspaceId: member.workspaceId, sessionId: member.sessionId })
       this.optionalTools.schedule(member.memberId)
       this.memberIdle.status(member.memberId, created.agent.status, Date.now())
       this.modelSelections.set(member.memberId, selectionRef)

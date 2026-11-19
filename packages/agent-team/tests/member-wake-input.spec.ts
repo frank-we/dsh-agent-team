@@ -30,7 +30,7 @@ describe('Agent Team wake-slot swap input across the commit (ticket 05)', () => 
     const entered = Promise.withResolvers<void>()
     const gate = Promise.withResolvers<Error | undefined>()
     const spy = vi.spyOn(table, 'put').mockImplementation(async (key, value) => {
-      if (value.kind === 'team/member-session-recycled') {
+      if (value.kind === 'team/member-binding-recycled') {
         entered.resolve()
         const failure = await gate.promise
         if (failure !== undefined) throw failure

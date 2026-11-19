@@ -314,6 +314,7 @@ const memberBindingRecycled: Op<'team/member-binding-recycled'> = {
   kind: 'team/member-binding-recycled',
   data: {
     binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-successor' as SessionId, generation: 2, state: 'active' },
+    member: { ...fixtureMember, sessionId: 'session:protocol-binding-successor' as SessionId },
     previousSessionId: 'session:protocol-binding' as SessionId,
     previousGeneration: 1,
     inputFromSeq: 0 as SessionLogOffset,

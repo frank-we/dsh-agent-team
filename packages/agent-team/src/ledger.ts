@@ -2097,6 +2097,7 @@ export class AgentTeamLedger {
             currentSessionId: request.sessionId, generation, state: 'active' as const,
           }),
           previousSessionId: held.currentSessionId, previousGeneration: held.generation,
+          member: Object.freeze({ ...member, sessionId: request.sessionId }),
           ...(request.inputFromSeq === undefined ? {} : { inputFromSeq: request.inputFromSeq }),
         }),
       })
@@ -4084,6 +4085,7 @@ export class AgentTeamLedger {
       case 'team/member-session-renewed':
       case 'team/member-session-rolled-over':
       case 'team/member-session-recycled':
+      case 'team/member-binding-recycled':
       case 'team/member-updated':
       case 'team/member-model-target-submitted':
       case 'team/member-tool-selection-submitted':
@@ -4103,7 +4105,6 @@ export class AgentTeamLedger {
       case 'team/member-binding-created':
       case 'team/member-binding-replaced':
       case 'team/member-binding-retired':
-      case 'team/member-binding-recycled':
         return [{ kind: 'workspace', workspaceId: operation.data.binding.workspaceId }]
       case 'team/member-workspace-left':
         return this.withReleasedActivityScopes(
@@ -5204,16 +5205,19 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-binding-recycled') {
-      const { binding, previousSessionId, previousGeneration, inputFromSeq } = operation.data
+      const { binding, member, previousSessionId, previousGeneration, inputFromSeq } = operation.data
       if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Binding recycling authority')
-      const member = projection.members.get(binding.memberId)
+      const priorMember = projection.members.get(binding.memberId)
       const prior = projection.executionBindings.get(bindingKey(binding.memberId, binding.workspaceId))
-      if (member === undefined || member.state !== 'enabled' || member.workspaceId !== binding.workspaceId
+      if (priorMember === undefined || priorMember.state !== 'enabled' || priorMember.workspaceId !== binding.workspaceId
         || !this.participatesInFrom(projection, binding.memberId, binding.workspaceId)
         || prior === undefined || prior.state !== 'active'
         || prior.currentSessionId !== previousSessionId || prior.generation !== previousGeneration
         || binding.state !== 'active' || binding.generation !== previousGeneration + 1
         || binding.currentSessionId === previousSessionId
+        || member.memberId !== binding.memberId || member.workspaceId !== binding.workspaceId
+        || member.sessionId !== binding.currentSessionId
+        || !isDeepStrictEqual(member, { ...priorMember, sessionId: binding.currentSessionId })
         || (inputFromSeq !== undefined && (!Number.isSafeInteger(inputFromSeq) || inputFromSeq < 0))) {
         throw new Error('invalid Member Binding recycling')
       }
@@ -5887,9 +5891,14 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-binding-recycled') {
-      const { binding } = operation.data
+      const { binding, member, previousSessionId, inputFromSeq } = operation.data
       target.executionBindings.set(bindingKey(binding.memberId, binding.workspaceId), binding)
       target.bindingRecycles.set(bindingKey(binding.memberId, binding.workspaceId), operation)
+      target.members.set(member.memberId, member)
+      target.sessionTransitions.set(member.memberId, {
+        previousSessionId,
+        ...(inputFromSeq === undefined ? {} : { inputFromSeq }),
+      })
       return
     }
     assertUnhandledKind(operation)

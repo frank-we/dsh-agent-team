@@ -7,12 +7,29 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamAgentMember } from '../src/types/entities.ts'
 import type { WakeRecyclePlan } from '../src/wake-recycle.ts'
 import { bootMemberHarness, ScriptedAdapter, textResponse, requestId, type MemberBootResult } from './helpers/member-harness.ts'
+import { agentTeamHostActor } from '../src/ledger.ts'
 
 interface WakePlanning {
   planWakeForMember(member: AgentTeamAgentMember, agent: Agent | undefined): Promise<WakeRecyclePlan>
 }
 
 const planner = (boot: MemberBootResult): WakePlanning => boot.ctx.agentTeam as unknown as WakePlanning
+
+/** The one durable Binding authority: the in-memory ledger is no longer a read or write path. */
+const durableBindings = (boot: MemberBootResult) => {
+  const ledger = boot.ctx.agentTeam['ledger']!
+  const expected = (memberId: AgentTeamAgentMember['memberId'], workspaceId: WorkspaceId) => {
+    const held = ledger.executionBindingOf(memberId, workspaceId)
+    if (held === undefined) throw new Error(`the durable Binding must exist before a mid-read mutation`)
+    return { actor: agentTeamHostActor(), memberId, workspaceId, expectedSessionId: held.currentSessionId, expectedGeneration: held.generation }
+  }
+  return {
+    replace: (memberId: AgentTeamAgentMember['memberId'], workspaceId: WorkspaceId, sessionId: SessionId, id: string) =>
+      ledger.replaceExecutionBinding({ ...expected(memberId, workspaceId), requestId: requestId(id), sessionId }),
+    retire: (memberId: AgentTeamAgentMember['memberId'], workspaceId: WorkspaceId, id: string) =>
+      ledger.retireExecutionBinding({ ...expected(memberId, workspaceId), requestId: requestId(id) }),
+  }
+}
 
 async function activeMember(boot: MemberBootResult): Promise<AgentTeamAgentMember> {
   const added = await boot.ctx.agentTeam.addMember({
@@ -129,10 +146,7 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     const noBinding = await planner(boot).planWakeForMember(elsewhere, undefined)
     expect(noBinding).toEqual({ action: 'resume', reason: 'facts_unavailable' })
 
-    const bindings = boot.ctx.agentTeam['executionBindings'] as unknown as {
-      retire(request: { memberId: AgentTeamAgentMember['memberId']; workspaceId: WorkspaceId }): Promise<unknown>
-    }
-    await bindings.retire({ memberId: member.memberId, workspaceId: boot.workspaceId })
+    await durableBindings(boot).retire(member.memberId, boot.workspaceId, 'wake-reader-retire')
     const retired = await planner(boot).planWakeForMember(member, undefined)
     expect(retired).toEqual({ action: 'resume', reason: 'facts_unavailable' })
 
@@ -144,9 +158,6 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
   it('drops the plan when the same Session is re-bound to a new generation during the read', async () => {
     const { boot, member, sessionId } = await coldBoot()
     boot.pressureState.bySession.set(sessionId, 130_000)
-    const bindings = boot.ctx.agentTeam['executionBindings'] as unknown as {
-      replace(request: { memberId: AgentTeamAgentMember['memberId']; workspaceId: WorkspaceId; sessionId: SessionId }): Promise<unknown>
-    }
     const gated = gatedPlan(boot, member, sessionId)
 
     const unchanged = await gated()
@@ -154,7 +165,7 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     expect(unchanged.plan.action).toBe('recycle')
 
     const generationOnly = await gated(async () => {
-      await bindings.replace({ memberId: member.memberId, workspaceId: boot.workspaceId, sessionId })
+      await durableBindings(boot).replace(member.memberId, boot.workspaceId, sessionId, 'wake-reader-generation-only')
     })
     expect(generationOnly.entered).toBe(true)
     expect(generationOnly.plan).toEqual({ action: 'resume', reason: 'facts_unavailable' })
@@ -164,14 +175,11 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
   it('drops the plan when the Binding moved to another Session during the read', async () => {
     const { boot, member, sessionId } = await coldBoot()
     boot.pressureState.bySession.set(sessionId, 130_000)
-    const bindings = boot.ctx.agentTeam['executionBindings'] as unknown as {
-      replace(request: { memberId: AgentTeamAgentMember['memberId']; workspaceId: WorkspaceId; sessionId: SessionId }): Promise<unknown>
-    }
     const gated = gatedPlan(boot, member, sessionId)
     const successor = SessionId('agent-team-recycle-during-read')
 
     const moved = await gated(async () => {
-      await bindings.replace({ memberId: member.memberId, workspaceId: boot.workspaceId, sessionId: successor })
+      await durableBindings(boot).replace(member.memberId, boot.workspaceId, successor, 'wake-reader-moved-during-read')
     })
     expect(moved.entered).toBe(true)
     expect(moved.plan).toEqual({ action: 'resume', reason: 'facts_unavailable' })
@@ -181,13 +189,10 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
   it('drops the plan when the Binding is retired during the read', async () => {
     const { boot, member, sessionId } = await coldBoot()
     boot.pressureState.bySession.set(sessionId, 130_000)
-    const bindings = boot.ctx.agentTeam['executionBindings'] as unknown as {
-      retire(request: { memberId: AgentTeamAgentMember['memberId']; workspaceId: WorkspaceId }): Promise<unknown>
-    }
     const gated = gatedPlan(boot, member, sessionId)
 
     const stateOnly = await gated(async () => {
-      await bindings.retire({ memberId: member.memberId, workspaceId: boot.workspaceId })
+      await durableBindings(boot).retire(member.memberId, boot.workspaceId, 'wake-reader-retire-during-read')
     })
     expect(stateOnly.entered).toBe(true)
     expect(stateOnly.plan).toEqual({ action: 'resume', reason: 'facts_unavailable' })
