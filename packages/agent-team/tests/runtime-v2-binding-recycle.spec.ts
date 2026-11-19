@@ -43,6 +43,11 @@ const recordOf = (test: TeamHarness, kind: AgentTeamOperation['kind']): Recorded
 const bindingKinds = (test: TeamHarness): string[] => recordsOf(test)
   .map(([, operation]) => operation.kind).filter(kind => kind.startsWith('team/member-binding-'))
 
+/** The records one recycled commit must never produce: a legacy Session swap or a second Binding write. */
+const substituteWrites = (test: TeamHarness): string[] => recordsOf(test)
+  .map(([, operation]) => operation.kind)
+  .filter(kind => kind === 'team/member-session-recycled' || kind === 'team/member-binding-replaced')
+
 /** Size of every projection index a Binding recycle must never touch. */
 const otherFacts = (ledger: AgentTeamLedger) => {
   const { state } = ledger as unknown as { readonly state: {
@@ -100,6 +105,7 @@ describe('durable origin Binding recycle with input recovery', () => {
       expect(transition!.targetSessionId, 'target and previous are different facts').not.toBe(transition!.previousSessionId)
       expect(cold.status().operationCount).toBe(head + 1)
       expect(bindingKinds(test)).toEqual(['team/member-binding-created', 'team/member-binding-recycled'])
+      expect(substituteWrites(test), 'one recycle is one record: no legacy Session swap and no extra replacement stand in for it').toEqual([])
       cold.validate()
 
       const again = await ledger.recycleExecutionBinding(request)
@@ -622,6 +628,7 @@ describe('durable origin Binding recycle with input recovery', () => {
         workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next'), inputFromSeq: offset(11) })
       const kinds = bindingKinds(first)
       expect(kinds).toEqual(['team/member-binding-created', 'team/member-binding-recycled'])
+      expect(substituteWrites(first), 'the recycle is not spelled as a legacy swap plus an extra replacement').toEqual([])
       await first.fiber.dispose(); await first.facility.closeAll(); await first.backend.close()
 
       const second = await sqliteHarness(path)
