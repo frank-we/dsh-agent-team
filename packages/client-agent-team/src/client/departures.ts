@@ -9,7 +9,9 @@
  * hands its outcome to whoever is looking at the row now.
  *
  * The coordinator belongs to the Client instance (one per `ctx`), never to a row and never to module state: a
- * reload must not inherit a request identity from an earlier page.
+ * reload must not inherit a request identity from an earlier page. It owns **only unsettled flights**: once a call
+ * settles, the identity belongs to the confirmation window that made it, so a later confirmation is a new intent
+ * rather than a replay of an older one.
  */
 import type {
   AgentTeamArchiveMemberRequest,
@@ -57,31 +59,25 @@ export function departureCoordinator(owner: object): DepartureCoordinator {
   return coordinator
 }
 
-/** @returns a coordinator holding only this instance's flights and retry identities. */
+/** @returns a coordinator holding only this instance's unsettled flights. */
 function createDepartureCoordinator(): DepartureCoordinator {
   const flights = new Map<string, DepartureFlight>()
-  /** The identity a settled failure left behind, so a retry replays it instead of minting a second write. */
-  const retries = new Map<string, AgentTeamRequestId>()
   return {
     depart<Res>(key: string, requestId: AgentTeamRequestId, start: (requestId: AgentTeamRequestId) => Promise<Res>): Promise<Res> {
       const running = flights.get(key)
       if (running !== undefined) return running.promise as Promise<Res>
-      const identity = retries.get(key) ?? requestId
-      const promise: Promise<Res> = start(identity)
-      const flight: DepartureFlight = { requestId: identity, startedAt: Date.now(), promise }
+      // A synchronous throw leaves the same evidence an async rejection would: one settled flight, no orphan lock.
+      let promise: Promise<Res>
+      try {
+        promise = start(requestId)
+      } catch (error) {
+        promise = Promise.reject(error)
+      }
+      const flight: DepartureFlight = { requestId, startedAt: Date.now(), promise }
       flights.set(key, flight)
-      void promise.then(
-        (result) => {
-          if (flights.get(key) === flight) flights.delete(key)
-          // A business refusal is a failure: its request id stays armed for the retry the dialog offers.
-          if (isRefusal(result)) retries.set(key, identity)
-          else retries.delete(key)
-        },
-        () => {
-          if (flights.get(key) === flight) flights.delete(key)
-          retries.set(key, identity)
-        },
-      )
+      // Only this exact flight is removed, so a successor started from its own settlement survives.
+      const settle = (): void => { if (flights.get(key) === flight) flights.delete(key) }
+      void promise.then(settle, settle)
       return promise
     },
     flight(key) {
@@ -90,16 +86,12 @@ function createDepartureCoordinator(): DepartureCoordinator {
   }
 }
 
-/** A Remote answer that carried a failure, as opposed to a value. */
-function isRefusal(result: unknown): boolean {
-  return typeof result === 'object' && result !== null && (result as { readonly ok?: unknown }).ok === false
-}
-
 /**
  * Wrap a departure Remote so every caller for the same Member shares the one call in flight.
  *
- * The caller's `requestId` is honoured for the first submission and ignored afterwards; the coordinator owns the
- * identity from then on. The wrapped function is registered so a row can recover the coordinator without a new prop.
+ * A request that arrives while a flight is running joins it and its own `requestId` is ignored for that duration; a
+ * request that arrives with no flight starts a new call under **its own** identity. The wrapped function is
+ * registered so a row can recover the coordinator without a new prop.
  * @param owner - the Client context owning the coordinator.
  * @param call - the Remote call to wrap.
  * @param keyOf - the departure identity of one request.

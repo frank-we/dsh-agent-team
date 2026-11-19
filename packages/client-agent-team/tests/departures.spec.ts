@@ -51,36 +51,31 @@ describe('departure coordinator', () => {
     expect(remote.mock).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps a settled failure armed so the retry replays the same identity, and clears it after success', async () => {
+  // A settled flight owns no identity: the coordinator never rewrites the caller's id, so a caller that arrives
+  // with no flight running starts under its own. The confirmation window is what replays a retry (see the client
+  // spec); the superseded case asserted the opposite and was the reachable false success of #110 round two.
+  it('lets a settled failure free the key, so the next submission keeps its own identity', async () => {
     const owner = {}
     const remote = deferredCall<AgentTeamArchiveMemberRequest>()
     const archive = withDepartures<AgentTeamArchiveMemberRequest, { readonly ok: boolean }>(owner, remote.call, archiveKey)
     const first = archive(archiveOf('r1', 'member:builder'))
     await Promise.resolve()
     remote.settle('refused')
-    await first
-    // A retry after a refusal is a new call that replays the refused identity.
-    const retry = archive(archiveOf('r2', 'member:builder'))
-    expect(remote.call).toHaveBeenCalledTimes(2)
-    expect(remote.mock.mock.calls[1]![0].requestId).toBe('r1')
-    await Promise.resolve()
-    remote.settle('ok')
-    await retry
-    // After success the identity is spent: the next departure mints its own.
-    void archive(archiveOf('r3', 'member:builder'))
-    expect(remote.mock.mock.calls[2]![0].requestId).toBe('r3')
+    await expect(first).resolves.toEqual(refused())
+    void archive(archiveOf('r2', 'member:builder'))
+    expect(remote.mock).toHaveBeenCalledTimes(2)
+    expect(remote.mock.mock.calls[1]![0].requestId).toBe('r2')
   })
 
-  it('also arms the identity when the call throws instead of refusing', async () => {
+  it('surfaces a synchronous throw as a settled rejection and frees the key', async () => {
     const owner = {}
-    const remote = deferredCall<AgentTeamArchiveMemberRequest>()
-    const archive = withDepartures<AgentTeamArchiveMemberRequest, { readonly ok: boolean }>(owner, remote.call, archiveKey)
-    const first = archive(archiveOf('r1', 'member:builder'))
-    await Promise.resolve()
-    remote.settle('throw')
-    await expect(first).rejects.toThrow('transport died')
+    const throwing = vi.fn((_request: AgentTeamArchiveMemberRequest) => { throw new Error('transport died') })
+    const archive = withDepartures<AgentTeamArchiveMemberRequest, { readonly ok: boolean }>(owner, throwing as never, archiveKey)
+    await expect(archive(archiveOf('r1', 'member:builder'))).rejects.toThrow('transport died')
+    // Nothing is left in flight: a fresh submission takes its own identity instead of joining a dead one.
+    expect(departuresOf(archive as never)!.flight(archiveKey({ memberId: 'member:builder' }))).toBeUndefined()
     void archive(archiveOf('r2', 'member:builder'))
-    expect(remote.mock.mock.calls[1]![0].requestId).toBe('r1')
+    expect(throwing.mock.calls[1]![0].requestId).toBe('r2')
   })
 
   it('never folds a withdraw into an archive, or one Workspace into another', async () => {

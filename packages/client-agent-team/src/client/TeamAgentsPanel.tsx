@@ -18,7 +18,7 @@ import { TeamSidebarSection } from './TeamSidebarSection.tsx'
 import { AgentEditorDialog, ModelPickerField, sameModel, warmModelCatalog } from './TeamMemberEditor.tsx'
 import { TeamAgentImport } from './TeamAgentImport.tsx'
 import createCss from './create.module.css'
-import { archiveKey, departuresOf, withdrawKey } from './departures.ts'
+import { archiveKey, departuresOf, withdrawKey, type DepartureFlight } from './departures.ts'
 import css from './sidebar.module.css'
 
 /**
@@ -50,6 +50,9 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
 }
 
 type MemberSessionId = AgentTeamClientMemberStatus['member']['sessionId']
+
+/** Both departure Remotes answer a `RemoteResult`; a failure always carries its message. */
+type AggregateDepartureResult = Awaited<ReturnType<TeamSidebarProps['archiveMember']>> | Awaited<ReturnType<TeamSidebarProps['leaveWorkspace']>>
 
 type RolloverFollow =
   | { readonly kind: 'idle' }
@@ -313,6 +316,10 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   const [rowAlert, setRowAlert] = useState<string>()
   const [archivePending, setArchivePending] = useState(false)
   const [archiveStalled, setArchiveStalled] = useState(false)
+  /** The request id this confirmation window owns: a retry inside the window replays it, a new window mints another. */
+  const intentId = useRef<ReturnType<typeof mintRequestId>>()
+  /** The flight this row is observing, so a late settlement only writes to the window that is still looking. */
+  const observedFlight = useRef<DepartureFlight>()
   const withdrawing = workspaceId !== status.member.workspaceId
   const departureKey = withdrawing
     ? withdrawKey({ workspaceId, memberId: status.member.memberId })
@@ -324,11 +331,25 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
    * leave; the submission itself stays refused for as long as the flight lives.
    */
   const archiveLocked = archivePending && !archiveStalled
+  // The window is counted from the request's own start, so a remount inherits the remaining time instead of a new one.
   useEffect(() => {
     if (!archivePending) return
-    const timer = setTimeout(() => { setArchiveStalled(true) }, ARCHIVE_STALL_MS)
+    const startedAt = observedFlight.current?.startedAt ?? Date.now()
+    const remaining = Math.max(0, startedAt + ARCHIVE_STALL_MS - Date.now())
+    if (remaining === 0) { setArchiveStalled(true); return }
+    const timer = setTimeout(() => { setArchiveStalled(true) }, remaining)
     return () => { clearTimeout(timer) }
   }, [archivePending])
+  /** Open the confirmation window: it observes the flight already running, or starts as a new intent. */
+  const openArchive = (): void => {
+    intentId.current = departures?.flight(departureKey)?.requestId ?? mintRequestId()
+    setArchiving(true)
+  }
+  /** Close the window. A settled window ends its intent; a pending one only stops being watched. */
+  const closeArchive = (): void => {
+    setArchiving(false)
+    if (!archivePending) intentId.current = undefined
+  }
   // The Host steers a live session, rebuilds an orphaned composition, or re-runs a failed activation.
   const recover = async (): Promise<void> => {
     try {
@@ -355,36 +376,54 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
     }
   }
   /** Show what a flight settled into — the same two outcomes the submitting row would have shown. */
-  const settleArchive = async (submission: Promise<{ readonly ok: boolean; readonly error?: { readonly message: string } }>): Promise<void> => {
+  /**
+   * Submit one confirmation and report its outcome to the window that is still looking.
+   * @param requestId - the identity this confirmation window owns.
+   * @param flight - the flight to await, when one is already running.
+   */
+  const settleArchive = async (
+    requestId: ReturnType<typeof mintRequestId>,
+    flight: DepartureFlight | undefined,
+  ): Promise<void> => {
+    const request = { requestId, memberId: status.member.memberId }
+    // The caller's identity is only meaningful when this submission starts the call; joining reuses the flight's.
+    const submission = (): Promise<AggregateDepartureResult> =>
+      withdrawing ? leaveWorkspace({ ...request, workspaceId }) : archiveMember(request)
+    const observed = flight ?? departures?.flight(departureKey)
+    observedFlight.current = observed
+    setArchivePending(true)
+    setArchiveStalled(false)
+    // The submission stays inside the try so a Remote that throws before returning its promise is an outcome too.
     try {
-      const result = await submission
-      if (!result.ok) throw new Error(result.error?.message ?? '')
+      const result = await (observed === undefined ? submission() : observed.promise as Promise<AggregateDepartureResult>)
+      if (!result.ok) throw new Error(result.error.message)
+      // A successor window may have opened while this awaited; only the one still looking may act.
+      if (intentId.current !== requestId) return
       setArchiving(false)
       await onUpdated()
     } catch (cause) {
+      if (intentId.current !== requestId) return
       setRowAlert(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      setArchivePending(false)
-      setArchiveStalled(false)
+      if (intentId.current === requestId) {
+        setArchivePending(false)
+        setArchiveStalled(false)
+      }
     }
   }
-  const archive = async (): Promise<void> => {
+  const archive = (): void => {
     if (archivePending) return
-    setArchivePending(true)
-    setArchiveStalled(false)
     setRowAlert(undefined)
-    // Identity belongs to the coordinator: a flight still running under this key answers with its own promise, so a
-    // second confirm after a Workspace round trip never issues a second write.
-    const request = { requestId: mintRequestId(), memberId: status.member.memberId }
-    await settleArchive(withdrawing ? leaveWorkspace({ ...request, workspaceId }) : archiveMember(request))
+    intentId.current ??= mintRequestId()
+    void settleArchive(intentId.current, departures?.flight(departureKey))
   }
-  // A row mounted after the one that submitted can still be the one the answer arrives at.
+  // A row mounted after the one that submitted keeps watching the flight that is still running.
   useEffect(() => {
     const flight = departures?.flight(departureKey)
     if (flight === undefined) return
-    setArchivePending(true)
-    if (Date.now() - flight.startedAt >= ARCHIVE_STALL_MS) setArchiveStalled(true)
-    void settleArchive(flight.promise as Promise<{ readonly ok: boolean; readonly error?: { readonly message: string } }>)
+    intentId.current = flight.requestId
+    observedFlight.current = flight
+    void settleArchive(flight.requestId, flight)
   }, [departureKey, departures])
   return (
     <>
@@ -408,7 +447,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
             ]}
             onSelect={(id) => {
               if (id === 'edit') setEditing(true)
-              else if (id === 'archive') setArchiving(true)
+              else if (id === 'archive') openArchive()
               else void recover()
             }}
             onOpenChange={setMenuOpen}
@@ -419,12 +458,12 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       {archiving && (
         <Modal
           open
-          onClose={() => { if (!archiveLocked) setArchiving(false) }}
+          onClose={() => { if (!archiveLocked) closeArchive() }}
           title={t(withdrawing ? 'withdrawAgentTitle' : 'archiveAgentTitle', { name: status.member.handle })}
           closeLabel={t('close')}
           contentClassName={createCss.dialogContent!}
           footer={<>
-            <Button variant="outline" disabled={archiveLocked} onClick={() => { setArchiving(false) }}>{t('cancel')}</Button>
+            <Button variant="outline" disabled={archiveLocked} onClick={closeArchive}>{t('cancel')}</Button>
             <Button variant="primary" disabled={archivePending} onClick={() => { void archive() }}>{t(withdrawing ? 'withdrawAgent' : 'archiveAgentConfirm')}</Button>
           </>}
         >

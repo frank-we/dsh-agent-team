@@ -151,3 +151,67 @@ describe('a departure outlives the row that submitted it', () => {
     await b.runtime.dispose()
   })
 })
+
+describe('confirmation window versus running flight', () => {
+  it('replays the window identity on a retry but mints a new one for a new confirmation', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openArchive(b)
+    b.archiveMember.mockResolvedValueOnce({ ok: false, error: { message: 'reply lost' } } as never)
+    fireEvent.click(confirmOf(dialog))
+    await within(dialog).findByRole('alert')
+    const first = b.archiveMember.mock.calls[0]![0]
+
+    // Same window: the retry replays the identity the window owns.
+    b.archiveMember.mockResolvedValueOnce({ ok: false, error: { message: 'still offline' } } as never)
+    fireEvent.click(confirmOf(dialog))
+    await waitFor(() => expect(b.archiveMember).toHaveBeenCalledTimes(2))
+    expect(b.archiveMember.mock.calls[1]![0]).toEqual(first)
+    await within(dialog).findByText('still offline')
+    await waitFor(() => { expect(within(dialog).getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(false) })
+
+    // A reopened window is a new intent: it must not inherit the settled failure's identity.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(b.view.queryByRole('dialog')).toBeNull())
+    const next = await openArchive(b)
+    b.archiveMember.mockResolvedValueOnce({ ok: true, value: {} } as never)
+    fireEvent.click(confirmOf(next))
+    await waitFor(() => expect(b.archiveMember).toHaveBeenCalledTimes(3))
+    expect(b.archiveMember.mock.calls[2]![0].requestId).not.toBe(first.requestId)
+    await b.runtime.dispose()
+  })
+
+  it('counts the stall window from the request start, not from the row that mounts later', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openArchive(b)
+    b.archiveMember.mockReturnValue(new Promise(() => {}) as never)
+    fireEvent.click(confirmOf(dialog))
+    vi.advanceTimersByTime(10_000)
+    // Collapsing the sidebar unmounts the row without touching the request.
+    fireEvent.click(b.view.getByRole('button', { name: 'Toggle fixture sidebar' }))
+    await waitFor(() => expect(document.body.contains(dialog)).toBe(false))
+    fireEvent.click(b.view.getByRole('button', { name: 'Toggle fixture sidebar' }))
+    const reopened = await openArchive(b)
+    expect(confirmOf(reopened).hasAttribute('disabled')).toBe(true)
+    // The remaining 10s, not a fresh 20s, releases the dialog.
+    vi.advanceTimersByTime(10_000)
+    await waitFor(() => { expect(within(reopened).getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(false) })
+    expect(b.archiveMember).toHaveBeenCalledTimes(1)
+    await b.runtime.dispose()
+  })
+
+  it('turns a Remote that throws before returning its promise into an immediate, retryable failure', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openArchive(b)
+    b.archiveMember.mockImplementationOnce(() => { throw new Error('client api: transport died') })
+    fireEvent.click(confirmOf(dialog))
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('transport died')
+    // The lock is released at once: this never entered a flight to stall on.
+    expect(within(dialog).getByRole('button', { name: '取消' }).hasAttribute('disabled')).toBe(false)
+    b.archiveMember.mockResolvedValueOnce({ ok: true, value: {} } as never)
+    fireEvent.click(confirmOf(dialog))
+    await waitFor(() => expect(b.archiveMember).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(b.view.queryByRole('dialog')).toBeNull())
+    await b.runtime.dispose()
+  })
+})
