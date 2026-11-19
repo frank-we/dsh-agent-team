@@ -137,9 +137,10 @@ describe('Member tool creation and startup orchestration', () => {
     await harness.teamFiber.dispose()
     const firstFiber = await harness.ctx.plugin(AgentTeam)
     const afterFirst = (harness.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger().status().sequence
-    // One startup appends the tool adoption it always did, plus the durable
-    // Binding this slice adopts for a Member that has none: a stored Session
-    // field is not a Binding, and adoption runs once per Member.
+    // This startup appends the tool adoption it always did, plus the durable
+    // Binding this slice adopts for a Member that has none. This Member's Session
+    // was never persisted, so the adoption came through the mount-success path;
+    // the upgrade path is the one the next assertion guards.
     expect(appended('team/member-tool-adopted'), 'the startup adoption is appended once').toHaveLength(1)
     expect(appended('team/member-binding-created'), 'and the missing Binding is adopted once').toHaveLength(1)
     expect(appended('team/member-binding-created').map(record => record.data?.binding?.memberId),
@@ -150,7 +151,10 @@ describe('Member tool creation and startup orchestration', () => {
     await firstFiber.dispose()
     await harness.ctx.plugin(AgentTeam)
     const replayedLedger = (harness.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
-    expect(replayedLedger.status().sequence).toBe(afterFirst)
+    // The adoption is once-only: this Member's Session is now persisted, so the
+    // upgrade path finds the Binding this startup already committed and appends
+    // nothing. (With that commit missing, this startup is the one that supplies it.)
+    expect(replayedLedger.status().sequence, 'a later startup appends no second adoption').toBe(afterFirst)
     expect(replayedLedger.getMember(member.memberId)!.toolSelection).toEqual(firstMember.toolSelection)
   })
 
