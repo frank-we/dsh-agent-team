@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import { agentEvents, type Agent, type PreStepDecision } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, freezeMessage, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createUserMessage, freezeMessage, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionMessageProjection } from '@deepseek-ai/dsh-session/surface'
 import * as memberContext from '../src/member-context.ts'
@@ -108,6 +108,16 @@ function legacyNotice(digest: string): UserMessage {
     },
   })
 }
+
+
+/** Append one tool call and publish it the way the Session's owner does, so the window sees it. */
+function toolCall(agent: Agent, name: string, request: string): void {
+  const event = agent.session.append('tool/call', { turn: 1, step: 1, callId: ToolCallId(`call:${name}`), name, arguments: request })
+  agent.ctx.emit('session/event', agent.session, event)
+}
+
+/** The fixed question an unattributable change asks, verbatim. */
+const ATTRIBUTION_QUESTION = '记忆变了，你是否在编辑？如果不是，立即读取。'
 
 async function mount(ctx: Context): Promise<void> {
   const loader = Object.create(Loader.prototype) as Loader
@@ -740,6 +750,128 @@ describe('Team Member private memory composition', () => {
     ctx.provide('agentTeam', { memberForAgent: () => undefined } as never)
     await mount(ctx)
     expect(await preStep(ctx, agent)).toEqual({ kind: 'enter', messages: [] })
+    await ctx.fiber.dispose()
+  })
+  it('stays silent when the Member wrote the new index through its own tool call', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // The Member wrote the index itself: the new bytes are already in its own
+    // tool call, so repeating them as a baseline would only spend context.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'write', JSON.stringify({ file_path: memoryFile, content: 'index v2' }))
+    expect(await step(ctx, agent)).toEqual([])
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('injects the complete index when no writing tool call named the memory path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // A read of the same path is not a write: the bytes the model needs are not in a
+    // reading tool's request, so the change must arrive as a baseline.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'read', JSON.stringify({ file_path: memoryFile }))
+    const replacement = texts(await step(ctx, agent))
+    expect(replacement).toHaveLength(1)
+    expect(replacement[0]).toContain('index v2')
+    expect(replacement[0]).toContain('complete replacement')
+    expect(replacement[0]).not.toContain(ATTRIBUTION_QUESTION)
+    expect(await step(ctx, agent)).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('asks the fixed question once when a restarted Host cannot attribute the change', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const session = Session.create(SessionId('session:member-context-restarted'))
+    const before = new Context()
+    const first = agentWithSession(before, session)
+    before.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === first
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(before)
+    expect(texts(await step(before, first))).toHaveLength(4)
+    await before.fiber.dispose()
+
+    // A fresh process has no window over the write that happened while it was gone.
+    const after = new Context()
+    const restarted = agentWithSession(after, session)
+    after.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === restarted
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(after)
+    await writeFile(memoryFile, 'index v2')
+    const asked = texts(await step(after, restarted))
+    expect(asked).toEqual([ATTRIBUTION_QUESTION])
+    expect(await step(after, restarted)).toEqual([])
+    await after.fiber.dispose()
+  })
+
+  it('restores the complete index after a self edit when compaction removes the baseline', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'team-member-context-'))
+    roots.push(root)
+    const memoryFile = join(root, 'memory.md')
+    await writeFile(memoryFile, 'index v1')
+    const ctx = new Context()
+    const agent = surfaceAgent(ctx)
+    ctx.provide('agentTeam', {
+      memberForAgent: (subject: Agent) => subject === agent
+        ? { memberId: 'member:a', privateMemoryPath: root, handle: 'A', description: 'tester' }
+        : undefined,
+      workspacesForAgent: () => [{ workspaceId: 'workspace:default', path: root, default: true }],
+      ownedProjectsForAgent: () => [],
+    } as never)
+    await mount(ctx)
+    expect(texts(await step(ctx, agent))).toHaveLength(4)
+
+    // Attribution excuses only the change notice; it never stands in for an index
+    // the surface no longer carries.
+    await writeFile(memoryFile, 'index v2')
+    toolCall(agent, 'edit', JSON.stringify({ file_path: memoryFile, old_string: 'v1', new_string: 'v2' }))
+    expect(await step(ctx, agent)).toEqual([])
+    compactSurface(agent, 'compaction summary')
+    const restored = texts(await step(ctx, agent)).filter(text => text.includes('team-member-private-memory'))
+    expect(restored).toHaveLength(1)
+    expect(restored[0]).toContain('index v2')
+    expect(restored[0]).toContain('complete replacement')
     await ctx.fiber.dispose()
   })
 })
