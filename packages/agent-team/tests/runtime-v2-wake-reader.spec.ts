@@ -161,6 +161,23 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     expect(boot.ctx.agentTeam.executionBinding(member.memberId, boot.workspaceId)).toMatchObject({ currentSessionId: sessionId, generation: 2, state: 'active' })
   })
 
+  it('drops the plan when the Binding moved to another Session during the read', async () => {
+    const { boot, member, sessionId } = await coldBoot()
+    boot.pressureState.bySession.set(sessionId, 130_000)
+    const bindings = boot.ctx.agentTeam['executionBindings'] as unknown as {
+      replace(request: { memberId: AgentTeamAgentMember['memberId']; workspaceId: WorkspaceId; sessionId: SessionId }): Promise<unknown>
+    }
+    const gated = gatedPlan(boot, member, sessionId)
+    const successor = SessionId('agent-team-recycle-during-read')
+
+    const moved = await gated(async () => {
+      await bindings.replace({ memberId: member.memberId, workspaceId: boot.workspaceId, sessionId: successor })
+    })
+    expect(moved.entered).toBe(true)
+    expect(moved.plan).toEqual({ action: 'resume', reason: 'facts_unavailable' })
+    expect(boot.ctx.agentTeam.executionBinding(member.memberId, boot.workspaceId)).toMatchObject({ currentSessionId: successor, generation: 2, state: 'active' })
+  })
+
   it('drops the plan when the Binding is retired during the read', async () => {
     const { boot, member, sessionId } = await coldBoot()
     boot.pressureState.bySession.set(sessionId, 130_000)
