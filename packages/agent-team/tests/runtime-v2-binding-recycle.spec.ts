@@ -183,7 +183,7 @@ describe('durable origin Binding recycle with input recovery', () => {
       const ledger = ledgerAtBoot(test)
       const { member } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('origin-only-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
-      await createRequest(ledger, member.memberId, beta, sessionOf('session:beta-only'), 'orchid-bind-beta')
+      await createRequest(ledger, member.memberId, beta, sessionOf('session:beta-only'), 'origin-only-bind-beta')
       expect(bindingOf(ledger, member.memberId, beta)).toBeDefined()
       expect(bindingOf(ledger, member.memberId, alpha), 'the origin Workspace has no Binding').toBeUndefined()
       expect(ledger.runtimeMemberOf(member.memberId), 'the runtime Member reads the origin Binding alone, so its absence answers nothing').toBeUndefined()
