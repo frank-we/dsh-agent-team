@@ -130,11 +130,20 @@ describe('Member tool creation and startup orchestration', () => {
     }
     await ledger.addMember({ requestId: requestId('startup-adoption-add'), actor: agentTeamHumanActor(), member,
       workspaceId: member.workspaceId, handle: member.handle, description: '', presetId, projectRefs: [] })
-    const before = ledger.status().sequence
+    const operations = () => [...harness.storageDomain.get('agent_team')!.table('operations').entries()]
+      .map(([, operation]) => operation as { readonly kind: string; readonly data?: { readonly binding?: { readonly memberId?: string } } })
+    const recordsBefore = operations().length
+    const appended = (kind: string) => operations().slice(recordsBefore).filter(record => record.kind === kind)
     await harness.teamFiber.dispose()
     const firstFiber = await harness.ctx.plugin(AgentTeam)
     const afterFirst = (harness.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger().status().sequence
-    expect(afterFirst).toBe(before + 1)
+    // One startup appends the tool adoption it always did, plus the durable
+    // Binding this slice adopts for a Member that has none: a stored Session
+    // field is not a Binding, and adoption runs once per Member.
+    expect(appended('team/member-tool-adopted'), 'the startup adoption is appended once').toHaveLength(1)
+    expect(appended('team/member-binding-created'), 'and the missing Binding is adopted once').toHaveLength(1)
+    expect(appended('team/member-binding-created').map(record => record.data?.binding?.memberId),
+      'the adopted Binding names this Member').toEqual([member.memberId])
     const firstMember = harness.ctx.agentTeam.members().find(status => status.member.memberId === member.memberId)!.member
     expect(firstMember.toolSelection).toMatchObject({ authority: 'unified', version: 1,
       grants: [{ grantRef: `tool-grant:baseline-${adoptedRow.name}`, name: adoptedRow.name, declarationDigest }] })
