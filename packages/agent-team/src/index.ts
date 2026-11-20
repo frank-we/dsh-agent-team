@@ -35,6 +35,7 @@ import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
 import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
 import { ToolSourcePool } from './tool-source-pool.ts'
+import { TEAM_TOOL_SOURCE_ROWS } from './tool-source-rows.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import { DomainFacility, type Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -685,6 +686,7 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly toolSelectionWrites = new Set<Promise<AgentTeamSubmitMemberToolSelectionResult>>()
   /** The Host-owned source pool: hidden generation preparation behind the Member assembler's exact grants. */
   private readonly toolSourcePool = new ToolSourcePool({ ctx: this.ctx, changed: () => this.invalidateToolCatalog() })
+  private toolSourceInitialization: Promise<void> | undefined
   private readonly optionalTools: MemberOptionalTools = new MemberOptionalTools({
     ctx: this.ctx,
     member: memberId => this.ledger?.getMember(memberId),
@@ -1339,6 +1341,7 @@ export default class AgentTeam extends TypertRemoteService {
         await Promise.all([...this.recoveryEffects].map(promise => promise.catch(() => {})))
         await Promise.all([...this.handles.values()].map(handle => this.disposeWithWakeGuard(handle)))
         await this.optionalTools.dispose()
+        await this.toolSourceInitialization?.catch(() => {})
         await this.toolSourcePool.dispose()
         this.handles.clear()
         this.optionalForbidden.clear()
@@ -1404,6 +1407,10 @@ export default class AgentTeam extends TypertRemoteService {
     // one deterministic request id per Member settles this boot's attempt (a
     // replay answers its stored record and appends nothing).
     await this.adoptPreUnifiedMembers(ledger)
+    // Swallowed: a source fault is that read's failure, not every Member's boot.
+    await this.ensureToolSources().catch(error => {
+      this.ctx.logger.warn(`agent-team: the approved tool sources did not publish: ${error instanceof Error ? error.message : String(error)}`)
+    })
     for (const member of ledger.listMembers()) {
       if (member.state === 'enabled') {
         // A swap that committed but never finished leaves no live handle to reveal it: startup derives the outstanding effects from the ledger and the registry's archive set.
@@ -2520,9 +2527,12 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireAccepting()
     const latest = this.requireLedger().getMember(request.memberId)
     if (latest === undefined || latest.state === 'inactive' || latest.state === 'archived') throw new Error('Member is not editable')
+    await this.ensureToolSources()
+    const current = this.requireLedger().getMember(request.memberId)
+    if (current === undefined || current.state === 'inactive' || current.state === 'archived') throw new Error('Member is not editable')
     const forbidden = this.optionalToolConflicts(member.memberId)
     this.optionalForbidden.set(member.memberId, forbidden)
-    return this.optionalTools.catalog(latest, forbidden)
+    return this.optionalTools.catalog(current, forbidden)
   }
 
   /** Save only optional-tool intent; application never wakes the Member. */
@@ -6090,6 +6100,26 @@ export default class AgentTeam extends TypertRemoteService {
     const ref = scope.kind === 'workspace' || scope.kind === 'presence' ? scope.workspaceId : scope.kind === 'project' ? scope.projectRef : scope.threadRef
     if (typeof ref !== 'string' || ref.length === 0) throw new Error(`change scope of kind '${scope.kind}' requires a non-empty ref`)
     return scope
+  }
+
+  private ensureToolSources(): Promise<void> {
+    const inFlight = this.toolSourceInitialization
+    if (inFlight !== undefined) return inFlight
+    const run = this.publishApprovedToolSources()
+    this.toolSourceInitialization = run
+    run.catch(() => { if (this.toolSourceInitialization === run) this.toolSourceInitialization = undefined })
+    return run
+  }
+
+  private async publishApprovedToolSources(): Promise<void> {
+    const prepared = await this.toolSourcePool.prepare(TEAM_TOOL_SOURCE_ROWS)
+    try {
+      this.requireAccepting()
+      await this.toolSourcePool.publish(prepared)
+    } catch (error) {
+      await prepared.discard()
+      throw error
+    }
   }
 
   private invalidateToolCatalog(): void {
