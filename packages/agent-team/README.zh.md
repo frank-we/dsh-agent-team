@@ -50,6 +50,8 @@ M1 支持单个 Host writer。Ledger 永久保留，不提供 snapshot 或 compa
 
 Bundle 使用 Host 已有的 singleton provider，不重复挂载 `agents`、默认模型选择、`tools`、`fs`、`sandboxPolicy`、Session store/persistence、或 Workspace registry 的替代实现。私有 SQLite DomainFacility 不替换 Host 的全局 storage service，因此开关 bundle 不会重建无关的 storage consumers。Host services 只挂载一次，再挂载本 Service 及 invariant companion。Team Web Client 是唯一的 Human 控制面。
 
+Host 在自身 ledger 就绪的同一时点发布一条自己的 approved source row——内置 `todo_write`——早于它接受 tool-catalog 读取。该 row 是插件 Loader 输入，不是授权：新 Member 仍需显式选择，从未选择的 Member 既拿不到 schema 也调不动。generation 由 pool 维护为 current，因此一次失败仍保留先前一代，之后的目录读取会重试。
+
 Team-enabled preset 在自身 Agent scope 注册七个工具，并用 `markAgentTeamPreset()` 标记 `team_message` definition。Preset row 应在执行时读取 `ctx.agentTeam`，不能声明静态 inject：Host 在自身激活期间恢复 Member 时就会挂载成员 preset，声明依赖 `agentTeam` 的 row 无法激活，会让每次启动恢复失败。Scoped tool 重名会在 unpublished setup 阶段失败，只使对应 Member unavailable。Host service provider 重复则仍是 composition error，应删除重复行，不做叠加。
 
 Member 上下文只有两个机制，且没有模型工具。preset 的 `member-compaction-engine` 把摘要与持久化缩减交给 Harness，Team 则在每次请求前控制输入和输出预算；这些数值归 [`../../docs/team-collaboration/memory-and-context.zh.md`](../../docs/team-collaboration/memory-and-context.zh.md)。换代是唤醒边界上 Host 的决定：`team-context-management.ts` 等真正 idle、复查 owned-jobs guard、以 Host actor 提交幂等的 `team/member-session-recycled` operation、退役旧 Session（dispose 并归档，绝不删除）、再激活一代新的、lineage parent 指向被替换的那一代。身份、模型、私有记忆、skills、Claims 和 Attention 全部保留，进程内状态在崩溃后可从 durable log 重建。没有任何 Remote 写入口会 renew、rollover 或重置 Member 的上下文。
