@@ -175,6 +175,10 @@ describe('the route migration proof module', () => {
     const { source, view } = await proofFixture()
     const missing = withReplacement(source, sources => sources.slice(1))
     expect(migrationTransactionOf(missing, view)).toBeUndefined()
+    // Only the leading two sources swapped: the length and the span after them still
+    // hold, so the order rule alone refuses this one.
+    const swapped = withReplacement(source, sources => [sources[1]!, sources[0]!, ...sources.slice(2)])
+    expect(migrationTransactionOf(swapped, view)).toBeUndefined()
     const reordered = withReplacement(source, sources => [...sources].reverse())
     expect(migrationTransactionOf(reordered, view)).toBeUndefined()
   })
