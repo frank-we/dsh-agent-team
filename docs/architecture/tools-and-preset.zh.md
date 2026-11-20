@@ -26,7 +26,7 @@ Member 没有 context 工具。preset 的 `compaction-basic` 行挂载 Team 的�
 
 1. 等真正 idle；
 2. 在 commit seam 复查 owned-jobs guard 与普通输入队列——排队中的普通消息会让这次换代延后；
-3. 在 `agent.runMaintenance` 内以 Host actor 提交幂等的 `team/member-session-recycled` operation，并在存在 live 代时记下 `inputFromSeq`（退役日志的偏移）；
+3. 在 `agent.runMaintenance` 内以 Host actor 提交幂等的 `team/member-binding-recycled` operation，并在存在 live 代时记下 `inputFromSeq`（退役日志的偏移）；
 4. retire 旧代：它的 pre-step gate reject 该 step，不发旧代模型请求；随后 dispose + 归档，绝不删除；即使输入已经被 claim，最初的 inbox 插入记录仍在日志中；
 5. 激活新 Session，lineage parent 指向被替换的那一代；
 6. 从 `inputFromSeq` 起折叠退役日志，按 message id 剔掉新代已经持有的消息，其余用 followup 投递，再从 ledger 重导出 Inbox。

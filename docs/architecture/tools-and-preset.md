@@ -26,7 +26,7 @@ The generation swap is owned by `team-context-management.ts`, Team's own coordin
 
 1. wait for true idle;
 2. recheck the owned-jobs guard and the ordinary-input queue at the commit seam — a queued ordinary message defers the swap;
-3. inside `agent.runMaintenance`, commit the idempotent `team/member-session-recycled` operation as the Host actor, recording `inputFromSeq` (the retired log's offset) when a live generation exists;
+3. inside `agent.runMaintenance`, commit the idempotent `team/member-binding-recycled` operation as the Host actor, recording `inputFromSeq` (the retired log's offset) when a live generation exists;
 4. retire the old generation: its pre-step gate rejects the step without a model request, then dispose and archive (never delete); the original inbox insertions remain in the log even if already claimed;
 5. activate the fresh Session, parented at the one it replaces;
 6. fold the retired log from `inputFromSeq`, drop every message the successor already holds by id, deliver the rest by followup, then rederive the Inbox from the ledger.
