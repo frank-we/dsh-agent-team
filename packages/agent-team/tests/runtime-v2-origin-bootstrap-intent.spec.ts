@@ -176,6 +176,7 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
               sourceOperationId: source[1].operationId, sessionId: target, previousSessionId: previous, inputFromSeq })
           expect('inputFromSeq' in intent!, `${kind}: only a kind carrying a cutoff keeps the field`).toBe(
             kind === 'team/member-session-recycled' && inputFromSeq !== undefined)
+          expect(Object.isFrozen(intent), `${kind}: this branch returns a frozen value too`).toBe(true)
           expect(recordsOf(test), `${kind}: the read appends nothing`).toEqual(stored)
         } finally { await cleanup(test) }
       }
