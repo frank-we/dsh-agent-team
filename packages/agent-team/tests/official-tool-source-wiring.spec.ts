@@ -268,6 +268,74 @@ describe('official tool source wiring', () => {
     }
   })
 
+  it('answers the selection committed while it waited, not the one it entered with', async () => {
+    const originalPrepare = ToolSourcePool.prototype.prepare
+    let broken = true
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let entered: () => void = () => {}
+    const started = new Promise<void>(resolve => { entered = resolve })
+    ToolSourcePool.prototype.prepare = async function held(rows) {
+      if (broken) { broken = false; return await originalPrepare.call(this, BAD_ROW) }
+      const prepared = await originalPrepare.call(this, rows)
+      entered()
+      await gate
+      return prepared
+    }
+    try {
+      const { harness } = await boot()
+      const { memberId } = await addMember(harness, 'official-source-stale-value')
+      const team = owner(harness.ctx)
+      const pending = team.memberToolOptions({ memberId })
+      await started
+      // A legal selection lands while the read is still inside the source wait.
+      const optionalTools = (harness.ctx.agentTeam as unknown as { optionalTools: {
+        resolveSubmission: (...args: unknown[]) => unknown } }).optionalTools
+      const originalResolve = optionalTools.resolveSubmission
+      optionalTools.resolveSubmission = () => ({ kind: 'resolved', legacyGrants: [], grants: [{
+        grantRef: 'tool-grant:waited' as never, name: 'todo_write',
+        declarationDigest: 'd'.repeat(64),
+        sourceIdentity: { kind: 'pool' as const, rowId: 'official-tool-todo' } }] })
+      try {
+        expect((await team.submitMemberToolSelection({ requestId: requestId('todo-during-wait'), memberId,
+          expectedSelectionVersion: version(1),
+          intent: { kind: 'replace', selected: [{ kind: 'retain', grantRef: 'tool-grant:waited' as never }] } })).kind).toBe('accepted')
+      } finally { optionalTools.resolveSubmission = originalResolve }
+      release()
+      const answered = await pending
+      // The projection must be the read's re-read facts, not the entry snapshot.
+      expect(answered.saved.version).toBe(2)
+      expect(answered.saved.grants.some(grant => grant.name === 'todo_write')).toBe(true)
+    } finally {
+      release()
+      ToolSourcePool.prototype.prepare = originalPrepare
+    }
+  })
+
+  it('retries the approved rows after a publish failure instead of leaving the directory dead', async () => {
+    const originalPublish = ToolSourcePool.prototype.publish
+    // The startup attempt spends the first failure, so the read below is the
+    // one that fails and the read after it is the retry.
+    let failures = 2
+    ToolSourcePool.prototype.publish = async function failOnce(prepared) {
+      if (failures > 0) { failures -= 1; throw new Error('injected publish failure') }
+      return await originalPublish.call(this, prepared)
+    }
+    try {
+      const { harness } = await boot()
+      const { memberId } = await addMember(harness, 'official-source-publish-retry')
+      const team = owner(harness.ctx)
+      const pool = hostPool(harness)
+      // A refused publication is one read's failure with its own detail.
+      await expect(team.memberToolOptions({ memberId })).rejects.toThrow(/injected publish failure/)
+      expect(pool.current()).toBeUndefined()
+      // The next explicit read retries: the draft slot was released, not held.
+      const recovered = await team.memberToolOptions({ memberId })
+      expect(recovered.options.some(option => option.kind === 'selectable' && option.name === 'todo_write')).toBe(true)
+      expect(pool.current()).toBeDefined()
+    } finally { ToolSourcePool.prototype.publish = originalPublish }
+  })
+
   it('refuses a directory read whose Member stopped being editable during the source wait', async () => {
     const originalPrepare = ToolSourcePool.prototype.prepare
     let broken = true

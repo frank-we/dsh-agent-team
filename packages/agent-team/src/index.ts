@@ -6117,7 +6117,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.requireAccepting()
       await this.toolSourcePool.publish(prepared)
     } catch (error) {
-      await prepared.discard()
+      await this.toolSourcePool.discardDraft()
       throw error
     }
   }
