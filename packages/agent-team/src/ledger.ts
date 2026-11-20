@@ -223,6 +223,7 @@ import type {
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
+import { executionTransitionFrom, originBootstrapIntentFrom } from './binding/execution-history-reads.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { resolveBodyMentions } from './mentions.ts'
 import { recoveryFor } from './recovery-hints.ts'
@@ -2071,58 +2072,20 @@ export class AgentTeamLedger {
   }
 
   executionTransitionOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamExecutionTransition | undefined {
-    const bound = this.state.executionBindings.get(bindingKey(memberId, workspaceId))
-    if (bound === undefined || bound.state !== 'active') return undefined
-    const record = this.state.bindingRecycles.get(bindingKey(memberId, workspaceId))
-    if (record !== undefined) {
-      if (bound.generation !== record.data.binding.generation || bound.currentSessionId !== record.data.binding.currentSessionId) return undefined
-      return Object.freeze({
-        previousSessionId: record.data.previousSessionId,
-        targetSessionId: record.data.binding.currentSessionId,
-        ...(record.data.inputFromSeq === undefined ? {} : { inputFromSeq: record.data.inputFromSeq }),
-      })
-    }
-    const member = this.state.members.get(memberId)
-    const legacy = this.state.sessionTransitions.get(memberId)
-    if (member === undefined || member.workspaceId !== workspaceId || legacy === undefined) return undefined
-    if (bound.generation !== 1 || legacy.targetSessionId !== bound.currentSessionId) return undefined
-    return Object.freeze({
-      previousSessionId: legacy.previousSessionId,
-      targetSessionId: legacy.targetSessionId,
-      ...(legacy.inputFromSeq === undefined ? {} : { inputFromSeq: legacy.inputFromSeq }),
+    return executionTransitionFrom({
+      workspaceId,
+      binding: this.state.executionBindings.get(bindingKey(memberId, workspaceId)),
+      recycle: this.state.bindingRecycles.get(bindingKey(memberId, workspaceId)),
+      member: this.state.members.get(memberId),
+      legacy: this.state.sessionTransitions.get(memberId),
     })
   }
 
   originBootstrapIntentOf(memberId: AgentTeamMemberId): AgentTeamOriginBootstrapIntent | undefined {
     const member = this.state.members.get(memberId)
-    if (member === undefined || member.state !== 'enabled') return undefined
-    if (this.state.executionBindings.has(bindingKey(memberId, member.workspaceId))) return undefined
-    for (let index = this.state.ordered.length - 1; index >= 0; index -= 1) {
-      const operation = this.state.ordered[index]!
-      if (operation.kind === 'team/member-session-renewed'
-        || operation.kind === 'team/member-session-recycled'
-        || operation.kind === 'team/member-session-rolled-over') {
-        if (operation.data.member.memberId !== memberId) continue
-        return Object.freeze({
-          kind: 'legacy-transition' as const,
-          memberId, workspaceId: member.workspaceId,
-          sourceOperationId: operation.operationId,
-          sessionId: operation.data.member.sessionId,
-          previousSessionId: operation.data.previousSessionId,
-          ...('inputFromSeq' in operation.data && operation.data.inputFromSeq !== undefined
-            ? { inputFromSeq: operation.data.inputFromSeq } : {}),
-        })
-      }
-      if (operation.kind === 'team/member-added' && operation.data.member.memberId === memberId) {
-        return Object.freeze({
-          kind: 'initial-member' as const,
-          memberId, workspaceId: member.workspaceId,
-          sourceOperationId: operation.operationId,
-          sessionId: operation.data.member.sessionId,
-        })
-      }
-    }
-    return undefined
+    return originBootstrapIntentFrom(member,
+      member === undefined ? undefined : this.state.executionBindings.get(bindingKey(memberId, member.workspaceId)),
+      this.state.ordered)
   }
 
   runtimeMemberOf(memberId: AgentTeamMemberId): AgentTeamAgentMember | undefined {
