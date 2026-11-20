@@ -5,7 +5,7 @@ vi.setConfig({ testTimeout: 60_000 })
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { agentTeamHostActor } from '../src/ledger.ts'
+import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
 import type { AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamWorkspaceExecutionBinding } from '../src/types.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-harness.ts'
@@ -235,6 +235,216 @@ describe('AgentTeam origin activation effects', () => {
     expect(live !== undefined, 'the same window without a moved source publishes the handle').toBe(true)
     expect(live!.agent.session.id).toBe(target)
     expect(statusOf(subject).availability).toBe('active')
+  }, 60_000)
+
+  it('retires a handle a plain replacement stranded and activates the origin target', async () => {
+    const subject = await scene('origin-plain-recover')
+    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const before = bindingOf(subject)!
+    const target = SessionId('session:plain-recover-target')
+    const oldAgent = handle(subject)!.agent
+    const replaced = await replace(subject, before, target, 'gen2')
+    expect(replaced.committed, 'a plain replacement commits without any transition record').toBe(true)
+    expect(subject.ledger.getMember(subject.memberId)!.sessionId, 'the Member row never follows the Binding').toBe(canonical)
+    expect(subject.ledger.executionTransitionOf(subject.memberId, subject.workspaceId),
+      'a plain replacement records no recovery step to finish').toBeUndefined()
+    expect(subject.team['handles'].get(subject.memberId)!.agent,
+      'the live handle still runs the Session the replacement retired').toBe(oldAgent)
+    expect(subject.harness.ctx.agentPresets.composedPreset(oldAgent.ctx) !== undefined,
+      'the stranded handle is a real composed Agent, not a dead reference').toBe(true)
+
+    await subject.team.recoverMember({
+      requestId: requestId('plain-recover'), memberId: subject.memberId, workspaceId: subject.workspaceId,
+    })
+
+    const current = handle(subject)
+    expect(current !== undefined, 'the public recovery activates a generation again').toBe(true)
+    expect(current!.agent.session.id, 'the recovered generation runs the origin target').toBe(target)
+    expect(current!.agent === oldAgent, 'the stranded handle was replaced, not reused').toBe(false)
+    expect(subject.harness.ctx.agents.get(oldAgent.id) !== undefined,
+      'the stranded Agent is disposed instead of left running a retired Session').toBe(false)
+    expect(bindingOf(subject)!.currentSessionId, 'the recovery writes no Binding of its own').toBe(target)
+    expect(bindingKinds(subject).filter(kind => kind === 'team/member-binding-created').length).toBe(1)
+    expect(subject.ledger.getMember(subject.memberId)!.sessionId, 'recovery does not rewrite the compat row').toBe(canonical)
+    expect(legacyKinds(subject), 'recovery invents no transition record').toEqual([])
+
+    const message = createUserMessage({ content: [{ type: 'text', text: 'the recovered target answers' }], source: { kind: 'user' } })
+    subject.adapter.enqueue(textResponse('answered'))
+    current!.agent.followup(message)
+    await vi.waitFor(() => expect(subject.adapter.requestSessions.some(sessionId => sessionId === target)).toBe(true))
+    await current!.agent.whenIdle()
+    expect(current!.agent.session.ownEvents().filter(event => event.type === 'user/message' && event.data.id === message.id),
+      'the recovered generation takes ordinary input exactly once').toHaveLength(1)
+  }, 60_000)
+
+  it('hands the context coordinator the execution target while the public identity stays canonical', async () => {
+    const subject = await scene('origin-projection')
+    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const before = bindingOf(subject)!
+    const target = SessionId('session:projection-target')
+    await replace(subject, before, target, 'gen2')
+    await subject.team.suspendMember({ requestId: requestId('projection-suspend'), memberId: subject.memberId })
+    await subject.team.resumeMember({ requestId: requestId('projection-resume'), memberId: subject.memberId })
+    const current = handle(subject)!.agent
+    expect(current.session.id, 'the live Agent runs the target').toBe(target)
+
+    const publicIdentity = subject.team.memberForAgent(current)
+    expect(publicIdentity !== undefined, 'the public identity still resolves this exact Agent').toBe(true)
+    expect(publicIdentity!.sessionId, 'the public identity keeps the canonical Session, unchanged in semantics').toBe(canonical)
+    const projected = subject.team['executionMemberForAgent'](current)
+    expect(projected !== undefined, 'the coordinator projection resolves the same Agent').toBe(true)
+    expect(projected!.sessionId, 'the coordinator projection reads the origin Binding target').toBe(target)
+    expect(projected!.memberId, 'the projection is the same Member, not a synthesized one').toBe(subject.memberId)
+    expect(publicIdentity!.sessionId === projected!.sessionId,
+      'this Member is the case where the two sources really diverge').toBe(false)
+
+    // A Member whose source is not executable has no projection at all, so no
+    // plan is built for a target it cannot run.
+    const retired = bindingOf(subject)!
+    await subject.ledger.retireExecutionBinding({
+      requestId: requestId('projection-retire'), actor: agentTeamHostActor(), memberId: subject.memberId,
+      workspaceId: subject.workspaceId, expectedSessionId: retired.currentSessionId, expectedGeneration: retired.generation,
+    })
+    expect(subject.team['executionMemberForAgent'](current), 'a retired source projects nothing').toBeUndefined()
+    expect(subject.team.memberForAgent(current) !== undefined, 'the public identity still resolves it').toBe(true)
+  }, 60_000)
+
+  it('withdraws an activation whose origin source moves while its stored generation is probed', async () => {
+    const subject = await scene('origin-probe-window')
+    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const before = bindingOf(subject)!
+    const target = SessionId('session:probe-window-target')
+    await replace(subject, before, target, 'gen2')
+    await subject.team.suspendMember({ requestId: requestId('probe-window-suspend'), memberId: subject.memberId })
+
+    const reader = subject.team['sessionReader'] as unknown as { exists: (sessionId: SessionId) => Promise<boolean> }
+    const realExists = reader.exists.bind(reader)
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    let holding = true
+    reader.exists = async (sessionId: SessionId) => {
+      const answer = await realExists(sessionId)
+      if (holding && sessionId === target) {
+        holding = false
+        entered.resolve()
+        await gate.promise
+      }
+      return answer
+    }
+    try {
+      const resuming = subject.team.resumeMember({ requestId: requestId('probe-window-resume'), memberId: subject.memberId })
+      await entered.promise
+      const captured = bindingOf(subject)!
+      const advanced = await replace(subject, captured, SessionId('session:probe-window-moved'), 'gen3')
+      expect(advanced.committed, 'the source may move while the probe is open').toBe(true)
+      gate.resolve()
+      await resuming
+    } finally {
+      reader.exists = realExists as typeof reader.exists
+    }
+
+    expect(handle(subject) !== undefined, 'a source that moved during the probe publishes nothing').toBe(false)
+    expect(subject.harness.ctx.agents.get(target) !== undefined,
+      'the Agent created for the captured target is disposed').toBe(false)
+    expect(subject.harness.ctx.agents.get(canonical) !== undefined,
+      'the compat Session is not resumed in its place').toBe(false)
+    expect(bindingOf(subject)!.currentSessionId, 'the successor the window wrote still stands')
+      .toBe(SessionId('session:probe-window-moved'))
+    expect(statusOf(subject).diagnostic, 'a withdrawn activation is not the Member\'s failure').toBeUndefined()
+  }, 60_000)
+
+  it('finishes a stored legacy transition at startup from the recorded intent', async () => {
+    const adapter = new ScriptedAdapter()
+    const first = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    let second: MemberBootResult | undefined
+    try {
+      // A real Session this transition retired, holding one ordinary message:
+      // its log exists on the medium and only that medium can prove the replay
+      // read the message this test put there.
+      const retiredOwner = await first.ctx.agentTeam.addMember({
+        requestId: requestId('legacy-previous-owner'), workspaceId: first.workspaceId,
+        handle: 'legacy-previous', description: '', presetId: 'team-member', projectRefs: [],
+      })
+      const previous = retiredOwner.status.member.sessionId
+      const carried = createUserMessage({ content: [{ type: 'text', text: 'carried across the retire' }], source: { kind: 'user' } })
+      // The input lands on the retired generation's log without a turn
+      // consuming it: the owner is suspended first, so its write path is
+      // released and the message really is unanswered when the restart reads it.
+      await first.ctx.agentTeam.suspendMember({
+        requestId: requestId('legacy-previous-suspend'), memberId: retiredOwner.status.member.memberId,
+      })
+      const writeHandle = await first.ctx.sessionPersistence.open(previous, 'write')
+      try {
+        const storedLog = await writeHandle.read()
+        await writeHandle.append([{
+          type: 'agent/inbox/spliced', seq: storedLog.events.length, time: Date.now(),
+          data: { target: 'next-turn', start: 0, removedCount: 0, inserted: [carried] },
+        } as never])
+      } finally {
+        await writeHandle.close()
+      }
+
+      // The Member and its transition are written as old medium: no origin
+      // Binding, exactly as a process that committed and died would leave them.
+      const target = SessionId('session:legacy-target')
+      const memberId = `member:agent-${crypto.randomUUID()}` as AgentTeamMemberId
+      const ledger = first.ctx.agentTeam['ledger']!
+      const shape = {
+        memberId, sessionId: previous, workspaceId: first.workspaceId, handle: 'legacy',
+        description: '', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled' as const,
+      }
+      await ledger.addMember({
+        requestId: requestId('legacy-add'), actor: agentTeamHumanActor(), member: shape as never,
+        handle: shape.handle, description: shape.description, presetId: shape.presetId,
+        workspaceId: first.workspaceId, projectRefs: [], baseline: { outcome: 'complete', grants: [] },
+      })
+      const head = ledger.status()
+      const table = ledger['table'] as unknown as { put: (key: AgentTeamOperationId, value: AgentTeamOperation) => Promise<void> }
+      const operations = [...(ledger['table'] as unknown as { entries: () => Iterable<[AgentTeamOperationId, AgentTeamOperation]> }).entries()]
+        .map(([, operation]) => operation).sort((left, right) => left.sequence - right.sequence)
+      const previousOperation = operations.at(-1)!
+      const transition: AgentTeamOperation = {
+        operationId: 'operation:legacy-startup' as AgentTeamOperationId,
+        requestId: requestId('legacy-startup'), sequence: previousOperation.sequence + 1,
+        previousOperationId: previousOperation.operationId, occurredAt: previousOperation.occurredAt,
+        actor: agentTeamHostActor(), kind: 'team/member-session-recycled',
+        data: { member: { ...ledger.getMember(memberId)!, sessionId: target }, previousSessionId: previous,
+          newSessionId: target },
+      } as AgentTeamOperation
+      await table.put(transition.operationId, transition)
+      expect(head.operationCount + 1, 'the medium now carries the old records').toBeGreaterThan(head.operationCount)
+      expect(ledger.executionBindingOf(memberId, first.workspaceId),
+        'the old medium carries no origin Binding for this Member').toBeUndefined()
+
+      // A real restart over the same tree: the Host is unmounted without the
+      // medium being deleted, then mounted again, so startup is the entry that
+      // finishes the transition and activates.
+      await first.ctx.fiber.dispose()
+      await first.storageDomain.closeAll()
+      second = await bootMemberHarness(adapter, 'jsonl', { root: first.root }, false, 'sqlite')
+      boots.push(second)
+      const team = second.ctx.agentTeam
+      const replay = team['ledger']!
+
+      const live = team['handles'].get(memberId)
+      expect(live !== undefined, 'startup activates the recorded target').toBe(true)
+      expect(live!.agent.session.id, 'the started generation runs the recorded target').toBe(target)
+      expect(second.archived.includes(previous),
+        'the recorded previous Session is archived by the finished transition').toBe(true)
+      expect(replay.executionBindingOf(memberId, second.workspaceId)?.generation,
+        'the adoption that follows is the first generation').toBe(1)
+
+      const message = createUserMessage({ content: [{ type: 'text', text: 'the started target answers' }], source: { kind: 'user' } })
+      adapter.enqueue(textResponse('answered'))
+      live!.agent.followup(message)
+      await vi.waitFor(() => expect(adapter.requestSessions.some(sessionId => sessionId === target)).toBe(true))
+      await live!.agent.whenIdle()
+      expect(live!.agent.session.ownEvents().filter(event => event.type === 'user/message' && event.data.id === message.id),
+        'the started generation takes ordinary input exactly once').toHaveLength(1)
+    } finally {
+      await second?.dispose()
+      await first.dispose()
+    }
   }, 60_000)
 
   it('resumes a stored origin target that the caller\'s session hint does not name', async () => {
