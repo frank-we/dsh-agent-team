@@ -166,7 +166,62 @@ function writeOwnUnread(scene: Scene, observer: Observer): Promise<unknown> {
   })
 }
 
+/** The events an observer gained, named by type/id/owner, so a red says what arrived instead of only that two objects differ. */
+function newEvents(before: { readonly events: readonly { readonly type: string; readonly id?: string }[] }, after: { readonly events: readonly { readonly type: string; readonly id?: string }[] }) {
+  const known = new Set(before.events.map(event => `${event.type}:${event.id ?? ''}`))
+  return after.events.filter(event => !known.has(`${event.type}:${event.id ?? ''}`)).map(event => `${event.type}:${event.id ?? ''}`)
+}
+
 const transitionOf = (scene: Scene) => scene.ledger.executionTransitionOf(scene.memberId, scene.harness.workspaceId)!
+
+/**
+ * Wait for the Host's own outstanding work instead of sampling: notification
+ * effects, lifecycle chains and owned recovery effects each expose the tail the
+ * Host itself drains at unload, so this is a completion point rather than a
+ * pause long enough to look settled.
+ */
+async function settleHost(scene: Scene): Promise<void> {
+  for (let round = 0; round < 3; round += 1) {
+    await vi.advanceTimersByTimeAsync(0)
+    await Promise.all([...scene.team['notificationEffectTails'].values()])
+    await Promise.all([...scene.team['memberLifecycleTails'].values()])
+    await Promise.all([...scene.team['recoveryEffects']].map(promise => promise.catch(() => {})))
+  }
+}
+
+/**
+ * The exact repair effect the Host registered for this Member's recycle: read
+ * from the tracking entry itself, so "the repair ran" never rests on a set size
+ * or on the Agent registry publishing a Session before its activation finished.
+ */
+function captureRepairEffect(scene: Scene) {
+  const captured: { effect?: Promise<unknown> } = {}
+  let recycleCommitted = false
+  scene.harness.ctx.on('agent-team/committed', ({ receipt }) => {
+    if (scene.ledger.getOperation(receipt.operationId)?.kind === 'team/member-binding-recycled') recycleCommitted = true
+  })
+  const real = scene.team['trackRecoveryEffect'].bind(scene.team)
+  const spy = vi.spyOn(scene.team as never as { trackRecoveryEffect: (...args: never[]) => void }, 'trackRecoveryEffect')
+  spy.mockImplementation(((memberId: never, effect: never) => {
+    if (recycleCommitted && captured.effect === undefined && memberId === scene.memberId) captured.effect = effect as Promise<unknown>
+    return real(memberId as never, effect as never)
+  }) as never)
+  return captured
+}
+
+/** Await that captured effect through the runtime's own polling, so the wait flushes fake timers instead of sleeping. */
+async function awaitRepair(captured: { effect?: Promise<unknown> }): Promise<void> {
+  await vi.waitFor(() => {
+    if (captured.effect === undefined) throw new Error('the repair effect has not been registered yet')
+  }, { timeout: 20_000 })
+  const effect = captured.effect
+  if (effect === undefined) throw new Error('the repair effect is not registered')
+  let settled = false
+  void effect.then(() => { settled = true }, () => { settled = true })
+  await vi.waitFor(() => {
+    if (!settled) throw new Error('the registered repair effect has not settled yet')
+  }, { timeout: 20_000 })
+}
 
 describe('origin binding self-heal, no restart and no second event', () => {
   it('converges on the recorded successor after one failed activation, without a second commit or a commit notice', async () => {
@@ -174,6 +229,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
     // Both observers own a real unread of their own before the window opens: the
     // ledger write never reaches `emitCommitted`, so neither is woken or consumed.
     for (const observer of s.observers) await writeOwnUnread(s, observer)
+    await settleHost(s)
     const observersBefore = s.observers.map(observer => ({ observer, state: structuredClone(observerState(s, observer)) }))
     for (const before of observersBefore) {
       expect(before.state.inbox.totalUnreadCount, `${before.observer.handle} owns an unread fact the recycle must leave alone`).toBeGreaterThan(0)
@@ -181,6 +237,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
     const mount = failFirstMount(s)
     const write = holdBindingWrite(s)
     const notices = watchNotifications(s)
+    const repair = captureRepairEffect(s)
 
     const late = createUserMessage({ content: [{ type: 'text', text: 'selfheal late input from the retired log' }], source: { kind: 'user' } })
     // Only notices raised inside the recycle window are this card's business.
@@ -193,6 +250,11 @@ describe('origin binding self-heal, no restart and no second event', () => {
     s.harness.ctx.agents.get(s.oldSessionId)!.followup(late)
     write.release()
 
+    // The repair's own Promise is the completion point: the Agent registry
+    // publishes a successor before attach, handle registration and the carried
+    // input replay have run, so an idle sample taken off the registry alone can
+    // read an empty log.
+    await awaitRepair(repair)
     const target = await vi.waitFor(() => {
       const agent = s.harness.ctx.agents.get(transitionOf(s).targetSessionId)
       if (agent === undefined) throw new Error('the successor has no Agent: the failed activation was never repaired')
@@ -205,10 +267,18 @@ describe('origin binding self-heal, no restart and no second event', () => {
     expect(s.harness.ctx.agents.get(s.oldSessionId), 'the retired generation is gone').toBeUndefined()
     expect(s.harness.archived).toContain(s.oldSessionId)
     expect(mount.attempts(), 'one failed activation plus exactly one repair attempt').toBe(2)
-    expect(s.team.members().find(row => row.member.memberId === s.memberId)?.availability).toBe('active')
+    await vi.waitFor(() => {
+      if (s.team.members().find(row => row.member.memberId === s.memberId)?.availability !== 'active') throw new Error('the Member is not active yet')
+    }, { timeout: 20_000 })
 
+    // The replay is proven by the successor's own log reaching the message, not by
+    // an idle sample taken before the turn that consumes it has started.
+    await vi.waitFor(() => {
+      if (!target.session.ownEvents().some(event => event.type === 'user/message' && event.data.id === late.id)) throw new Error('the carried input has not reached the successor yet')
+    }, { timeout: 20_000 })
     await target.whenIdle()
     expect(target.session.ownEvents().filter(event => event.type === 'user/message' && event.data.id === late.id), 'the carried input is replayed once into the successor').toHaveLength(1)
+    await settleHost(s)
 
     const records = [...s.ledger['table'].entries()].map(([, value]) => value)
     expect(records.filter(operation => operation.kind === 'team/member-binding-recycled')).toHaveLength(1)
@@ -216,17 +286,19 @@ describe('origin binding self-heal, no restart and no second event', () => {
     // Scope first, notification second: a repair that reaches another Member
     // must fail on that Member's own state, not only on the notice it produced.
     for (const before of observersBefore) {
-      expect(structuredClone(observerState(s, before.observer)), `${before.observer.handle} keeps its row, Binding, diagnostics, Inbox and Session`).toEqual(before.state)
+      const after = structuredClone(observerState(s, before.observer))
+      expect(after, `${before.observer.handle} keeps its row, Binding, diagnostics, Inbox and Session (new events: ${JSON.stringify(newEvents(before.state, after))})`).toEqual(before.state)
       expect(observerState(s, before.observer).inbox.totalUnreadCount, `${before.observer.handle} still owns its unread`).toBeGreaterThan(0)
     }
     const window = notices.slice(noticesBeforeWindow)
-    expect(window.filter(notice => notice.operationKind === 'team/member-binding-recycled'), 'the repair edge adds no commit notice').toEqual([])
+    expect(window.filter(notice => notice.operationKind === 'team/member-binding-recycled'),
+      `the repair edge adds no commit notice: ${JSON.stringify(window)}`).toEqual([])
     expect(window.every(notice => notice.kind !== 'no-cause'), 'the repair notifies with no cause of its own').toBe(true)
-    expect(window.every(notice => notice.memberId === s.memberId), 'only the recycled Member is notified inside the window').toBe(true)
+    expect(window.every(notice => notice.memberId === s.memberId), `only the recycled Member is notified inside the window: ${JSON.stringify(window)}`).toBe(true)
     await vi.waitFor(() => {
       if (s.team['recoveryEffects'].size !== 0) throw new Error('the repair effect is still registered')
     }, { timeout: 20_000 })
-  })
+  }, 60_000)
 
   it('leaves the successful swap and its transition notice exactly as they were', async () => {
     const s = await scene('normal')
@@ -242,10 +314,12 @@ describe('origin binding self-heal, no restart and no second event', () => {
     // facts, and this keeps that precondition deterministic instead of racing
     // the delivery that consumed them.
     const write = holdBindingWrite(s)
+    const repair = captureRepairEffect(s)
 
     await s.team.startThread({ kind: 'discussion', requestId: requestId('normal-wake'), workspaceId: s.harness.workspaceId, projectRef: s.projectRef, body: '@target work now' })
     await write.entered
     write.release()
+    await awaitRepair(repair)
     const target = await vi.waitFor(() => {
       const agent = s.harness.ctx.agents.get(transitionOf(s).targetSessionId)
       if (agent === undefined) throw new Error('the successor has no Agent yet')
@@ -257,14 +331,16 @@ describe('origin binding self-heal, no restart and no second event', () => {
     await vi.waitFor(() => {
       if (!notices.some(notice => notice.kind === 'transition')) throw new Error('the swap has not emitted its transition notice yet')
     }, { timeout: 20_000 })
+    await settleHost(s)
     expect(attempts, 'a successful swap activates once and the repair edge finds nothing to do').toBe(1)
-    expect(notices.filter(notice => notice.operationKind === 'team/member-binding-recycled')).toEqual([])
+    expect(notices.filter(notice => notice.operationKind === 'team/member-binding-recycled'),
+      `a successful swap emits no commit notice for the recycle: ${JSON.stringify(notices)}`).toEqual([])
     // The repair edge for a successful swap still has to settle: it is
     // registered at the commit and returns as soon as it sees the live handle.
     await vi.waitFor(() => {
       if (s.team['recoveryEffects'].size !== 0) throw new Error('the repair effect is still registered')
     }, { timeout: 20_000 })
-  })
+  }, 60_000)
 
   it('queues the repair behind a suspend already submitted, so the middle window cannot mount', async () => {
     const s = await scene('one-shot-failure')
@@ -313,7 +389,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
       suspendRelease.resolve()
       await suspendPromise
     }
-  })
+  }, 60_000)
 
   it('stops after one bounded retry and keeps the real diagnostic', async () => {
     const s = await scene('persistent-failure')
@@ -322,10 +398,9 @@ describe('origin binding self-heal, no restart and no second event', () => {
       attempts += 1
       throw new Error('binding selfheal spec: persistent successor mount failure')
     })
+    const repair = captureRepairEffect(s)
     await s.team.startThread({ kind: 'discussion', requestId: requestId('persistent-wake'), workspaceId: s.harness.workspaceId, projectRef: s.projectRef, body: '@target work now' })
-    await vi.waitFor(() => {
-      if (s.team['recoveryEffects'].size !== 0) throw new Error('the repair effect has not settled yet')
-    }, { timeout: 20_000 })
+    await awaitRepair(repair)
     await vi.waitFor(() => {
       const row = s.team.members().find(candidate => candidate.member.memberId === s.memberId)
       if (row?.diagnostic === undefined) throw new Error('no diagnostic yet')
@@ -336,7 +411,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
     expect(s.ledger.getMember(s.memberId)?.sessionId, 'the durable binding still names the successor').toBe(target)
     expect(s.team.members().find(row => row.member.memberId === s.memberId)?.diagnostic?.class).toBe('preset-composition')
     expect(s.team.members().find(row => row.member.memberId === s.memberId)?.availability).not.toBe('active')
-  })
+  }, 60_000)
 
   it('does not let the old repair act on a newer generation recorded after it started', async () => {
     const s = await scene('one-shot-failure')
@@ -385,7 +460,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
       gateRelease.resolve()
       await parked
     }
-  })
+  }, 60_000)
   it('drains the repair through the real unload order: the Host does not finish disposing while it is in flight', async () => {
     const s = await scene('one-shot-failure')
     let attempts = 0
@@ -429,7 +504,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
     } finally {
       gateRelease.resolve()
     }
-  })
+  }, 60_000)
 
   it('proves the tracking mechanism on the pre-enqueue window: a parked repair Promise keeps the drain waiting', async () => {
     // Mechanism-level only: the substitute `whenSettled` parks the repair BEFORE
@@ -478,5 +553,5 @@ describe('origin binding self-heal, no restart and no second event', () => {
     } finally {
       parkRelease.resolve()
     }
-  })
+  }, 60_000)
 })
