@@ -154,6 +154,12 @@ it('lays every tool row on its own lines at both viewports, with the cap scrolli
   await settleLayout(page)
   expectReadableLayout(await rowFacts(editor), 320)
   await page.screenshot({ path: join(SHOTS, 'rows-desktop.png'), fullPage: true })
+  // The rows the report named carry the long descriptions and sit below the capped directory's fold: the evidence
+  // shot frames them instead of the short first rows, so the reading can be compared with the report line by line.
+  await editor.locator('[data-tool-row]').filter({ hasText: 'glob' }).first().scrollIntoViewIfNeeded()
+  await settleLayout(page)
+  expectReadableLayout(await rowFacts(editor), 320)
+  await page.screenshot({ path: join(SHOTS, 'rows-desktop-long.png'), fullPage: true })
 
   // 390×844: the same dialog reopens through the collapsed sidebar, and its own narrow cap (260px) is measured too.
   await editor.getByRole('button', { name: '取消', exact: true }).click()
@@ -166,6 +172,12 @@ it('lays every tool row on its own lines at both viewports, with the cap scrolli
   await settleLayout(page)
   expectReadableLayout(await rowFacts(narrow), 260)
   await page.screenshot({ path: join(SHOTS, 'rows-mobile.png'), fullPage: true })
+  // The narrow card fills the viewport, so the directory's rows sit under the tag cloud: the dialog's own frame shows
+  // one row whole — its name, its description and every fact line — rather than the tags above them.
+  await narrow.locator('[data-tool-row]').filter({ hasText: 'edit' }).first().scrollIntoViewIfNeeded()
+  await settleLayout(page)
+  expectReadableLayout(await rowFacts(narrow), 260)
+  await narrow.screenshot({ path: join(SHOTS, 'rows-mobile-rows.png') })
 
   expect(consoleWatch).toEqual({ warnings: [], pageErrors: [] })
 }, 240_000)
