@@ -24,6 +24,7 @@ import {
   toolSubmitFeedback,
   type ToolSubmitFeedback,
 } from './member-tool-selection-state.ts'
+import { toolDescription } from './tool-description.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
 import createCss from './create.module.css'
 import css from './sidebar.module.css'
@@ -425,7 +426,7 @@ function CatalogRow({ option, checked, held, blocked, pendingRemoval, toggle, re
           />}
       <span className={createCss.toolText!}>
         <span className={createCss.toolName!}>{option.name}</span>
-        <small>{option.description === '' ? t('toolNoDescription') : option.description}</small>
+        <small>{toolDescription(option, t)}</small>
         <small>{t(toolRowKey(option), reason === undefined ? {} : { detail: reason })}</small>
         <small>{`${evidence.pluginName ?? t('toolSourceUnknown')} · ${evidence.pluginVersion ?? t('toolVersionUnknown')}`}</small>
         {held !== undefined && checked && <small>{t('toolsRetainedGrant')}</small>}
@@ -504,9 +505,11 @@ export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandid
         const application = toolApplicationKey(value.application)
         const saved = savedGrants(value.saved)
         const needle = search.trim().toLowerCase()
+        // The keyword matches the sentence on screen — the same translator the row renders, never the raw declaration
+        // underneath it, so a Chinese reader cannot see a row whose description they cannot then find.
         const matches = (option: AgentTeamToolCatalogOption): boolean => needle === ''
           || option.name.toLowerCase().includes(needle)
-          || (option.description !== '' && option.description.toLowerCase().includes(needle))
+          || toolDescription(option, t).toLowerCase().includes(needle)
         const matchesName = (name: string): boolean => needle === '' || name.toLowerCase().includes(needle)
         const visibleOptions = value.options.filter(matches)
         // Whether the keyword is active yet matches nothing: the readable state is the sentence, never a bare list.
