@@ -234,6 +234,30 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
     expect(s.controller.originalCalls).toEqual([])
   }, 60_000)
 
+  it('refuses a retired Binding target the Member row no longer names, in any Binding state', async () => {
+    const s = await scene()
+    const target = SessionId('session:model-submission-retired-target')
+    await divergeBinding(s, target)
+    const moved = s.ledger.executionBindingOf(s.memberId, s.harness.workspaceId)!
+    await s.ledger.retireExecutionBinding({ requestId: requestId('model-retire-target'),
+      actor: agentTeamHostActor(), memberId: s.memberId, workspaceId: s.harness.workspaceId,
+      expectedSessionId: moved.currentSessionId, expectedGeneration: moved.generation })
+    // The shape only a Binding-sourced deny clue can catch: the Member row still
+    // names the creation Session, the Binding still records the target, and the
+    // Binding is no longer active.
+    const retired = s.ledger.executionBindingOf(s.memberId, s.harness.workspaceId)!
+    expect(retired.state, 'the Binding is retired, not active').toBe('retired')
+    expect(retired.currentSessionId, 'and it still records the target').toBe(target)
+    expect(s.ledger.getMember(s.memberId)!.sessionId, 'which the compatible row no longer names').toBe(s.creationSession)
+    expect(s.team['handles'].has(s.memberId), 'and no live Agent holds it').toBe(false)
+    expect(s.classify(target), 'the deny clue answers for any Binding state, not only an active one')
+      .toMatchObject({ kind: 'refused' })
+    expect(await refusalCode(s.submit(target, 'retired-target-model')))
+      .toBe(SESSION_MODEL_SUBMISSION_REFUSALS.unresolvedBinding)
+    expect(s.controller.originalCalls, 'the original method never ran').toEqual([])
+    expect(s.controller.defaultSaves, 'and no Host-default save happened').toEqual([])
+  }, 60_000)
+
   it('refuses a globally suspended Member instead of running the original method', async () => {
     const s = await scene()
     await s.team.suspendMember({ requestId: requestId('model-suspend'), memberId: s.memberId })
