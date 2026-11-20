@@ -103,6 +103,13 @@ const recoveryInstructionIds = (agent: Agent): readonly string[] => (agent.sessi
     && (event.data.source as { summary?: string }).summary === TEAM_RECOVERY_NOTICE_SUMMARY
     ? [String(event.data.id)] : [])
 
+/** The same recovery-instruction predicate over a cold read of the durable medium. */
+const recoveryInstructionIdsIn = (events: readonly RecordedEvent[]): readonly string[] => events.flatMap(event =>
+  event.type === 'user/message' && isAgentTeamSource(event.data.source as never)
+    && (event.data.source as { form?: string }).form === 'notice'
+    && (event.data.source as { summary?: string }).summary === TEAM_RECOVERY_NOTICE_SUMMARY
+    ? [String(event.data.id)] : [])
+
 /** The durable unread facts the Member still owes, as a comparable snapshot. */
 const owedFacts = (s: Scene): readonly unknown[] => s.ledger.notificationSnapshot(s.memberId).threads
   .flatMap(group => group.facts.map(entry => ({ threadRef: group.item.thread.threadRef, sequence: entry.fact.sequence,
@@ -204,7 +211,10 @@ describe('live recovery continuation follows the exact origin owner', () => {
     const spies = spyOnEffects(s)
     const cold = await readSession(join(s.harness.root, 'sessions'), target)
     try {
-      expect(hasUserMessage(cold.events, before.instructions[0] ?? 'absent')).toBe(false)
+      // The control for the cold read below: this Session's durable medium
+      // carries no recovery instruction at all before the round runs.
+      expect(recoveryInstructionIdsIn(cold.events)).toHaveLength(0)
+      expect(before.instructions).toHaveLength(0)
     } finally {
       await cold.dispose()
     }
@@ -226,6 +236,9 @@ describe('live recovery continuation follows the exact origin owner', () => {
     await settle(s)
     const reread = await readSession(join(s.harness.root, 'sessions'), target)
     try {
+      // The same measurement that read zero before the round now reads exactly
+      // this round's instruction: 0 → 1 on one Session's own medium.
+      expect(recoveryInstructionIdsIn(reread.events)).toEqual([instructionId])
       expect(hasUserMessage(reread.events, instructionId)).toBe(true)
     } finally {
       await reread.dispose()
