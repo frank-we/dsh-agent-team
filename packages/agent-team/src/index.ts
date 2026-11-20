@@ -2144,19 +2144,15 @@ export default class AgentTeam extends TypertRemoteService {
       }
       return true
     }
-    const ownerQualified = (): boolean => {
+    const ownerQualified = (expectedBinding?: AgentTeamWorkspaceExecutionBinding): boolean => {
       if (!scopeOwns()) return false
       const liveMember = this.memberForAgent(agent)
-      if (liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return false
-      // memberForAgent resolves by handle, not by the durable binding: the
-      // ledger's current Session must still be exactly the one verified.
-      const bound = this.requireLedger().getMember(liveMember.memberId)
-      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return false
-      return true
+      if (liveMember === undefined || !this.accepting || this.retiringAgents.has(agent)) return false
+      return this.currentOriginBindingFor(liveMember.memberId, agent.session.id, expectedBinding) !== undefined
     }
     const superseded = (): boolean => {
       if (this.currentRecoveryVerificationToken(member.memberId, lane) !== token) return true
-      if (!ownerQualified()) return true
+      if (!ownerQualified(boundOnFlush)) return true
       // The capability that backed this review must still be the one the flush
       // ran on: a persistence service that moved on makes this flush's result
       // someone else's fact, so it neither confirms nor fails a stop.
@@ -2166,7 +2162,8 @@ export default class AgentTeam extends TypertRemoteService {
     // The check itself runs here, BEFORE the flush is issued: nothing above
     // substitutes for it. A failure returns without calling the capability, so
     // there is no effect to drain, and the caller sees `superseded`.
-    if (!ownerQualified() || this.currentPersistenceIdentity() === undefined) return 'superseded'
+    const boundOnFlush = this.currentOriginBindingFor(member.memberId, agent.session.id)
+    if (boundOnFlush === undefined || !ownerQualified(boundOnFlush) || this.currentPersistenceIdentity() === undefined) return 'superseded'
     const persistedOnFlush = this.currentPersistenceIdentity()
     const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
     try {
@@ -3609,6 +3606,15 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
+  private currentOriginBindingFor(memberId: AgentTeamMemberId, actualSessionId: SessionId, expectedBinding?: AgentTeamWorkspaceExecutionBinding): AgentTeamWorkspaceExecutionBinding | undefined {
+    const member = this.requireLedger().getMember(memberId)
+    if (member === undefined || member.state !== 'enabled') return undefined
+    const held = this.requireLedger().executionBindingOf(memberId, member.workspaceId)
+    if (held === undefined || held.state !== 'active' || held.currentSessionId !== actualSessionId) return undefined
+    if (expectedBinding !== undefined && !isDeepStrictEqual(held, expectedBinding)) return undefined
+    return held
+  }
+
   /**
    * Rederive both lanes' bookkeeping from the trusted Session prefix. A covered
    * record is never copied from a dead process; claimed-never-admitted notices
@@ -3645,18 +3651,18 @@ export default class AgentTeam extends TypertRemoteService {
     // nothing is retiring, and the persistence capability still resolves to an
     // identity. A read that cannot pass this is not this Member's read at all,
     // so it is never started and the caller sees `superseded`.
-    const eligibleToRead = (): boolean => {
-      if (!scopeOwns()) return false
+    const eligibleToRead = (): AgentTeamWorkspaceExecutionBinding | undefined => {
+      if (!scopeOwns()) return undefined
       const liveMember = this.memberForAgent(agent)
-      if (liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return false
-      const bound = this.requireLedger().getMember(liveMember.memberId)
-      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return false
-      return this.currentPersistenceIdentity() !== undefined
+      if (liveMember === undefined || !this.accepting || this.retiringAgents.has(agent)) return undefined
+      if (this.currentPersistenceIdentity() === undefined) return undefined
+      return this.currentOriginBindingFor(liveMember.memberId, agent.session.id)
     }
     // The check itself runs here, before the reader is called: nothing above
     // substitutes for this call, and a failure returns without touching the
     // storage interface at all — no open, no read, no close to drain.
-    if (!eligibleToRead()) return 'superseded'
+    const boundOnRead = eligibleToRead()
+    if (boundOnRead === undefined) return 'superseded'
     // Only a read that starts qualified captures the identity its result will
     // be checked against.
     const persistedOnRead = this.currentPersistenceIdentity()
@@ -3673,9 +3679,8 @@ export default class AgentTeam extends TypertRemoteService {
       if (this.currentPersistenceIdentity() !== persistedOnRead) return true
       if (read.persistedOn !== persistedOnRead) return true
       const liveMember = this.memberForAgent(agent)
-      if (liveMember === undefined || liveMember.state !== 'enabled' || !this.accepting || this.retiringAgents.has(agent)) return true
-      const bound = this.requireLedger().getMember(liveMember.memberId)
-      if (bound === undefined || bound.sessionId !== agent.session.id || bound.state !== 'enabled') return true
+      if (liveMember === undefined || !this.accepting || this.retiringAgents.has(agent)) return true
+      if (this.currentOriginBindingFor(liveMember.memberId, agent.session.id, boundOnRead) === undefined) return true
       return false
     }
     // The reader's own evidence about which backend it went through, taken as
@@ -5185,17 +5190,15 @@ export default class AgentTeam extends TypertRemoteService {
 
   private deliverInboxNotice(agent: Agent, member: AgentTeamAgentMember, cause: NotificationCause, sequenced = false): void {
     // The final delivery gate, one check for every cause: the exact Agent is
-    // still live, the Member is enabled, the Host still accepts, and nothing
-    // is retiring. (The durable Session binding is enforced on the recovery
-    // helpers themselves, whose awaited results are the ones that can lose a
-    // race.) A result that lost the race — an unload, a suspension, a
-    // generation that moved on — delivers nothing and leaves the durable
-    // facts to the successor's own rederivation.
+    // still live, the Member is enabled with its active origin Binding on this
+    // Session, the Host still accepts, and nothing is retiring. A result that
+    // lost the race — an unload, a suspension, a generation that moved on —
+    // delivers nothing and leaves the durable facts to the successor's own
+    // rederivation.
     const live = this.handles.get(member.memberId)?.agent
-    const bound = this.requireLedger().getMember(member.memberId)
-    if (live !== agent || bound === undefined || bound.state !== 'enabled'
-      || bound.sessionId !== agent.session.id
-      || !this.accepting || this.retiringAgents.has(agent)) {
+    if (live !== agent
+      || !this.accepting || this.retiringAgents.has(agent)
+      || this.currentOriginBindingFor(member.memberId, agent.session.id) === undefined) {
       this.ctx.logger.debug(`agent-team: Team Inbox notice not delivered for ${this.memberScope(member.memberId, agent.id)} cause ${this.notificationCauseText(cause)}: the delivery gate found the Member superseded (unload, suspension, a newer generation, or a retirement in flight); the durable facts stay owed and the successor rederives`)
       return
     }
