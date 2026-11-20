@@ -15,7 +15,7 @@ import AgentTeam from '../src/index.ts'
 import { AgentTeamLedger } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
-import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { provideAgentPresetStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import { installOwnerToolGateway } from './helpers/owner-tool-gateway.ts'
 import type { AgentTeamProjectRef, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId } from '../src/types.ts'
 
@@ -54,8 +54,7 @@ async function harness(pool = new MemoryMediaPool()): Promise<{ readonly ctx: Co
   // The Host publishes its approved source rows through the real Loader, so a
   // Host that reads a catalog needs one: an empty stub fails composition.
   await ctx.plugin(Loader)
-  let fiber
-  try { fiber = await ctx.plugin(AgentTeam) } catch (error) { console.log('PROBE mount error:', error instanceof Error ? error.message : String(error)); throw error }
+  const fiber = await ctx.plugin(AgentTeam)
   cleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })
   return { ctx, facility }
 }

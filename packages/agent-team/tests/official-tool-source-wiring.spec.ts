@@ -269,18 +269,20 @@ describe('official tool source wiring', () => {
   })
 
   it('answers the selection committed while it waited, not the one it entered with', async () => {
-    const originalPrepare = ToolSourcePool.prototype.prepare
-    let broken = true
+    const originalPublish = ToolSourcePool.prototype.publish
+    // The first attempt fails, so the read below performs the real publication
+    // and its caller is still inside `ensureToolSources()` when it completes.
+    let failures = 1
     let release: () => void = () => {}
     const gate = new Promise<void>(resolve => { release = resolve })
     let entered: () => void = () => {}
     const started = new Promise<void>(resolve => { entered = resolve })
-    ToolSourcePool.prototype.prepare = async function held(rows) {
-      if (broken) { broken = false; return await originalPrepare.call(this, BAD_ROW) }
-      const prepared = await originalPrepare.call(this, rows)
+    ToolSourcePool.prototype.publish = async function held(prepared) {
+      if (failures > 0) { failures -= 1; throw new Error('injected publish failure') }
+      const result = await originalPublish.call(this, prepared)
       entered()
       await gate
-      return prepared
+      return result
     }
     try {
       const { harness } = await boot()
@@ -288,27 +290,36 @@ describe('official tool source wiring', () => {
       const team = owner(harness.ctx)
       const pending = team.memberToolOptions({ memberId })
       await started
-      // A legal selection lands while the read is still inside the source wait.
+      // The pool published this exact generation, so its own catalog can mint
+      // the real first token for it. Reading the directory through the Remote
+      // here would deadlock on the very promise this read is waiting for.
+      const ledgerMember = (harness.ctx.agentTeam as unknown as {
+        requireLedger(): { getMember(id: unknown): unknown } }).requireLedger().getMember(memberId)
       const optionalTools = (harness.ctx.agentTeam as unknown as { optionalTools: {
-        resolveSubmission: (...args: unknown[]) => unknown } }).optionalTools
-      const originalResolve = optionalTools.resolveSubmission
-      optionalTools.resolveSubmission = () => ({ kind: 'resolved', legacyGrants: [], grants: [{
-        grantRef: 'tool-grant:waited' as never, name: 'todo_write',
-        declarationDigest: 'd'.repeat(64),
-        sourceIdentity: { kind: 'pool' as const, rowId: 'official-tool-todo' } }] })
-      try {
-        expect((await team.submitMemberToolSelection({ requestId: requestId('todo-during-wait'), memberId,
-          expectedSelectionVersion: version(1),
-          intent: { kind: 'replace', selected: [{ kind: 'retain', grantRef: 'tool-grant:waited' as never }] } })).kind).toBe('accepted')
-      } finally { optionalTools.resolveSubmission = originalResolve }
+        catalog(member: unknown, forbidden: ReadonlySet<string>): {
+          options: Array<{ kind: string; name: string; token?: unknown; sourceIdentity?: unknown }> } } }).optionalTools
+      const minted = optionalTools.catalog(ledgerMember, new Set())
+      const offered = minted.options.find(option => option.kind === 'selectable' && option.name === 'todo_write')
+      if (offered === undefined || offered.token === undefined) throw new Error('the published source is not offered')
+      // A token this catalog never minted cannot be submitted at all.
+      expect((await team.submitMemberToolSelection({ requestId: requestId('todo-forged'), memberId,
+        expectedSelectionVersion: version(1),
+        intent: { kind: 'replace', selected: [{ kind: 'grant', token: 'token:forged' as never }] } })).kind).toBe('rejected')
+      // A legal selection on that real token, through the original submit path.
+      const saved = await team.submitMemberToolSelection({ requestId: requestId('todo-during-wait'), memberId,
+        expectedSelectionVersion: version(1),
+        intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token as never }] } })
+      expect(saved.kind).toBe('accepted')
       release()
       const answered = await pending
       // The projection must be the read's re-read facts, not the entry snapshot.
       expect(answered.saved.version).toBe(2)
-      expect(answered.saved.grants.some(grant => grant.name === 'todo_write')).toBe(true)
+      const granted = answered.saved.grants.filter(grant => grant.name === 'todo_write')
+      expect(granted).toHaveLength(1)
+      expect(granted[0]!.sourceIdentity).toEqual({ kind: 'pool', rowId: 'official-tool-todo' })
     } finally {
       release()
-      ToolSourcePool.prototype.prepare = originalPrepare
+      ToolSourcePool.prototype.publish = originalPublish
     }
   })
 
