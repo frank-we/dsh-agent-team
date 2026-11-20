@@ -87,6 +87,18 @@ describe('a reading binds the anchor by the rule its page follows', () => {
     })
   })
 
+  it('a history page whose facts already hold the anchor binds it once', () => {
+    const tool = teamTools().get('team_thread')!
+    const args = { action: 'history', threadRef: THREAD }
+    const anchor = { messageRef: MESSAGE, sender: 'human', body: 'Anchor body', sequence: 3 }
+    const value = { kind: 'history', threadRef: THREAD, projectRef: PROJECT, revision: 3, following: false,
+      anchor, claims: [], facts: [{ ...messageFact(3, anchor.body), unread: false }], cursor: 3, hasMore: false }
+    const text = renderText(tool, args, value)
+    expect(tool.output.presentationMeta?.(args, value as never)).toEqual({
+      teamFacts: teamMessageSurface(text, [{ threadRef: THREAD, messageRef: MESSAGE, body: anchor.body }]),
+    })
+  })
+
   it('a read shows the bounded subject and binds no full anchor', () => {
     const tool = teamTools().get('team_thread')!
     const args = { action: 'read', threadRef: THREAD }
@@ -172,6 +184,18 @@ describe('a Main stream reading binds by projectRef, never by threadRef', () => 
     const text = renderText(tool, args, value)
     expect(tool.output.presentationMeta?.(args, value as never)).toEqual({
       teamFacts: teamMessageSurface(text, [{ projectRef: PROJECT, messageRef: MESSAGE, body: 'Main body' }]),
+    })
+  })
+
+  it('a complete Main Activity binds on the projectRef scope the Host rebuilds it from', () => {
+    const tool = teamTools().get('team_thread')!
+    const args = { action: 'read', projectRef: PROJECT }
+    const activity = { sequence: 5, kind: 'activity', activity: 'owner-added', activityRef: 'activity:owner-added',
+      occurredAt: '2026-11-20T09:00:00+08:00', unread: true, direct: false, actor: MEMBER, memberId: MEMBER, projectRef: PROJECT }
+    const value = mainValue([activity])
+    const text = renderText(tool, args, value)
+    expect(tool.output.presentationMeta?.(args, value as never)).toEqual({
+      teamFacts: teamMessageSurface(text, [], [activityFromView(activity, PROJECT)!]),
     })
   })
 
