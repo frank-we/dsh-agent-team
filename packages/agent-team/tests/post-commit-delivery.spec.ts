@@ -10,7 +10,7 @@ import { changeBaseline, nextChange } from './helpers/change-stream.ts'
 import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import AgentTeam from '../src/index.ts'
-import { agentTeamHumanActor } from '../src/ledger.ts'
+import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
 import { planInboxDelivery } from '../src/inbox-delivery.ts'
@@ -79,6 +79,12 @@ async function addLiveMember(ctx: Context, projectRef: AgentTeamProjectRef, hand
       memberId, sessionId: SessionId('session:post-commit-delivery'), workspaceId: alpha, handle, description: 'Reads work',
       presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' as const,
     },
+  })
+  // A real activation adopts this Member's origin Binding before the handle
+  // exists, and the execution qualification reads that record alone: a fixture
+  // that installs a fake Agent must carry the same durable fact.
+  await ctx.agentTeam['ledger']!.createExecutionBinding({
+    requestId: requestId(`ledger-binding-${memberId}`), workspaceId: alpha, memberId, sessionId: SessionId('session:post-commit-delivery'), actor: agentTeamHostActor(),
   })
   return { kind: 'member', memberId, handle }
 }

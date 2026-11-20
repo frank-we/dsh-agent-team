@@ -7,7 +7,7 @@ import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import AgentTeam from '../src/index.ts'
-import { agentTeamHumanActor } from '../src/ledger.ts'
+import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentTeamProjectRef, AgentTeamMemberActor, AgentTeamRequestId } from '../src/types.ts'
@@ -67,6 +67,12 @@ async function addLiveMember(ctx: Context, projectRef: AgentTeamProjectRef): Pro
     projectRefs: [projectRef], actor: agentTeamHumanActor(),
     member: { memberId, sessionId: SessionId('session:agreement'), workspaceId: alpha, handle, description: 'Reads work',
       presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' as const },
+  })
+  // A real activation adopts this Member's origin Binding before the handle
+  // exists, and the execution qualification reads that record alone: a fixture
+  // that installs a fake Agent must carry the same durable fact.
+  await ctx.agentTeam['ledger']!.createExecutionBinding({
+    requestId: requestId(`ledger-binding-${memberId}`), workspaceId: alpha, memberId, sessionId: SessionId('session:agreement'), actor: agentTeamHostActor(),
   })
   return { kind: 'member', memberId, handle }
 }
