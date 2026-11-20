@@ -113,6 +113,22 @@ describe('tool description language', () => {
     expect(toolDescription({ name: 'read', description: '' }, chineseT)).toBe('（无描述）')
   })
 
+  it('keeps the original text of a name this build samples nothing for, every Object prototype name included', () => {
+    // The whole class, enumerated from `Object.prototype` rather than listed by hand: a plain lookup table answers every
+    // one of these for an unsampled tool name, and a row is obligated to keep its own text instead of throwing over the
+    // name the Host happened to declare. One example would leave the other names unguarded.
+    const inherited = Object.getOwnPropertyNames(Object.prototype)
+    expect(inherited.length).toBeGreaterThan(10)
+    for (const name of inherited) {
+      const declaration = `a real declaration of ${name}, not a table member`
+      expect(toolDescription({ name, description: declaration }, chineseT)).toBe(declaration)
+      expect(toolDescription({ name, description: declaration }, englishT)).toBe(declaration)
+    }
+    // An ordinary unsampled name is the control: without it, an implementation that answered `undefined` for every
+    // unknown name and rendered some default would still pass the class above.
+    expect(toolDescription({ name: 'no_such_tool', description: 'unsampled declaration' }, chineseT)).toBe('unsampled declaration')
+  })
+
   it('covers every handed-over declaration by name and full original text, not by name alone', () => {
     // Every key this build carries resolves for its own name, and its English value is the declaration it was sampled
     // from — the same text the catalog row carries. A key that stopped matching its name would fall back to the
@@ -156,6 +172,29 @@ describe('tool description language', () => {
     }
     // The two current `todo_write` wordings both exist and stay distinct.
     expect(zh.toolDescriptionTodoWrite).not.toBe(zh.toolDescriptionTodoWriteParallel)
+  })
+
+  it('opens the tool area over a row named after an Object prototype member instead of crashing the slot', async () => {
+    // The consequence that made this worth fixing: the rendering and the search both go through the same lookup, so a
+    // name the table answers by prototype took the whole sidebar slot down with it and left the dialog unopenable.
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const ownWords = 'a declaration carried for a tool named after a prototype member'
+    b.seedToolOptions([
+      ...realCurrentOptions(),
+      { kind: 'selectable', name: 'constructor', description: ownWords,
+        sourceIdentity: { kind: 'pool', rowId: 'official-constructor' },
+        candidateRef: candidateRef('candidate:constructor'), token: tokenOf('seed-token:constructor'), baselineDefault: false },
+    ])
+    const dialog = await openEditor(b)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'constructor')).toBeTruthy() })
+    // Both rows stand: the translated one in Chinese and the prototype-named one in its own words.
+    expect(within(dialog).getByText(readChinese)).toBeTruthy()
+    expect(within(dialog).getByText(ownWords)).toBeTruthy()
+    // The search walks the same guarded lookup, so its own words still find the row.
+    fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'prototype member' } })
+    await waitFor(() => { expect(within(dialog).getByRole('checkbox', { name: 'constructor' })).toBeTruthy() })
+    fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: '' } })
+    await b.runtime.dispose()
   })
 
   it('keeps the shown sentence and its search on the same language, without re-authorizing or resubmitting', async () => {

@@ -57,6 +57,9 @@ export function toolDescription(
   t: TeamSidebarProps['t'],
 ): string {
   if (option.description === '') return t('toolNoDescription')
+  // Own keys only: a plain object literal answers `constructor`, `toString` and the rest of its prototype for an
+  // unsampled tool name, and a row is obligated to keep its original text rather than throw over its own name.
+  if (!Object.hasOwn(keysByToolName, option.name)) return option.description
   const key = keysByToolName[option.name]?.find(candidate => en[candidate] === option.description)
   return key === undefined ? option.description : t(key)
 }
