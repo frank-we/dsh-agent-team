@@ -7,7 +7,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
-import type { AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamWorkspaceExecutionBinding } from '../src/types.ts'
+import type { AgentTeamAgentMember, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamWorkspaceExecutionBinding } from '../src/types.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
 
@@ -88,6 +88,13 @@ const replace = (scene: Scene, expected: AgentTeamWorkspaceExecutionBinding, tar
     expectedGeneration: expected.generation, sessionId: target,
   })
 
+const coordinatorOptions = (scene: Scene) => (scene.team as unknown as {
+  readonly contextManagement: {
+    readonly options: {
+      readonly memberForAgent: (agent: Agent) => AgentTeamAgentMember | undefined
+    }
+  }
+}).contextManagement.options
 const statusOf = (scene: Scene) =>
   scene.team.members().find(entry => entry.member.memberId === scene.memberId)!
 const resolver = (scene: Scene) => (scene.team as unknown as {
@@ -291,11 +298,13 @@ describe('AgentTeam origin activation effects', () => {
     const publicIdentity = subject.team.memberForAgent(current)
     expect(publicIdentity !== undefined, 'the public identity still resolves this exact Agent').toBe(true)
     expect(publicIdentity!.sessionId, 'the public identity keeps the canonical Session, unchanged in semantics').toBe(canonical)
-    const projected = subject.team['executionMemberForAgent'](current)
-    expect(projected !== undefined, 'the coordinator projection resolves the same Agent').toBe(true)
-    expect(projected!.sessionId, 'the coordinator projection reads the origin Binding target').toBe(target)
-    expect(projected!.memberId, 'the projection is the same Member, not a synthesized one').toBe(subject.memberId)
-    expect(publicIdentity!.sessionId === projected!.sessionId,
+    // The coordinator's own wiring, read through the real options it was built
+    // with: this is the surface `performTransition` derives its identity from.
+    const coordinated = coordinatorOptions(subject).memberForAgent(current)
+    expect(coordinated !== undefined, 'the coordinator projection resolves the same Agent').toBe(true)
+    expect(coordinated!.sessionId, 'the coordinator projection reads the origin Binding target').toBe(target)
+    expect(coordinated!.memberId, 'the projection is the same Member, not a synthesized one').toBe(subject.memberId)
+    expect(publicIdentity!.sessionId === coordinated!.sessionId,
       'this Member is the case where the two sources really diverge').toBe(false)
 
     // A Member whose source is not executable has no projection at all, so no
@@ -305,7 +314,7 @@ describe('AgentTeam origin activation effects', () => {
       requestId: requestId('projection-retire'), actor: agentTeamHostActor(), memberId: subject.memberId,
       workspaceId: subject.workspaceId, expectedSessionId: retired.currentSessionId, expectedGeneration: retired.generation,
     })
-    expect(subject.team['executionMemberForAgent'](current), 'a retired source projects nothing').toBeUndefined()
+    expect(coordinatorOptions(subject).memberForAgent(current), 'a retired source projects nothing').toBeUndefined()
     expect(subject.team.memberForAgent(current) !== undefined, 'the public identity still resolves it').toBe(true)
   }, 60_000)
 
