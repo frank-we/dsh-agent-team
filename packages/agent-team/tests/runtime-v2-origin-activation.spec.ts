@@ -418,7 +418,7 @@ describe('AgentTeam origin activation effects', () => {
         previousOperationId: previousOperation.operationId, occurredAt: previousOperation.occurredAt,
         actor: agentTeamHostActor(), kind: 'team/member-session-recycled',
         data: { member: { ...ledger.getMember(memberId)!, sessionId: target }, previousSessionId: previous,
-          newSessionId: target },
+          newSessionId: target, inputFromSeq: 0 },
       } as AgentTeamOperation
       await table.put(transition.operationId, transition)
       expect(head.operationCount + 1, 'the medium now carries the old records').toBeGreaterThan(head.operationCount)
@@ -428,6 +428,9 @@ describe('AgentTeam origin activation effects', () => {
       // A real restart over the same tree: the Host is unmounted without the
       // medium being deleted, then mounted again, so startup is the entry that
       // finishes the transition and activates.
+      // The replayed input starts a turn of its own, so its response is queued
+      // before the restart that replays it.
+      adapter.enqueue(textResponse('the replayed generation answered'))
       await first.ctx.fiber.dispose()
       await first.storageDomain.closeAll()
       second = await bootMemberHarness(adapter, 'jsonl', { root: first.root }, false, 'sqlite')
@@ -442,6 +445,13 @@ describe('AgentTeam origin activation effects', () => {
         'the recorded previous Session is archived by the finished transition').toBe(true)
       expect(replay.executionBindingOf(memberId, second.workspaceId)?.generation,
         'the adoption that follows is the first generation').toBe(1)
+      // The carried input is delivered by the activation itself, before any turn
+      // of this test: the replay read the retired Session and handed the message
+      // to the new generation exactly once.
+      await vi.waitFor(() => expect(live!.agent.session.ownEvents()
+        .filter(event => event.type === 'user/message' && event.data.id === carried.id).length).toBe(1))
+      expect(live!.agent.session.ownEvents().filter(event => event.type === 'user/message' && event.data.id === carried.id),
+        'the carried input from the retired Session reaches the target exactly once').toHaveLength(1)
 
       const message = createUserMessage({ content: [{ type: 'text', text: 'the started target answers' }], source: { kind: 'user' } })
       adapter.enqueue(textResponse('answered'))
@@ -450,6 +460,9 @@ describe('AgentTeam origin activation effects', () => {
       await live!.agent.whenIdle()
       expect(live!.agent.session.ownEvents().filter(event => event.type === 'user/message' && event.data.id === message.id),
         'the started generation takes ordinary input exactly once').toHaveLength(1)
+      expect(adapter.requests.filter(request => request.sessionId === target
+        && JSON.stringify(request.messages).includes('carried across the retire')).length,
+      'the model request on the target carried the replayed message').toBeGreaterThan(0)
     } finally {
       await second?.dispose()
       await first.dispose()
