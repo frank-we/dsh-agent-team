@@ -1054,28 +1054,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
   'team/member-session-recycled': {
     stored: memberSessionRecycled,
     legacyShapes: [],
-    retry: {
-      same: async () => {
-        const out = await ledger.recycleMemberSession({
-          requestId: memberSessionRecycled.requestId,
-          actor: hostActor,
-          workspaceId: alpha,
-          memberId,
-          previousSessionId: memberSessionRecycled.data.previousSessionId,
-          newSessionId: memberSessionRecycled.data.newSessionId,
-        })
-        expect(out.value.member.sessionId, 'the recycle mapper answers with the stored Session move').toBe(memberSessionRecycled.data.newSessionId)
-        return out
-      },
-      changed: () => ledger.recycleMemberSession({
-        requestId: memberSessionRecycled.requestId,
-        actor: hostActor,
-        workspaceId: alpha,
-        memberId,
-        previousSessionId: memberSessionRecycled.data.previousSessionId,
-        newSessionId: SessionId('session:protocol-other-fresh'),
-      }),
-    },
+    retry: { replayOnly: 'legacy replay-only kind: origin Binding replacement owns the Session transition now, so the Host recycle writer is gone and only old-ledger replay reads this kind' },
     legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'derived', inbox: 'none' },
   },

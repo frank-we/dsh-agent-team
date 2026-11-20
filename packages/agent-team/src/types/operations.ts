@@ -155,7 +155,7 @@ export interface AgentTeamMemberSessionRolledOverOperation extends AgentTeamOper
   }
 }
 
-/** Durable Host-initiated recycling of one Member's Session: the Host judged a live generation cold enough to replace before delivering the waking message. Records the old log offset from which unanswered input is replayed; no handoff prose or checkpoint lineage is copied. */
+/** Legacy record of a Host-initiated recycling of one Member's Session, which kept the old log offset unanswered input replays from; no handoff prose or checkpoint lineage was copied. Never written; kept so existing ledgers replay. */
 export interface AgentTeamMemberSessionRecycledOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-session-recycled'
   readonly actor: AgentTeamHostActor
