@@ -516,7 +516,7 @@ interface Projection {
   /** Ref index over the Message facts, written by `appendMessageFact` alone. */
   readonly messagesByRef: Map<AgentTeamMessageRef, AgentTeamMessage>
   readonly attentionByThread: Map<AgentTeamThreadRef, Set<AgentTeamMemberId>>
-  readonly sessionTransitions: Map<AgentTeamMemberId, { readonly previousSessionId: SessionId; readonly inputFromSeq?: SessionLogOffset }>
+  readonly sessionTransitions: Map<AgentTeamMemberId, { readonly previousSessionId: SessionId; readonly targetSessionId: SessionId; readonly inputFromSeq?: SessionLogOffset }>
   /** Top-level anchor Message per Thread; the first topLevel Message wins. */
   readonly anchorByThread: Map<AgentTeamThreadRef, AgentTeamMessage>
   /** Display ordinal per Task, in per-Project creation order; workspace filtering happens at read time. */
@@ -2070,14 +2070,25 @@ export class AgentTeamLedger {
   }
 
   executionTransitionOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamExecutionTransition | undefined {
-    const record = this.state.bindingRecycles.get(bindingKey(memberId, workspaceId))
     const bound = this.state.executionBindings.get(bindingKey(memberId, workspaceId))
-    if (record === undefined || bound === undefined || bound.state !== 'active') return undefined
-    if (bound.generation !== record.data.binding.generation || bound.currentSessionId !== record.data.binding.currentSessionId) return undefined
+    if (bound === undefined || bound.state !== 'active') return undefined
+    const record = this.state.bindingRecycles.get(bindingKey(memberId, workspaceId))
+    if (record !== undefined) {
+      if (bound.generation !== record.data.binding.generation || bound.currentSessionId !== record.data.binding.currentSessionId) return undefined
+      return Object.freeze({
+        previousSessionId: record.data.previousSessionId,
+        targetSessionId: record.data.binding.currentSessionId,
+        ...(record.data.inputFromSeq === undefined ? {} : { inputFromSeq: record.data.inputFromSeq }),
+      })
+    }
+    const member = this.state.members.get(memberId)
+    const legacy = this.state.sessionTransitions.get(memberId)
+    if (member === undefined || member.workspaceId !== workspaceId || legacy === undefined) return undefined
+    if (bound.generation !== 1 || legacy.targetSessionId !== bound.currentSessionId) return undefined
     return Object.freeze({
-      previousSessionId: record.data.previousSessionId,
-      targetSessionId: record.data.binding.currentSessionId,
-      ...(record.data.inputFromSeq === undefined ? {} : { inputFromSeq: record.data.inputFromSeq }),
+      previousSessionId: legacy.previousSessionId,
+      targetSessionId: legacy.targetSessionId,
+      ...(legacy.inputFromSeq === undefined ? {} : { inputFromSeq: legacy.inputFromSeq }),
     })
   }
 
@@ -5559,7 +5570,10 @@ export class AgentTeamLedger {
     }
     if (operation.kind === 'team/member-session-renewed') {
       target.members.set(operation.data.member.memberId, operation.data.member)
-      target.sessionTransitions.set(operation.data.member.memberId, { previousSessionId: operation.data.previousSessionId })
+      target.sessionTransitions.set(operation.data.member.memberId, {
+        previousSessionId: operation.data.previousSessionId,
+        targetSessionId: operation.data.member.sessionId,
+      })
       return
     }
     if (operation.kind === 'team/rules-version-adopted') {
@@ -5587,13 +5601,17 @@ export class AgentTeamLedger {
       target.members.set(operation.data.member.memberId, operation.data.member)
       target.sessionTransitions.set(operation.data.member.memberId, {
         previousSessionId: operation.data.previousSessionId,
+        targetSessionId: operation.data.member.sessionId,
         ...(operation.data.inputFromSeq === undefined ? {} : { inputFromSeq: operation.data.inputFromSeq }),
       })
       return
     }
     if (operation.kind === 'team/member-session-rolled-over') {
       target.members.set(operation.data.member.memberId, operation.data.member)
-      target.sessionTransitions.set(operation.data.member.memberId, { previousSessionId: operation.data.previousSessionId })
+      target.sessionTransitions.set(operation.data.member.memberId, {
+        previousSessionId: operation.data.previousSessionId,
+        targetSessionId: operation.data.member.sessionId,
+      })
       return
     }
     if (operation.kind === 'team/project-updated') {
@@ -5859,6 +5877,7 @@ export class AgentTeamLedger {
       target.members.set(member.memberId, member)
       target.sessionTransitions.set(member.memberId, {
         previousSessionId,
+        targetSessionId: binding.currentSessionId,
         ...(inputFromSeq === undefined ? {} : { inputFromSeq }),
       })
       return
