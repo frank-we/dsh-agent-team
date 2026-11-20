@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamMemberId, AgentTeamProjectRef } from '../src/types.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
+import { agentTeamHumanActor } from './helpers/host-harness.ts'
 import { bootMemberHarness, ScriptedAdapter, textResponse, requestId } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
 
@@ -16,6 +19,14 @@ afterEach(async () => {
 
 type Mode = 'normal' | 'one-shot-failure' | 'persistent-failure'
 
+/** One Member the recycle must not touch: its own Workspace, Project and unread. */
+interface Observer {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly handle: string
+  readonly projectRef: AgentTeamProjectRef
+}
+
 interface Scene {
   readonly harness: MemberBootResult
   readonly team: MemberBootResult['ctx']['agentTeam']
@@ -23,7 +34,7 @@ interface Scene {
   readonly projectRef: AgentTeamProjectRef
   readonly memberId: AgentTeamMemberId
   readonly oldSessionId: SessionId
-  readonly bystanderId: AgentTeamMemberId
+  readonly observers: readonly Observer[]
   readonly adapter: ScriptedAdapter
 }
 
@@ -46,6 +57,16 @@ async function scene(mode: Mode): Promise<Scene> {
     requestId: requestId(`${mode}-bystander`), workspaceId: harness.workspaceId, handle: 'bystander', description: '',
     presetId: 'team-member', projectRefs: [project.project.projectRef],
   })
+  // A second real Workspace with its own Member: the repair must not reach it.
+  const farWorkspaceId = WorkspaceId(`workspace:${mode}-far`)
+  const farPath = join(harness.root, 'far-checkout')
+  await mkdir(farPath, { recursive: true })
+  harness.workspaces.set(farWorkspaceId, { id: farWorkspaceId, path: farPath, attachSession: async () => {} })
+  const farProject = await team.createProject({ requestId: requestId(`${mode}-far-project`), workspaceId: farWorkspaceId, name: 'far', description: '' })
+  const far = await team.addMember({
+    requestId: requestId(`${mode}-far`), workspaceId: farWorkspaceId, handle: 'outsider', description: '',
+    presetId: 'team-member', projectRefs: [farProject.project.projectRef],
+  })
   const old = harness.ctx.agents.get(member.sessionId)!
   adapter.enqueue(textResponse('First look.'))
   old.followup(createUserMessage({ content: [{ type: 'text', text: 'first look' }], source: { kind: 'user' } }))
@@ -53,7 +74,10 @@ async function scene(mode: Mode): Promise<Scene> {
   harness.pressureState.bySession.set(member.sessionId, 130_000)
   await vi.advanceTimersByTimeAsync(61 * 60_000)
   return { harness, team, ledger, projectRef: project.project.projectRef, memberId: member.memberId,
-    oldSessionId: member.sessionId, bystanderId: bystander.status.member.memberId, adapter }
+    oldSessionId: member.sessionId, adapter, observers: [
+      { memberId: bystander.status.member.memberId, workspaceId: harness.workspaceId, handle: 'bystander', projectRef: project.project.projectRef },
+      { memberId: far.status.member.memberId, workspaceId: farWorkspaceId, handle: 'outsider', projectRef: farProject.project.projectRef },
+    ] }
 }
 
 /**
@@ -120,17 +144,26 @@ function countTransitionRepairs(scene: Scene) {
   return counter
 }
 
-/** Everything another Member's own row and unread queue say, so a recycle of one Member cannot move any of it. */
-function bystanderState(scene: Scene) {
-  const row = scene.team.members().find(candidate => candidate.member.memberId === scene.bystanderId)!
+/** Everything another Member's own row, Binding and unread queue say, so one Member's recycle cannot move any of it. */
+function observerState(scene: Scene, observer: Observer) {
+  const row = scene.team.members().find(candidate => candidate.member.memberId === observer.memberId)!
   return {
     member: row.member,
     availability: row.availability,
     presence: row.presence,
     diagnostic: row.diagnostic,
-    inbox: scene.ledger.inbox({ kind: 'member', memberId: scene.bystanderId, handle: row.member.handle } as never, { workspaceId: scene.harness.workspaceId, limit: 100 }),
+    binding: scene.ledger.executionBindingOf(observer.memberId, observer.workspaceId),
+    inbox: scene.ledger.inbox({ kind: 'member', memberId: observer.memberId, handle: observer.handle } as never, { workspaceId: observer.workspaceId, limit: 100 }),
     events: scene.harness.ctx.agents.get(row.member.sessionId)!.session.ownEvents(),
   }
+}
+
+/** A real durable unread for one observer, written straight into the ledger: no commit event, so nothing wakes or consumes it. */
+function writeOwnUnread(scene: Scene, observer: Observer): Promise<unknown> {
+  return scene.ledger.startThread({
+    requestId: requestId(`unread-${observer.handle}`), workspaceId: observer.workspaceId, projectRef: observer.projectRef,
+    kind: 'discussion', body: `@${observer.handle} keep this for later`, actor: agentTeamHumanActor(),
+  })
 }
 
 const transitionOf = (scene: Scene) => scene.ledger.executionTransitionOf(scene.memberId, scene.harness.workspaceId)!
@@ -138,12 +171,20 @@ const transitionOf = (scene: Scene) => scene.ledger.executionTransitionOf(scene.
 describe('origin binding self-heal, no restart and no second event', () => {
   it('converges on the recorded successor after one failed activation, without a second commit or a commit notice', async () => {
     const s = await scene('one-shot-failure')
+    // Both observers own a real unread of their own before the window opens: the
+    // ledger write never reaches `emitCommitted`, so neither is woken or consumed.
+    for (const observer of s.observers) await writeOwnUnread(s, observer)
+    const observersBefore = s.observers.map(observer => ({ observer, state: structuredClone(observerState(s, observer)) }))
+    for (const before of observersBefore) {
+      expect(before.state.inbox.totalUnreadCount, `${before.observer.handle} owns an unread fact the recycle must leave alone`).toBeGreaterThan(0)
+    }
     const mount = failFirstMount(s)
     const write = holdBindingWrite(s)
     const notices = watchNotifications(s)
 
     const late = createUserMessage({ content: [{ type: 'text', text: 'selfheal late input from the retired log' }], source: { kind: 'user' } })
-    const bystanderBefore = structuredClone(bystanderState(s))
+    // Only notices raised inside the recycle window are this card's business.
+    const noticesBeforeWindow = notices.length
     for (let index = 0; index < 8; index += 1) s.adapter.enqueue(textResponse(`Successor answer ${index}.`))
     await s.team.startThread({ kind: 'discussion', requestId: requestId('one-shot-wake'), workspaceId: s.harness.workspaceId, projectRef: s.projectRef, body: '@target work now' })
     await write.entered
@@ -172,10 +213,16 @@ describe('origin binding self-heal, no restart and no second event', () => {
     const records = [...s.ledger['table'].entries()].map(([, value]) => value)
     expect(records.filter(operation => operation.kind === 'team/member-binding-recycled')).toHaveLength(1)
     expect(records.filter(operation => operation.kind === 'team/member-session-recycled')).toHaveLength(0)
-    expect(notices.filter(notice => notice.operationKind === 'team/member-binding-recycled'), 'the repair edge adds no commit notice').toEqual([])
-    expect(notices.every(notice => notice.kind !== 'no-cause'), 'the repair notifies with no cause of its own').toBe(true)
-    expect(notices.every(notice => notice.memberId === s.memberId), 'only the recycled Member is notified').toBe(true)
-    expect(structuredClone(bystanderState(s)), 'another Member of the same Workspace keeps its row, diagnostics, Inbox and Session').toEqual(bystanderBefore)
+    // Scope first, notification second: a repair that reaches another Member
+    // must fail on that Member's own state, not only on the notice it produced.
+    for (const before of observersBefore) {
+      expect(structuredClone(observerState(s, before.observer)), `${before.observer.handle} keeps its row, Binding, diagnostics, Inbox and Session`).toEqual(before.state)
+      expect(observerState(s, before.observer).inbox.totalUnreadCount, `${before.observer.handle} still owns its unread`).toBeGreaterThan(0)
+    }
+    const window = notices.slice(noticesBeforeWindow)
+    expect(window.filter(notice => notice.operationKind === 'team/member-binding-recycled'), 'the repair edge adds no commit notice').toEqual([])
+    expect(window.every(notice => notice.kind !== 'no-cause'), 'the repair notifies with no cause of its own').toBe(true)
+    expect(window.every(notice => notice.memberId === s.memberId), 'only the recycled Member is notified inside the window').toBe(true)
     await vi.waitFor(() => {
       if (s.team['recoveryEffects'].size !== 0) throw new Error('the repair effect is still registered')
     }, { timeout: 20_000 })
