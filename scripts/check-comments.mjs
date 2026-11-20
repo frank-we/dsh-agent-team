@@ -424,11 +424,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // commit-then-publish proof ordering); no one-to-one restatement of code was
 // found. The ceiling is deliberately raised to 6098; counting, traversal,
 // exclusions and citation rules are unchanged. Other scopes are untouched.
+// 2026-11-20 (edit-Agent tool rows): the browser lane that holds the directory's row geometry re-measures `scripts`
+// at 4133 comment lines. Its header states why a capped grid squashed its rows and why that geometry lane is
+// kept apart from the jsdom structure spec; no one-to-one restatement of code was found. The ceiling is deliberately
+// raised to 4133; counting, traversal, exclusions and citation rules are unchanged. Other scopes are untouched.
 const COMMENT_BUDGETS = {
   'packages/agent-team/src': 6098,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4103,
+  'scripts': 4133,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'

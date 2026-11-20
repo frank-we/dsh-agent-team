@@ -8,6 +8,10 @@ pre-unified Member 初始只获准使用 preset 工具与 `working_directory`；
 
 提交后，只有 unified grants 能授权可撤的 preset／optional rows。选择变更或清空会在 turn boundary 收敛真实 wrapper 面。七个 Team 工具与 `working_directory` 仍属固定 policy，旧 allow-list 不再构成平行权威。新增全局工具须由 Human 单独明确授权。
 
+Host 另发布一条自己的 approved source row：内置 `todo_write`，由 Team 自有 source pool 按显式 Loader row 组装，而不是来自 preset。它是插件输入，不是授权。
+
+新 Member 仍须显式选择；从未选择的 Member 既拿不到 schema 也调不动。`packages/agent-team/src/tool-source-rows.ts` 的 `TEAM_TOOL_SOURCE_ROWS` 是唯一清单。发布是 Host 一次初始化尝试，每次 tool-catalog read 都等它：冷启动只 prepare 一次，失败以该次 read 自己的错误显现，pool 仍把先前 generation 保持为 current。
+
 新增授权复用当前已注册的 Host 全局定义，不加载或配置插件。Team 在 Agent 自有作用域安装包装，保留原工具元数据与执行管线；进入原 body 紧前核 exact Agent、Session、有效 grant 与原定义。定义被替换后须重新确认；授予不改变普通 Session 或其他 Member。
 
 Host 在 Agent 发布前保存这些工具定义，在提示组装时过滤请求中的工具列表，并在直接调用和嵌套调用执行前检查。后来注册到 Member 自身 scope 的工具不会进入请求，调用也会被拒绝；允许的工具定义被替换时，请求组装和执行都会被拒绝。能力编辑沿用原始定义。检查只作用于该 Member，不影响普通 Agent 或委派子 scope。

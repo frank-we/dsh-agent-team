@@ -8,6 +8,10 @@ A pre-unified Member starts restricted to its preset tools plus `working_directo
 
 After that commit, only unified grants authorize revocable preset and optional rows. Changing or clearing the selection converges the actual wrapper surface at a turn boundary. The seven Team tools and `working_directory` remain fixed policy, and the legacy allow-list is no longer a parallel authority. Optional global tools require a separate explicit Human grant.
 
+The Host also publishes one approved source row of its own: the built-in `todo_write`, composed by the Team-owned source pool from an explicit Loader row rather than from a preset. It is a plugin input, not a grant.
+
+A new Member still selects it explicitly, and a Member that never selects it gains neither the schema nor the call. `TEAM_TOOL_SOURCE_ROWS` in `packages/agent-team/src/tool-source-rows.ts` is the only list. Publication is one Host initialization attempt awaited by every tool-catalog read: a cold start prepares once, a failure surfaces as that read's error, and the pool keeps any earlier generation current.
+
 Optional grants reuse currently registered Host-global definitions without loading or configuring plugins. Team installs Agent-owned wrappers that retain the original tool metadata and execution pipeline. A wrapper checks the exact Agent, Session, live grant and original definition immediately before calling its body; a replaced definition needs new confirmation. Ordinary Sessions and other Members are unchanged by a grant.
 
 The Host captures those definitions before Agent publication, filters request schemas during prompt assembly, and guards direct and nested execution. Later own-scope tools are hidden from requests and denied execution; replacing an allowed definition rejects request assembly and execution. Capability edits retain the original bindings. These checks apply to the exact Member, not ordinary Agents or delegated child scopes.
