@@ -298,17 +298,6 @@ export interface AgentTeamAuthorizedSetMemberStateRequest extends AgentTeamSetMe
   readonly actor: AgentTeamHumanActor
 }
 
-/** Host-authorized recycling of one cold Member generation onto a fresh Session. */
-export interface AgentTeamAuthorizedRecycleMemberSessionRequest {
-  readonly requestId: AgentTeamRequestId
-  readonly workspaceId: WorkspaceId
-  readonly memberId: AgentTeamMemberId
-  readonly actor: AgentTeamHostActor
-  readonly previousSessionId: SessionId
-  readonly newSessionId: SessionId
-  readonly inputFromSeq?: SessionLogOffset
-}
-
 export interface AgentTeamAuthorizedJoinProjectRequest extends AgentTeamJoinProjectRequest {
   readonly actor: AgentTeamHumanActor
 }
@@ -1571,33 +1560,6 @@ export class AgentTeamLedger {
 
   resumeMember(request: AgentTeamAuthorizedSetMemberStateRequest): Promise<AgentTeamLedgerResult<AgentTeamDurableMemberResult>> {
     return this.setMemberState(request, 'enabled')
-  }
-
-  /** Move one enabled Member from a cold generation onto a fresh Session. */
-  recycleMemberSession(request: AgentTeamAuthorizedRecycleMemberSessionRequest): Promise<AgentTeamLedgerResult<AgentTeamDurableMemberResult>> {
-    return this.enqueue(async () => {
-      const existing = this.state.byRequest.get(request.requestId)
-      if (existing !== undefined) {
-        this.assertSameMemberSessionRecycled(existing, request)
-        return this.resolved(this.memberResult(existing))
-      }
-      if (request.actor.kind !== 'host') throw new Error('Member session recycling requires Host authority')
-      if (request.inputFromSeq !== undefined && (!Number.isSafeInteger(request.inputFromSeq) || request.inputFromSeq < 0)) throw new Error('Member session recycling requires a non-negative input log offset')
-      const prior = this.requireMember(request.memberId)
-      if (prior.state !== 'enabled') throw new Error(`Agent Member '${prior.handle}' is ${prior.state}; only enabled Members can recycle their Session`)
-      if (prior.sessionId !== request.previousSessionId) throw new Error(`Agent Member '${prior.handle}' is no longer bound to Session '${request.previousSessionId}'`)
-      if (request.newSessionId === request.previousSessionId) throw new Error(`Agent Member '${prior.handle}' already runs Session '${request.newSessionId}'`)
-      const member = Object.freeze({ ...prior, sessionId: request.newSessionId })
-      const operation: AgentTeamMemberSessionRecycledOperation = Object.freeze({
-        ...this.operationBase(request, this.nextSequence()), kind: 'team/member-session-recycled',
-        actor: Object.freeze({ ...request.actor }),
-        data: Object.freeze({ member, previousSessionId: request.previousSessionId, newSessionId: request.newSessionId,
-          ...(request.inputFromSeq === undefined ? {} : { inputFromSeq: request.inputFromSeq }) }),
-      })
-      await this.table.put(operation.operationId, operation)
-      this.applyAndAdvanceProjectionVersion(operation)
-      return this.committed(this.memberResult(operation))
-    })
   }
 
   getMember(memberId: AgentTeamMemberId): AgentTeamAgentMember | undefined {
@@ -7987,13 +7949,6 @@ export class AgentTeamLedger {
   private assertSameMemberState(operation: AgentTeamOperation, request: AgentTeamAuthorizedSetMemberStateRequest, state: 'enabled' | 'suspended'): asserts operation is AgentTeamMemberSuspendedOperation | AgentTeamMemberResumedOperation {
     const kind = state === 'suspended' ? 'team/member-suspended' : 'team/member-resumed'
     if (operation.kind !== kind || !this.sameActor(operation.actor, request.actor) || operation.data.member.memberId !== request.memberId) this.throwRequestCollision(request.requestId)
-  }
-
-  private assertSameMemberSessionRecycled(operation: AgentTeamOperation, request: AgentTeamAuthorizedRecycleMemberSessionRequest): asserts operation is AgentTeamMemberSessionRecycledOperation {
-    if (operation.kind !== 'team/member-session-recycled' || !this.sameActor(operation.actor, request.actor)
-      || operation.data.member.memberId !== request.memberId || operation.data.member.sessionId !== request.newSessionId
-      || operation.data.previousSessionId !== request.previousSessionId
-      || operation.data.inputFromSeq !== request.inputFromSeq) this.throwRequestCollision(request.requestId)
   }
 
   private assertSameProjectUpdate(operation: AgentTeamOperation, request: AgentTeamAuthorizedUpdateProjectRequest): asserts operation is AgentTeamProjectUpdatedOperation {
