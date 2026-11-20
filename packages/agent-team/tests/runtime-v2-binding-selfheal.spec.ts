@@ -23,6 +23,7 @@ interface Scene {
   readonly projectRef: AgentTeamProjectRef
   readonly memberId: AgentTeamMemberId
   readonly oldSessionId: SessionId
+  readonly bystanderId: AgentTeamMemberId
   readonly adapter: ScriptedAdapter
 }
 
@@ -41,13 +42,18 @@ async function scene(mode: Mode): Promise<Scene> {
     presetId: 'team-member', projectRefs: [project.project.projectRef],
   })
   const member = added.status.member
+  const bystander = await team.addMember({
+    requestId: requestId(`${mode}-bystander`), workspaceId: harness.workspaceId, handle: 'bystander', description: '',
+    presetId: 'team-member', projectRefs: [project.project.projectRef],
+  })
   const old = harness.ctx.agents.get(member.sessionId)!
   adapter.enqueue(textResponse('First look.'))
   old.followup(createUserMessage({ content: [{ type: 'text', text: 'first look' }], source: { kind: 'user' } }))
   await old.whenIdle()
   harness.pressureState.bySession.set(member.sessionId, 130_000)
   await vi.advanceTimersByTimeAsync(61 * 60_000)
-  return { harness, team, ledger, projectRef: project.project.projectRef, memberId: member.memberId, oldSessionId: member.sessionId, adapter }
+  return { harness, team, ledger, projectRef: project.project.projectRef, memberId: member.memberId,
+    oldSessionId: member.sessionId, bystanderId: bystander.status.member.memberId, adapter }
 }
 
 /**
@@ -114,6 +120,19 @@ function countTransitionRepairs(scene: Scene) {
   return counter
 }
 
+/** Everything another Member's own row and unread queue say, so a recycle of one Member cannot move any of it. */
+function bystanderState(scene: Scene) {
+  const row = scene.team.members().find(candidate => candidate.member.memberId === scene.bystanderId)!
+  return {
+    member: row.member,
+    availability: row.availability,
+    presence: row.presence,
+    diagnostic: row.diagnostic,
+    inbox: scene.ledger.inbox({ kind: 'member', memberId: scene.bystanderId, handle: row.member.handle } as never, { workspaceId: scene.harness.workspaceId, limit: 100 }),
+    events: scene.harness.ctx.agents.get(row.member.sessionId)!.session.ownEvents(),
+  }
+}
+
 const transitionOf = (scene: Scene) => scene.ledger.executionTransitionOf(scene.memberId, scene.harness.workspaceId)!
 
 describe('origin binding self-heal, no restart and no second event', () => {
@@ -124,6 +143,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
     const notices = watchNotifications(s)
 
     const late = createUserMessage({ content: [{ type: 'text', text: 'selfheal late input from the retired log' }], source: { kind: 'user' } })
+    const bystanderBefore = structuredClone(bystanderState(s))
     for (let index = 0; index < 8; index += 1) s.adapter.enqueue(textResponse(`Successor answer ${index}.`))
     await s.team.startThread({ kind: 'discussion', requestId: requestId('one-shot-wake'), workspaceId: s.harness.workspaceId, projectRef: s.projectRef, body: '@target work now' })
     await write.entered
@@ -155,6 +175,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
     expect(notices.filter(notice => notice.operationKind === 'team/member-binding-recycled'), 'the repair edge adds no commit notice').toEqual([])
     expect(notices.every(notice => notice.kind !== 'no-cause'), 'the repair notifies with no cause of its own').toBe(true)
     expect(notices.every(notice => notice.memberId === s.memberId), 'only the recycled Member is notified').toBe(true)
+    expect(structuredClone(bystanderState(s)), 'another Member of the same Workspace keeps its row, diagnostics, Inbox and Session').toEqual(bystanderBefore)
     await vi.waitFor(() => {
       if (s.team['recoveryEffects'].size !== 0) throw new Error('the repair effect is still registered')
     }, { timeout: 20_000 })
