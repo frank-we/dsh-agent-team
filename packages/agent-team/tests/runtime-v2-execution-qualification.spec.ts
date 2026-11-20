@@ -302,7 +302,7 @@ describe('notification and recovery execution qualification reads the origin Bin
     const agent = handle.agent
     const memberId = `member:agent-${randomUUID()}` as AgentTeamMemberId
     await s.ledger.addMember({ requestId: requestId('qual-unbound'), workspaceId: s.harness.workspaceId, handle: 'unbound',
-      description: '', presetId: 'team-member', projectRefs: [], actor: agentTeamHumanActor(),
+      description: '', presetId: 'team-member', projectRefs: [s.projectRef], actor: agentTeamHumanActor(),
       member: { memberId, sessionId, workspaceId: s.harness.workspaceId, handle: 'unbound', description: '',
         presetId: 'team-member', privateMemoryPath: '/tmp/unbound', state: 'enabled' } })
     s.team['handles'].set(memberId, handle)
@@ -318,6 +318,13 @@ describe('notification and recovery execution qualification reads the origin Bin
       'the recovery read refuses a Member with no origin Binding').toBe('superseded')
     expect(await s.team['verifyRecoveryDurability'](member, agent, { scope: `member 'unbound' session '${sessionId}'`, causeText: 'no binding' }),
       'the flush confirmation refuses the same Member').toBe('superseded')
+    // A real unread fact of this Member's own: without one the delivery gate is
+    // never reached, because the empty-facts branch returns before it.
+    await s.ledger.startThread({ requestId: requestId('qual-unbound-unread'), workspaceId: s.harness.workspaceId,
+      projectRef: s.projectRef, kind: 'discussion', body: '@unbound look at this', actor: agentTeamHumanActor() })
+    expect(s.ledger.inbox({ kind: 'member', memberId, handle: 'unbound' } as never,
+      { workspaceId: s.harness.workspaceId, limit: 100 }).totalUnreadCount,
+    'the Member really owes a fact, so the delivery gate below is the branch under test').toBeGreaterThan(0)
     const coverage = structuredClone(s.team['inboxNoticeDeliveries'].get(memberId))
     s.team['deliverInboxNotice'](agent, member, { kind: 'activation' })
     expect(structuredClone(s.team['inboxNoticeDeliveries'].get(memberId)), 'no delivery attempt is recorded').toEqual(coverage)
