@@ -1566,10 +1566,10 @@ export default class AgentTeam extends TypertRemoteService {
 
   /**
    * Decide whether one Session model-selection submission belongs to a current
-   * Team Member: only a durable Member binding AND a live Agent on exactly that
-   * Session count — a matching handle, an older generation's Session, or a
-   * Session merely running the Team preset are not bindings, and an
-   * unresolvable ledger yields no verdict.
+   * Team Member: a live Agent on exactly that Session counts only while the
+   * Member is enabled and its origin Binding is active on that same Session. A
+   * Session no handle claims refuses whenever a Member's Binding or compatible
+   * Session field still records it; an unresolvable ledger yields no verdict.
    *
    * @param submission - the Session and the carrier-reported principal.
    * @returns the verdict; `refused` rather than a guess when nothing is proven.
@@ -1583,18 +1583,19 @@ export default class AgentTeam extends TypertRemoteService {
       if (handle.agent.session.id !== submission.sessionId) continue
       const member = ledger.getMember(memberId)
       if (member === undefined) return { kind: 'refused', reason: 'the live binding has no durable Member' }
-      if (member.sessionId !== submission.sessionId) {
-        return { kind: 'refused', reason: 'the live Session is not the Member\'s recorded generation' }
-      }
       if (member.state !== 'enabled') {
         return { kind: 'refused', reason: `the Member is ${member.state}` }
       }
+      if (this.currentOriginBindingFor(memberId, submission.sessionId) === undefined) {
+        return { kind: 'refused', reason: 'the live Session is not the Member\'s current origin execution' }
+      }
       return { kind: 'team-member', memberId }
     }
-    // No live handle claims this Session. If a durable Member records it, the
-    // Session is a Team Member's but not its running generation: refuse rather
-    // than let it reach the original method.
-    const recorded = ledger.listMembers().find(member => member.sessionId === submission.sessionId)
+    // No live handle claims this Session. If a Member's origin Binding records
+    // it in any state, or its compatible Session field still names it, the
+    // Session is a Team Member's without a running generation: refuse.
+    const recorded = ledger.listMembers().find(member => member.sessionId === submission.sessionId
+      || ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId === submission.sessionId)
     if (recorded !== undefined) {
       return { kind: 'refused', reason: `the Session belongs to Member '${recorded.handle}' but no live Agent holds it` }
     }

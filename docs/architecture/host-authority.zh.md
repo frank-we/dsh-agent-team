@@ -132,7 +132,8 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 会话原模型控件、共享目录和已有的 `/model` 都通过同一个 Host 方法 `sessionController.selectModel` 提交。Host 用 `ctx.accessor` 保护这一个方法读取 seam，所以提交是在原方法执行前就被判定，而不是事后补写纠正。
 - 这个 seam 是**版本限定的低层适配**，不是声明过的委托接口：它依赖 Cordis 的 service-member 关联读取，绕过 Context 读取的调用（直接拿原始对象、或直接调用原型方法）不被拦截。认证按此对待（见 [DSH 发布兼容](../dsh-release-compatibility.zh.md)）。
 - 逐次判定的规则：Host 能明确判定在 Team 之外的 Session，用本次调用自己的 receiver 执行捕获的原方法，其校验、规范化、推理等级、错误身份与 Host 默认保存都保持原样。绑定到当前启用 Member 的 Session 绝不执行原方法，因此不会出现默认保存，也不会出现与 Member 目标竞争的 Session 选择。
-- 绑定成立的条件是：活 Agent 正好持有该 Session、该 Session 正是账本记录的这一代、且 Member 处于 enabled。handle 恰好同名、旧一代、仅运行 Team preset、账本尚未打开、以及账本有记录但无活 Agent 的情况，一律拒绝，不猜成普通。
+- 绑定成立的条件是：活 Agent 正好持有该 Session、Member 处于 enabled、且其 origin Execution Binding 在该同一 Session 上 active。handle 恰好同名但在旧一代、仅运行 Team preset、账本尚未打开、origin Binding 以其它任何 state 记录了该 Session、以及只有 Member 兼容字段仍指向该 Session 的情况，一律拒绝，不猜成普通。
+- 一旦 Binding 能作答，Member 兼容的 Session 字段就只是 deny-only 线索：它可以拒绝它仍指向的 Team Session，但绝不授予判定、绝不选择执行目标、也绝不合成 Binding。
 - 保护在任何 Team Session 操作被准入之前安装，归属于**加载 Host 的那个 Context**——即包住它的 Group scope——而不是 Host service 实例或某个被捕获的 service 值。
 - 该 Context 的 fiber 能跨越 Host entry 重载存活，所以 `sessionController.selectModel` 访问器在重载后仍在原位；完整 bundle 卸载会把它收掉，因此保护不会被永久留存。
 - 每次提交都按当前绑定的 Host 实例判定；两个实例之间没有任何绑定，因此落在重载窗口内的提交会被拒绝，而不是回落到原方法。重载后重新安装复用同一个访问器，不新增第二个；已被移除的适配器不可能再打开。
