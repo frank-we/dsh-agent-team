@@ -12,7 +12,7 @@ Service 自己持有 SQLite-backed DomainFacility，并使用 `ctx.workspaceRegi
 
 每条 operation record 包含正数全局 sequence、唯一 operation/request id、actor snapshot 和前一条 operation id。重放拒绝无效字段、table key/id 不一致、sequence 缺口、previous link 断裂、重复 id 和非法状态转换。相同 request id 和 payload 的重试返回原 receipt；同 request id 携带变化后的 payload 会被拒绝。
 
-`executionTransitionOf` 是 Member Session transition 的唯一读取出口：退位的 Session、目标 Session，以及恢复时要重放的输入 cutoff。没有 active Binding 时返回 `undefined`；存在新式 recycle 时要求其 Session 与 generation 同时匹配；否则只在 origin Workspace、只在首次 adopt 之下、且记录自己陈述的 target 正是 Binding 所持 Session 时，才恢复已存的 `renewed`／`rolled-over`／`recycled` 记录。transition 索引保存的就是记录陈述的 target，因此该答案不从 Member 行推导；`previousSessionForMember` 与 `lastTransitionForMember` 对其余调用方保持原形状。
+`executionTransitionOf` 是供已迁移消费者使用的、Binding 作用域的读取 Interface：退位的 Session、目标 Session，以及恢复时要重放的输入 cutoff。没有 active Binding 时返回 `undefined`；存在新式 recycle 时要求其 Session 与 generation 同时匹配；否则只在 origin Workspace、只在首次 adopt 之下、且记录自己陈述的 target 正是 Binding 所持 Session 时，才恢复已存的 `renewed`／`rolled-over`／`recycled` 记录。transition 索引保存的就是记录陈述的 target，因此该答案不从 Member 行推导；Host 尚未迁移到这个 Interface，`previousSessionForMember` 与 `lastTransitionForMember` 仍是它现有调用方使用的兼容读取，形状不变。
 
 有一类记录存的是「进度」，而不是它当场报告的那份投影。`team/thread-read` receipt 只携带 Workspace、Member、Thread ref、可选 Task ref、read watermark 与 Inbox delta；Thread、其 facts、anchor、读者的 Attention 与读完后剩余的未读计数，都在每次重放时从 projection 重新派生，因此重放一条读不再需要克隆一份假设投影、也不再重新数未读。这个形态之前写入的记录会把整份画面连同 delta 一起冻结：同一个 strict union 同时接受两形，旧记录以自身完整派生作为 expected 值，加载时就地 normalize 与校验，绝不改写任何已存储字节。两形都不符的记录——receipt 里多带画面字段、旧记录缺了所属 Task 或缺了一条 fact——会让整个 domain 打不开，而不是被猜测。对一次已提交读的相同重试返回原 receipt，画面取自当前 projection，从不返回冻结的旧画面。
 
