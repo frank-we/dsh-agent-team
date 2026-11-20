@@ -1407,7 +1407,6 @@ export default class AgentTeam extends TypertRemoteService {
     // one deterministic request id per Member settles this boot's attempt (a
     // replay answers its stored record and appends nothing).
     await this.adoptPreUnifiedMembers(ledger)
-    // Swallowed: a source fault is that read's failure, not every Member's boot.
     await this.ensureToolSources().catch(error => {
       this.ctx.logger.warn(`agent-team: the approved tool sources did not publish: ${error instanceof Error ? error.message : String(error)}`)
     })
@@ -2528,6 +2527,7 @@ export default class AgentTeam extends TypertRemoteService {
     const latest = this.requireLedger().getMember(request.memberId)
     if (latest === undefined || latest.state === 'inactive' || latest.state === 'archived') throw new Error('Member is not editable')
     await this.ensureToolSources()
+    this.requireAccepting()
     const current = this.requireLedger().getMember(request.memberId)
     if (current === undefined || current.state === 'inactive' || current.state === 'archived') throw new Error('Member is not editable')
     const forbidden = this.optionalToolConflicts(member.memberId)

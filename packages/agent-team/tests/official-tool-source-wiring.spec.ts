@@ -186,6 +186,88 @@ describe('official tool source wiring', () => {
     } finally { ToolSourcePool.prototype.prepare = originalPrepare }
   })
 
+  it('refuses a directory read whose source publication already finished before it resumed', async () => {
+    const originalPrepare = ToolSourcePool.prototype.prepare
+    const originalPublish = ToolSourcePool.prototype.publish
+    let broken = true
+    let published = 0
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let entered: () => void = () => {}
+    const started = new Promise<void>(resolve => { entered = resolve })
+    ToolSourcePool.prototype.prepare = async function (rows) {
+      if (broken) { broken = false; return await originalPrepare.call(this, BAD_ROW) }
+      return await originalPrepare.call(this, rows)
+    }
+    // The Host's publication really completes, and the caller is still inside
+    // `ensureToolSources()` when the unload fence opens: the inner recheck that
+    // guards `publish` has already run and cannot cover this window.
+    ToolSourcePool.prototype.publish = async function held(prepared) {
+      const result = await originalPublish.call(this, prepared)
+      published += 1
+      entered()
+      await gate
+      return result
+    }
+    try {
+      const { harness } = await boot()
+      const { memberId } = await addMember(harness, 'official-source-published-fence')
+      const team = owner(harness.ctx)
+      const shuttingDown = team.memberToolOptions({ memberId })
+      await started
+      expect(published).toBe(1)
+      expect(hostPool(harness).current()).toBeDefined()
+      const disposal = harness.teamFiber.dispose()
+      await new Promise(resolve => setTimeout(resolve, 20))
+      release()
+      await expect(shuttingDown).rejects.toThrow(/shutting down/)
+      await disposal
+      harnesses.splice(harnesses.indexOf(harness), 1)
+    } finally {
+      release()
+      ToolSourcePool.prototype.prepare = originalPrepare
+      ToolSourcePool.prototype.publish = originalPublish
+    }
+  })
+
+  it('answers the same read normally when no fence opened: the control for the published-source window', async () => {
+    const originalPrepare = ToolSourcePool.prototype.prepare
+    const originalPublish = ToolSourcePool.prototype.publish
+    let broken = true
+    let published = 0
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let entered: () => void = () => {}
+    const started = new Promise<void>(resolve => { entered = resolve })
+    ToolSourcePool.prototype.prepare = async function (rows) {
+      if (broken) { broken = false; return await originalPrepare.call(this, BAD_ROW) }
+      return await originalPrepare.call(this, rows)
+    }
+    ToolSourcePool.prototype.publish = async function held(prepared) {
+      const result = await originalPublish.call(this, prepared)
+      published += 1
+      entered()
+      await gate
+      return result
+    }
+    try {
+      const { harness } = await boot()
+      const { memberId } = await addMember(harness, 'official-source-published-control')
+      const team = owner(harness.ctx)
+      const read = team.memberToolOptions({ memberId })
+      await started
+      expect(published).toBe(1)
+      release()
+      const answered = await read
+      expect(answered.options.some(option => option.kind === 'selectable' && option.name === 'todo_write')).toBe(true)
+      expect(hostPool(harness).current()).toBeDefined()
+    } finally {
+      release()
+      ToolSourcePool.prototype.prepare = originalPrepare
+      ToolSourcePool.prototype.publish = originalPublish
+    }
+  })
+
   it('refuses a directory read whose Member stopped being editable during the source wait', async () => {
     const originalPrepare = ToolSourcePool.prototype.prepare
     let broken = true
