@@ -107,6 +107,7 @@ function wakeSeam(): { readonly agent: Agent; readonly state: { fail: boolean; r
     inbox: { nextTurn: [], nextStep: [], remove: () => {} },
     steer: wake,
     followup: wake,
+    ctx: { fiber: { assertActive: () => {} } },
   } as unknown as Agent
   return { agent, state }
 }
@@ -601,7 +602,7 @@ describe('post-commit delivery', () => {
     expect(events.at(-1)?.method).toBe('followup')
     checkpoint('carried-input-followup')
     Object.defineProperty(agent.inbox, 'nextTurn', { value: [], configurable: true })
-    team['steerResume'](team['ledger']!.getMember(member.memberId)!, 'Resume the interrupted work.', 'operator recovery')
+    team['steerResume']({ agent, binding: team['ledger']!.executionBindingOf(member.memberId, alpha)! }, 'Resume the interrupted work.', 'operator recovery')
     checkpoint('recovery-prefix')
     expect(events.at(-1)?.text).toContain('Resume the interrupted work.')
     team.validateLedger()
