@@ -86,6 +86,8 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 请求已经到达 adapter 时，结局不属于任何人可以收回的范围：空的或失败的 assistant attempt 让该准入保持未闭合，于是该 Session 的新 normal 带着保留的输入与具名 diagnostic 停机。这类取消已经收到的 provider 文本是一次真实执行：它作为 interrupted assistant message 持久保留，并按它自身的事实关联——所以被取消的回合不等于被永久停掉的回合。
 
 迁移按同样的规则、以自己的粒度判决：压缩的 marker、它的 summary 与替换共同构成那笔交易，失败或被砍短的那一笔保持未知，而不是重跑一次。
+- 这条交易证明本身放在 `src/route-migration-proof.ts`：`transactionSourceOf` 把一次已存读取转成来源，`migrationTransactionOf` 与 `committedMigrationProven` 只从该来源与 attempt 视图判定。三个都是普通函数，只接收 readonly 事实——没有自己的 Context、Host、Agent、ledger、record、timer 或缓存——并以公开 Session 构造函数重建 cutoff，不读写任何存储。
+- route 准入仍拥有实际读取、租约、guarded 等待与应用结果；`member-route-admission.ts` 重导出同样五个符号，因此既有 import 路径逐条不变。
 
 ## 变更流与 Projection
 - `changes()` 是流式 Remote，可声明一个 scope（workspace/project/thread/presence/tool-catalog）。省略 scope 时观察共享 Team 投影变化，不包含 presence 或 tool-catalog 变化。Host 先注册监听，再发送当前基线，之后只发送匹配的变更通知。消费者暂停期间，只保留最新待发送版本。取消或 Host 释放时关闭订阅。
