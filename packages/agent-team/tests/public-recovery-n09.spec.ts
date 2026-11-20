@@ -3175,11 +3175,32 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const fold: RecoveryFold = read.fold
     expect(fold).toBeDefined()
     expect(fold.timely.claimed).toContain(barrier.noticeId as never)
-    // No settled batch for the claimed-never-admitted lane: `settled` is false,
-    // and the arrays say so — the admitted list is not silently treated as
-    // answered work.
-    expect(fold.timely.settled).toBe(false)
-    expect(fold.timely.batch).toBeUndefined()
+    // The claim is never answered work: it sits in the lane's claims and never
+    // in its admitted or pending sets, whatever else the lane happens to hold.
+    // `settled` and `batch` describe the newest notice that actually reached
+    // request input on this lane — a verdict about that notice, not about this
+    // claim — so they are asserted against that notice's identity below.
+    expect(fold.timely.admitted.map(notice => notice.messageId)).not.toContain(barrier.noticeId)
+    expect(fold.timely.pending.map(notice => notice.messageId)).not.toContain(barrier.noticeId)
+
+    // The lane can settle on ANOTHER notice: the restart re-presents this
+    // claim's facts, that notice is admitted, and its own turn completes. Only
+    // the sequencing is waited for; every assertion below is about identity.
+    const settledFold: RecoveryFold = await (async () => {
+      for (let attempt = 0; attempt < 400; attempt += 1) {
+        const later = await team.recoverNotificationBookkeeping(member, agent, 'operator')
+        if (later.kind !== 'confirmed') throw new Error(`expected a confirmed read, received ${String(later.kind)}`)
+        if (later.fold.timely.admitted.length > 0 && later.fold.timely.settled) return later.fold
+        await new Promise<void>(resolve => { setTimeout(resolve, 25) })
+      }
+      throw new Error('the lane never settled on a re-presented notice')
+    })()
+    expect(settledFold.timely.settled).toBe(true)
+    // That settled state belongs to the admitted notice — the fold's source is
+    // its binding — and this claim is still not one of the answered notices.
+    expect(settledFold.timely.source).toBe(settledFold.timely.admitted.at(-1)!.binding)
+    expect(settledFold.timely.admitted.map(notice => notice.messageId)).not.toContain(barrier.noticeId)
+    expect(settledFold.timely.claimed).toContain(barrier.noticeId as never)
 
     // A blocked read — no successful fold at all — carries none.
     const prototype = StoredSessionReader.prototype as unknown as { read: (id: SessionId) => Promise<unknown> }
@@ -3638,6 +3659,20 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Earlier context removed.' }], source: { kind: 'user' } }), {
         surfaceOp: { op: 'replace', startSeq: SessionSeq(Number(nodes[0])), endSeq: SessionSeq(Number(nodes.at(-1))) }, sourceEventSeqs: [...nodes],
       })
+    }
+    /**
+     * Run one real commit with only the Date faked, so the fact it writes carries
+     * a time this spec chose. Polling and delivery keep real timers; `finally`
+     * restores the clock so no later step inherits a frozen one.
+     */
+    const withFrozenDate = async (instant: string, body: () => Promise<void>): Promise<void> => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(new Date(instant))
+        await body()
+      } finally {
+        vi.useRealTimers()
+      }
     }
     /** Wait for a real delivered notice to carry a section this predicate names, then let its turn settle. */
     const waitForSection = async (agent: Agent, matches: (section: string) => boolean): Promise<void> => {
@@ -4999,8 +5034,14 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const agent = ctx.agents.get(added.status.member.sessionId)!
       const memberId = String(added.status.member.memberId)
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3f-neg-follow'), workspaceId, projectRef, action: 'follow' })
-      await ctx.agentTeam.postMainMessage({ requestId: requestId('m3f-neg-main-one'), workspaceId, projectRef, body: 'Presented ordinary update' })
-      await waitForSection(agent, section => section.startsWith('Main stream:') && section.includes(projectRef))
+      // Only Date is faked, and only around the two commits: the polling below
+      // needs running timers, while the two Main facts must be placed a whole
+      // second apart by construction rather than by whatever the wall clock did
+      // between two awaits. Each window restores real timers in its `finally`.
+      await withFrozenDate('2026-11-07T00:00:00Z', async () => {
+        await ctx.agentTeam.postMainMessage({ requestId: requestId('m3f-neg-main-one'), workspaceId, projectRef, body: 'Presented ordinary update' })
+        await waitForSection(agent, section => section.startsWith('Main stream:') && section.includes(projectRef))
+      })
       const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3f-neg-thread'), workspaceId,
         projectRef: mentionRef, kind: 'discussion', body: 'Neighbour anchor' })
       if (thread.kind !== 'committed') throw new Error('the neighbour Thread did not commit')
@@ -5020,8 +5061,10 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // A real new fact lands and its own notice is admitted; then that one node
       // is cropped, so the current range really is NOT in context while the old
       // read's digest is stale against the new material.
-      await ctx.agentTeam.postMainMessage({ requestId: requestId('m3f-neg-main-two'), workspaceId, projectRef, body: 'Brand new ordinary update' })
-      await waitForSection(agent, section => section.startsWith('Main stream: 2 unread updates') && section.includes(projectRef))
+      await withFrozenDate('2026-11-07T00:00:01Z', async () => {
+        await ctx.agentTeam.postMainMessage({ requestId: requestId('m3f-neg-main-two'), workspaceId, projectRef, body: 'Brand new ordinary update' })
+        await waitForSection(agent, section => section.startsWith('Main stream: 2 unread updates') && section.includes(projectRef))
+      })
       const lanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
       const plan = team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main)
       // The material really moved under the old read: a new non-empty plan whose
@@ -5045,7 +5088,15 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const staleSections = visibleTeamSurface(agent).flatMap(entry => entry.text.split('\n\n'))
         .filter(section => section.startsWith('Main stream:') && section.includes(projectRef))
       expect(staleSections).toHaveLength(1)
-      expect(staleSections[0]).toBe(mainLine(projectRef, 1, currentCount.newest))
+      // The stale line states the OLDER count, so it is compared with the READ's
+      // own evidence for that older fact — the first Main message's own time as
+      // the ledger recorded it before the new one landed — never with the new
+      // fact's time and never with text this surface produced itself.
+      const presentedBefore = lanesBefore.ordinary.main.find(entry => entry.project.projectRef === projectRef)!
+      const presentedCount = countedMain(presentedBefore.entries)
+      expect(presentedCount.refs).toHaveLength(1)
+      expect(presentedCount.newest).not.toBe(currentCount.newest)
+      expect(staleSections[0]).toBe(mainLine(projectRef, 1, presentedCount.newest))
       expect(visibleTeamSurface(agent).some(entry => rangeHeld(noticeSourceOf(entry), currentCount.refs, currentCount.sequences))).toBe(false)
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
       expect(laneVerdict(team, memberId, oldRead, lanes, 'ordinary')).toBe('stale')
