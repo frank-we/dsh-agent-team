@@ -93,6 +93,8 @@ A cancelled turn is classified by what its own request really did, never by the 
 Where the request reached the adapter, the outcome is nobody's to give back: an empty or failed assistant attempt leaves the admission unresolved, so this Session's new normals stop with the input kept and the diagnostic named. The provider text such a cancel had already received is a real execution: it is kept durably as an interrupted assistant message and associated by its own facts, so a cancelled turn is not a permanently stopped one.
 
 A migration follows the same rule at its own granularity: the compaction's markers, its summary and its replacement are the transaction, and one that failed or was cut short stays unknown rather than being re-run.
+- The transaction proof itself lives in `src/route-migration-proof.ts`: `transactionSourceOf` turns one stored read into the source, and `migrationTransactionOf` / `committedMigrationProven` decide from that source and the attempt view alone. The three are plain functions over readonly facts — no Context, Host, Agent, ledger, record, timer, or cache of their own — and they rebuild the cutoff through the public Session constructor without reading or writing any store.
+- Route admission keeps the actual read, the lease, the guarded waits and the applied result, and `member-route-admission.ts` re-exports the same five symbols, so every existing import path is unchanged.
 
 ## Projections and the change stream
 - The `contextContinuity` unit folds live Session events through the Harness projection registry. It retains only the legacy intent, checkpoint, continuation and unanswered-input facts needed for recovery; activation and retired-Session recovery can also fold an inspected log in full.
