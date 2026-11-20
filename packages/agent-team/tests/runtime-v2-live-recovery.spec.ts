@@ -108,6 +108,18 @@ const owedFacts = (s: Scene): readonly unknown[] => s.ledger.notificationSnapsho
   .flatMap(group => group.facts.map(entry => ({ threadRef: group.item.thread.threadRef, sequence: entry.fact.sequence,
     ref: entry.fact.kind === 'message' ? entry.fact.message.messageRef : entry.fact.activity.activityRef })))
 
+/**
+ * An Agent that carries the real Session and id but answers the liveness
+ * question on demand. It implements only the surface this seam touches, so the
+ * one guard under test is the only thing that can refuse it.
+ */
+const liveShapedAgent = (real: Agent, assertActive: () => void): Agent => ({
+  id: real.id, session: real.session, status: 'idle',
+  inbox: { nextTurn: [], nextStep: [], remove: () => {} },
+  steer: () => {}, followup: () => {},
+  ctx: { fiber: { assertActive } },
+}) as unknown as Agent
+
 interface Before {
   readonly delivery: unknown
   readonly pending: Map<string, unknown>
@@ -152,11 +164,16 @@ interface Seams {
 
 /** Direct observation of the four new side effects, delegating to the real ones. */
 function spyOnEffects(s: Scene): Seams {
+  return spyOnEffectsOn(s, s.agent())
+}
+
+/** The same observation against a named Agent, for a case that removes its handle. */
+function spyOnEffectsOn(s: Scene, agentToSteer: Agent): Seams {
   const spies = [
     vi.spyOn(s.team as unknown as { applyRecoveredCoverage: (...args: never[]) => unknown }, 'applyRecoveredCoverage'),
     vi.spyOn(s.team as unknown as { trackTeamWake: (...args: never[]) => unknown }, 'trackTeamWake'),
     vi.spyOn(s.team['ordinaryScheduler'], 'consume'),
-    vi.spyOn(s.agent(), 'steer'),
+    vi.spyOn(agentToSteer, 'steer'),
   ]
   return {
     apply: spies[0] as unknown as Observed,
@@ -366,4 +383,133 @@ describe('live recovery continuation follows the exact origin owner', () => {
       spies.restore()
     }
   })
+
+  /**
+   * A: the REAL reader and the REAL flush are held after they produced their
+   * genuine result, before the caller receives it. This is the preservation
+   * counterexample, not the #22 gap: the internal qualification (`#19`) has to
+   * keep working, so these cases are green on the base object as well.
+   */
+  const holdStages = ['first-read', 'flush', 'fresh-read'] as const
+  for (const stage of holdStages) {
+    for (const session of ['same', 'other'] as const) {
+      it(`keeps the internal qualification valid when the real ${stage} seam is held (${session} Session)`, async () => {
+        const s = await scene(`a-${stage}-${session}`, false)
+        const before = captureBefore(s)
+        const spies = spyOnEffects(s)
+        const reader = s.team['sessionReader'] as unknown as { read: (sessionId: SessionId) => Promise<unknown> }
+        const sessions = s.harness.ctx.get('sessions') as unknown as { flush: (session: unknown) => Promise<boolean> }
+        const realRead = reader.read.bind(reader)
+        const realFlush = sessions.flush.bind(sessions)
+        const entered = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        let reads = 0
+        let hits = 0
+        const readSpy = vi.spyOn(reader, 'read').mockImplementation(async (sessionId: SessionId) => {
+          const result = await realRead(sessionId)
+          if (sessionId === s.agent().session.id) {
+            reads += 1
+            if ((stage === 'first-read' && reads === 1) || (stage === 'fresh-read' && reads === 2)) {
+              // The delegate really answered before the caller is held: no
+              // fabricated confirmed/true is handed back by this seam.
+              expect(result).toBeDefined()
+              hits += 1
+              entered.resolve()
+              await release.promise
+            }
+          }
+          return result
+        })
+        const flushSpy = vi.spyOn(sessions, 'flush').mockImplementation(async (session: unknown) => {
+          const result = await realFlush(session)
+          if (stage === 'flush' && (session as { id: SessionId }).id === s.agent().session.id) {
+            expect(result).toBe(true)
+            hits += 1
+            entered.resolve()
+            await release.promise
+          }
+          return result
+        })
+        let recovery: Promise<unknown> | undefined
+        try {
+          recovery = s.team.recoverMember({ requestId: requestId(`a-${stage}-${session}-recover`),
+            workspaceId: s.harness.workspaceId, memberId: s.memberId })
+          await vi.waitFor(() => expect(hits).toBe(1))
+          await shiftGeneration(s, `a-${stage}-${session}`, session)
+          release.resolve()
+          await recovery
+          await settle(s)
+          expectNoRecoveryEffects(s, before, spies)
+        } finally {
+          release.resolve()
+          await recovery?.catch(() => {})
+          readSpy.mockRestore()
+          flushSpy.mockRestore()
+          spies.restore()
+        }
+      })
+    }
+  }
+
+  /**
+   * The guards the central steer itself added, proven across THIS continuation
+   * seam: an owner that no longer holds steers nothing and produces none of its
+   * four effects, whichever of them broke.
+   */
+  const broken = ['scope', 'accepting', 'retiring', 'non-enabled', 'missing'] as const
+  for (const which of broken) {
+    it(`steers nothing through the continuation seam when the owner lost its ${which}`, async () => {
+      const s = await scene(`g-${which}`, false)
+      const real = s.agent()
+      const binding = bindingOf(s)
+      // Captured before any guard is broken: the snapshot reads the Member's own
+      // bookkeeping, which a suspended Member can no longer answer for.
+      const before = captureBefore(s)
+      let subject: Agent = real
+      if (which === 'scope') {
+        // The same Session and the same Binding, but a dead scope: the guard
+        // under test is the fiber liveness question alone.
+        subject = liveShapedAgent(real, () => { throw new Error('scope disposed') })
+        s.team['handles'].set(s.memberId, { agent: subject, dispose: async () => {} })
+      } else if (which === 'accepting') {
+        s.team['accepting'] = false
+      } else if (which === 'retiring') {
+        s.team['retiringAgents'].add(subject)
+      } else if (which === 'non-enabled') {
+        await s.team.suspendMember({ requestId: requestId('g-non-enabled-suspend'), memberId: s.memberId })
+        expect(s.ledger.getMember(s.memberId)!.state).toBe('suspended')
+        // A live-scoped Agent on this same Session stands as the exact handle, so
+        // the durable enabled state is the ONLY guard that can refuse the steer.
+        subject = liveShapedAgent(real, () => {})
+        s.team['handles'].set(s.memberId, { agent: subject, dispose: async () => {} })
+        expect(s.team['liveRecoveryOwner'](s.memberId) === undefined).toBe(true)
+      }
+      // Taken immediately before the call: breaking a guard (a suspension, a
+      // removed handle) may legitimately clear standing bookkeeping of its own,
+      // and that is not this seam's effect.
+      const deliveryNow = structuredClone(s.team['inboxNoticeDeliveries'].get(s.memberId))
+      const pendingNow = new Map(s.team['pendingTeamWakes'])
+      // Spied before the handle is removed: the seam under test is the steer,
+      // which must not reach any of these once the handle is gone.
+      const spies = which === 'missing' ? spyOnEffectsOn(s, real) : spyOnEffects(s)
+      if (which === 'missing') s.team['handles'].delete(s.memberId)
+      try {
+        const steered = s.team['steerResume']({ agent: subject, binding }, 'resume', 'operator recovery')
+        expect(steered).toBe(false)
+        expect(spies.track.mock.calls).toHaveLength(0)
+        expect(spies.consume.mock.calls).toHaveLength(0)
+        const recoverySteers = spies.steer.mock.calls.filter(call => {
+          const message = call[0] as { source: { form?: string; summary?: string } }
+          return message.source.form === 'notice' && message.source.summary === TEAM_RECOVERY_NOTICE_SUMMARY
+        })
+        expect(recoverySteers).toHaveLength(0)
+        expect(structuredClone(s.team['inboxNoticeDeliveries'].get(s.memberId))).toEqual(deliveryNow)
+        expect(new Map(s.team['pendingTeamWakes'])).toEqual(pendingNow)
+        expect(recoveryInstructionIds(subject)).toEqual(before.instructions)
+      } finally {
+        if (which === 'accepting') s.team['accepting'] = true
+        spies.restore()
+      }
+    })
+  }
 })
