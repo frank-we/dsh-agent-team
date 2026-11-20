@@ -302,6 +302,11 @@ type MemberActivationResolution =
   | { readonly kind: 'ready'; readonly source: MemberActivationSource }
   | { readonly kind: 'unavailable'; readonly detail: string }
 
+type LiveRecoveryOwner = {
+  readonly agent: Agent
+  readonly binding: AgentTeamWorkspaceExecutionBinding
+}
+
 /** One live invalidation subscription, restricted to its declared scope. */
 interface ChangeWaiter {
   readonly scope: AgentTeamChangeScope | undefined
@@ -1976,54 +1981,37 @@ export default class AgentTeam extends TypertRemoteService {
     // including the final guard and the steer, runs inside the Member's
     // lifecycle chain, so an unload starting mid-way serializes behind it.
     let steered = false
-    const resume = (): void => {
-      this.steerResume(member, this.manualResumeText(), 'operator recovery')
-      steered = true
-    }
-    // The one unified eligibility every await returns through: the exact Agent
-    // is live and its scope still runs, the ledger still binds this Session, the
-    // Member is enabled, the Host still accepts, and nothing is retiring. Both
-    // instructions and any application pass it AFTER the await that precedes
-    // them, never before — a revoked scope must not gain a new effect.
-    const eligible = (): Agent | undefined => {
-      const live = this.handles.get(request.memberId)
-      const bound = live === undefined ? undefined : this.requireLedger().getMember(request.memberId)
-      if (live === undefined || live.agent !== handle.agent || bound === undefined
-        || bound.sessionId !== live.agent.id || bound.state !== 'enabled'
-        || !this.accepting || this.retiringAgents.has(live.agent)) return undefined
-      // A disposed fiber has its uid cleared and rejects every effect: reading
-      // it is the liveness question, and a throw means the scope is dead.
-      try {
-        live.agent.ctx.fiber.assertActive()
-      } catch {
-        return undefined
-      }
-      return live.agent
-    }
+    // The one owner every await returns through: the actual Agent still runs the
+    // Session its full origin Binding names, the Member is enabled, the Host
+    // still accepts, and nothing is retiring. Instructions and any application
+    // pass it AFTER the await that precedes them, never before — a revoked
+    // scope or a moved generation must not gain a new effect.
     await this.enqueueLifecycle(request.memberId, async () => {
-      if (eligible() === undefined) return
+      // Resolved inside the callback that really runs: a handle read while this round queued is not current eligibility.
+      const owner = this.liveRecoveryOwner(request.memberId)
+      if (owner === undefined) return
+      const row = this.requireLedger().getMember(request.memberId)
+      if (row === undefined) return
+      const resume = (): void => { steered = this.steerResume(owner, this.manualResumeText(), 'operator recovery') }
       // This call's read, held locally: the operator recovery applies its own
       // result, so nothing it proved is staged where an ordinary wake could
       // consume what this round never confirmed.
-      const read = await this.recoverNotificationBookkeeping(member, handle.agent, 'operator')
-      if (read === 'superseded') return
-      const afterRead = this.requireLedger().getMember(request.memberId)
-      if (afterRead === undefined || afterRead.sessionId !== handle.agent.id || afterRead.state !== 'enabled') return
+      const read = await this.recoverNotificationBookkeeping(row, owner.agent, 'operator')
+      if (read === 'superseded' || !this.liveRecoveryOwnerHeld(owner)) return
       // The coordinates captured BEFORE the flush barrier: the exact Agent and
       // its Session, the live next-sequence, the live header's inherited cut,
       // and the persistence backend the medium capability resolves to. Anything
       // appended after the barrier is not what this recovery proves, and a
       // capability or Session that moved on is a different lineage.
-      const barrierAgent = eligible()
-      if (barrierAgent === undefined) return
-      const liveInherited = barrierAgent.session.inheritedEventCount
-      const liveHeader = barrierAgent.session.header
+      if (!this.liveRecoveryOwnerHeld(owner)) return
+      const liveInherited = owner.agent.session.inheritedEventCount
+      const liveHeader = owner.agent.session.header
       // The persistence capability's identity, captured as a VALUE: an instance
       // property cannot prove the current provider is still this one, because a
       // Cordis proxy hands back ordinary properties of whatever object it wraps.
       const persistedOnBarrier = this.currentPersistenceIdentity()
-      const flush = await this.verifyRecoveryDurability(member, handle.agent, { scope: this.memberScope(request.memberId, handle.agent.id), causeText: 'operator recovery' })
-      if (flush === 'superseded') return
+      const flush = await this.verifyRecoveryDurability(row, owner.agent, { scope: this.memberScope(request.memberId, owner.agent.id), causeText: 'operator recovery' })
+      if (flush === 'superseded' || !this.liveRecoveryOwnerHeld(owner)) return
       // The read and the flush each have to have CONFIRMED, and a stop still
       // standing is a confirmation that failed: a rejected listener, a flush
       // with no durability participant, a composition with no durability
@@ -2033,11 +2021,9 @@ export default class AgentTeam extends TypertRemoteService {
       const stages = this.notificationStops.get(request.memberId)?.stages
       const failed = read.kind === 'blocked' || flush === 'stopped'
         || stages?.flush !== undefined || stages?.['recovery-read'] !== undefined
-      // The unified eligibility, rechecked after every await and BEFORE either
-      // instruction: a continuation that cannot pass it steers nothing at all —
+      // The same owner, rechecked after every await and BEFORE either
+      // instruction: a continuation that lost it steers nothing at all —
       // success and failure alike.
-      const agent = eligible()
-      if (agent === undefined) return
       if (failed) {
         this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' steers its continuation without an Inbox notice: the re-verification did not confirm (${[read.kind === 'blocked' ? 'recovery-read: the stored Session could not be read' : undefined, flush === 'stopped' ? `flush: ${stages?.flush?.detail ?? 'the durability confirmation failed'}` : undefined].filter(line => line !== undefined).join(' | ')}); the recovery instruction still steers, no result of this round is applied, and the durable unread facts stay owed`)
         resume()
@@ -2048,11 +2034,10 @@ export default class AgentTeam extends TypertRemoteService {
       // freshness contract makes a read started after a resolved flush observe
       // at least the flushed prefix, so this is the medium as this round left
       // it. Its lineage (Session identity, inherited cut) must be this one's.
-      const confirmed = await this.recoverNotificationBookkeeping(member, agent, 'operator')
-      // This new await has its own exit: the unified eligibility runs again,
-      // and a superseded read ends the recovery here without any continuation.
-      const current = eligible()
-      if (current === undefined) return
+      const confirmed = await this.recoverNotificationBookkeeping(row, owner.agent, 'operator')
+      // This new await has its own exit: the owner is rechecked again, and a
+      // superseded read ends the recovery here without any continuation.
+      if (!this.liveRecoveryOwnerHeld(owner)) return
       if (confirmed === 'superseded') return
       if (this.recoveryReadEpochs.get(request.memberId) !== confirmed.epoch) return
       // This read is this round's evidence only when its stored header names
@@ -2075,7 +2060,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
       const capabilityStillCurrent = currentIdentity() === persistedOnBarrier
         && confirmed.persistedOn === persistedOnBarrier
-      const sameLineage = confirmed.storedSessionId === String(current.id)
+      const sameLineage = confirmed.storedSessionId === String(owner.agent.id)
         && confirmed.storedParentSession === liveHeader.parentSession
         && confirmed.inheritedEventCount === liveInherited
         && capabilityStillCurrent
@@ -2114,7 +2099,8 @@ export default class AgentTeam extends TypertRemoteService {
       // The replacement lands in the standing
       // bookkeeping, so every later plan reads it, and the read is spent, so no
       // second application repeats it.
-      this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), agent)
+      if (!this.liveRecoveryOwnerHeld(owner)) return
+      this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), owner.agent)
       resume()
     })
     if (!steered) {
@@ -2463,12 +2449,12 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Steer one continuation message into a Member's live session and log the delivery. Throws when no handle exists so the coordinator stops tracking.
+   * Steer one continuation message into the Session this round's owner captured, and log the delivery. Answers false — with none of its four effects — when that owner is no longer the live one; the caller never re-finds a later handle to hand this intent to.
    * Appends the inbox snapshot when there is anything new; a steered continuation is queued for the next step, not read.
    */
-  private steerResume(member: AgentTeamAgentMember, text: string, trigger: 'automatic recovery' | 'operator recovery'): void {
-    const handle = this.handles.get(member.memberId)
-    if (handle === undefined) throw new Error(`member '${member.handle}' has no active session`)
+  private steerResume(owner: LiveRecoveryOwner, text: string, trigger: 'automatic recovery' | 'operator recovery'): boolean {
+    if (!this.liveRecoveryOwnerHeld(owner)) return false
+    const memberId = owner.binding.memberId
     // The continuation carries the recovery instruction alone — never a
     // merged whole-Inbox dump. The durable facts rederive through the bounded
     // per-lane delivery right after, so each lane's notice stays scoped to
@@ -2478,30 +2464,31 @@ export default class AgentTeam extends TypertRemoteService {
       source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_RECOVERY_NOTICE_SUMMARY,
         teamFacts: teamMessageSurface(text, [], []) },
     })
-    this.trackTeamWake(handle.agent, hint)
-    handle.agent.steer(hint)
+    this.trackTeamWake(owner.agent, hint)
+    owner.agent.steer(hint)
     // An armed ordinary batch is presented by the per-lane rederivation this
     // reissue triggers: consume the batch, and leave the cooldown alone —
     // another's wake is not an ordinary automatic wake.
-    this.ordinaryScheduler.consume(member.memberId)
+    this.ordinaryScheduler.consume(memberId)
     // The continuation's own reissue is bounded to one notice but is not a
     // recovery re-arm: it passes the ordinary stop gate like any other edge,
     // so a flush the same recovery just failed cannot be ridden around for a
     // new Inbox hint. The automatic recovery's own reissue keeps the re-arm
     // shape — it is a different journey with a different cause.
-    this.notifyMember(handle.agent, trigger === 'operator recovery'
+    this.notifyMember(owner.agent, trigger === 'operator recovery'
       ? { kind: 'running', operatorRecovery: true }
       : { kind: 'running', recoveryReissue: true })
-    this.ctx.logger.info(`agent-team: ${trigger} continuation steered for ${this.memberScope(member.memberId, handle.agent.session.id)}: the recovery instruction is queued for the Member's next step and the durable Inbox rederives through the bounded per-lane delivery, not yet read by the model`)
+    this.ctx.logger.info(`agent-team: ${trigger} continuation steered for ${this.memberScope(memberId, owner.agent.session.id)}: the recovery instruction is queued for the Member's next step and the durable Inbox rederives through the bounded per-lane delivery, not yet read by the model`)
+    return true
   }
 
   /** Automatic-recovery wakeup; throwing tells the coordinator the target is gone. */
   private injectRecovery(memberId: AgentTeamMemberId): void {
-    const handle = this.handles.get(memberId)
-    const agent = handle?.agent
-    const member = agent !== undefined ? this.memberForAgent(agent) : undefined
-    if (agent === undefined || member === undefined || member.state !== 'enabled') throw new Error(`member '${memberId}' cannot be recovered automatically`)
-    this.steerResume(member, this.automaticResumeText(), 'automatic recovery')
+    // Resolved when the wake really runs: a legal fork target is this wake's owner, while a retired, missing, out-of-scope or stale generation throws the wake-failed outcome the coordinator ends on.
+    const owner = this.liveRecoveryOwner(memberId)
+    if (owner === undefined || !this.steerResume(owner, this.automaticResumeText(), 'automatic recovery')) {
+      throw new Error(`member '${memberId}' cannot be recovered automatically`)
+    }
   }
 
   /**
@@ -3662,6 +3649,32 @@ export default class AgentTeam extends TypertRemoteService {
     if (held === undefined || held.state !== 'active' || held.currentSessionId !== actualSessionId) return undefined
     if (expectedBinding !== undefined && !isDeepStrictEqual(held, expectedBinding)) return undefined
     return held
+  }
+
+  private liveRecoveryOwner(memberId: AgentTeamMemberId): LiveRecoveryOwner | undefined {
+    const handle = this.handles.get(memberId)
+    if (handle === undefined) return undefined
+    const binding = this.currentOriginBindingFor(memberId, handle.agent.id)
+    if (binding === undefined) return undefined
+    if (!this.accepting || this.retiringAgents.has(handle.agent)) return undefined
+    try {
+      handle.agent.ctx.fiber.assertActive()
+    } catch {
+      return undefined
+    }
+    return Object.freeze({ agent: handle.agent, binding })
+  }
+
+  private liveRecoveryOwnerHeld(owner: LiveRecoveryOwner): boolean {
+    const handle = this.handles.get(owner.binding.memberId)
+    if (handle === undefined || handle.agent !== owner.agent) return false
+    if (!this.accepting || this.retiringAgents.has(owner.agent)) return false
+    try {
+      owner.agent.ctx.fiber.assertActive()
+    } catch {
+      return false
+    }
+    return this.currentOriginBindingFor(owner.binding.memberId, owner.agent.session.id, owner.binding) !== undefined
   }
 
   private resolveActivationSource(memberId: AgentTeamMemberId): MemberActivationResolution {
