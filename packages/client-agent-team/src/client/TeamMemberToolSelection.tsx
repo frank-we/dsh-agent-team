@@ -423,8 +423,8 @@ function CatalogRow({ option, checked, held, blocked, pendingRemoval, toggle, re
             aria-label={option.name}
             onChange={event => { toggle(event.currentTarget.checked) }}
           />}
-      <span>
-        {option.name}
+      <span className={createCss.toolText!}>
+        <span className={createCss.toolName!}>{option.name}</span>
         <small>{option.description === '' ? t('toolNoDescription') : option.description}</small>
         <small>{t(toolRowKey(option), reason === undefined ? {} : { detail: reason })}</small>
         <small>{`${evidence.pluginName ?? t('toolSourceUnknown')} · ${evidence.pluginVersion ?? t('toolVersionUnknown')}`}</small>
@@ -612,8 +612,8 @@ export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandid
                   aria-label={grant.name}
                   onChange={() => { dropDraftGrant(grant.candidateRef) }}
                 />
-                <span>
-                  {grant.name}
+                <span className={createCss.toolText!}>
+                  <span className={createCss.toolName!}>{grant.name}</span>
                   <small>{t('toolsCheckedMissing', { name: grant.name })}</small>
                 </span>
               </label>
