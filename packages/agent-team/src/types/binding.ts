@@ -1,6 +1,6 @@
 import type { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import type { AgentTeamHostActor, AgentTeamMemberId, AgentTeamRequestId } from './entities.ts'
+import type { AgentTeamHostActor, AgentTeamMemberId, AgentTeamOperationId, AgentTeamRequestId } from './entities.ts'
 import type { AgentTeamOperationReceipt } from './requests-results.ts'
 
 export interface AgentTeamWorkspaceExecutionBinding {
@@ -64,3 +64,22 @@ export interface AgentTeamExecutionTransition {
   readonly targetSessionId: SessionId
   readonly inputFromSeq?: SessionLogOffset | undefined
 }
+
+export interface AgentTeamOriginBootstrapIntentBase {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly sourceOperationId: AgentTeamOperationId
+  readonly sessionId: SessionId
+}
+
+export interface AgentTeamInitialOriginBootstrapIntent extends AgentTeamOriginBootstrapIntentBase {
+  readonly kind: 'initial-member'
+}
+
+export interface AgentTeamLegacyOriginBootstrapIntent extends AgentTeamOriginBootstrapIntentBase {
+  readonly kind: 'legacy-transition'
+  readonly previousSessionId: SessionId
+  readonly inputFromSeq?: SessionLogOffset | undefined
+}
+
+export type AgentTeamOriginBootstrapIntent = AgentTeamInitialOriginBootstrapIntent | AgentTeamLegacyOriginBootstrapIntent

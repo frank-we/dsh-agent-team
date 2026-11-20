@@ -221,6 +221,7 @@ import type {
   AgentTeamAuthorizedRetireExecutionBindingRequest,
   AgentTeamBindingTransitionResult,
   AgentTeamExecutionTransition,
+  AgentTeamOriginBootstrapIntent,
 } from './types.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { resolveBodyMentions } from './mentions.ts'
@@ -2090,6 +2091,38 @@ export class AgentTeamLedger {
       targetSessionId: legacy.targetSessionId,
       ...(legacy.inputFromSeq === undefined ? {} : { inputFromSeq: legacy.inputFromSeq }),
     })
+  }
+
+  originBootstrapIntentOf(memberId: AgentTeamMemberId): AgentTeamOriginBootstrapIntent | undefined {
+    const member = this.state.members.get(memberId)
+    if (member === undefined || member.state !== 'enabled') return undefined
+    if (this.state.executionBindings.has(bindingKey(memberId, member.workspaceId))) return undefined
+    for (let index = this.state.ordered.length - 1; index >= 0; index -= 1) {
+      const operation = this.state.ordered[index]!
+      if (operation.kind === 'team/member-session-renewed'
+        || operation.kind === 'team/member-session-recycled'
+        || operation.kind === 'team/member-session-rolled-over') {
+        if (operation.data.member.memberId !== memberId) continue
+        return Object.freeze({
+          kind: 'legacy-transition' as const,
+          memberId, workspaceId: member.workspaceId,
+          sourceOperationId: operation.operationId,
+          sessionId: operation.data.member.sessionId,
+          previousSessionId: operation.data.previousSessionId,
+          ...('inputFromSeq' in operation.data && operation.data.inputFromSeq !== undefined
+            ? { inputFromSeq: operation.data.inputFromSeq } : {}),
+        })
+      }
+      if (operation.kind === 'team/member-added' && operation.data.member.memberId === memberId) {
+        return Object.freeze({
+          kind: 'initial-member' as const,
+          memberId, workspaceId: member.workspaceId,
+          sourceOperationId: operation.operationId,
+          sessionId: operation.data.member.sessionId,
+        })
+      }
+    }
+    return undefined
   }
 
   runtimeMemberOf(memberId: AgentTeamMemberId): AgentTeamAgentMember | undefined {
