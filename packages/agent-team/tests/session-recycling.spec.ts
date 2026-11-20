@@ -152,6 +152,16 @@ describe('AgentTeam legacy Session recycling replay', () => {
         forge: (member, head) => legacyRecycle(head, member),
         reason: /invalid Member session recycling/,
       },
+      {
+        // "Move" has to move: a record naming one Session as both the retired
+        // and the target states no transition at all, and this is the only
+        // clause that says so — the snapshot and target checks both pass there.
+        name: 'a move that leaves the Member on the same Session',
+        forge: (member, head) => legacyRecycle(head, member, {
+          previousSessionId: member.sessionId, newSessionId: member.sessionId,
+        }),
+        reason: /invalid Member session recycling/,
+      },
     ]
 
     for (const scenario of cases) {
