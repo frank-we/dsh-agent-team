@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
-import type { AgentTeamAgentMember, AgentTeamProjectRef } from '../src/types.ts'
+import type { AgentTeamAgentMember, AgentTeamOperation, AgentTeamOperationId, AgentTeamProjectRef } from '../src/types.ts'
 import type { AgentTeamMemberId, AgentTeamWorkspaceExecutionBinding } from '../src/types.ts'
 import { agentTeamHumanActor } from './helpers/host-harness.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-harness.ts'
@@ -126,12 +127,36 @@ describe('notification and recovery execution qualification reads the origin Bin
     expect(notices(s.agent)[0]).toContain('unread')
     // Delivery is context, not acknowledgment: the durable fact stays unread.
     expect(durableUnread(s)).toBeGreaterThan(0)
+    // A route settlement is a Host writer that survives `whenIdle`, so drain the
+    // Host's own tails first: the window below then holds only the recovery
+    // helpers and the direct qualification read. The spy delegates, so a real
+    // asynchronous ledger write started inside the window is still recorded.
+    await s.team['drainRouteWriters']()
+    await s.ledger['operationTail']
+    const table = s.ledger['table'] as unknown as {
+      put: (key: AgentTeamOperationId, value: AgentTeamOperation) => Promise<void>
+      entries: () => Iterable<[AgentTeamOperationId, AgentTeamOperation]>
+    }
+    const realPut = table.put.bind(table)
+    const puts: string[] = []
+    const putSpy = vi.spyOn(table, 'put').mockImplementation(async (key: AgentTeamOperationId, value: AgentTeamOperation) => {
+      puts.push(value.kind)
+      return realPut(key, value)
+    })
     const operations = s.ledger.status().operationCount
-    expect(await readOf(s), 'the enabled origin Binding confirms an ordinary recovery read').toMatchObject({ kind: 'confirmed' })
-    expect(await flushOf(s), 'the same generation confirms its flush').toBe('confirmed')
-    expect(s.ledger.status().operationCount, 'qualifying a caller writes no second record').toBe(operations)
-    expect(qualification(s, s.agent.session.id), 'the interface answers with the durable origin Binding')
-      .toEqual(bindingOf(s))
+    const records = [...table.entries()]
+    try {
+      expect(await readOf(s), 'the enabled origin Binding confirms an ordinary recovery read').toMatchObject({ kind: 'confirmed' })
+      expect(await flushOf(s), 'the same generation confirms its flush').toBe('confirmed')
+      expect(qualification(s, s.agent.session.id), 'the interface answers with the durable origin Binding')
+        .toEqual(bindingOf(s))
+      await s.ledger['operationTail']
+      expect(puts, 'neither recovery helper nor the qualification read writes a ledger record').toEqual([])
+      expect(s.ledger.status().operationCount, 'no second record appears in the window').toBe(operations)
+      expect([...table.entries()], 'the records are the same ones').toEqual(records)
+    } finally {
+      putSpy.mockRestore()
+    }
   }, 60_000)
 
   it('a same-Session generation advance during a held read supersedes that read\'s result', async () => {
@@ -265,5 +290,48 @@ describe('notification and recovery execution qualification reads the origin Bin
     expect(s.ledger.getMember(s.memberId)?.state).toBe('suspended')
     expect(qualification(s, before.currentSessionId), 'a non-enabled Member qualifies nothing').toBeUndefined()
     expect(await readOf(s), 'the recovery read refuses a suspended Member').toBe('superseded')
+  }, 60_000)
+
+  it('a Member that holds no origin Binding at all qualifies nothing, and its Session field never seeds the read', async () => {
+    const s = await scene()
+    // A real Agent and Session from the registry, and a Member written straight
+    // into the ledger: this is the one input a seed fallback would answer for,
+    // because `addMember` alone leaves the Binding to an activation that never ran.
+    const sessionId = SessionId('session:qualification-unbound')
+    const handle = await s.harness.ctx.agents.create({ sessionId })
+    const agent = handle.agent
+    const memberId = `member:agent-${randomUUID()}` as AgentTeamMemberId
+    await s.ledger.addMember({ requestId: requestId('qual-unbound'), workspaceId: s.harness.workspaceId, handle: 'unbound',
+      description: '', presetId: 'team-member', projectRefs: [], actor: agentTeamHumanActor(),
+      member: { memberId, sessionId, workspaceId: s.harness.workspaceId, handle: 'unbound', description: '',
+        presetId: 'team-member', privateMemoryPath: '/tmp/unbound', state: 'enabled' } })
+    s.team['handles'].set(memberId, handle)
+    const member = s.ledger.getMember(memberId)!
+    // The input is what it claims to be, checked before the qualification reads it.
+    expect(member.state, 'the Member really is enabled').toBe('enabled')
+    expect(s.ledger.executionBindingOf(memberId, s.harness.workspaceId), 'and it really holds no Binding').toBeUndefined()
+    expect(s.team['handles'].get(memberId)?.agent, 'the exact real handle is installed').toBe(agent)
+    expect(agent.ctx.fiber.assertActive, 'its scope is live').toBeTypeOf('function')
+    expect(s.team['currentOriginBindingFor'](memberId, sessionId),
+      'a missing Binding answers undefined — never a value synthesized from the Member Session').toBeUndefined()
+    expect(await s.team['recoverNotificationBookkeeping'](member, agent, 'operator'),
+      'the recovery read refuses a Member with no origin Binding').toBe('superseded')
+    expect(await s.team['verifyRecoveryDurability'](member, agent, { scope: `member 'unbound' session '${sessionId}'`, causeText: 'no binding' }),
+      'the flush confirmation refuses the same Member').toBe('superseded')
+    const coverage = structuredClone(s.team['inboxNoticeDeliveries'].get(memberId))
+    s.team['deliverInboxNotice'](agent, member, { kind: 'activation' })
+    expect(structuredClone(s.team['inboxNoticeDeliveries'].get(memberId)), 'no delivery attempt is recorded').toEqual(coverage)
+    expect(agent.session.ownEvents(), 'and nothing reaches the Agent').toEqual([])
+
+    // Only the real Binding write, and the same Agent/Session then qualifies.
+    const created = await s.ledger.createExecutionBinding({ requestId: requestId('qual-unbound-adopt'),
+      actor: agentTeamHostActor(), memberId, workspaceId: s.harness.workspaceId, sessionId })
+    expect(created.value.binding.state).toBe('active')
+    expect(s.team['currentOriginBindingFor'](memberId, sessionId), 'the adopted Binding is the qualification')
+      .toEqual(created.value.binding)
+    expect(await s.team['recoverNotificationBookkeeping'](member, agent, 'operator'),
+      'control: the same Member with an active origin Binding reads').toMatchObject({ kind: 'confirmed' })
+    expect(await s.team['verifyRecoveryDurability'](member, agent, { scope: `member 'unbound' session '${sessionId}'`, causeText: 'adopted' }),
+      'control: and confirms its flush').toBe('confirmed')
   }, 60_000)
 })
