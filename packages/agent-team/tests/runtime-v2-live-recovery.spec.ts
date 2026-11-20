@@ -456,7 +456,7 @@ describe('live recovery continuation follows the exact origin owner', () => {
    * seam: an owner that no longer holds steers nothing and produces none of its
    * four effects, whichever of them broke.
    */
-  const broken = ['scope', 'accepting', 'retiring', 'non-enabled', 'missing'] as const
+  const broken = ['scope', 'accepting', 'retiring', 'non-enabled', 'missing', 'identity'] as const
   for (const which of broken) {
     it(`steers nothing through the continuation seam when the owner lost its ${which}`, async () => {
       const s = await scene(`g-${which}`, false)
@@ -483,6 +483,16 @@ describe('live recovery continuation follows the exact origin owner', () => {
         subject = liveShapedAgent(real, () => {})
         s.team['handles'].set(s.memberId, { agent: subject, dispose: async () => {} })
         expect(s.team['liveRecoveryOwner'](s.memberId) === undefined).toBe(true)
+      } else if (which === 'identity') {
+        // The live handle is now a DIFFERENT Agent object on the very same
+        // Session, while this round's owner still names the Agent it started on:
+        // every other guard passes, so exact handle identity is the only thing
+        // that can refuse — this is where a stale intent would otherwise be
+        // handed to a successor handle.
+        s.team['handles'].set(s.memberId, { agent: liveShapedAgent(real, () => {}), dispose: async () => {} })
+        expect(s.team['handles'].get(s.memberId)!.agent !== subject).toBe(true)
+        expect(String(s.team['handles'].get(s.memberId)!.agent.session.id)).toBe(String(subject.session.id))
+        expect(s.team['currentOriginBindingFor'](s.memberId, subject.session.id, binding) !== undefined).toBe(true)
       }
       // Taken immediately before the call: breaking a guard (a suspension, a
       // removed handle) may legitimately clear standing bookkeeping of its own,
@@ -491,7 +501,7 @@ describe('live recovery continuation follows the exact origin owner', () => {
       const pendingNow = new Map(s.team['pendingTeamWakes'])
       // Spied before the handle is removed: the seam under test is the steer,
       // which must not reach any of these once the handle is gone.
-      const spies = which === 'missing' ? spyOnEffectsOn(s, real) : spyOnEffects(s)
+      const spies = which === 'missing' || which === 'identity' ? spyOnEffectsOn(s, real) : spyOnEffects(s)
       if (which === 'missing') s.team['handles'].delete(s.memberId)
       try {
         const steered = s.team['steerResume']({ agent: subject, binding }, 'resume', 'operator recovery')
