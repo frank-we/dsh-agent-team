@@ -11,12 +11,6 @@ export interface AgentTeamWorkspaceExecutionBinding {
   readonly state: 'active' | 'suspended' | 'retired'
 }
 
-export interface AgentTeamBindingCreate {
-  readonly memberId: AgentTeamMemberId
-  readonly workspaceId: WorkspaceId
-  readonly sessionId: SessionId
-}
-
 export interface AgentTeamAuthorizedCreateExecutionBindingRequest {
   readonly requestId: AgentTeamRequestId
   readonly actor: AgentTeamHostActor

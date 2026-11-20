@@ -30,8 +30,11 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 ## Lifecycle 与通知
 - Agent lifecycle、JSON/SQLite replay、authorization、idempotency 和 revision checks 都留在 Host 侧。durable unread 变化可以通过 public Agent safe-boundary API 产生一条有界、合并的 Agent context notification。direct mentions 携带 Message 和 source。Task/Claim Activities 携带完整事件——actor、对象、Claim refs 或 transfer 两端。ordinary unread 只携带不含正文的 Thread-first route，存在 Task 时再带 Task overlay。Promotion 与其他 Task transition 一样是 Task activity，通过 Activity markers 到达 followers。notification 不是第二权威，也不保证模型恰好处理一次。
 - 通知先排缺失的 direct 信号，再排 reminder 与普通计数；其排序、上限和字符预算见 [attention-and-messaging.zh.md](../team-collaboration/attention-and-messaging.zh.md)。
-- 已提交的 Session transition（`team/member-session-renewed`、`team/member-session-rolled-over`、`team/member-session-recycled`）记录的是 desired binding，而不是已完成的切换。retire 旧代与 activate 目标都是 ledger 写入之外的 Host 效果。startup 与 Member 的显式 recovery 动作都会补完被中断的 transition，依据记录的 previous Session。每个效果各自推导自己是否已完成。live handle 不能证明 archive 那一半跑过。重复请求只返回已记录的 receipt 与诚实状态，不再提交一次绑定。
-- origin Execution Binding 是独立的 ledger 事实：`team/member-binding-created`、`-replaced`、`-retired`、`-recycled` 记录它；一次 recycle 在同一次提交里同时推进 Member 投影与其 Session transition。Host 只经 ledger 读写该 Binding，进程内的 Binding map 不再是读写路径。已有持久 Session 但无 Binding 的介质，首次启动为每个 Member 追加一次 adopt，不会追加第二次。
+- 已提交的 Session transition 记录的是 desired binding，而不是已完成的切换。retire 旧代与 activate 目标都是 ledger 写入之外的 Host 效果。startup 与 Member 的显式 recovery 动作都会补完被中断的 transition，依据记录的 previous Session。每个效果各自推导自己是否已完成。live handle 不能证明 archive 那一半跑过。重复请求只返回已记录的 receipt 与诚实状态，不再提交一次绑定。
+- 该 transition 的现行写入方是 `team/member-binding-recycled`。`team/member-session-renewed`、`team/member-session-rolled-over`、`team/member-session-recycled` 只作 replay：从已有 ledger 读取，不再有写入方产生它们。
+- origin Execution Binding 是独立的 ledger 事实：`team/member-binding-created`、`-replaced`、`-retired`、`-recycled` 记录它；一次 recycle 在同一次提交里同时推进 Member 投影与其 Session transition。Host 只经 ledger 读写该 Binding：进程内不再存在 Binding 存储，也就没有需要同步的第二权威。已有持久 Session 但无 Binding 的介质，首次启动为每个 Member 追加一次 adopt，不会追加第二次。
+- 已提交的 recycle 只补一次，且只在该次换代没有留下 live handle 时补：这条修复边仅由 recycle 提交调度，绝不并入通用的 affected-Member 派生，所以正常成功的换代仍只有它自己那一条 transition 通知。
+- 该修复边等该 Member 的 transition settle，再排进既有 lifecycle 队列、位于已提交的操作之后，把 durable Binding 与它那条事件描述的 Binding 逐字段复核，然后复用其它恢复路径同一条 finish helper。持续失败如实上报、不重试：一次有界尝试之后，Member 保持 unavailable 并保留 activation diagnostic。
 - 每个 durable Member state 只有一组期望的外部 effect，即 [Member Lifecycle](../domain-model.zh.md#member-lifecycle) 表。每一次 lifecycle operation 在 commit 之后重跑这组 effect。startup 对每个非 enabled Member 也重跑同一组。archive、suspension、remove 因此走同一条推导重跑收敛，不做第二次 durable 写入。即使 Workspace/Session/filesystem 调用被 crash 或失败打断，也一样收敛。
 - startup 绝不把非 enabled Member 激活为 enabled。启动阶段失败的 effect 只记日志，下一次 boot 重试，不让 boot 失败。同一 Member 的 lifecycle operation 按提交序串行；不同 Member 从不排在彼此的等待之后。
 - Task 提醒由 Host 在 Team 事件后评估并写入 `team/reminder-raised`，不使用 timer。其可选 `reminderMarkers` Inbox delta 仅属于一个接收者；marker 被读取消费后，replay 仍保留完整 episode 用于去重。
@@ -49,7 +52,7 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 | Cause | 产生它的事实 |
 | --- | --- |
 | `commit` | 任何触及该 Member 的已提交操作：提及、DM、Task 活动、promotion、被接受的回答 |
-| `transition` | 一条已记录的 `team/member-session-renewed`、`team/member-session-recycled` 或旧式 `team/member-session-rolled-over`，其 retire 与 activation 效果没有按序完成；重新派生的 Inbox 排在携带输入之后 |
+| `transition` | 一条已记录的 `team/member-binding-recycled`（或只作 replay 的 `team/member-session-renewed`、`team/member-session-recycled`、`team/member-session-rolled-over`），其 retire 与 activation 效果没有按序完成；重新派生的 Inbox 排在携带输入之后 |
 | `activation` | 一次新的 activation，有 carried input 时带上旧 Session id |
 | `running` | Member 自身 `agent/status` 转为 `running`——每次转换一次，不是每步一次 |
 
@@ -112,7 +115,7 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 ## Session 策略与上下文压力
 - Team 管理的 Agent sessions 使用显式 Team preset 和可信的 `danger-full-access` policy。这是面向可信 Workspace 的有意产品边界。
 - Host 激活 Member 时，通过 session-title service 用这个 Member 的 handle 命名没有标题的 Member session。这样普通 Session list 就会显示 Member identity。显式 rename 或任何已有 title 始终优先。命名失败不会导致 activation 失败。
-- Member 上下文的两个机制都在 Host 侧，模型没有对应工具（见 Tools and preset）：Team 通过 preset 中的适配层控制请求预算，Harness 的 `BasicCompactionEngine` 把过大的 Session 就地缩短；换代协调器在唤醒边界换掉冷下来的一代，并以 Host actor 记录 `team/member-session-recycled`。压力与唤醒阈值归 [`memory-and-context.zh.md`](../team-collaboration/memory-and-context.zh.md)。
+- Member 上下文的两个机制都在 Host 侧，模型没有对应工具（见 Tools and preset）：Team 通过 preset 中的适配层控制请求预算，Harness 的 `BasicCompactionEngine` 把过大的 Session 就地缩短；换代协调器在唤醒边界换掉冷下来的一代，并以 Host actor 记录 `team/member-binding-recycled`；若这次换代自身的激活失败，一条修复边无需重启、无需第二个事件即可补完。压力与唤醒阈值归 [`memory-and-context.zh.md`](../team-collaboration/memory-and-context.zh.md)。
 - 换代窗口内的这一代报告 unavailable，并带 `rollover` diagnostic，直到新代激活。所以跟随该行的 Client 绝不会打开一个尚不存在的 Session。
 - 换代携带的是输入，不是上下文：commit 记下退役日志的偏移，新代只重放该边界及其之后的输入，并按 Message id 去重；即使输入已被 claim，也使用最初的 durable inbox 插入记录。不经过进程内存拷贝（见 [Tools and preset](tools-and-preset.zh.md)）。
 - Pending/error bookkeeping 只在进程内维护。只有进入 transaction 的 compactions 才会写入 durable Session history，绝不写入 Team ledger。

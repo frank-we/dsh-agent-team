@@ -30,7 +30,7 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
 import { MemberOptionalTools } from './member-optional-tools.ts'
-import { AgentTeamBindingLedger, AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
+import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
 import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
@@ -680,7 +680,6 @@ export default class AgentTeam extends TypertRemoteService {
     },
   })
   private readonly memberSelectionReceipts = new Map<AgentTeamMemberId, { readonly requestId: string; readonly operationId: string }>()
-  private readonly executionBindings = new AgentTeamBindingLedger()
   private readonly optionalForbidden = new Map<AgentTeamMemberId, ReadonlySet<string>>()
   private readonly toolSelectionWrites = new Set<Promise<AgentTeamSubmitMemberToolSelectionResult>>()
   /** The Host-owned source pool: hidden generation preparation behind the Member assembler's exact grants. */
@@ -777,7 +776,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** Start one tracked verification: the Host owns the promise until it settles, whatever supersedes it. */
-  private trackRecoveryEffect(memberId: AgentTeamMemberId, effect: Promise<'confirmed' | 'stopped' | 'superseded'>): void {
+  private trackRecoveryEffect(memberId: AgentTeamMemberId, effect: Promise<unknown>): void {
     const tracked = effect.finally(() => { this.recoveryEffects.delete(tracked) })
     this.recoveryEffects.add(tracked)
     void tracked.catch(() => {}) // the effect handles its own outcome; the tracked copy must never reject unhandled
@@ -4983,6 +4982,9 @@ export default class AgentTeam extends TypertRemoteService {
         else agent.steer(notice)
       })
     }
+    if (operation.kind === 'team/member-binding-recycled') {
+      this.afterCommit('Session transition repair', () => { this.repairRecycledBindingTransition(operation.data.binding) })
+    }
     const affectedMembers = ledger.affectedMembersOf(operation)
     const deferNotifications = affectedMembers.length >= NOTIFICATION_QUEUE_THRESHOLD
     for (const memberId of affectedMembers) {
@@ -4998,7 +5000,15 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  private async finishRecordedTransitionThenNotify(memberId: AgentTeamMemberId, cause: NotificationCause): Promise<void> {
+  private repairRecycledBindingTransition(binding: AgentTeamWorkspaceExecutionBinding): void {
+    const effect = this.enteredMemberChains.run(new Set<AgentTeamMemberId>(), async () => {
+      await this.contextManagement.whenSettled(binding.memberId)
+      await this.finishRecordedTransitionThenNotify(binding.memberId, undefined, binding)
+    })
+    this.trackRecoveryEffect(binding.memberId, effect)
+  }
+
+  private async finishRecordedTransitionThenNotify(memberId: AgentTeamMemberId, cause?: NotificationCause, expectedBinding?: AgentTeamWorkspaceExecutionBinding): Promise<void> {
     if (!this.accepting || this.contextManagement.isTransitioning(memberId)) return
     let finished = false
     try {
@@ -5009,6 +5019,7 @@ export default class AgentTeam extends TypertRemoteService {
         // is the effect this would duplicate.
         if (this.contextManagement.isTransitioning(memberId)) return false
         if (this.requireLedger().lastTransitionForMember(memberId) === undefined) return false
+        if (expectedBinding !== undefined && !isDeepStrictEqual(this.requireLedger().executionBindingOf(memberId, expectedBinding.workspaceId), expectedBinding)) return false
         await this.finishMemberTransition(memberId)
         return true
       })
@@ -5023,7 +5034,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.warn(`agent-team: ${this.memberScope(memberId)} is still without a live session after finishing its recorded Session transition: ${this.memberFailures.get(memberId)?.activation?.detail ?? 'activation did not report a reason'}; it stays unavailable until Member recovery or the next startup retries the activation`)
       return
     }
-    this.notifyMember(live.agent, cause)
+    if (cause !== undefined) this.notifyMember(live.agent, cause)
   }
 
   /**
