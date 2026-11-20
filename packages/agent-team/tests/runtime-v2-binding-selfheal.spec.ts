@@ -94,9 +94,9 @@ function watchNotifications(scene: Scene) {
   const notify = scene.team['notifyMember'].bind(scene.team)
   const spy = vi.spyOn(scene.team as never as { notifyMember: (...args: never[]) => void }, 'notifyMember')
   spy.mockImplementation(((agent: never, cause: never, ...rest: never[]) => {
-    const typed = cause as { readonly kind: string; readonly operationKind?: string }
-    notices.push({ memberId: scene.team['memberForAgent'](agent as never)?.memberId, kind: typed.kind,
-      ...(typed.kind === 'commit' ? { operationKind: typed.operationKind } : {}) })
+    const typed = cause as { readonly kind?: string; readonly operationKind?: string } | undefined
+    notices.push({ memberId: scene.team['memberForAgent'](agent as never)?.memberId, kind: typed?.kind ?? 'no-cause',
+      ...(typed?.kind === 'commit' ? { operationKind: typed.operationKind } : {}) })
     return notify(agent as never, cause as never, ...rest)
   }) as never)
   return notices
@@ -155,7 +155,9 @@ describe('origin binding self-heal, no restart and no second event', () => {
     expect(notices.filter(notice => notice.operationKind === 'team/member-binding-recycled'), 'the repair edge adds no commit notice').toEqual([])
     expect(notices.every(notice => notice.kind !== 'no-cause'), 'the repair notifies with no cause of its own').toBe(true)
     expect(notices.every(notice => notice.memberId === s.memberId), 'only the recycled Member is notified').toBe(true)
-    expect(s.team['recoveryEffects'].size, 'the repair effect is not left registered after it settles').toBe(0)
+    await vi.waitFor(() => {
+      if (s.team['recoveryEffects'].size !== 0) throw new Error('the repair effect is still registered')
+    }, { timeout: 20_000 })
   })
 
   it('leaves the successful swap and its transition notice exactly as they were', async () => {
@@ -167,18 +169,33 @@ describe('origin binding self-heal, no restart and no second event', () => {
       return real(...args)
     })
     const notices = watchNotifications(s)
+    // Hold the durable write so the waking mention is still owed at commit time:
+    // the swap's own transition notice is conditioned on pending notification
+    // facts, and this keeps that precondition deterministic instead of racing
+    // the delivery that consumed them.
+    const write = holdBindingWrite(s)
 
     await s.team.startThread({ kind: 'discussion', requestId: requestId('normal-wake'), workspaceId: s.harness.workspaceId, projectRef: s.projectRef, body: '@target work now' })
+    await write.entered
+    write.release()
     const target = await vi.waitFor(() => {
       const agent = s.harness.ctx.agents.get(transitionOf(s).targetSessionId)
       if (agent === undefined) throw new Error('the successor has no Agent yet')
       return agent
     }, { timeout: 20_000 })
     await target.whenIdle()
+    // The swap notifies from its own lifecycle operation after activation, so
+    // the notice is asserted once it arrives instead of at the activation edge.
+    await vi.waitFor(() => {
+      if (!notices.some(notice => notice.kind === 'transition')) throw new Error('the swap has not emitted its transition notice yet')
+    }, { timeout: 20_000 })
     expect(attempts, 'a successful swap activates once and the repair edge finds nothing to do').toBe(1)
-    expect(notices.some(notice => notice.kind === 'transition'), 'the swap keeps its own transition notice').toBe(true)
     expect(notices.filter(notice => notice.operationKind === 'team/member-binding-recycled')).toEqual([])
-    expect(s.team['recoveryEffects'].size).toBe(0)
+    // The repair edge for a successful swap still has to settle: it is
+    // registered at the commit and returns as soon as it sees the live handle.
+    await vi.waitFor(() => {
+      if (s.team['recoveryEffects'].size !== 0) throw new Error('the repair effect is still registered')
+    }, { timeout: 20_000 })
   })
 
   it('queues the repair behind a suspend already submitted, so the middle window cannot mount', async () => {
