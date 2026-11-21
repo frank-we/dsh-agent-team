@@ -90,7 +90,8 @@ describe('Member optional global tools', () => {
     try {
       for (const toolSelection of [undefined, { version: selectionVersion(1), grants: [] }]) {
         const tools = new MemberOptionalTools({ ctx: harness.ctx, member: () => ({ ...member, toolSelection }),
-          agent: () => agent, accepting: () => true, forbidden: () => new Set(), changed: () => {} })
+          agent: () => agent, executionOwner: () => ({ agent, current: () => true }),
+          accepting: () => true, forbidden: () => new Set(), changed: () => {} })
         try {
           tools.schedule(memberId)
           expect(idle).not.toHaveBeenCalled()

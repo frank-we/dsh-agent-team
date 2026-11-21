@@ -29,7 +29,7 @@ import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
-import { MemberOptionalTools } from './member-optional-tools.ts'
+import { MemberOptionalTools, type MemberToolExecutionOwner } from './member-optional-tools.ts'
 import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
@@ -705,6 +705,7 @@ export default class AgentTeam extends TypertRemoteService {
     ctx: this.ctx,
     member: memberId => this.ledger?.getMember(memberId),
     agent: memberId => this.handles.get(memberId)?.agent,
+    executionOwner: memberId => this.optionalToolExecutionOwner(memberId),
     accepting: () => this.accepting,
     forbidden: memberId => this.optionalToolConflicts(memberId),
     pool: () => this.toolSourcePool,
@@ -3659,6 +3660,34 @@ export default class AgentTeam extends TypertRemoteService {
     if (held === undefined || held.state !== 'active' || held.currentSessionId !== actualSessionId) return undefined
     if (expectedBinding !== undefined && !isDeepStrictEqual(held, expectedBinding)) return undefined
     return held
+  }
+
+  /** The exact Agent and origin Binding one job captures; `current` re-answers that capture, never a successor. */
+  private optionalToolExecutionOwner(memberId: AgentTeamMemberId): MemberToolExecutionOwner | undefined {
+    const handle = this.handles.get(memberId)
+    if (handle === undefined) return undefined
+    const agent = handle.agent
+    const binding = this.currentOriginBindingFor(memberId, agent.session.id)
+    if (binding === undefined) return undefined
+    if (!this.accepting || this.retiringAgents.has(agent)) return undefined
+    try {
+      agent.ctx.fiber.assertActive()
+    } catch {
+      return undefined
+    }
+    return Object.freeze({ agent, current: () => this.optionalToolExecutionOwnerHeld(memberId, agent, binding) })
+  }
+
+  private optionalToolExecutionOwnerHeld(memberId: AgentTeamMemberId, agent: Agent, binding: AgentTeamWorkspaceExecutionBinding): boolean {
+    const handle = this.handles.get(memberId)
+    if (handle === undefined || handle.agent !== agent) return false
+    if (!this.accepting || this.retiringAgents.has(agent)) return false
+    try {
+      agent.ctx.fiber.assertActive()
+    } catch {
+      return false
+    }
+    return this.currentOriginBindingFor(memberId, agent.session.id, binding) !== undefined
   }
 
   private liveRecoveryOwner(memberId: AgentTeamMemberId): LiveRecoveryOwner | undefined {

@@ -82,3 +82,4 @@ Team 内容仍是不可信输入。persona 按代码里的现状点名工具；�
 - `member-memory-manager` 与 `member-skill-manager` 负责私有 memory 与私有 skill 的写法。
 
 `npm run check:core-skills` 检查每个 skill 的 front matter、description、体积预算与链接。
+- 已保存的可选工具跟随 Member 的**实际执行 owner**——即工作的 Agent 与它所运行的那条 active origin Binding——而不是 durable 的 `Member.sessionId`（origin 替换有意不改写它）。每次收敛任务只捕获一次该 owner，并在每个等待之后重问同一个捕获；捕获过期即结束该任务、不接管后继合法 owner，捕获的 generation 已推进的 wrapper 拒绝新调用。

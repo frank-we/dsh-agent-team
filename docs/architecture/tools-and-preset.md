@@ -78,3 +78,4 @@ Detail lives in bundled core skills under `packages/agent-team/core-skills/`, lo
 - `member-memory-manager` and `member-skill-manager` cover private memory and private skill craft.
 
 `npm run check:core-skills` validates each skill's front matter, description, size budget, and links.
+- A saved optional tool follows the Member's **actual execution owner** — the working Agent plus the active origin Binding it runs as — never the durable `Member.sessionId`, which an origin replacement deliberately leaves unchanged. Each convergence job captures that owner once and re-asks the same capture after every wait; an owner that expires ends the job instead of adopting a legitimate successor, and a wrapper whose captured generation moved rejects new calls.

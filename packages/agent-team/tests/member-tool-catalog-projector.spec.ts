@@ -90,7 +90,7 @@ async function boot(): Promise<Booted> {
     handle: 'catalog-member', description: '', presetId: 'team-member', projectRefs: [] })
   const member = harness.ctx.agentTeam.members().find(status => status.member.memberId === added.status.member.memberId)!.member
   const pool = (harness.ctx.agentTeam as unknown as { toolSourcePool: ToolSourcePool }).toolSourcePool
-  const build = () => new MemberOptionalTools({ ctx: harness.ctx, member: () => undefined, agent: () => undefined,
+  const build = () => new MemberOptionalTools({ ctx: harness.ctx, member: () => undefined, agent: () => undefined, executionOwner: () => undefined,
     accepting: () => false, forbidden: () => new Set(), changed: () => {}, pool: () => pool })
   const saved = (value: AgentTeamSavedToolSelection | undefined) => value === undefined ? member : { ...member, toolSelection: value }
   return { harness, pool, member,
@@ -123,7 +123,7 @@ async function bootRoot(install = true): Promise<Context> {
 }
 
 const rootProjector = (ctx: Context): MemberOptionalTools =>
-  new MemberOptionalTools({ ctx, member: () => undefined, agent: () => undefined,
+  new MemberOptionalTools({ ctx, member: () => undefined, agent: () => undefined, executionOwner: () => undefined,
     accepting: () => false, forbidden: () => new Set(), changed: () => {} })
 
 const rootMember = { memberId: 'member:catalog-root' as never, sessionId: 'session:catalog-root' as never,
@@ -174,7 +174,7 @@ describe('Member tool catalog projector', () => {
     vi.resetModules()
     const fresh = await import('../src/member-optional-tools.ts')
     expect((await import('../src/tool-source-observation.ts')).observerFor()).toBeUndefined()
-    const absent = new fresh.MemberOptionalTools({ ctx: root, member: () => undefined, agent: () => undefined,
+    const absent = new fresh.MemberOptionalTools({ ctx: root, member: () => undefined, agent: () => undefined, executionOwner: () => undefined,
       accepting: () => false, forbidden: () => new Set(), changed: () => {} }).catalog(rootMember, new Set())
     expect(absent.options.some(option => option.kind === 'selectable')).toBe(false)
   })

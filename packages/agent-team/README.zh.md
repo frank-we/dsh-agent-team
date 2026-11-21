@@ -30,7 +30,7 @@ Service 自己持有 SQLite-backed DomainFacility，并使用 `ctx.workspaceRegi
 
 Member 可携带持久能力意图（`capabilities.tools.allow`、`capabilities.skills.allow`）。它随全部 lifecycle operation 原样流转，Host restart 后原样重放，commit 时不做已知名校验（Harness 升级不会破坏旧 ledger）；与已知名的偏差在 activation 时派生为不持久化的 `capabilityWarnings`。`tools.allow` 是有意的接口预留：当前没有 UI 写入路径。编辑语义与 `model` 一致，都是局部更新：字段缺省即保持已存储的值，显式传 `null` 才清除。不管理 capabilities 的调用方可以直接省略该字段。
 
-新增工具由 owner Peer 明确授予，独立于基线 capabilities 存储。Host 目录、窄版本提交、准确定义执行包装、重新确认与应用状态见 [Host authority](../../docs/architecture/host-authority.zh.md#member-capabilities-与-skills)。保存不唤醒 Member，不改变普通 Session 或原插件。
+新增工具由 owner Peer 明确授予，独立于基线 capabilities 存储。已保存的可选工具按 Member 的实际执行 owner（工作的 Agent＋它运行的 active origin Binding）生效，不看 durable 的兼容 Session 字段；捕获的 owner 若换代或消失，任务结束而不是接管后继。Host 目录、窄版本提交、准确定义执行包装、重新确认与应用状态见 [Host authority](../../docs/architecture/host-authority.zh.md#member-capabilities-与-skills)。保存不唤醒 Member，不改变普通 Session 或原插件。
 
 pre-unified Member 默认限制为使用 preset 工具与 `working_directory`，未配置 `tools.allow` 时也生效；旧 allow-list 只缩减 adoption 前的 baseline。创建与启动 adoption 会把每个 exact、可管理的 preset row 写入 unified selection。此后只有 unified grants 能授权可撤的 preset／optional rows，七个 Team tools 与 `working_directory` 仍属固定 policy；清除 grant 会在同一 Session 的 turn boundary 移除真实 wrapper。旧账范围外的名字产生 warning。后来插件添加的工具会从请求中滤除，调用也会被拒绝；同名替换会使请求组装失败。其他插件的提示仍然可见，不会因此阻止对话。检查与限制见 [Tools and preset](../../docs/architecture/tools-and-preset.zh.md)。后续 lifecycle 操作在编辑之后排队。激活失败只使该 Member 不可用。
 
