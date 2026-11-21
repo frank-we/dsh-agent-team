@@ -224,6 +224,58 @@ describe('Member tool execution owner', () => {
     }
   })
 
+
+  it('keeps a drained owner from installing after its generation advances inside the drain', async () => {
+    const { team, owner, memberId, ledger, agent, optionalTools, harness } = await bootOwner({ fork: false, label: 'owner-drain' })
+    const read = await owner.read(memberId)
+    const todo = selectable(read, 'todo_write')
+    expect((await owner.submit({ requestId: requestId('owner-drain-v1'), memberId,
+      expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [{ kind: 'grant', token: todo.token }] } })).kind)
+      .toBe('accepted')
+    await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
+    // Clear first: the empty save leaves an applied mount with no binding, so the
+    // next save is a real selection change (never `unchanged`) carrying a lease.
+    const cleared = await owner.read(memberId)
+    expect((await owner.submit({ requestId: requestId('owner-drain-clear'), memberId,
+      expectedSelectionVersion: cleared.saved.version, intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
+    await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
+    const previous = optionalTools['mounts'].get(memberId) as { scope: { dispose: () => Promise<void> } }
+    expect(previous).toBeDefined()
+    // `scope.dispose` is one of the real awaits in the install drain, and it
+    // happens after the owner capture: holding it pins the window exactly.
+    const entered = Promise.withResolvers<void>()
+    const releasing = Promise.withResolvers<void>()
+    const originalDispose = previous.scope.dispose.bind(previous.scope)
+    previous.scope.dispose = async () => { entered.resolve(); await releasing.promise; return originalDispose() }
+    try {
+      const again = await owner.read(memberId)
+      const resave = owner.submit({ requestId: requestId('owner-drain-v3'), memberId,
+        expectedSelectionVersion: again.saved.version,
+        intent: { kind: 'replace', selected: [{ kind: 'grant', token: selectable(again, 'todo_write').token }] } })
+      await entered.promise
+      // Inside the drain, the captured owner advances generation.
+      const held = ledger.executionBindingOf(memberId, harness.workspaceId)!
+      expect((await ledger.replaceExecutionBinding({ requestId: requestId('owner-drain-bump'),
+        actor: agentTeamHostActor(), memberId, workspaceId: harness.workspaceId,
+        expectedSessionId: held.currentSessionId, expectedGeneration: held.generation,
+        sessionId: held.currentSessionId })).committed).toBe(true)
+      releasing.resolve()
+      expect((await resave).kind).toBe('accepted')
+      // Let the job finish: the drain check's verdict lands after the task returns.
+      await vi.waitFor(() => expect(optionalTools['jobs'].has(memberId)).toBe(false))
+      const settled = await owner.read(memberId)
+      // The stale capture must install nothing — and it must not surface as a
+      // failure either: this is the exact boundary against "verified" throwing.
+      expect(settled.application.kind).not.toBe('applied')
+      expect(optionalTools['mounts'].get(memberId)?.active ?? false).toBe(false)
+      expect(agent.ctx.tools.get('todo_write', agent)).toBeUndefined()
+      expect(optionalTools.failureOf(memberId)).toBeUndefined()
+    } finally {
+      releasing.resolve()
+      previous.scope.dispose = originalDispose
+    }
+  })
+
   it('keeps an unselected Member without the tool, its schema or its call', async () => {
     const { owner, memberId, agent, team } = await bootOwner({ fork: true, label: 'owner-unselected' })
     const read = await owner.read(memberId)

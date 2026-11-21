@@ -3662,7 +3662,6 @@ export default class AgentTeam extends TypertRemoteService {
     return held
   }
 
-  /** The exact Agent and origin Binding one job captures; `current` re-answers that capture, never a successor. */
   private optionalToolExecutionOwner(memberId: AgentTeamMemberId): MemberToolExecutionOwner | undefined {
     const handle = this.handles.get(memberId)
     if (handle === undefined) return undefined

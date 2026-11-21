@@ -82,7 +82,6 @@ interface CatalogSnapshotRecord extends AgentTeamToolCatalogSnapshot {
   /** The producer facts this read accepted, in token order; restore answers from exactly these. */
   readonly baseline: readonly BaselineFact[]
 }
-/** One captured execution owner: the exact Agent plus the origin Binding it ran as, and whether both still hold. */
 export interface MemberToolExecutionOwner {
   readonly agent: Agent
   current(): boolean
@@ -104,7 +103,6 @@ export interface MemberOptionalToolsDeps {
   readonly ctx: Context
   readonly member: (id: AgentTeamMemberId) => AgentTeamAgentMember | undefined
   readonly agent: (id: AgentTeamMemberId) => Agent | undefined
-  /** The durable Member never states which Session may execute: this capture does, and only it. */
   readonly executionOwner: (id: AgentTeamMemberId) => MemberToolExecutionOwner | undefined
   readonly accepting: () => boolean
   readonly forbidden: (id: AgentTeamMemberId) => ReadonlySet<string>
