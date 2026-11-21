@@ -224,7 +224,6 @@ describe('Member tool execution owner', () => {
     }
   })
 
-
   it('keeps a drained owner from installing after its generation advances inside the drain', async () => {
     const { team, owner, memberId, ledger, agent, optionalTools, harness } = await bootOwner({ fork: false, label: 'owner-drain' })
     const read = await owner.read(memberId)
@@ -273,6 +272,39 @@ describe('Member tool execution owner', () => {
     } finally {
       releasing.resolve()
       previous.scope.dispose = originalDispose
+    }
+  })
+
+  it('waits for a legally started flight before a new owner may install', async () => {
+    const { team, owner, memberId, agent, optionalTools } = await bootOwner({ fork: false, label: 'owner-flights' })
+    const read = await owner.read(memberId)
+    const todo = selectable(read, 'todo_write')
+    expect((await owner.submit({ requestId: requestId('owner-flights-grant'), memberId,
+      expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [{ kind: 'grant', token: todo.token }] } })).kind)
+      .toBe('accepted')
+    await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
+    const previous = optionalTools['mounts'].get(memberId) as { flights: Set<Promise<unknown>> }
+    expect(previous).toBeDefined()
+    // A controlled promise in the mount's own flight set *is* a legally started
+    // call still running; no second selectable row or controllable body needed.
+    const flight = Promise.withResolvers<void>()
+    previous.flights.add(flight.promise)
+    try {
+      const cleared = await owner.read(memberId)
+      expect((await owner.submit({ requestId: requestId('owner-flights-clear'), memberId,
+        expectedSelectionVersion: cleared.saved.version, intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
+      const job = optionalTools['jobs'].get(memberId) as Promise<void>
+      // The job must not finish while that flight runs; 300ms is only the
+      // absence test for "finished too early", the entry point is the flight.
+      const early = await Promise.race([job.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 300))])
+      expect(early).toBe(false)
+      expect(optionalTools['mounts'].get(memberId)?.active ?? false).toBe(false)
+      expect((await owner.read(memberId)).application.kind).not.toBe('applied')
+      flight.resolve()
+      await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
+    } finally {
+      flight.resolve()
+      previous.flights.delete(flight.promise)
     }
   })
 
