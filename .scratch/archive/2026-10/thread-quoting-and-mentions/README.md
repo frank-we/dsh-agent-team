@@ -136,7 +136,7 @@ Human 的原话要点：thread 内默认为沟通、对话的空间；当前 Age
 
 **环境坑（本轮最大的绕路）**：`../deepseek-harness` 升到 0.2.0-rc.2，`readContextTimeline.measureSource` 契约改返 `SurfaceMeasurement` ⇒ `generate-typert` 抛错、build 全断。**修复在共享 checkout 的本地 master**（`575b7a9d` + `43a5ce30`，origin/master 还在 `^0.3.0` 没有），做法是 `cherry-pick` 这两笔到自己分支（`37b05794` 纯测试且基座无该文件 ⇒ 跳过），再 `node scripts/sync-paths.mjs` + 重跑 `generate:typert`。**教训：动手前 `git merge-base --is-ancestor` 判旧基座在不在 master 上**；这轮先试 origin/master、再试 merge origin/pr-42（4 处真冲突）都白走。
 
-门禁：tsc 0 / 271 / audit 0 / journey 6。预览 `http://127.0.0.1:45207/?token=jVP053pbovBDl78jKz7aGa8K0sMX5_dhk4pYAknBcIE`。分支 `preview/hover-quote`（worktree `dsh-agent-team-pr42`）已 commit 未 push。待办：Human 看完设计 → 补 `docs/frontend-design/thread-and-composer.md` + CHANGELOG 文档对 → 收尾提交。
+门禁：tsc 0 / 271 / audit 0 / journey 6。预览 `http://127.0.0.1:45207/?token=**REDACTED（2026-10 旧值，已失效）**`。分支 `preview/hover-quote`（worktree `dsh-agent-team-pr42`）已 commit 未 push。待办：Human 看完设计 → 补 `docs/frontend-design/thread-and-composer.md` + CHANGELOG 文档对 → 收尾提交。
 
 ## 第七轮：在 master 上重做（Human 2026-10-10 14:54 定方向，17:54 放行）
 
