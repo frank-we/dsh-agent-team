@@ -68,7 +68,9 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 
 Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲染。它由活动 surface 派生、不落盘。Host 重启后只有在有东西唤醒该 Member 时才会重新派生，所以一个没有被唤醒的 Member 在下次被操作触及前不显示原因。
 
-有一个类别来自 route 准入而不是活动 surface：`route-admission-paused` 表示一次准入的结果无法证明——普通请求最终失败、流被弃、持久写入被拒，或旧进程死在 Session 事件与 ledger 记录之间——于是该 Session 在显式恢复前不再接纳新 normal，输入照旧保留。
+有一个类别来自 route 准入而不是活动 surface：`route-admission-paused` 表示一次准入的结果无法证明——普通请求最终失败、流被弃、持久写入被拒，或旧进程死在 Session 事件与 ledger 记录之间——输入照旧保留。
+
+该 Session 在一条更晚被接受的目标取代这次暂停之前，不再接纳新 normal。解除按序而不只按版本：目标接受序必须晚于暂停自身的 ledger 序，且该暂停必须自证没派出请求——或在其没有记录派出判定时，由原介质证明零效果。这一类今天没有显式恢复面——`recoverMember` 不清它，激活会从 ledger 重新导出同一个停机，重启也不会越过它恢复。
 
 它的来源是持久的（ledger 持有那条 prepared attempt，能写时也持有 pause），因此重启后重新导出同一个停机，而不是从它上面恢复。
 

@@ -73,7 +73,9 @@ An error-state Member with a live handle is the last row: `recoverMember` steers
 
 A Member's current failure reason is carried on its status as a `diagnostic` and rendered by the Client. It is derived from the live surface, not persisted: after a Host restart it is re-derived only if something wakes the Member, so an un-woken Member shows no reason until the next operation touches it. The one live-only exception below still follows that rule: a stop this process observed that the ledger could not record shows until the next restart, which re-derives it from the durable prepared attempt instead.
 
-One class comes from route admission instead: `route-admission-paused` states that an admission's outcome cannot be proven — a final provider failure, an abandoned stream, a durable write refusal, or a cold process that died between the Session events and the ledger record — so this Session admits no new normal until explicit recovery, with its input kept.
+One class comes from route admission instead: `route-admission-paused` states that an admission's outcome cannot be proven — a final provider failure, an abandoned stream, a durable write refusal, or a cold process that died between the Session events and the ledger record — and keeps that input.
+
+Such a Session admits no new normal until a newer accepted target supersedes the pause. The release is ordered, not merely versioned: the accepted target's sequence must be later than the pause's own ledger sequence, and the pause must itself prove nothing was dispatched — or, when it recorded no dispatch verdict, the original medium must prove zero effect. This class has no explicit recovery surface — `recoverMember` does not clear it, an activation re-derives the same stop from the ledger, and a restart resumes nothing.
 
 Its source is durable (the ledger holds the prepared attempt and, where it could be written, the pause), so a restart re-derives the same stop rather than resuming over it.
 
