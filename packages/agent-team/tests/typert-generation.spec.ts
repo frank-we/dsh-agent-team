@@ -22,6 +22,7 @@ const EXPECTED_REMOTE_METHODS = [
   'changeAttention',
   'changeTask',
   'changes',
+  'checkMemberModelRoute',
   'createProject',
   'environment',
   'getAttachment',

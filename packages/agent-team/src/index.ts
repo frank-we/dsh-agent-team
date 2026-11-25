@@ -219,6 +219,8 @@ import type {
   AgentTeamMemberModelEchoState,
   AgentTeamMemberModelApplicationState,
   AgentTeamMemberModelIntent,
+  AgentTeamCheckMemberModelRouteRequest,
+  AgentTeamCheckMemberModelRouteResult,
   AgentTeamMemberModelSubmitRejection,
   AgentTeamMemberModelTargetRequest,
   AgentTeamMemberModelTargetResult,
@@ -2602,6 +2604,31 @@ export default class AgentTeam extends TypertRemoteService {
       // assembled snapshot, which proves nothing about what actually went out.
       lastActual: this.routeAdmissions.get(request.memberId)?.lastActual() ?? null,
     })
+  }
+
+  /**
+   * Read-only pre-check of the route a new Member would inherit or the Human picked.
+   * A registered provider is not a resolvable model, so this asks for the object and
+   * never treats "no throw" as available. Nothing is written.
+   */
+  @Remote('checkMemberModelRoute')
+  async checkMemberModelRoute(request: AgentTeamCheckMemberModelRouteRequest): Promise<AgentTeamCheckMemberModelRouteResult> {
+    try {
+      this.requireAccepting()
+      this.requireWorkspace(request.workspaceId)
+    } catch (error) {
+      this.ctx.logger.warn(`agent-team: model route check refused: ${error instanceof Error ? error.message : String(error)}`)
+      return Object.freeze({ kind: 'unavailable', route: null, detail: 'the Host refused this check' })
+    }
+    const route = request.model ?? this.ctx.agentDefaultModel.currentSelection()
+    const llm = this.ctx.get('llm')
+    if (llm === undefined) return Object.freeze({ kind: 'unavailable', route, detail: 'the llm service is not mounted' })
+    try {
+      await llm.resolveModelInfo(route.provider, route.model)
+      return Object.freeze({ kind: 'available', route })
+    } catch (error) {
+      return Object.freeze({ kind: 'unavailable', route, detail: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /**

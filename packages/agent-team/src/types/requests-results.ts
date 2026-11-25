@@ -221,6 +221,17 @@ export type AgentTeamMemberModelApplicationState =
       readonly effectState?: 'unverified' | 'none' | 'unknown' | undefined
     }
 
+/** Read-only pre-check of one model route, for a Member that does not exist yet; `null` asks for the inherited default. */
+export interface AgentTeamCheckMemberModelRouteRequest {
+  readonly workspaceId: WorkspaceId
+  readonly model: AgentTeamModelSelection | null
+}
+
+/** What the Host's route resolution proved: the resolved object, or the original failure text. */
+export type AgentTeamCheckMemberModelRouteResult =
+  | { readonly kind: 'available'; readonly route: AgentTeamModelSelection }
+  | { readonly kind: 'unavailable'; readonly route: AgentTeamModelSelection | null; readonly detail: string }
+
 /** Closed vocabulary of business rejections for a Member model target submission. Business rejections always ride the `rejected` result variant; branded errors carry transport-level failures only. */
 export type AgentTeamMemberModelSubmitRejection =
   | 'unauthorized'
