@@ -1806,6 +1806,13 @@ export default class AgentTeam extends TypertRemoteService {
     return this.enqueueAddition(request.requestId, async () => {
       const workspace = this.requireWorkspace(request.workspaceId)
       await this.assertModelRoute(request.model)
+      // The pre-check is not a token: creation re-resolves the real route itself.
+      const creationRoute = request.model ?? this.ctx.agentDefaultModel.currentSelection()
+      const resolvedCreation = await this.probeModelRoute(creationRoute)
+      // A Host that mounts no LLM service has nothing to resolve against.
+      if (!resolvedCreation.ok && this.ctx.get('llm') !== undefined) {
+        throw new Error(`the model route '${creationRoute.provider}/${creationRoute.model}' cannot be resolved: ${resolvedCreation.detail}`)
+      }
       const memberId = `member:${randomUUID()}` as AgentTeamMemberId
       const member: AgentTeamAgentMember = Object.freeze({
         memberId,
@@ -2606,11 +2613,7 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  /**
-   * Read-only pre-check of the route a new Member would inherit or the Human picked.
-   * A registered provider is not a resolvable model, so this asks for the object and
-   * never treats "no throw" as available. Nothing is written.
-   */
+  /** Read-only pre-check of a new Member's route; a registered provider is not a resolvable model. */
   @Remote('checkMemberModelRoute')
   async checkMemberModelRoute(request: AgentTeamCheckMemberModelRouteRequest): Promise<AgentTeamCheckMemberModelRouteResult> {
     try {
@@ -2621,14 +2624,10 @@ export default class AgentTeam extends TypertRemoteService {
       return Object.freeze({ kind: 'unavailable', route: null, detail: 'the Host refused this check' })
     }
     const route = request.model ?? this.ctx.agentDefaultModel.currentSelection()
-    const llm = this.ctx.get('llm')
-    if (llm === undefined) return Object.freeze({ kind: 'unavailable', route, detail: 'the llm service is not mounted' })
-    try {
-      await llm.resolveModelInfo(route.provider, route.model)
-      return Object.freeze({ kind: 'available', route })
-    } catch (error) {
-      return Object.freeze({ kind: 'unavailable', route, detail: error instanceof Error ? error.message : String(error) })
-    }
+    const resolved = await this.probeModelRoute(route)
+    return resolved.ok
+      ? Object.freeze({ kind: 'available', route })
+      : Object.freeze({ kind: 'unavailable', route, detail: resolved.detail })
   }
 
   /**
@@ -4243,6 +4242,18 @@ export default class AgentTeam extends TypertRemoteService {
    * adapter at all, so the Member would be created and fail its first turn with
    * an unrelated message. Checked here so the caller sees the real reason.
    */
+  /** Resolve one route against the original LLM service: a registered provider is not a resolvable model. */
+  private async probeModelRoute(route: AgentTeamModelSelection): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }> {
+    const llm = this.ctx.get('llm')
+    if (llm === undefined) return { ok: false, detail: 'the llm service is not mounted' }
+    try {
+      await llm.resolveModelInfo(route.provider, route.model)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   private async assertModelRoute(model: AgentTeamModelSelection | null | undefined): Promise<void> {
     // No route to check: absent keeps the stored selection and null clears it.
     if (model === undefined || model === null) return
