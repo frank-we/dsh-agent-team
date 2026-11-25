@@ -206,6 +206,24 @@ describe('edit-Agent model target', () => {
     await b.runtime.dispose()
   })
 
+  it('follows the demo script on the page: a pause reads as its own verdict, and a cleared target reads as pending', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedModelProjection({ application: 'paused', appCode: 'preparation-failed', appEffectState: 'unknown', appDetail: DETAIL })
+    const dialog = await openEditor(b)
+    await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('模型是否生效未知') })
+    await b.changeSubscriptionsReady()
+    // A new accepted target that the pause clears leaves the Host projecting `pending`; the page must drop every
+    // pause line it was showing and fall back to the plain saved sentence — not to a "recovered" claim of its own.
+    b.seedModelProjection({ application: 'pending', appDetail: undefined, appEffectState: undefined })
+    b.publishWorkspaceUpdate()
+    await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('已保存，尚未实际应用') })
+    expect(targetRegion(dialog).textContent).not.toContain('模型是否生效未知')
+    expect(targetRegion(dialog).textContent).not.toContain('模型未能生效')
+    expect(targetRegion(dialog).textContent).not.toContain('原因：')
+    expect(b.submitMemberModelTarget).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
   it('keeps a pause without an effect state on the conservative verdict, so an older Host cannot claim "no effect"', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     b.seedModelProjection({ application: 'paused', appCode: 'commit-uncertain', appDetail: DETAIL })
