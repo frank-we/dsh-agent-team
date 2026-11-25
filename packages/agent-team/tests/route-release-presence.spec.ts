@@ -6,11 +6,18 @@
  *
  * A1／A2 在基点 `c58399e7` 上必须**红**（那时解除只清 fold、不清 RAM 镜像），在新头上必须**绿**；
  * A3b 是 A1 的判别对手：没有它，一个「无条件清镜像」的实现也能让 A1 变绿。
+ *
+ * 覆盖面说清（免得被读成「四格覆盖四种形状」）：
+ *   A1／A2  解除那一次 —— application.kind、presence、diagnostic、presence 事件次数、下一回合真跑
+ *   A3b     「时序没变」支：capacity 形状（dispatched=false，规则上可解除）＋同值重存 ⇒ 不得清
+ *   A3a     「规则不许」支（:1537 commit-unknown 形状）**本文件没有格**：需真迁移且让
+ *           recordRouteMigrationCommitted 抛，夹具成本高于本窗；该形状的一手读数在 #66 的
+ *           写入侧探针（判据归属 @qa），本文件不冒充覆盖。
+ *   presence 的成功值按实现是 'available'（运行中 'working'）；availability 才是 'active'。
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { LlmAdapter, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { bootMemberHarness, requestId, textResponse, waitForIdle, type MemberBootResult } from './helpers/member-boot.ts'
-import { changeBaseline } from './helpers/change-stream.ts'
 import type { AgentTeamMemberId, AgentTeamModelSelection } from '../src/types.ts'
 
 const harnesses: MemberBootResult[] = []
@@ -115,7 +122,7 @@ const pauseWithZeroEffect = async (
 }
 
 describe('A1 a released pause leaves the member row too', () => {
-  it('A1: a legal target clears the mirror — application pending, presence active, no diagnostic — and the next turn runs on it', async () => {
+  it('A1: a legal target clears the mirror — application pending, presence available, no diagnostic — and the next turn runs on it', async () => {
     const adapter = new PresenceAdapter()
     const { harness, team } = await boot(adapter)
     const workspaceId = harness.workspaceId
@@ -180,9 +187,10 @@ describe('A2 the release notifies the client exactly once', () => {
 })
 
 /**
- * A3b continues the A3a shape: a pause written by the gate at a commit-unknown
- * barrier (dispatched absent), so the error comes from the routePause slot and
- * not from the runtime slot — a same-value resubmission must not clear it.
+ * A3b is the "the order did not move" half: the pause comes from capacity-unknown,
+ * so its `dispatched` is `false` and the rule alone *would* release it; only the
+ * absence of a newer acceptance (a same-value resubmission writes no operation)
+ * keeps it. The error here comes from the routePause slot, not the runtime one.
  */
 describe('A3b a pause that was not released keeps its diagnostic', () => {
   it('A3b: a same-value resubmission cannot clear a pause that is still in force', async () => {
