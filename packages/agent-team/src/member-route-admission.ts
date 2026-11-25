@@ -548,13 +548,7 @@ export function exactSettlementFor(
   return undefined
 }
 
-/**
- * Whether this attempt's own request already produced an external effect (§18.1),
- * read from the original Session: the stream the loop opened for it — an
- * `assistant/attempt` names the turn and step, an `assistant/message` carries the
- * same pair and keeps the provider text it received — or a migration's compaction
- * marker. A turn's ending label never decides this.
- */
+/** Whether this attempt's request already produced an external effect (§18.1); a turn's label never decides it. */
 export function externalEffectStarted(session: { ownEvents(): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] }, view: MemberRouteAttemptView): boolean {
   return session.ownEvents().some(event => {
     if (event.type === 'compaction/start') return event.seq >= view.sessionCutoffSeq
@@ -562,6 +556,26 @@ export function externalEffectStarted(session: { ownEvents(): readonly { readonl
     const data = event.data as { readonly turn?: unknown; readonly step?: unknown }
     return data.turn === view.turn && data.step === view.step
   })
+}
+
+/**
+ * Whether one attempt provably ended before any external effect, proved from the
+ * complete original medium (never the live append buffer): the attempt's own
+ * Session, dense from seq 0, an ended turn, and nothing after its cut.
+ */
+export function zeroEffectProven(source: RouteTransactionSource | undefined, view: MemberRouteAttemptView): boolean {
+  if (source === undefined || source.sessionId !== view.attempt.sessionId) return false
+  const cutoff = view.sessionCutoffSeq
+  if (!Number.isSafeInteger(cutoff) || cutoff < 0 || source.events.length < cutoff) return false
+  if (source.events.some((event, index) => event.seq !== index)) return false
+  const stored = { ownEvents: () => source.events }
+  // A request header after the cut is the medium's own record that a request was
+  // dispatched in this window: a stream or a message is not the only evidence of
+  // a request, and a killed process leaves the header without either. Any such
+  // header keeps the attempt unproven rather than trading it for `none`.
+  if (source.events.some(event => event.seq >= cutoff && event.type === 'request/header')) return false
+  if (durableTurnOutcome(stored, view.turn) === undefined) return false
+  return !externalEffectStarted(stored, view)
 }
 
 /** The settlement a cancelled request left behind when it had already received provider text. */
@@ -578,12 +592,7 @@ export function retainedPrefixFor(
   return undefined
 }
 
-/**
- * One complete read of a Member Session's original durable medium, as the
- * transaction proof consumes it (§18.9). The proof never folds a live Session's
- * append buffer: the medium owns the transaction facts, and a read the seam
- * refuses leaves nothing provable.
- */
+/** One complete read of the original medium (§18.9): the proof never folds a live append buffer. */
 export interface RouteTransactionSource {
   readonly sessionId: SessionId
   readonly header: SessionHeader
@@ -795,14 +804,16 @@ export function deriveUnresolvedAttempt(attempts: readonly MemberRouteAttemptVie
 export interface MemberRouteAdmissionState {
   /** A route migration (or other safe preparation) is running for this Member. */
   preparing(): boolean
-  /** The Session's new normal is paused for explicit recovery, with its diagnostic. */
-  paused(): string | undefined
+  /** The pause this Member's new normal still owes, with the diagnostic and the proven effect verdict. */
+  paused(): MemberRoutePause | undefined
   /** The route of the last real ordinary request proven from the durable header. */
   lastActual(): AgentTeamModelSelection | null
   /** The version the last proven request was prepared under; undefined when none is associated yet. */
   appliedVersion(): number | undefined
   /** Complete the durable claims a dead process left open, or stop over them. */
   reconcile(): Promise<void>
+  /** Re-decide the pause this Member owes from the original medium: a read only, no record written. */
+  refreshPause(): Promise<void>
 }
 
 /**
@@ -839,9 +850,23 @@ export function installRouteAdmission(
   /** Waterfalls this gate is inside: a nested auxiliary call is no admission. */
   let admissionDepth = 0
   const associatedAttempts = new Set<string>()
-  let pausedDetail: string | undefined = derivePausedDetail(deps.attempts())
+  let paused: RoutePauseFact | undefined = derivePausedFact(deps.attempts())
+  /** What the original medium proved about that pause; `unverified` until a read decides it. */
+  let pausedEffect: RoutePauseEffect = 'unverified'
 /** A latched Session stops every new normal until explicit recovery (§17.3). */
   let latchedDetail: string | undefined
+
+  /** The pause still owed: a newer target supersedes a proven zero-effect one, never an unproven one. */
+  const currentPause = (): MemberRoutePause | undefined => {
+    if (paused !== undefined) {
+      const { version } = deps.target()
+      const superseded = pausedEffect === 'none' && paused.attempt !== undefined
+        && paused.attempt.targetVersion < version
+      if (!superseded) return { detail: paused.detail, effectState: pausedEffect }
+    }
+    if (latchedDetail !== undefined) return { detail: latchedDetail, effectState: 'unknown' }
+    return undefined
+  }
 
   /**
    * The lifecycle-owner half of one admission-scoped guard (§18.10): the same
@@ -983,20 +1008,9 @@ export function installRouteAdmission(
 
   /**
    * A pause is a durable fact of the attempt; a refused write leaves it
-   * unresolved. The write is gated by the guard the caller holds — the same
-   * current-disposition check every other effect runs — so a cancellation or a
-   * lost owner never starts one (§18.10/§18.11). The cancel owner's own
-   * settlement chain calls {@link latchFromFailure} instead, which has no
-   * payload guard to lose and keeps writing the tracked unknown pause its real
-   * effects earned.
-   *
-   * The put is awaited, and the projection that follows it is a successor of
-   * that write: the guard therefore decides again — in full, before the
-   * diagnostic is published and before the input is put back (§18.11). A
-   * disposition that withdrew while the write ran owns neither, and the durable
-   * record it left is the guard a cold reader re-derives instead of resuming
-   * over it. This is the ruling's D 项: the ledger write may stay, but nothing
-   * of this continuation's is projected onto an owner that no longer holds.
+   * unresolved. The guard the caller holds gates the write, and it decides again
+   * after the put: a disposition that withdrew while the write ran publishes no
+   * diagnostic and puts no input back (§18.11).
    */
   const pauseAdmission = async (attempt: RouteAttemptIdentity | undefined, stage: RoutePauseStage, detail: string, guard: RouteAdmissionGuard, signal: AbortSignal): Promise<void> => {
     const stop = guard.check()
@@ -1014,7 +1028,8 @@ export function installRouteAdmission(
       restoreInput(claimed, signal)
       throw settled
     }
-    pausedDetail = detail
+    paused = { detail, attempt }
+    pausedEffect = 'unknown'
     deps.onPause(detail)
   }
 
@@ -1114,9 +1129,10 @@ export function installRouteAdmission(
     let guard = admissionGuard(undefined, payload.signal)
     // A paused Session admits no new normal: the input goes back to the
     // pending Inbox and the step stops before any preparation runs.
-    if (pausedDetail !== undefined || latchedDetail !== undefined) {
+    const owedPause = currentPause()
+    if (owedPause !== undefined) {
       restoreInput(claimed, payload.signal)
-      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail: pausedDetail ?? latchedDetail! })
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail: owedPause.detail })
     }
     // §17.3: a new normal never walks past this gate's own unsettled writer. The
     // wait is bounded by this admission's cancellation and spans only this gate.
@@ -1622,7 +1638,8 @@ export function installRouteAdmission(
     const capacity = await guard.effect(() => deps.routeCapacity(frozen.route, payload.signal))
     if (!capacity.known || capacity.contextWindow === undefined) {
       const detail = `the frozen route's context capacity is unknown; the final request cannot be verified to fit`
-      pausedDetail = detail
+      paused = { detail, attempt: openedAttempt }
+      pausedEffect = 'unknown'
       deps.onPause(detail)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
@@ -1630,7 +1647,8 @@ export function installRouteAdmission(
     const finalMeter = ctx.get('tokenMeter')
     if (finalMeter === undefined) {
       const detail = 'the token meter is unavailable; the final request cannot be metered'
-      pausedDetail = detail
+      paused = { detail, attempt: openedAttempt }
+      pausedEffect = 'unknown'
       deps.onPause(detail)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
@@ -1643,7 +1661,8 @@ export function installRouteAdmission(
     const outputAllowance = resolved.maxTokens ?? MEMBER_OUTPUT_RESERVE
     if (inputTokens + outputAllowance > capacity.contextWindow) {
       const detail = `the final request's metered input (${inputTokens} tokens) plus its output allowance (${outputAllowance}) exceeds the frozen route's context window (${capacity.contextWindow}); the Session pauses for explicit recovery`
-      pausedDetail = detail
+      paused = { detail, attempt: openedAttempt }
+      pausedEffect = 'unknown'
       deps.onPause(detail)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
@@ -2000,6 +2019,20 @@ export function installRouteAdmission(
         if (!lease.held()) return
         continue
       }
+      // The medium proves nothing left this attempt: close it as the zero-effect
+      // terminal the live canceller already writes, not as an unknown effect.
+      const source = loaded === undefined || !loaded.ok ? undefined : loaded.source
+      if (source !== undefined && zeroEffectProven(source, view)) {
+        if (!lease.held()) return
+        try {
+          await deps.records.stopped(view.attempt, 'the admission ended before any external effect: the original medium holds no request, message or compaction after its cut')
+        } catch {
+          // The prepared record is still the guard: the next activation runs
+          // this reconciliation again rather than resuming over it.
+        }
+        if (!lease.held()) return
+        continue
+      }
       // Its request reached the adapter and this Session cannot prove what
       // became of it, or the medium holds no complete transaction: the stop is
       // durable now, under the attempt's own identity, so a cold reader
@@ -2008,6 +2041,15 @@ export function installRouteAdmission(
       await latchFromFailure(view.attempt, durableFailureDetail(agent.session, view, `the route admission '${view.attempt.attemptId}' was prepared and never closed, and this Session cannot prove its outcome`))
       if (!lease.held()) return
     }
+    // The same medium read decides a pause the fold already holds: an unread
+    // medium leaves it `unverified`, never `none`.
+    if (!lease.held()) return
+    const pausedView = newestPausedAttempt(deps.attempts())
+    if (pausedView !== undefined) {
+      const source = loaded === undefined || !loaded.ok ? undefined : loaded.source
+      pausedEffect = source === undefined ? 'unverified' : zeroEffectProven(source, pausedView) ? 'none' : 'unknown'
+    }
+    if (!lease.held()) return
   }
 
   return {
@@ -2015,8 +2057,15 @@ export function installRouteAdmission(
     // A latched Session is a stopped Session: the projection reads one
     // diagnostic, whether it came from a durable pause record or from a failure
     // this process observed after one.
-    paused: () => pausedDetail ?? latchedDetail,
+    paused: () => currentPause(),
     reconcile: reconcileColdClaims,
+    refreshPause: async () => {
+      const pausedView = newestPausedAttempt(deps.attempts())
+      if (pausedView === undefined) return
+      const read = await deps.readStoredSession(agent.session.id)
+      const source = read.ok ? transactionSourceOf(agent.session.id, read, deps.messageProjections()) : undefined
+      pausedEffect = source === undefined ? 'unverified' : zeroEffectProven(source, pausedView) ? 'none' : 'unknown'
+    },
     // The route the last real request ran on, proven by its settlement: a header
     // alone never rewrites it, and a cold boot re-derives it durably.
     lastActual: () => provenRouteOf(agent.session, deps.attempts(), agent.session.id, lastProvenVersion(agent.session, deps.attempts(), agent.session.id)),
@@ -2024,20 +2073,35 @@ export function installRouteAdmission(
   }
 }
 
-/**
- * The pause diagnostic the ledger fold supports, from the newest paused
- * attempt of this Member: a pause is a durable fact of the Member's new
- * normal, so a restart AND a generation swap re-derive it instead of resuming,
- * and nothing in M05 clears it — explicit recovery is a later package's
- * surface. The fold's own replay order is the recency order.
- */
-export function derivePausedDetail(attempts: readonly MemberRouteAttemptView[]): string | undefined {
-  let detail: string | undefined
+export type RoutePauseEffect = 'unverified' | 'none' | 'unknown'
+
+export interface MemberRoutePause {
+  readonly detail: string
+  readonly effectState: RoutePauseEffect
+}
+
+export interface RoutePauseFact {
+  readonly detail: string
+  readonly attempt: RouteAttemptRef | undefined
+}
+
+/** The newest pause the fold holds: durable across a restart and a swap; a newer target's verdict is separate. */
+export function derivePausedFact(attempts: readonly MemberRouteAttemptView[]): RoutePauseFact | undefined {
+  let fact: RoutePauseFact | undefined
   for (const view of attempts) {
     if (view.status !== 'paused' || view.detail === undefined) continue
-    detail = view.detail
+    fact = { detail: view.detail, attempt: view.attempt }
   }
-  return detail
+  return fact
+}
+
+export function newestPausedAttempt(attempts: readonly MemberRouteAttemptView[]): MemberRouteAttemptView | undefined {
+  let newest: MemberRouteAttemptView | undefined
+  for (const view of attempts) {
+    if (view.status !== 'paused' || view.detail === undefined) continue
+    newest = view
+  }
+  return newest
 }
 
 /** The newest attempt the fold holds as prepared but never closed. */

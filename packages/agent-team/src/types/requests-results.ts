@@ -213,7 +213,13 @@ export type AgentTeamMemberModelApplicationState =
   | { readonly kind: 'pending' }
   | { readonly kind: 'preparing' }
   | { readonly kind: 'applied' }
-  | { readonly kind: 'paused'; readonly code: AgentTeamMemberModelApplicationPause; readonly detail?: string | undefined }
+  | {
+      readonly kind: 'paused'
+      readonly code: AgentTeamMemberModelApplicationPause
+      readonly detail?: string | undefined
+      /** What the original medium proved: `none` (nothing sent), `unknown`, or `unverified` (unread — never `none`). */
+      readonly effectState?: 'unverified' | 'none' | 'unknown' | undefined
+    }
 
 /** Closed vocabulary of business rejections for a Member model target submission. Business rejections always ride the `rejected` result variant; branded errors carry transport-level failures only. */
 export type AgentTeamMemberModelSubmitRejection =

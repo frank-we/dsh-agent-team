@@ -18,7 +18,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
-import { derivePausedDetail, deriveUnresolvedMigration } from '../src/member-route-admission.ts'
+import { derivePausedFact, deriveUnresolvedMigration } from '../src/member-route-admission.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import type {
   AgentTeamMemberId,
@@ -260,7 +260,7 @@ describe('route admission ledger records', () => {
     })
     // A paused attempt left open in the fold is a pause, not a resumable idle:
     // the newest paused attempt's diagnostic is what a restart re-derives.
-    expect(derivePausedDetail(viewsOf(ledger, memberId))).toBe('the summary did not shrink the shadowed content')
+    expect(derivePausedFact(viewsOf(ledger, memberId))?.detail).toBe('the summary did not shrink the shadowed content')
 
     // A prepared migration the fold never closed is the crash window: a
     // restart reads it as commit-uncertain rather than admitting a normal.

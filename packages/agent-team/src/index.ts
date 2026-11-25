@@ -53,7 +53,10 @@ import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-co
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
 import {
   activationLeaseHeld,
-  derivePausedDetail,
+  derivePausedFact,
+  newestPausedAttempt,
+  zeroEffectProven,
+  type MemberRoutePause,
   deriveUnresolvedMigration,
   installRouteAdmission,
   MemberRouteAdmissionStop,
@@ -2641,6 +2644,10 @@ export default class AgentTeam extends TypertRemoteService {
         this.writeModelEcho(request.memberId, request.model)
         const current = this.requireLedger().getMember(request.memberId)
         if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
+        // The accepted target can supersede a pause this Member owes: the gate
+        // re-decides its verdict from the medium — a read, never a request or a write.
+        const admission = this.routeAdmissions.get(request.memberId)
+        if (admission !== undefined) await admission.refreshPause()
       }
       if (outcome.committed && outcome.value.kind === 'accepted') {
         this.emitCommitted(outcome.value.operationReceipt)
@@ -2704,9 +2711,9 @@ export default class AgentTeam extends TypertRemoteService {
     const admission = this.routeAdmissions.get(memberId)
     const member = this.requireLedger().getMember(memberId)
     const fold = this.routeAttemptViews(memberId)
-    const paused = admission?.paused() ?? derivePausedDetail(fold)
+    const paused = admission?.paused() ?? AgentTeam.coldPause(fold)
     if (paused !== undefined) {
-      return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused })
+      return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused.detail, effectState: paused.effectState })
     }
     if (admission?.preparing() === true) return Object.freeze({ kind: 'preparing' })
     // A prepared migration the fold never closed is a crash window, not an
@@ -2716,7 +2723,7 @@ export default class AgentTeam extends TypertRemoteService {
       const unresolved = deriveUnresolvedMigration(fold, member.sessionId)
       if (unresolved !== undefined) {
         return Object.freeze({
-          kind: 'paused', code: 'commit-uncertain',
+          kind: 'paused', code: 'commit-uncertain', effectState: 'unknown',
           detail: `the route admission '${unresolved.attempt.attemptId}' was prepared and never closed; its commit outcome cannot be proven, so the Session stays stopped for explicit recovery`,
         })
       }
@@ -4463,7 +4470,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its route writers drained')
         await admission.reconcile()
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its cold claims reconciled')
-        const durablePause = derivePausedDetail(this.routeAttemptViews(member.memberId))
+        const durablePause = derivePausedFact(this.routeAttemptViews(member.memberId))?.detail
         if (durablePause !== undefined) {
           this.memberFailures.set(member.memberId, {
             ...this.memberFailures.get(member.memberId),
@@ -4862,6 +4869,12 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** The gate's read of every route attempt the ledger fold derives, in the shape the gate consumes. */
+  /** The durable pause a reader without a live gate reports: `unverified`, claiming nothing about the request. */
+  private static coldPause(attempts: readonly import('./member-route-admission.ts').MemberRouteAttemptView[]): MemberRoutePause | undefined {
+    const fact = derivePausedFact(attempts)
+    return fact === undefined ? undefined : { detail: fact.detail, effectState: 'unverified' }
+  }
+
   private routeAttemptViews(memberId: AgentTeamMemberId): readonly import('./member-route-admission.ts').MemberRouteAttemptView[] {
     const views: import('./member-route-admission.ts').MemberRouteAttemptView[] = []
     for (const view of this.requireLedger().routeAttemptStates().values()) {
