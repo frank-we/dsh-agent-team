@@ -137,6 +137,15 @@ describe('paused copy constraints', () => {
     }
   })
 
+  it('claims only what an unverified pause carries: no verdict this time, never a lifecycle fact', () => {
+    // `unverified` means "this read had no live gate" — an activated Member whose gate is not mounted lands here too,
+    // so the sentence may not say the Agent was never activated.
+    for (const table of [zh, en]) {
+      expect(table.targetAppPausedUndetermined).not.toMatch(/尚未激活|尚未激活过|not been activated|never activated/)
+      expect(table.targetAppPausedUndetermined).toMatch(/没有拿到判定|got no verdict/)
+    }
+  })
+
   it('never tells the reader that archiving and recreating restores the member', () => {
     expect(zh.targetAppPausedRouteVerify).not.toMatch(/重建就恢复|重建即恢复|即可恢复/)
     expect(en.targetAppPausedRouteVerify).not.toMatch(/recreat\w* (?:restores|recovers)/i)

@@ -174,7 +174,7 @@ describe('edit-Agent model target', () => {
 
   const DETAIL = 'pi-ai provider "magpie" has no configured model "group/glm-5.3-flash"'
   for (const [effectState, verdict, ownRoute, otherRoute] of [
-    ['unverified', '模型尚未生效；该成员尚未激活，激活时会重新判定。', undefined, '请先确认这些效果是否已经完成'],
+    ['unverified', '模型尚未生效；本次没有拿到判定，重新激活时会重新判定。', undefined, '请先确认这些效果是否已经完成'],
     ['none', '模型未能生效', '改用可用的模型即可解除这一类阻塞。', '请先确认这些效果是否已经完成'],
     ['unknown', '模型是否生效未知：可能仍有未完成的请求或压缩效果。', '请先确认这些效果是否已经完成', '改用可用的模型即可解除这一类阻塞。'],
   ] as const) {
