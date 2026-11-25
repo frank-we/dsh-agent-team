@@ -1047,12 +1047,12 @@ export function installRouteAdmission(
    * requires `prepared`), so this verdict has to be decided at the only write
    * there is.
    */
-  const pauseAdmission = async (attempt: RouteAttemptIdentity | undefined, stage: RoutePauseStage, detail: string, guard: RouteAdmissionGuard, signal: AbortSignal): Promise<void> => {
+  const pauseAdmission = async (attempt: RouteAttemptIdentity | undefined, stage: RoutePauseStage, detail: string, guard: RouteAdmissionGuard, signal: AbortSignal, dispatched: boolean | undefined): Promise<void> => {
     const stop = guard.check()
     if (stop !== undefined) throw stop
     if (attempt !== undefined) {
       try {
-        await deps.records.paused(attempt, stage, detail, false)
+        await deps.records.paused(attempt, stage, detail, dispatched)
       } catch {
         // A refused pause has no record and therefore no order to compare: the
         // process-local latch keeps this Session stopped until an explicit
@@ -1223,7 +1223,7 @@ export function installRouteAdmission(
       && view.status === 'associated' && !associatedProven(agent.session, view))
     if (unprovenLabel !== undefined) {
       const detail = `the route association '${unprovenLabel.attempt.attemptId}' cannot be proven on this Session; the Session stays stopped for explicit recovery`
-      await pauseAdmission(unprovenLabel.attempt, 'commit-unknown', detail, guard, payload.signal)
+      await pauseAdmission(unprovenLabel.attempt, 'commit-unknown', detail, guard, payload.signal, undefined)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
@@ -1333,7 +1333,7 @@ export function installRouteAdmission(
       const loaded = await routeTransactionSource({ kind: 'admission', check: guard.check }, agent.session.id)
       if (!loaded.ok && loaded.reason !== undefined) {
         const detail = `the committed migration this route change reuses cannot be read from this Session's durable log (${loaded.reason}); the Session pauses for explicit recovery instead of re-running a summary`
-        await pauseAdmission(reusable.attempt, 'commit-unknown', detail, guard, payload.signal)
+        await pauseAdmission(reusable.attempt, 'commit-unknown', detail, guard, payload.signal, undefined)
         restoreInput(claimed, payload.signal)
         throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
       }
@@ -1347,7 +1347,7 @@ export function installRouteAdmission(
       const proven = loaded.ok && committedMigrationProven(loaded.source, reusable)
       if (!proven) {
         const detail = `the committed migration this route change reuses cannot be proven on this Session (transaction '${reusable.migration?.compactionId ?? 'unnamed'}' is not on its durable log); the Session pauses for explicit recovery instead of re-running a summary`
-        await pauseAdmission(reusable.attempt, 'commit-unknown', detail, guard, payload.signal)
+        await pauseAdmission(reusable.attempt, 'commit-unknown', detail, guard, payload.signal, undefined)
         restoreInput(claimed, payload.signal)
         throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
       }
@@ -1405,7 +1405,7 @@ export function installRouteAdmission(
           const failure = classifyCaught(error)
           if (failure instanceof MemberRouteAdmissionStop) throw failure
           const detail = `the route attempt could not be recorded as prepared (${failure.message}); the Session pauses`
-          await pauseAdmission(undefined, 'commit-unknown', detail, guard, payload.signal)
+          await pauseAdmission(undefined, 'commit-unknown', detail, guard, payload.signal, undefined)
           restoreInput(claimed, payload.signal)
           throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
         }
@@ -1431,7 +1431,7 @@ export function installRouteAdmission(
           const engine = engineForMigration
           if (meter === undefined) {
             const detail = 'the token meter is unavailable; the migration capacity cannot be metered'
-            await pauseAdmission(attempt, 'capacity-unknown', detail, guard, payload.signal)
+            await pauseAdmission(attempt, 'capacity-unknown', detail, guard, payload.signal, false)
             restoreInput(claimed, payload.signal)
             throw stopBeforeEffect('capacity-unknown', detail)
           }
@@ -1443,7 +1443,7 @@ export function installRouteAdmission(
             const detail = engine === undefined
               ? 'no compaction engine is mounted for the route migration'
               : range === null ? 'no safe compactable history range exists for the route migration' : 'the selected migration range is not a balanced replacement target'
-            await pauseAdmission(attempt, 'summary-failed', detail, guard, payload.signal)
+            await pauseAdmission(attempt, 'summary-failed', detail, guard, payload.signal, false)
             restoreInput(claimed, payload.signal)
             throw stopBeforeEffect('summary-failed', detail)
           }
@@ -1486,13 +1486,13 @@ export function installRouteAdmission(
                 const failure = classifyCaught(error)
                 if (failure instanceof MemberRouteAdmissionStop) throw failure
                 const detail = `the migration commit's durability barrier failed (${failure.message}); the Session pauses instead of assuming the commit`
-                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
+                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal, undefined)
                 restoreInput(claimed, payload.signal)
                 throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
               }
               if (barrier === false) {
                 const detail = 'no persistence listener joined the migration commit\'s barrier; the commit is not durable and the Session pauses'
-                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
+                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal, undefined)
                 restoreInput(claimed, payload.signal)
                 throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
               }
@@ -1523,7 +1523,7 @@ export function installRouteAdmission(
                 const detail = proof.reason === undefined
                   ? `the migration's transaction (seq ${commit.startSeq}–${commit.endSeq}) is not this Session's compaction transaction; the Session pauses instead of recording an unproven commit`
                   : `the migration's transaction (seq ${commit.startSeq}–${commit.endSeq}) cannot be read from this Session's durable log (${proof.reason}); the Session pauses instead of recording an unproven commit`
-                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
+                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal, undefined)
                 restoreInput(claimed, payload.signal)
                 throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
               }
@@ -1534,7 +1534,7 @@ export function installRouteAdmission(
                 const failure = classifyCaught(error)
                 if (failure instanceof MemberRouteAdmissionStop) throw failure
                 const detail = `the migration commit could not be recorded (${failure.message}); the attempt stays unresolved and the Session pauses`
-                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal)
+                await pauseAdmission(attempt, 'commit-unknown', detail, guard, payload.signal, undefined)
                 restoreInput(claimed, payload.signal)
                 throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
               }
@@ -1583,7 +1583,7 @@ export function installRouteAdmission(
           // the successor as a stale diagnostic.
           if (!(error instanceof MemberRouteAdmissionStop) && !payload.signal.aborted && !deps.retired()) {
             const detail = error instanceof Error ? error.message : String(error)
-            await pauseAdmission(openedAttempt, 'summary-failed', detail, guard, payload.signal)
+            await pauseAdmission(openedAttempt, 'summary-failed', detail, guard, payload.signal, false)
             restoreInput(claimed, payload.signal)
           }
           throw error
@@ -1618,7 +1618,7 @@ export function installRouteAdmission(
         const failure = classifyCaught(error)
         if (failure instanceof MemberRouteAdmissionStop) throw failure
         const detail = `the route attempt could not be recorded as prepared (${failure.message}); the Session pauses`
-        await pauseAdmission(undefined, 'commit-unknown', detail, guard, payload.signal)
+        await pauseAdmission(undefined, 'commit-unknown', detail, guard, payload.signal, undefined)
         restoreInput(claimed, payload.signal)
         throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
       }
@@ -1654,7 +1654,7 @@ export function installRouteAdmission(
       // (§18.11, U6).
       const failure = classifyCaught(error)
       if (failure instanceof MemberRouteAdmissionStop) throw failure
-      await pauseAdmission(openedAttempt, 'normal-capacity', failure.message, guard, payload.signal)
+      await pauseAdmission(openedAttempt, 'normal-capacity', failure.message, guard, payload.signal, false)
       restoreInput(claimed, payload.signal)
       throw failure
     } finally {
@@ -1674,14 +1674,14 @@ export function installRouteAdmission(
     const capacity = await guard.effect(() => deps.routeCapacity(frozen.route, payload.signal))
     if (!capacity.known || capacity.contextWindow === undefined) {
       const detail = `the frozen route's context capacity is unknown; the final request cannot be verified to fit`
-      await pauseAdmission(openedAttempt, 'capacity-unknown', detail, guard, payload.signal)
+      await pauseAdmission(openedAttempt, 'capacity-unknown', detail, guard, payload.signal, false)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
     const finalMeter = ctx.get('tokenMeter')
     if (finalMeter === undefined) {
       const detail = 'the token meter is unavailable; the final request cannot be metered'
-      await pauseAdmission(openedAttempt, 'capacity-unknown', detail, guard, payload.signal)
+      await pauseAdmission(openedAttempt, 'capacity-unknown', detail, guard, payload.signal, false)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
@@ -1693,7 +1693,7 @@ export function installRouteAdmission(
     const outputAllowance = resolved.maxTokens ?? MEMBER_OUTPUT_RESERVE
     if (inputTokens + outputAllowance > capacity.contextWindow) {
       const detail = `the final request's metered input (${inputTokens} tokens) plus its output allowance (${outputAllowance}) exceeds the frozen route's context window (${capacity.contextWindow}); the Session pauses for explicit recovery`
-      await pauseAdmission(openedAttempt, 'normal-capacity', detail, guard, payload.signal)
+      await pauseAdmission(openedAttempt, 'normal-capacity', detail, guard, payload.signal, false)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
