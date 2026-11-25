@@ -218,7 +218,7 @@ export type AgentTeamMemberModelApplicationState =
       readonly code: AgentTeamMemberModelApplicationPause
       readonly detail?: string | undefined
       /** What the original medium proved: `none` (nothing sent), `unknown`, or `unverified` (unread — never `none`). */
-      readonly effectState?: 'unverified' | 'none' | 'unknown'
+      readonly effectState?: 'unverified' | 'none' | 'unknown' | undefined
     }
 
 /** Read-only pre-check of one model route, for a Member that does not exist yet; `null` asks for the inherited default. */
