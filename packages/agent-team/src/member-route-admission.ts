@@ -1882,7 +1882,13 @@ export function installRouteAdmission(
       // durable pause so the next reader — this process or a cold one — decides
       // from the fold; an attempt a pause already holds keeps its own record,
       // because a second paused write is refused by design.
+      // A prepared migration this turn left open is the durable verdict: the
+      // projection reads its own `commit-uncertain`, which outranks a pause this
+      // branch would add.
+      const openMigration = deps.attempts().some(view => view.attempt.sessionId === agent.session.id
+        && view.phase === 'migration' && view.status === 'prepared')
       for (const view of deps.attempts()) {
+        if (openMigration) break
         if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
         if (view.turn !== data.turn) continue
         // The writer that would own this pause is the gate's own lifecycle
@@ -1891,6 +1897,10 @@ export function installRouteAdmission(
         if (lifecycleStop() !== undefined) continue
         const dispatched = agent.session.ownEvents()
           .some(event => event.seq >= view.sessionCutoffSeq && event.type === 'request/header')
+        // A request that really went out is unresolved evidence, not a pause: its
+        // attempt must stay `prepared` so the next normal reads the same guard,
+        // and only an attempt that provably sent nothing is closed as a pause.
+        if (dispatched) continue
         const detail = durableFailureDetail(agent.session, view, `the turn ended with an error before the route admission '${view.attempt.attemptId}' was closed`)
         trackRouteChain((async () => {
           try {
