@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AgentTeamAddMemberRequest,
+  AgentTeamCheckMemberModelRouteResult,
   AgentTeamClientMemberStatus,
   AgentTeamModelSelection,
 } from '@contexera/dsh-agent-team/types'
@@ -43,6 +44,7 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly joinWorkspace: TeamSidebarProps['joinWorkspace']
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly loadModels: TeamSidebarProps['loadModels']
+  readonly checkModelRoute: TeamSidebarProps['checkModelRoute']
   readonly memberSessionId?: AgentTeamClientMemberStatus['member']['sessionId']
   readonly openMemberSession: TeamSidebarProps['openMemberSession']
   readonly onCreatingChange: (request: AgentTeamAddMemberRequest, creating: boolean) => void
@@ -102,7 +104,7 @@ function useMemberSessionFollow(
   }, [])
 }
 
-export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
+export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
@@ -112,7 +114,20 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   const [description, setDescription] = useState('')
   const [model, setModel] = useState<AgentTeamModelSelection | undefined>(undefined)
   const [creating, setCreating] = useState(false)
+  const [routeVerdict, setRouteVerdict] = useState<AgentTeamCheckMemberModelRouteResult>()
   const [retryRequest, setRetryRequest] = useState<AgentTeamAddMemberRequest>()
+  useEffect(() => {
+    if (!formOpen || importing) { setRouteVerdict(undefined); return }
+    let cancelled = false
+    void checkModelRoute({ workspaceId, model: model ?? null }).then(
+      (result) => {
+        // A failed read is no verdict: leave creation unblocked and let the Host's submit-time recheck judge.
+        if (!cancelled) setRouteVerdict(result.ok ? result.value : undefined)
+      },
+      () => { if (!cancelled) setRouteVerdict(undefined) },
+    )
+    return () => { cancelled = true }
+  }, [checkModelRoute, formOpen, importing, model, workspaceId])
   const triggerRef = useRef<HTMLButtonElement>(null)
   const agentRefs = useMemo(() => members.map(status => status.member.memberId), [members])
   const orderedAgentRefs = useSidebarOrder(workspaceId, 'agents', agentRefs)
@@ -243,7 +258,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         title={t('addAgent')}
         closeLabel={t('close')}
         contentClassName={createCss.dialogContent!}
-        footer={<><Button variant="outline" disabled={creating} onClick={closeForm}>{t('cancel')}</Button>{!importing && <Button type="submit" form="team-agent-create-form" variant="primary" disabled={creating || handle.trim().length === 0}>{creating ? t('creatingAgent') : t('createAgent')}</Button>}</>}
+        footer={<><Button variant="outline" disabled={creating} onClick={closeForm}>{t('cancel')}</Button>{!importing && <Button type="submit" form="team-agent-create-form" variant="primary" disabled={creating || handle.trim().length === 0 || routeVerdict?.kind === 'unavailable'}>{creating ? t('creatingAgent') : t('createAgent')}</Button>}</>}
       >
         <Button className={createCss.modeSwitch!} variant="outline" disabled={creating} aria-expanded={importing} onClick={() => { setImporting(value => !value); setError(undefined) }}>{importing ? t('createAgent') : t('importAgentTitle')}</Button>
         {formOpen && importing ? <TeamAgentImport workspaceId={workspaceId} loadMembers={loadMembers} joinWorkspace={joinWorkspace} onPending={setCreating} onJoined={async () => { await refresh(); setFormOpen(false); queueMicrotask(() => { triggerRef.current?.focus() }) }} t={t} /> : <form id="team-agent-create-form" className={createCss.form} onSubmit={submit}>
@@ -256,6 +271,12 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
             <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); setRetryRequest(undefined) }} disabled={creating} />
           </label>
           <ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating} t={t} />
+          {routeVerdict?.kind === 'unavailable' && (
+            <p className={createCss.error} role="status">
+              {t(model === undefined ? 'modelDefaultUnavailable' : 'modelRouteUnavailable', { detail: routeVerdict.detail })}
+              {model === undefined && <> {t('modelUseExplicit')}</>}
+            </p>
+          )}
           {formOpen && error !== undefined && <p className={createCss.error} role="alert">{error}</p>}
         </form>}
       </Modal>

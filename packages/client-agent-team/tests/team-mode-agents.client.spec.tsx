@@ -714,3 +714,39 @@ describe('Team member editor partial update payload', () => {
     expect(b.submitMemberModelTarget).not.toHaveBeenCalled()
   })
 })
+
+describe('Team create dialog route pre-check', () => {
+  it('refuses to create a Member on an unresolvable inherited default, names the reason, and keeps the draft', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedRouteCheck({ kind: 'unavailable', detail: 'pi-ai provider "magpie" has no configured model "group/glm-5.3-flash"' })
+    fireEvent.click(await b.view.findByRole('button', { name: '添加 Agent' }))
+    const dialog = await b.view.findByRole('dialog', { name: '添加 Agent' })
+    // Locate the two fields by position: the description's label carries the optional suffix, so its text is not a
+    // stable handle while the name field's is.
+    const [nameField, descriptionField] = within(dialog).getAllByRole('textbox') as HTMLInputElement[]
+    fireEvent.change(nameField!, { target: { value: 'route-blocked' } })
+    fireEvent.change(descriptionField!, { target: { value: 'kept while blocked' } })
+    await waitFor(() => { expect(within(dialog).getByRole('status').textContent).toContain('默认路由不可用：pi-ai provider "magpie"') })
+    expect(within(dialog).getByRole('status').textContent).toContain('改用具体路由')
+    const create = within(dialog).getByRole('button', { name: '创建 Agent' })
+    expect(create.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(create)
+    expect(b.addMember).not.toHaveBeenCalled()
+    // The refusal is the deployment's fault, not the Human's input: the draft must survive it.
+    const [keptName, keptDescription] = within(dialog).getAllByRole('textbox') as HTMLInputElement[]
+    expect(keptName!.value).toBe('route-blocked')
+    expect(keptDescription!.value).toBe('kept while blocked')
+    await b.runtime.dispose()
+  })
+
+  it('says nothing while the route resolves, so a blocked dialog is never the default state', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    fireEvent.click(await b.view.findByRole('button', { name: '添加 Agent' }))
+    const dialog = await b.view.findByRole('dialog', { name: '添加 Agent' })
+    fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: 'route-ok' } })
+    await waitFor(() => { expect(b.checkMemberModelRoute).toHaveBeenCalled() })
+    expect(within(dialog).queryByRole('status')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: '创建 Agent' }).hasAttribute('disabled')).toBe(false)
+    await b.runtime.dispose()
+  })
+})

@@ -64,7 +64,9 @@ const ECHO_FAILURE_KEYS: Record<AgentTeamMemberModelEchoFailure, MemberModelTarg
  * happened), `none` means the proof ran and found no unfinished effect, and
  * `unknown` is every other case — including a pause code this build does not know.
  */
-export type MemberModelPauseEffectState = 'unverified' | 'none' | 'unknown'
+export type MemberModelPauseEffectState = NonNullable<
+  Extract<AgentTeamMemberModelApplicationState, { kind: 'paused' }>['effectState']
+>
 
 const PAUSED_STATUS_KEYS: Record<MemberModelPauseEffectState, MemberModelTargetKey> = {
   unverified: 'targetAppPausedUndetermined',
@@ -72,21 +74,13 @@ const PAUSED_STATUS_KEYS: Record<MemberModelPauseEffectState, MemberModelTargetK
   unknown: 'targetAppPausedUncertain',
 }
 
-/**
- * The Host declares this field on the paused variant; reading it here keeps the
- * selection total while the declaration catches up. An older Host simply answers
- * `unknown`, which is the conservative cell rather than a guessed one.
- */
-type PausedWithEffectState = Extract<AgentTeamMemberModelApplicationState, { kind: 'paused' }>
-  & { readonly effectState?: MemberModelPauseEffectState }
-
 /** Every closure code still counts, so a widened vocabulary stays a visible gap instead of a silent cell. */
 const KNOWN_PAUSE_CODES: Record<AgentTeamMemberModelApplicationPause, true> = {
   'preparation-failed': true,
   'commit-uncertain': true,
 }
 
-function pauseEffectState(application: PausedWithEffectState): MemberModelPauseEffectState {
+function pauseEffectState(application: Extract<AgentTeamMemberModelApplicationState, { kind: 'paused' }>): MemberModelPauseEffectState {
   if (!Object.prototype.hasOwnProperty.call(KNOWN_PAUSE_CODES, application.code)) return 'unknown'
   return application.effectState ?? 'unknown'
 }

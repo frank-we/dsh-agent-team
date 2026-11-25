@@ -82,6 +82,15 @@ describe('applicationLocaleKey', () => {
     expect(applicationLocaleKey(paused('unknown'))).toBe('targetAppPausedUncertain')
   })
 
+  it('treats an absent effect state and an explicit undefined alike: both are unknown, never unverified', () => {
+    const absent: AgentTeamMemberModelApplicationState = { kind: 'paused', code: 'preparation-failed' } as never
+    const explicit: AgentTeamMemberModelApplicationState = { kind: 'paused', code: 'preparation-failed', effectState: undefined } as never
+    expect(applicationLocaleKey(absent)).toBe('targetAppPausedUncertain')
+    expect(applicationLocaleKey(explicit)).toBe('targetAppPausedUncertain')
+    expect(pausedRouteKey(absent)).toBe('targetAppPausedRouteVerify')
+    expect(pausedRouteKey(explicit)).toBe('targetAppPausedRouteVerify')
+  })
+
   it('answers the conservative verdict when the field or the code is one this build does not know', () => {
     expect(applicationLocaleKey({ kind: 'paused', code: 'commit-uncertain', detail: 'quota' })).toBe('targetAppPausedUncertain')
     expect(applicationLocaleKey({ kind: 'paused', code: 'widened-later', effectState: 'none' } as never)).toBe('targetAppPausedUncertain')
