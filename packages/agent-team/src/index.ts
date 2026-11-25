@@ -2737,7 +2737,8 @@ export default class AgentTeam extends TypertRemoteService {
     const admission = this.routeAdmissions.get(memberId)
     const member = this.requireLedger().getMember(memberId)
     const fold = this.routeAttemptViews(memberId)
-    const paused = admission?.paused() ?? AgentTeam.coldPause(fold)
+    // A live gate is the authority: it proves no pause, the fold's older one is history.
+    const paused = admission === undefined ? AgentTeam.coldPause(fold) : admission.paused()
     if (paused !== undefined) {
       return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused.detail, effectState: paused.effectState })
     }
