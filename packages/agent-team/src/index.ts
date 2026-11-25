@@ -2671,10 +2671,17 @@ export default class AgentTeam extends TypertRemoteService {
         this.writeModelEcho(request.memberId, request.model)
         const current = this.requireLedger().getMember(request.memberId)
         if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
-        // The accepted target can supersede a pause this Member owes: the gate
-        // re-decides its verdict from the medium — a read, never a request or a write.
+        // The accepted target can supersede a pause: the gate re-decides from the medium.
         const admission = this.routeAdmissions.get(request.memberId)
-        if (admission !== undefined) await admission.refreshPause()
+        if (admission !== undefined) {
+          await admission.refreshPause()
+          // A released pause must leave the mirror too, and the client hears it once.
+          if (admission.paused() === undefined
+            && this.clearMemberFailure(request.memberId, 'routePause')
+            && current !== undefined) {
+            this.emitMemberPresenceChanged(current)
+          }
+        }
       }
       if (outcome.committed && outcome.value.kind === 'accepted') {
         this.emitCommitted(outcome.value.operationReceipt)
@@ -4488,10 +4495,11 @@ export default class AgentTeam extends TypertRemoteService {
           },
           onResume: () => {
             const failures = this.memberFailures.get(member.memberId)
-            if (failures === undefined) return
+            if (failures === undefined || failures.routePause === undefined) return
             const { routePause: _paused, ...rest } = failures
             if (Object.keys(rest).length === 0) this.memberFailures.delete(member.memberId)
             else this.memberFailures.set(member.memberId, rest)
+            this.emitMemberPresenceChanged(member)
           },
           retired: () => this.retiringAgents.has(agent) || this.handles.get(member.memberId)?.agent !== agent,
         })

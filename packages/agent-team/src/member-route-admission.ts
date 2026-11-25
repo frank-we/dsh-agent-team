@@ -2147,9 +2147,3 @@ export function deriveUnresolvedMigration(attempts: readonly MemberRouteAttemptV
   }
   return unresolved
 }
-
-/** Resume a paused Session: explicit recovery (M06) or a generation swap clears the pause. */
-export function resumeRouteAdmission(state: MemberRouteAdmissionState, deps: Pick<MemberRouteAdmissionDeps, 'onResume'>): void {
-  if (state.paused() === undefined) return
-  deps.onResume()
-}
