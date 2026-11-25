@@ -584,6 +584,8 @@ interface RouteAttemptFoldState {
   readonly detail?: string
   /** The dispatch verdict the pause recorded; absent means unknown. */
   readonly dispatched?: boolean
+  /** The ledger sequence of the pause record itself, derived on replay; absent for a RAM-only latch. */
+  readonly pausedSequence?: number
   readonly settlementType?: 'assistant/message' | 'assistant/attempt'
   readonly settlementSeq?: number
 }
@@ -5490,6 +5492,10 @@ export class AgentTeamLedger {
       target.routeAttempts.set(prior.attempt.attemptId, {
         ...prior, status: 'paused', stage: operation.data.stage, detail: operation.data.detail,
         ...(operation.data.dispatched === undefined ? {} : { dispatched: operation.data.dispatched }),
+        // The pause's own order in this ledger, taken from the record being
+        // applied: a replayed pause row carries it exactly as a fresh one does,
+        // so an existing row needs no migration and no backfill.
+        pausedSequence: operation.sequence,
       })
       return
     }

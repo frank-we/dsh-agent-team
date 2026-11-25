@@ -54,6 +54,7 @@ import { installMemberCompaction, type MemberCompactionConfig } from './member-c
 import {
   activationLeaseHeld,
   derivePausedFact,
+  pauseSuperseded,
   newestPausedAttempt,
   zeroEffectProven,
   type MemberRoutePause,
@@ -2738,7 +2739,9 @@ export default class AgentTeam extends TypertRemoteService {
     const member = this.requireLedger().getMember(memberId)
     const fold = this.routeAttemptViews(memberId)
     // A live gate is the authority: it proves no pause, the fold's older one is history.
-    const paused = admission === undefined ? AgentTeam.coldPause(fold) : admission.paused()
+    const paused = admission === undefined
+      ? AgentTeam.coldPause(fold, this.requireLedger().modelTargetOf(memberId).targetVersion, this.targetAcceptedSequenceOf(memberId))
+      : admission.paused()
     if (paused !== undefined) {
       return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused.detail, effectState: paused.effectState })
     }
@@ -4442,6 +4445,7 @@ export default class AgentTeam extends TypertRemoteService {
           memberState: () => this.requireLedger().getMember(member.memberId)?.state,
           sessionBinding: () => this.requireLedger().getMember(member.memberId)?.sessionId,
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
+          targetAcceptedSequence: () => this.targetAcceptedSequenceOf(member.memberId),
           attempts: () => this.routeAttemptViews(member.memberId),
           records: this.routeAttemptRecords(member.memberId, member.workspaceId),
           // One seam for the original medium, so every proof the gate runs reads
@@ -4909,13 +4913,26 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** The gate's read of every route attempt the ledger fold derives, in the shape the gate consumes. */
   /** The durable pause a reader without a live gate reports: `unverified`, claiming nothing about the request. */
-  private static coldPause(attempts: readonly import('./member-route-admission.ts').MemberRouteAttemptView[]): MemberRoutePause | undefined {
+  private static coldPause(
+    attempts: readonly import('./member-route-admission.ts').MemberRouteAttemptView[],
+    targetVersion: number,
+    targetAcceptedSequence: number | undefined,
+  ): MemberRoutePause | undefined {
     const fact = derivePausedFact(attempts)
-    // A record whose own verdict proves nothing was sent is that verdict; every
-    // other record claims nothing about its request.
-    return fact === undefined
-      ? undefined
-      : { detail: fact.detail, effectState: fact.dispatched === false ? 'none' : 'unverified' }
+    if (fact === undefined) return undefined
+    // The same ordered verdict the live gate runs, with no medium read to stand
+    // in for a missing order: a cold reader that cannot order the two records
+    // keeps the pause.
+    if (pauseSuperseded(fact, targetVersion, targetAcceptedSequence, false)) return undefined
+    return { detail: fact.detail, effectState: fact.dispatched === false ? 'none' : 'unverified' }
+  }
+
+  /** The ledger sequence of the Member's accepted target, or undefined when it cannot be read. */
+  private targetAcceptedSequenceOf(memberId: AgentTeamMemberId): number | undefined {
+    const { receipt } = this.requireLedger().modelTargetOf(memberId)
+    if (receipt === undefined) return undefined
+    // The receipt reference names the operation that accepted the target.
+    return this.requireLedger().getOperation(receipt as unknown as AgentTeamOperationId)?.sequence
   }
 
   private routeAttemptViews(memberId: AgentTeamMemberId): readonly import('./member-route-admission.ts').MemberRouteAttemptView[] {
@@ -4942,6 +4959,7 @@ export default class AgentTeam extends TypertRemoteService {
         ...(view.stage === undefined ? {} : { stage: view.stage }),
         ...(view.detail === undefined ? {} : { detail: view.detail }),
         ...(view.dispatched === undefined ? {} : { dispatched: view.dispatched }),
+        ...(view.pausedSequence === undefined ? {} : { pausedSequence: view.pausedSequence }),
       })
     }
     return views

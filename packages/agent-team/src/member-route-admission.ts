@@ -187,6 +187,8 @@ export interface MemberRouteAttemptView {
   readonly detail?: string | undefined
   /** Whether the paused attempt's request had been dispatched; absent means unknown. */
   readonly dispatched?: boolean | undefined
+  /** The ledger sequence of the pause record; absent when no record holds this pause yet. */
+  readonly pausedSequence?: number | undefined
 }
 
 /** The seams one Host hands the gate; every one reads current facts, never a stale copy. */
@@ -227,6 +229,8 @@ export interface MemberRouteAdmissionDeps {
   readonly memberState: () => string | undefined
   /** The Session the ledger binds this Member to right now; a moved binding invalidates this admission. */
   readonly sessionBinding: () => SessionId | undefined
+  /** The ledger sequence of the accepted target's own record; absent when it cannot be read. */
+  readonly targetAcceptedSequence?: (() => number | undefined) | undefined
   /** Hand one route-writer chain to the Host's writer lifecycle, which drains it. */
   readonly trackWriter: (chain: Promise<unknown>) => void
 }
@@ -867,11 +871,20 @@ export function installRouteAdmission(
    */
   const currentPause = (): MemberRoutePause | undefined => {
     const fact = derivePausedFact(deps.attempts())
-    if (fact === undefined) return undefined
+    if (fact === undefined) {
+      // A pause this process observed but could not record (a refused put) keeps
+      // blocking: no record means no order to compare, and a missing order never
+      // releases anything.
+      // A prepared migration is a durable fact that outranks a latch: the
+      // projection reads its own `commit-uncertain` verdict for it, so the latch
+      // does not stand in for that answer.
+      const preparedMigration = deps.attempts().some(view => view.attempt.sessionId === agent.session.id
+        && view.phase === 'migration' && view.status === 'prepared')
+      if (latchedDetail !== undefined && !preparedMigration) return { detail: latchedDetail, effectState: 'unknown' }
+      return undefined
+    }
     const { version } = deps.target()
-    const superseded = fact.attempt !== undefined && fact.attempt.targetVersion < version
-      && (fact.dispatched === false || (fact.dispatched === undefined && pausedEffect === 'none'))
-    if (superseded) return undefined
+    if (pauseSuperseded(fact, version, deps.targetAcceptedSequence?.(), pausedEffect === 'none')) return undefined
     const effectState: RoutePauseEffect = fact.dispatched === false
       ? 'none'
       : fact.dispatched === true
@@ -1041,8 +1054,11 @@ export function installRouteAdmission(
       try {
         await deps.records.paused(attempt, stage, detail, false)
       } catch {
-        // The prepared attempt stays unresolved: a cold reconciliation claims
-        // the real marker pair, and this process already stopped the normal.
+        // A refused pause has no record and therefore no order to compare: the
+        // process-local latch keeps this Session stopped until an explicit
+        // recovery, exactly as a durable record would, and a cold reconciliation
+        // still claims the real marker pair.
+        latchedDetail = detail
       }
     }
     const settled = guard.check()
@@ -1869,6 +1885,10 @@ export function installRouteAdmission(
       for (const view of deps.attempts()) {
         if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
         if (view.turn !== data.turn) continue
+        // The writer that would own this pause is the gate's own lifecycle
+        // lease: a Host that stopped accepting, a Member no longer enabled or
+        // bound, or a retired handle writes nothing for this turn.
+        if (lifecycleStop() !== undefined) continue
         const dispatched = agent.session.ownEvents()
           .some(event => event.seq >= view.sessionCutoffSeq && event.type === 'request/header')
         const detail = durableFailureDetail(agent.session, view, `the turn ended with an error before the route admission '${view.attempt.attemptId}' was closed`)
@@ -2136,6 +2156,28 @@ export interface RoutePauseFact {
   readonly attempt: RouteAttemptRef | undefined
   /** Whether the pause's own request had been dispatched; absent means unknown. */
   readonly dispatched?: boolean | undefined
+  /** The ledger sequence of the pause record; absent when the fold holds none. */
+  readonly pausedSequence?: number | undefined
+}
+
+/**
+ * Whether a newer accepted target supersedes this pause (§17.3). A pause may be
+ * released only when it provably sent nothing *and* the target replacing it was
+ * accepted after the pause itself: a pause written under the newest target is a
+ * real stop, and a target saved before the failure never asked for anything.
+ * Either sequence missing proves no order, so the pause stays — the same verdict
+ * for a live gate and for a cold reader.
+ */
+export function pauseSuperseded(
+  fact: RoutePauseFact,
+  targetVersion: number,
+  targetAcceptedSequence: number | undefined,
+  mediumProvedZeroEffect: boolean,
+): boolean {
+  if (fact.attempt === undefined || !(fact.attempt.targetVersion < targetVersion)) return false
+  if (!(fact.dispatched === false || (fact.dispatched === undefined && mediumProvedZeroEffect))) return false
+  if (fact.pausedSequence === undefined || targetAcceptedSequence === undefined) return false
+  return targetAcceptedSequence > fact.pausedSequence
 }
 
 /** The newest pause the fold holds: durable across a restart and a swap; a newer target's verdict is separate. */
@@ -2143,7 +2185,7 @@ export function derivePausedFact(attempts: readonly MemberRouteAttemptView[]): R
   let fact: RoutePauseFact | undefined
   for (const view of attempts) {
     if (view.status !== 'paused' || view.detail === undefined) continue
-    fact = { detail: view.detail, attempt: view.attempt, dispatched: view.dispatched }
+    fact = { detail: view.detail, attempt: view.attempt, dispatched: view.dispatched, pausedSequence: view.pausedSequence }
   }
   return fact
 }
