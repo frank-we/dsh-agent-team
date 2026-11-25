@@ -73,7 +73,7 @@ export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './s
 import { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 import { CONTEXT_CONTINUITY_PROJECTION_KEY, carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY } from './context-projection.ts'
-import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from './ledger.ts'
+import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor, modelTargetOperationOf } from './ledger.ts'
 import { ProjectLatestThreads } from './project-latest-threads.ts'
 import type { AgentTeamLedgerResult } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
@@ -4931,8 +4931,11 @@ export default class AgentTeam extends TypertRemoteService {
   private targetAcceptedSequenceOf(memberId: AgentTeamMemberId): number | undefined {
     const { receipt } = this.requireLedger().modelTargetOf(memberId)
     if (receipt === undefined) return undefined
-    // The receipt reference names the operation that accepted the target.
-    return this.requireLedger().getOperation(receipt as unknown as AgentTeamOperationId)?.sequence
+    // The receipt reference is `receipt:<id>`, not the operation id itself: the
+    // order of the acceptance it records is read through its own inverse.
+    const operationId = modelTargetOperationOf(receipt)
+    if (operationId === undefined) return undefined
+    return this.requireLedger().getOperation(operationId)?.sequence
   }
 
   private routeAttemptViews(memberId: AgentTeamMemberId): readonly import('./member-route-admission.ts').MemberRouteAttemptView[] {

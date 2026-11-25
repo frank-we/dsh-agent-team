@@ -760,6 +760,15 @@ function modelTargetReceiptOf(operationId: AgentTeamOperationId): AgentTeamRecei
   return `receipt:${operationId.slice('operation:'.length)}` as AgentTeamReceiptRef
 }
 
+/** The operation a target receipt names, so a reader can order the acceptance it records. */
+export function modelTargetOperationOf(receipt: AgentTeamReceiptRef): AgentTeamOperationId | undefined {
+  const prefix = 'receipt:'
+  if (!receipt.startsWith(prefix)) return undefined
+  const rest = receipt.slice(prefix.length)
+  if (rest === '') return undefined
+  return `operation:${rest}` as AgentTeamOperationId
+}
+
 /**
  * Raised when a Member already governed by the unified tool authority receives
  * a tools write through the old `capabilities.tools` surface. Skills-only and
