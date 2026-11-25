@@ -161,7 +161,7 @@ export interface MemberRouteAttemptRecords {
     readonly turn: number
     readonly step: number
   }) => Promise<void>
-  readonly paused: (attempt: RouteAttemptRef, stage: RoutePauseStage, detail: string) => Promise<void>
+  readonly paused: (attempt: RouteAttemptRef, stage: RoutePauseStage, detail: string, dispatched?: boolean) => Promise<void>
 }
 
 /** One attempt as the ledger fold currently derives it; a projection reads the fold, never the gate's memory. */
@@ -185,6 +185,8 @@ export interface MemberRouteAttemptView {
   /** The structured stage and diagnostic a paused attempt landed in. */
   readonly stage?: string | undefined
   readonly detail?: string | undefined
+  /** Whether the paused attempt's request had been dispatched; absent means unknown. */
+  readonly dispatched?: boolean | undefined
 }
 
 /** The seams one Host hands the gate; every one reads current facts, never a stale copy. */
@@ -850,22 +852,35 @@ export function installRouteAdmission(
   /** Waterfalls this gate is inside: a nested auxiliary call is no admission. */
   let admissionDepth = 0
   const associatedAttempts = new Set<string>()
-  let paused: RoutePauseFact | undefined = derivePausedFact(deps.attempts())
-  /** What the original medium proved about that pause; `unverified` until a read decides it. */
+  /** What the original medium proved about the newest pause; `unverified` until a read decides it. */
   let pausedEffect: RoutePauseEffect = 'unverified'
 /** A latched Session stops every new normal until explicit recovery (§17.3). */
   let latchedDetail: string | undefined
 
-  /** The pause still owed: a newer target supersedes a proven zero-effect one, never an unproven one. */
+  /**
+   * The pause the fold still owes, read fresh on every call: the gate holds no
+   * pause of its own, so a record written by another process, a cold claim or a
+   * resumed generation is read exactly as this one is (§18.9). A newer target
+   * supersedes only a pause whose own durable verdict proves its request was
+   * never dispatched, or one the original medium proves sent nothing; anything
+   * unproven keeps blocking.
+   */
   const currentPause = (): MemberRoutePause | undefined => {
-    if (paused !== undefined) {
-      const { version } = deps.target()
-      const superseded = pausedEffect === 'none' && paused.attempt !== undefined
-        && paused.attempt.targetVersion < version
-      if (!superseded) return { detail: paused.detail, effectState: pausedEffect }
-    }
-    if (latchedDetail !== undefined) return { detail: latchedDetail, effectState: 'unknown' }
-    return undefined
+    const fact = derivePausedFact(deps.attempts())
+    if (fact === undefined) return undefined
+    const { version } = deps.target()
+    const superseded = fact.attempt !== undefined && fact.attempt.targetVersion < version
+      && (fact.dispatched === false || (fact.dispatched === undefined && pausedEffect === 'none'))
+    if (superseded) return undefined
+    const effectState: RoutePauseEffect = fact.dispatched === false
+      ? 'none'
+      : fact.dispatched === true
+        ? 'unknown'
+        : pausedEffect
+    // The process-local latch is diagnostic only: it adds a line to the durable
+    // diagnostic and never blocks on its own, because the durable record (or the
+    // prepared attempt it left behind) is the guard a reader can check.
+    return { detail: latchedDetail === undefined ? fact.detail : `${fact.detail} (${latchedDetail})`, effectState }
   }
 
   /**
@@ -1011,13 +1026,20 @@ export function installRouteAdmission(
    * unresolved. The guard the caller holds gates the write, and it decides again
    * after the put: a disposition that withdrew while the write ran publishes no
    * diagnostic and puts no input back (§18.11).
+   *
+   * `dispatched` is the call site's own fact, never a later guess: every caller
+   * runs inside the `agent/request` waterfall, which the Harness settles before
+   * it appends that request's header, so a failure thrown here proves no byte
+   * left. The one attempt a record already paused cannot be rewritten (the write
+   * requires `prepared`), so this verdict has to be decided at the only write
+   * there is.
    */
   const pauseAdmission = async (attempt: RouteAttemptIdentity | undefined, stage: RoutePauseStage, detail: string, guard: RouteAdmissionGuard, signal: AbortSignal): Promise<void> => {
     const stop = guard.check()
     if (stop !== undefined) throw stop
     if (attempt !== undefined) {
       try {
-        await deps.records.paused(attempt, stage, detail)
+        await deps.records.paused(attempt, stage, detail, false)
       } catch {
         // The prepared attempt stays unresolved: a cold reconciliation claims
         // the real marker pair, and this process already stopped the normal.
@@ -1028,8 +1050,6 @@ export function installRouteAdmission(
       restoreInput(claimed, signal)
       throw settled
     }
-    paused = { detail, attempt }
-    pausedEffect = 'unknown'
     deps.onPause(detail)
   }
 
@@ -1638,18 +1658,14 @@ export function installRouteAdmission(
     const capacity = await guard.effect(() => deps.routeCapacity(frozen.route, payload.signal))
     if (!capacity.known || capacity.contextWindow === undefined) {
       const detail = `the frozen route's context capacity is unknown; the final request cannot be verified to fit`
-      paused = { detail, attempt: openedAttempt }
-      pausedEffect = 'unknown'
-      deps.onPause(detail)
+      await pauseAdmission(openedAttempt, 'capacity-unknown', detail, guard, payload.signal)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
     const finalMeter = ctx.get('tokenMeter')
     if (finalMeter === undefined) {
       const detail = 'the token meter is unavailable; the final request cannot be metered'
-      paused = { detail, attempt: openedAttempt }
-      pausedEffect = 'unknown'
-      deps.onPause(detail)
+      await pauseAdmission(openedAttempt, 'capacity-unknown', detail, guard, payload.signal)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
@@ -1661,9 +1677,7 @@ export function installRouteAdmission(
     const outputAllowance = resolved.maxTokens ?? MEMBER_OUTPUT_RESERVE
     if (inputTokens + outputAllowance > capacity.contextWindow) {
       const detail = `the final request's metered input (${inputTokens} tokens) plus its output allowance (${outputAllowance}) exceeds the frozen route's context window (${capacity.contextWindow}); the Session pauses for explicit recovery`
-      paused = { detail, attempt: openedAttempt }
-      pausedEffect = 'unknown'
-      deps.onPause(detail)
+      await pauseAdmission(openedAttempt, 'normal-capacity', detail, guard, payload.signal)
       restoreInput(claimed, payload.signal)
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
@@ -1843,6 +1857,30 @@ export function installRouteAdmission(
         trackRouteChain(latchFromFailure(view.attempt, `the cancelled turn's request had already reached the adapter and its outcome cannot be proven (${failed ?? 'the request settled without a provable outcome'}); the Session stays stopped for explicit recovery`))
       }
       if (unresolvedFailures.size === 0) return
+    }
+    if (reason?.kind === 'error') {
+      // An error turn can end before this Session closed the attempt its request
+      // waterfall opened. The live log at this moment decides it: a header after
+      // the attempt's cut is the medium's own record that a request was
+      // dispatched, and its absence proves none was. The verdict becomes a
+      // durable pause so the next reader — this process or a cold one — decides
+      // from the fold; an attempt a pause already holds keeps its own record,
+      // because a second paused write is refused by design.
+      for (const view of deps.attempts()) {
+        if (view.attempt.sessionId !== agent.session.id || view.status !== 'prepared') continue
+        if (view.turn !== data.turn) continue
+        const dispatched = agent.session.ownEvents()
+          .some(event => event.seq >= view.sessionCutoffSeq && event.type === 'request/header')
+        const detail = durableFailureDetail(agent.session, view, `the turn ended with an error before the route admission '${view.attempt.attemptId}' was closed`)
+        trackRouteChain((async () => {
+          try {
+            await deps.records.paused(view.attempt, 'commit-unknown', detail, dispatched)
+          } catch {
+            // A refused pause leaves the prepared attempt as the guard: the next
+            // admission reads that unresolved record, never a resume over it.
+          }
+        })())
+      }
     }
     // Only an admission this Session still holds open can stop it: an entry whose
     // attempt a cancelled turn already closed is a stale notification, not a fact.
@@ -2046,8 +2084,14 @@ export function installRouteAdmission(
     if (!lease.held()) return
     const pausedView = newestPausedAttempt(deps.attempts())
     if (pausedView !== undefined) {
-      const source = loaded === undefined || !loaded.ok ? undefined : loaded.source
-      pausedEffect = source === undefined ? 'unverified' : zeroEffectProven(source, pausedView) ? 'none' : 'unknown'
+      // A record that carries its own dispatch verdict needs no medium read: the
+      // verdict is the proof, and an unread medium proves nothing either way.
+      if (pausedView.dispatched !== undefined) {
+        pausedEffect = pausedView.dispatched ? 'unknown' : 'none'
+      } else {
+        const source = loaded === undefined || !loaded.ok ? undefined : loaded.source
+        pausedEffect = source === undefined ? 'unverified' : zeroEffectProven(source, pausedView) ? 'none' : 'unknown'
+      }
     }
     if (!lease.held()) return
   }
@@ -2062,6 +2106,13 @@ export function installRouteAdmission(
     refreshPause: async () => {
       const pausedView = newestPausedAttempt(deps.attempts())
       if (pausedView === undefined) return
+      // The record's own verdict is durable proof either way: a pause that proves
+      // nothing was sent needs no medium read, and one that proves a dispatch can
+      // never be superseded by a newer target. Only an unknown verdict reads.
+      if (pausedView.dispatched !== undefined) {
+        pausedEffect = pausedView.dispatched ? 'unknown' : 'none'
+        return
+      }
       const read = await deps.readStoredSession(agent.session.id)
       const source = read.ok ? transactionSourceOf(agent.session.id, read, deps.messageProjections()) : undefined
       pausedEffect = source === undefined ? 'unverified' : zeroEffectProven(source, pausedView) ? 'none' : 'unknown'
@@ -2083,6 +2134,8 @@ export interface MemberRoutePause {
 export interface RoutePauseFact {
   readonly detail: string
   readonly attempt: RouteAttemptRef | undefined
+  /** Whether the pause's own request had been dispatched; absent means unknown. */
+  readonly dispatched?: boolean | undefined
 }
 
 /** The newest pause the fold holds: durable across a restart and a swap; a newer target's verdict is separate. */
@@ -2090,7 +2143,7 @@ export function derivePausedFact(attempts: readonly MemberRouteAttemptView[]): R
   let fact: RoutePauseFact | undefined
   for (const view of attempts) {
     if (view.status !== 'paused' || view.detail === undefined) continue
-    fact = { detail: view.detail, attempt: view.attempt }
+    fact = { detail: view.detail, attempt: view.attempt, dispatched: view.dispatched }
   }
   return fact
 }

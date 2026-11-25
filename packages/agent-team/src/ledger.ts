@@ -582,6 +582,8 @@ interface RouteAttemptFoldState {
   readonly headerSeq?: number
   readonly stage?: string
   readonly detail?: string
+  /** The dispatch verdict the pause recorded; absent means unknown. */
+  readonly dispatched?: boolean
   readonly settlementType?: 'assistant/message' | 'assistant/attempt'
   readonly settlementSeq?: number
 }
@@ -1782,8 +1784,12 @@ export class AgentTeamLedger {
       const requestId = `agent-team:route-paused:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
+        // The dispatch verdict is part of the pause's identity: a retry that
+        // proves something else about the same attempt is a collision, never a
+        // silent reuse of the first record's verdict.
         if (existing.kind !== 'team/route-admission-paused'
-          || existing.data.stage !== request.stage || existing.data.detail !== request.detail) {
+          || existing.data.stage !== request.stage || existing.data.detail !== request.detail
+          || existing.data.dispatched !== request.dispatched) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
@@ -1794,7 +1800,10 @@ export class AgentTeamLedger {
       const operation: AgentTeamRouteAdmissionPausedOperation = Object.freeze({
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-admission-paused',
-        data: Object.freeze({ attempt, stage: request.stage, detail: request.detail }),
+        data: Object.freeze({
+          attempt, stage: request.stage, detail: request.detail,
+          ...(request.dispatched === undefined ? {} : { dispatched: request.dispatched }),
+        }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -5478,7 +5487,10 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/route-admission-paused') {
       // A pause is a durable terminal state of one attempt, with its structured stage.
       const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'prepare')
-      target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'paused', stage: operation.data.stage, detail: operation.data.detail })
+      target.routeAttempts.set(prior.attempt.attemptId, {
+        ...prior, status: 'paused', stage: operation.data.stage, detail: operation.data.detail,
+        ...(operation.data.dispatched === undefined ? {} : { dispatched: operation.data.dispatched }),
+      })
       return
     }
     if (operation.kind === 'team/project-member-added') {

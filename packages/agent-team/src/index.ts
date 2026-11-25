@@ -4911,7 +4911,11 @@ export default class AgentTeam extends TypertRemoteService {
   /** The durable pause a reader without a live gate reports: `unverified`, claiming nothing about the request. */
   private static coldPause(attempts: readonly import('./member-route-admission.ts').MemberRouteAttemptView[]): MemberRoutePause | undefined {
     const fact = derivePausedFact(attempts)
-    return fact === undefined ? undefined : { detail: fact.detail, effectState: 'unverified' }
+    // A record whose own verdict proves nothing was sent is that verdict; every
+    // other record claims nothing about its request.
+    return fact === undefined
+      ? undefined
+      : { detail: fact.detail, effectState: fact.dispatched === false ? 'none' : 'unverified' }
   }
 
   private routeAttemptViews(memberId: AgentTeamMemberId): readonly import('./member-route-admission.ts').MemberRouteAttemptView[] {
@@ -4937,6 +4941,7 @@ export default class AgentTeam extends TypertRemoteService {
         ...(view.headerSeq === undefined ? {} : { headerSeq: view.headerSeq }),
         ...(view.stage === undefined ? {} : { stage: view.stage }),
         ...(view.detail === undefined ? {} : { detail: view.detail }),
+        ...(view.dispatched === undefined ? {} : { dispatched: view.dispatched }),
       })
     }
     return views
@@ -4960,7 +4965,12 @@ export default class AgentTeam extends TypertRemoteService {
         headerSeq: settlement.headerSeq,
         turn: settlement.turn, step: settlement.step,
       }) },
-      paused: async (attempt, stage, detail) => { await this.requireLedger().recordRouteAdmissionPaused({ actor, attemptId: attempt.attemptId, stage, detail }) },
+      paused: async (attempt, stage, detail, dispatched) => {
+        await this.requireLedger().recordRouteAdmissionPaused({
+          actor, attemptId: attempt.attemptId, stage, detail,
+          ...(dispatched === undefined ? {} : { dispatched }),
+        })
+      },
     }
   }
 
