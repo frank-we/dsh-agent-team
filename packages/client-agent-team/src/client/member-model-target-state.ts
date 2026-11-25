@@ -38,7 +38,12 @@ export type MemberModelTargetKey =
   | 'targetAppPending'
   | 'targetAppApplied'
   | 'targetAppPreparing'
-  | 'targetAppPaused'
+  | 'targetAppPausedUndetermined'
+  | 'targetAppPausedUnapplied'
+  | 'targetAppPausedUncertain'
+  | 'targetAppPausedReason'
+  | 'targetAppPausedRouteUsableModel'
+  | 'targetAppPausedRouteVerify'
   | 'rejectionUnauthorized'
   | 'rejectionBindingUnresolved'
   | 'rejectionHostNotReady'
@@ -53,9 +58,48 @@ const ECHO_FAILURE_KEYS: Record<AgentTeamMemberModelEchoFailure, MemberModelTarg
   'selection-echo-refused': 'targetEchoFailed',
 }
 
-const APPLICATION_PAUSE_KEYS: Record<AgentTeamMemberModelApplicationPause, MemberModelTargetKey> = {
-  'preparation-failed': 'targetAppPaused',
-  'commit-uncertain': 'targetAppPaused',
+/**
+ * How a pause relates to unfinished external effects. Frozen by the Host contract:
+ * `unverified` means this read had no live proof (it does not mean nothing ever
+ * happened), `none` means the proof ran and found no unfinished effect, and
+ * `unknown` is every other case — including a pause code this build does not know.
+ */
+export type MemberModelPauseEffectState = 'unverified' | 'none' | 'unknown'
+
+const PAUSED_STATUS_KEYS: Record<MemberModelPauseEffectState, MemberModelTargetKey> = {
+  unverified: 'targetAppPausedUndetermined',
+  none: 'targetAppPausedUnapplied',
+  unknown: 'targetAppPausedUncertain',
+}
+
+/**
+ * The Host declares this field on the paused variant; reading it here keeps the
+ * selection total while the declaration catches up. An older Host simply answers
+ * `unknown`, which is the conservative cell rather than a guessed one.
+ */
+type PausedWithEffectState = Extract<AgentTeamMemberModelApplicationState, { kind: 'paused' }>
+  & { readonly effectState?: MemberModelPauseEffectState }
+
+/** Every closure code still counts, so a widened vocabulary stays a visible gap instead of a silent cell. */
+const KNOWN_PAUSE_CODES: Record<AgentTeamMemberModelApplicationPause, true> = {
+  'preparation-failed': true,
+  'commit-uncertain': true,
+}
+
+function pauseEffectState(application: PausedWithEffectState): MemberModelPauseEffectState {
+  if (!Object.prototype.hasOwnProperty.call(KNOWN_PAUSE_CODES, application.code)) return 'unknown'
+  return application.effectState ?? 'unknown'
+}
+
+/** The recovery line a pause earns; the unverified cell earns none — it has no verdict yet. */
+export function pausedRouteKey(application: AgentTeamMemberModelApplicationState): MemberModelTargetKey | undefined {
+  if (application.kind !== 'paused') return undefined
+  switch (pauseEffectState(application)) {
+    case 'unverified': return undefined
+    case 'none': return 'targetAppPausedRouteUsableModel'
+    case 'unknown': return 'targetAppPausedRouteVerify'
+    default: return undefined
+  }
 }
 
 const REJECTION_KEYS: Record<AgentTeamMemberModelSubmitRejection, MemberModelTargetKey> = {
@@ -87,7 +131,7 @@ export function applicationLocaleKey(application: AgentTeamMemberModelApplicatio
     case 'pending': return 'targetAppPending'
     case 'applied': return 'targetAppApplied'
     case 'preparing': return 'targetAppPreparing'
-    case 'paused': return APPLICATION_PAUSE_KEYS[application.code] ?? 'targetAppPaused'
+    case 'paused': return PAUSED_STATUS_KEYS[pauseEffectState(application)]
     default: return 'targetAppIdle'
   }
 }

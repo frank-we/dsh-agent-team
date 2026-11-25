@@ -172,11 +172,36 @@ describe('edit-Agent model target', () => {
     await b.runtime.dispose()
   })
 
-  it('renders the defensive application keys when the Host reports a state M04 cannot reach', async () => {
+  const DETAIL = 'pi-ai provider "magpie" has no configured model "group/glm-5.3-flash"'
+  for (const [effectState, verdict, ownRoute, otherRoute] of [
+    ['unverified', '模型尚未生效；该成员尚未激活，激活时会重新判定。', undefined, '请先确认这些效果是否已经完成'],
+    ['none', '模型未能生效', '改用可用的模型即可解除这一类阻塞。', '请先确认这些效果是否已经完成'],
+    ['unknown', '模型是否生效未知：可能仍有未完成的请求或压缩效果。', '请先确认这些效果是否已经完成', '改用可用的模型即可解除这一类阻塞。'],
+  ] as const) {
+    it(`renders the ${effectState} pause as its own verdict, the Host reason, and only the line it earns`, async () => {
+      const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+      b.seedModelProjection({ application: 'paused', appCode: 'preparation-failed', appEffectState: effectState, appDetail: DETAIL })
+      const dialog = await openEditor(b)
+      await waitFor(() => { expect(targetRegion(dialog).textContent).toContain(verdict) })
+      const lines: readonly string[] = [...targetRegion(dialog).querySelectorAll('small')].map(node => node.textContent ?? '')
+      // The reason is the Host's own sentence, inserted verbatim behind its prefix — never rewritten.
+      expect(lines).toContain(`原因：${DETAIL}`)
+      if (ownRoute === undefined) expect(lines.some(line => line.includes('解除') || line.includes('归档'))).toBe(false)
+      else expect(lines.some(line => line.includes(ownRoute))).toBe(true)
+      expect(targetRegion(dialog).textContent).not.toContain('应用已暂停，等待人工恢复')
+      // The two routes are exclusive: a verdict never carries both, and none of them promises the member returns by itself.
+      expect(targetRegion(dialog).textContent).not.toMatch(/会自动好|下一回合/)
+      await b.runtime.dispose()
+    })
+  }
+
+  it('keeps a pause without an effect state on the conservative verdict, so an older Host cannot claim "no effect"', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
-    b.seedModelProjection({ application: 'paused', appCode: 'preparation-failed' })
+    b.seedModelProjection({ application: 'paused', appCode: 'commit-uncertain', appDetail: DETAIL })
     const dialog = await openEditor(b)
-    await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('应用已暂停，等待人工恢复') })
+    await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('模型是否生效未知') })
+    expect(targetRegion(dialog).textContent).toContain('请先确认这些效果是否已经完成')
+    expect(targetRegion(dialog).textContent).not.toContain('模型未能生效')
     await b.runtime.dispose()
   })
 })

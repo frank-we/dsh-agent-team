@@ -16,6 +16,7 @@ import type {
 import {
   applicationLocaleKey,
   echoLocaleKey,
+  pausedRouteKey,
   rejectionLocaleKey,
   submitFeedback,
   type MemberModelTargetKey,
@@ -28,7 +29,9 @@ describe('member model target copy keys', () => {
   const everyKey: readonly MemberModelTargetKey[] = [
     'targetSaved', 'targetUnchanged', 'targetConflict',
     'targetEchoConfirmed', 'targetEchoPending', 'targetEchoFailed',
-    'targetAppIdle', 'targetAppPending', 'targetAppApplied', 'targetAppPreparing', 'targetAppPaused',
+    'targetAppIdle', 'targetAppPending', 'targetAppApplied', 'targetAppPreparing',
+    'targetAppPausedUndetermined', 'targetAppPausedUnapplied', 'targetAppPausedUncertain',
+    'targetAppPausedReason', 'targetAppPausedRouteUsableModel', 'targetAppPausedRouteVerify',
     'rejectionUnauthorized', 'rejectionBindingUnresolved', 'rejectionHostNotReady', 'rejectionMemberNotEnabled', 'rejectionInvalidRequest',
   ]
 
@@ -67,17 +70,73 @@ describe('applicationLocaleKey', () => {
     expect(applicationLocaleKey({ kind: 'applied' })).toBe('targetAppApplied')
   })
 
-  it('renders preparing and paused through their real keys (M04 unreachable, never asserted impossible)', () => {
+  it('renders preparing through its real key (M04 unreachable, never asserted impossible)', () => {
     expect(applicationLocaleKey({ kind: 'preparing' })).toBe('targetAppPreparing')
-    for (const code of ['preparation-failed', 'commit-uncertain'] as const) {
-      const paused: AgentTeamMemberModelApplicationState = { kind: 'paused', code, detail: 'quota' }
-      expect(applicationLocaleKey(paused)).toBe('targetAppPaused')
-      expect(paused.detail).toBe('quota')
-    }
+  })
+
+  it('keeps the three pause verdicts on three keys, selected by the effect state', () => {
+    const paused = (effectState?: 'unverified' | 'none' | 'unknown'): AgentTeamMemberModelApplicationState =>
+      ({ kind: 'paused', code: 'commit-uncertain', detail: 'quota', effectState }) as AgentTeamMemberModelApplicationState
+    expect(applicationLocaleKey(paused('unverified'))).toBe('targetAppPausedUndetermined')
+    expect(applicationLocaleKey(paused('none'))).toBe('targetAppPausedUnapplied')
+    expect(applicationLocaleKey(paused('unknown'))).toBe('targetAppPausedUncertain')
+  })
+
+  it('answers the conservative verdict when the field or the code is one this build does not know', () => {
+    expect(applicationLocaleKey({ kind: 'paused', code: 'commit-uncertain', detail: 'quota' })).toBe('targetAppPausedUncertain')
+    expect(applicationLocaleKey({ kind: 'paused', code: 'widened-later', effectState: 'none' } as never)).toBe('targetAppPausedUncertain')
+  })
+
+  it('hands each verdict the recovery line it earns, and none to the unverified one', () => {
+    const paused = (effectState?: 'unverified' | 'none' | 'unknown'): AgentTeamMemberModelApplicationState =>
+      ({ kind: 'paused', code: 'preparation-failed', effectState }) as AgentTeamMemberModelApplicationState
+    expect(pausedRouteKey(paused('unverified'))).toBeUndefined()
+    expect(pausedRouteKey(paused('none'))).toBe('targetAppPausedRouteUsableModel')
+    expect(pausedRouteKey(paused('unknown'))).toBe('targetAppPausedRouteVerify')
+    expect(pausedRouteKey({ kind: 'pending' })).toBeUndefined()
+    expect(pausedRouteKey({ kind: 'applied' })).toBeUndefined()
+  })
+
+  it('carries the Host detail verbatim into the reason line, never into the verdict', () => {
+    const detail = 'pi-ai provider "magpie" has no configured model "group/glm-5.3-flash"'
+    const paused: AgentTeamMemberModelApplicationState = { kind: 'paused', code: 'preparation-failed', detail, effectState: 'none' } as never
+    expect(applicationLocaleKey(paused)).toBe('targetAppPausedUnapplied')
+    expect(zh.targetAppPausedReason).toContain('{detail}')
+    expect(zh.targetAppPausedReason.replace('{detail}', detail)).toContain(detail)
   })
 
   it('falls back to idle for a state this build does not know', () => {
     expect(applicationLocaleKey({ kind: 'widened-later' } as never)).toBe('targetAppIdle')
+  })
+})
+
+describe('paused copy constraints', () => {
+  const pausedKeys = ['targetAppPausedUndetermined', 'targetAppPausedUnapplied', 'targetAppPausedUncertain'] as const
+
+  it('drops the sentence that promised a recovery action nobody can take', () => {
+    for (const table of [zh, en]) {
+      expect(Object.values(table).some(value => /等待人工恢复|awaiting manual recovery/.test(value))).toBe(false)
+    }
+  })
+
+  it('never promises a pause fixes itself or succeeds next turn', () => {
+    for (const key of pausedKeys) {
+      for (const table of [zh, en]) {
+        const sentence = table[key]
+        expect(sentence).not.toMatch(/会自动好|下一回合|自动恢复|next turn (?:will|succeeds)/i)
+      }
+    }
+  })
+
+  it('never tells the reader that archiving and recreating restores the member', () => {
+    expect(zh.targetAppPausedRouteVerify).not.toMatch(/重建就恢复|重建即恢复|即可恢复/)
+    expect(en.targetAppPausedRouteVerify).not.toMatch(/recreat\w* (?:restores|recovers)/i)
+    expect(zh.targetAppPausedRouteUsableModel).not.toMatch(/归档|重建/)
+  })
+
+  it('keeps the two usable-model and verification lines as different sentences', () => {
+    expect(zh.targetAppPausedRouteUsableModel).not.toBe(zh.targetAppPausedRouteVerify)
+    expect(en.targetAppPausedRouteUsableModel).not.toBe(en.targetAppPausedRouteVerify)
   })
 })
 

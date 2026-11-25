@@ -388,6 +388,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     application: 'idle' as AppKind,
     appCode: undefined as string | undefined,
     appDetail: undefined as string | undefined,
+    appEffectState: undefined as 'unverified' | 'none' | 'unknown' | undefined,
     lastActual: null as { provider: string; model: string } | null,
   }
   const seedModelProjection = (seed: Partial<typeof modelTargetSeed>): void => {
@@ -407,7 +408,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
           ? { kind: 'failed', code: (modelTargetSeed.echoCode ?? 'selection-echo-refused') as never, detail: modelTargetSeed.echoDetail }
           : { kind: modelTargetSeed.echo } as never,
         application: modelTargetSeed.application === 'paused'
-          ? { kind: 'paused', code: (modelTargetSeed.appCode ?? 'preparation-failed') as never, detail: modelTargetSeed.appDetail }
+          ? { kind: 'paused', code: (modelTargetSeed.appCode ?? 'preparation-failed') as never, detail: modelTargetSeed.appDetail, effectState: modelTargetSeed.appEffectState }
           : { kind: modelTargetSeed.application } as never,
         lastActual: modelTargetSeed.lastActual,
       },
