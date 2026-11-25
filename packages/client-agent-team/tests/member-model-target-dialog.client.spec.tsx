@@ -195,6 +195,17 @@ describe('edit-Agent model target', () => {
     })
   }
 
+  it('shows the Host detail exactly as received, even when it carries braces, a dollar pattern or a newline', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    // The locale runtime substitutes once, over the template only, so a value's own braces and `$&` reach the page untouched.
+    const detail = 'route {provider}=' + '$&' + ' has no model\nsecond line'
+    b.seedModelProjection({ application: 'paused', appCode: 'preparation-failed', appEffectState: 'none', appDetail: detail })
+    const dialog = await openEditor(b)
+    await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('原因：') })
+    expect(targetRegion(dialog).textContent).toContain(detail)
+    await b.runtime.dispose()
+  })
+
   it('keeps a pause without an effect state on the conservative verdict, so an older Host cannot claim "no effect"', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     b.seedModelProjection({ application: 'paused', appCode: 'commit-uncertain', appDetail: DETAIL })
