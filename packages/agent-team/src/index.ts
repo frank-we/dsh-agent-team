@@ -4920,9 +4920,7 @@ export default class AgentTeam extends TypertRemoteService {
   ): MemberRoutePause | undefined {
     const fact = derivePausedFact(attempts)
     if (fact === undefined) return undefined
-    // The same ordered verdict the live gate runs, with no medium read to stand
-    // in for a missing order: a cold reader that cannot order the two records
-    // keeps the pause.
+    // The live gate's ordered verdict; a cold reader with no order keeps the pause.
     if (pauseSuperseded(fact, targetVersion, targetAcceptedSequence, false)) return undefined
     return { detail: fact.detail, effectState: fact.dispatched === false ? 'none' : 'unverified' }
   }
@@ -4931,8 +4929,7 @@ export default class AgentTeam extends TypertRemoteService {
   private targetAcceptedSequenceOf(memberId: AgentTeamMemberId): number | undefined {
     const { receipt } = this.requireLedger().modelTargetOf(memberId)
     if (receipt === undefined) return undefined
-    // The receipt reference is `receipt:<id>`, not the operation id itself: the
-    // order of the acceptance it records is read through its own inverse.
+    // The receipt is `receipt:<id>`, not the operation id: order reads through its inverse.
     const operationId = modelTargetOperationOf(receipt)
     if (operationId === undefined) return undefined
     return this.requireLedger().getOperation(operationId)?.sequence

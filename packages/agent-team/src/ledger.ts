@@ -1795,9 +1795,7 @@ export class AgentTeamLedger {
       const requestId = `agent-team:route-paused:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
-        // The dispatch verdict is part of the pause's identity: a retry that
-        // proves something else about the same attempt is a collision, never a
-        // silent reuse of the first record's verdict.
+        // The verdict is part of the pause's identity: a differing retry collides.
         if (existing.kind !== 'team/route-admission-paused'
           || existing.data.stage !== request.stage || existing.data.detail !== request.detail
           || existing.data.dispatched !== request.dispatched) {
@@ -5501,9 +5499,7 @@ export class AgentTeamLedger {
       target.routeAttempts.set(prior.attempt.attemptId, {
         ...prior, status: 'paused', stage: operation.data.stage, detail: operation.data.detail,
         ...(operation.data.dispatched === undefined ? {} : { dispatched: operation.data.dispatched }),
-        // The pause's own order in this ledger, taken from the record being
-        // applied: a replayed pause row carries it exactly as a fresh one does,
-        // so an existing row needs no migration and no backfill.
+        // The record's own order, derived here so a replayed row needs no backfill.
         pausedSequence: operation.sequence,
       })
       return
