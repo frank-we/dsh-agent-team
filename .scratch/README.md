@@ -21,6 +21,7 @@
 
 | 月 | 工作项 | 一句话结论 | 链接 |
 | --- | --- | --- | --- |
+| 2026-11 | member-optional-tools-01 | **已落地**：编辑 Agent 面板分配已运行全局工具已在 master（CHANGELOG `[Unreleased]` 第 17 行）；不再派工。 | [README](archive/2026-11/member-optional-tools-01/README.md) |
 | 2026-11 | project-event-notifications | **已打回**：Member 提醒与 Project 订阅可由第三方插件实现，不进 Team 主线；spec 保留作历史。 | [README](archive/2026-11/project-event-notifications/README.md) |
 | 2026-11 | test-ablation | 通过 30 种故障实验验证测试精简，减少 24 项测试并修正三类漏检。 | [README](archive/2026-11/test-ablation/README.md) |
 | 2026-08 | agent-team-quality-audit | 只读简化与可维护性审查；发现已实施或记为保留/延后，政策结论进架构与开发文档。 | [README](archive/2026-08/agent-team-quality-audit/README.md) |
