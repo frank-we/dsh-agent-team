@@ -12,6 +12,7 @@ import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.
 import AgentTeam from '../src/index.ts'
 import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
 import { planInboxDelivery } from '../src/inbox-delivery.ts'
 import { deliveryBatchId } from '../src/notification-lanes.ts'
@@ -121,7 +122,7 @@ describe('post-commit delivery', () => {
     const project = await ctx.agentTeam.createProject({ requestId: requestId('wake-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
     const lines = (spy: typeof info): string[] => spy.mock.calls.map(args => String(args[0]))
 
     const waiter = nextChange(ctx.agentTeam)
@@ -211,7 +212,7 @@ describe('post-commit delivery', () => {
     // runs against a composed capability, never a missing one.
     const persistence = ctx.get('sessionPersistence') as { list: () => Promise<unknown>; identity?: symbol }
     persistence.identity = Symbol('test persistence capability')
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
     const team = ctx.agentTeam as unknown as {
       verifyRecoveryDurability: (member: unknown, agent: unknown, context: { readonly scope: string; readonly causeText: string; readonly lane?: 'timely' | 'ordinary' }) => Promise<'confirmed' | 'stopped' | 'superseded'>
       notificationStops: Map<string, unknown>
@@ -262,7 +263,7 @@ describe('post-commit delivery', () => {
     const persistence = ctx.get('sessionPersistence') as { list: () => Promise<unknown>; identity?: symbol }
     const persistenceIdentity = Symbol('test persistence capability')
     persistence.identity = persistenceIdentity
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
     const team = ctx.agentTeam as unknown as {
       recoverNotificationBookkeeping: (member: unknown, agent: unknown) => Promise<{ readonly kind: 'confirmed' | 'blocked' } | 'superseded'>
       notificationStops: Map<string, unknown>
@@ -311,7 +312,7 @@ describe('post-commit delivery', () => {
       followup: (message: UserMessage) => { seamCalls.push(message) },
     } as unknown as Agent
     const seamCalls: UserMessage[] = []
-    ctx.agentTeam['handles'].set(member.memberId, { agent: seamAgent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seamAgent, dispose: async () => {} })
     const started = await ctx.agentTeam.startThread({ kind: 'discussion', requestId: requestId('debt-start'), workspaceId: alpha,
       projectRef: project.project.projectRef, body: `@${member.handle} first mention` })
     if (started.kind !== 'committed') throw new Error('the anchor mention did not commit')
@@ -357,7 +358,7 @@ describe('post-commit delivery', () => {
     const ledger = ctx.agentTeam['ledger']!
     const { agent, state } = wakeSeam()
     state.fail = false
-    ctx.agentTeam['handles'].set(owner.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, owner.memberId).inject({ agent, dispose: async () => {} })
     const lines = (spy: typeof info): string[] => spy.mock.calls.map(args => String(args[0]))
 
     // The Human starts the Thread, so it belongs to nobody's Attention yet; the
@@ -404,7 +405,7 @@ describe('post-commit delivery', () => {
     // touched it, so it keeps rising where the notice count starts fresh.
     expect(queued.map(line => /attempt (\d+)/.exec(line)?.[1])).toEqual(['1', '2'])
     // The reader is a Member who never followed the Thread, so nothing woke it.
-    expect(ctx.agentTeam['handles'].get(reader.memberId)).toBeUndefined()
+    expect(originExecutionFixture(ctx.agentTeam, reader.memberId).read()).toBeUndefined()
     expect(ledger.notificationFacts(reader.memberId)).toEqual([])
     info.mockRestore()
   })
@@ -417,7 +418,7 @@ describe('post-commit delivery', () => {
       const member = await addLiveMember(ctx, project.project.projectRef, `reader-${index}`)
       const seam = wakeSeam()
       seam.state.fail = false
-      ctx.agentTeam['handles'].set(member.memberId, { agent: seam.agent, dispose: async () => {} })
+      originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seam.agent, dispose: async () => {} })
       members.push({ member, calls: seam.state.calls })
     }
     const waiter = nextChange(ctx.agentTeam)
@@ -445,7 +446,7 @@ describe('post-commit delivery', () => {
       const member = await addLiveMember(ctx, project.project.projectRef, `generation-${index}`)
       const seam = wakeSeam()
       seam.state.fail = index === 1
-      team['handles'].set(member.memberId, { agent: seam.agent, dispose: async () => {} })
+      originExecutionFixture(team, member.memberId).inject({ agent: seam.agent, dispose: async () => {} })
       members.push({ member, ...seam })
     }
     const sent = await team.startThread({ kind: 'discussion', requestId: requestId('queued-generation'), workspaceId: alpha,
@@ -454,7 +455,7 @@ describe('post-commit delivery', () => {
     const retired = members[0]!
     const replacement = wakeSeam()
     replacement.state.fail = false
-    team['handles'].set(retired.member.memberId, { agent: replacement.agent, dispose: async () => {} })
+    originExecutionFixture(team, retired.member.memberId).inject({ agent: replacement.agent, dispose: async () => {} })
     team['clearMemberNotificationState'](retired.member.memberId)
     team['notifyMember'](replacement.agent, { kind: 'activation', previousSessionId: retired.agent.id })
     await vi.waitFor(() => expect(team['notificationEffectTails'].size).toBe(0))
@@ -477,7 +478,7 @@ describe('post-commit delivery', () => {
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
     state.fail = false
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
 
     // One notice names at most eight Thread scopes, so a ninth unread Thread is
     // durably owed but was never rendered by the last attempt.
@@ -507,7 +508,7 @@ describe('post-commit delivery', () => {
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
     state.fail = false
-    team['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(team, member.memberId).inject({ agent, dispose: async () => {} })
     for (let index = 0; index < 9; index += 1) {
       await team.startThread({ kind: 'discussion', requestId: requestId(`snapshot-thread-${index}`), workspaceId: alpha,
         projectRef: project.project.projectRef, body: `@${member.handle} item ${index}` })
@@ -543,7 +544,7 @@ describe('post-commit delivery', () => {
     const seam = wakeSeam()
     seam.state.fail = false
     let agent = seam.agent
-    team['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(team, member.memberId).inject({ agent, dispose: async () => {} })
     const events: Array<{ method: string; text: string }> = []
     const capture = (current: Agent): void => {
       current.steer = message => { if (seam.state.fail) throw new Error('equivalence steer failed'); events.push({ method: 'steer', text: JSON.stringify(message.content) }) }
@@ -580,7 +581,7 @@ describe('post-commit delivery', () => {
     const retired = agent
     agent = wakeSeam().agent
     capture(agent)
-    team['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(team, member.memberId).inject({ agent, dispose: async () => {} })
     const before = events.length
     team['notifyMember'](retired, { kind: 'running' })
     expect(events).toHaveLength(before)
@@ -626,7 +627,7 @@ describe('post-commit delivery', () => {
       action: 'follow', actor: follower })
     const { agent, state } = wakeSeam()
     state.fail = false
-    ctx.agentTeam['handles'].set(follower.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, follower.memberId).inject({ agent, dispose: async () => {} })
     state.calls.length = 0
 
     const posted = await ctx.agentTeam.postMainMessage({ requestId: requestId('main-wake-post'), workspaceId: alpha,
@@ -645,7 +646,7 @@ describe('post-commit delivery', () => {
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
     state.fail = false
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
     const lines = (spy: typeof info): string[] => spy.mock.calls.map(args => String(args[0]))
 
     const sent = await ctx.agentTeam.startThread({ kind: 'discussion', requestId: requestId('duplicate-send'), workspaceId: alpha,
@@ -705,7 +706,7 @@ describe('post-commit delivery', () => {
       // check inside the effect: it must not be answered like a retryable wake.
       seam.agent.steer = () => { throw new agentTeamInvariant.AgentTeamInvariantError('projection diverged (test seam)') }
       seam.agent.followup = seam.agent.steer
-      ctx.agentTeam['handles'].set(member.memberId, { agent: seam.agent, dispose: async () => {} })
+      originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seam.agent, dispose: async () => {} })
       members.push(member)
     }
     const body = members.map(member => `@${member.handle}`).join(' ')
@@ -729,7 +730,7 @@ describe('post-commit delivery', () => {
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
     state.fail = false
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
 
     await ctx.agentTeam.addProjectOwner({ requestId: requestId('main-owner'), workspaceId: alpha, projectRef: project.project.projectRef, memberId: member.memberId })
     const owner = state.calls.at(-1)?.content[0]
@@ -750,7 +751,7 @@ describe('post-commit delivery', () => {
     await ctx.agentTeam.addProjectOwner({ requestId: requestId('owner-wake-owner'), workspaceId: alpha, projectRef, memberId: member.memberId })
     const { agent, state } = wakeSeam()
     state.fail = false
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
     state.calls.length = 0
 
     const posted = await ctx.agentTeam.postMainMessage({ requestId: requestId('owner-wake-post'), workspaceId: alpha, projectRef, body: 'Ordinary owner-facing note' })
@@ -787,7 +788,7 @@ describe('post-commit delivery', () => {
     if (started.value.kind !== 'committed') throw new Error('expected a started Thread')
     const { agent, state } = wakeSeam()
     state.fail = false
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
 
     let revision = started.value.thread.revision
     const reply = async (index: number) => {
