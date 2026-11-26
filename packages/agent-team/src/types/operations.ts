@@ -283,6 +283,8 @@ export interface AgentTeamRouteAdmissionPausedOperation extends AgentTeamOperati
     /** Structured stage the failure landed in; never a raw error string alone. */
     readonly stage: 'capacity-unknown' | 'summary-failed' | 'commit-unknown' | 'normal-capacity' | 'target-changed' | 'retired'
     readonly detail: string
+    /** Whether the paused attempt's request was dispatched; absent means unknown, which never releases. */
+    readonly dispatched?: boolean
   }
 }
 
@@ -338,6 +340,8 @@ export interface AgentTeamHostRoutePauseRequest {
   readonly attemptId: string
   readonly stage: 'capacity-unknown' | 'summary-failed' | 'commit-unknown' | 'normal-capacity' | 'target-changed' | 'retired'
   readonly detail: string
+  /** The gate's own proof that nothing was sent; absent when it cannot prove it. */
+  readonly dispatched?: boolean
 }
 
 /**

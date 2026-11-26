@@ -727,7 +727,7 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     ...operationBase,
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/route-admission-paused'),
-    data: z.object({ attempt: routeAttemptSchema, stage: routePauseStageSchema, detail: z.string().min(1) }).strict(),
+    data: z.object({ attempt: routeAttemptSchema, stage: routePauseStageSchema, detail: z.string().min(1), dispatched: z.boolean().optional() }).strict(),
   }).strict(),
   z.object({
     ...operationBase,

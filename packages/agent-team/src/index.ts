@@ -53,7 +53,11 @@ import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-co
 import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
 import {
   activationLeaseHeld,
-  derivePausedDetail,
+  derivePausedFact,
+  pauseSuperseded,
+  newestPausedAttempt,
+  zeroEffectProven,
+  type MemberRoutePause,
   deriveUnresolvedMigration,
   installRouteAdmission,
   MemberRouteAdmissionStop,
@@ -69,7 +73,7 @@ export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './s
 import { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 import { CONTEXT_CONTINUITY_PROJECTION_KEY, carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY } from './context-projection.ts'
-import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from './ledger.ts'
+import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor, modelTargetOperationOf } from './ledger.ts'
 import { ProjectLatestThreads } from './project-latest-threads.ts'
 import type { AgentTeamLedgerResult } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
@@ -216,6 +220,8 @@ import type {
   AgentTeamMemberModelEchoState,
   AgentTeamMemberModelApplicationState,
   AgentTeamMemberModelIntent,
+  AgentTeamCheckMemberModelRouteRequest,
+  AgentTeamCheckMemberModelRouteResult,
   AgentTeamMemberModelSubmitRejection,
   AgentTeamMemberModelTargetRequest,
   AgentTeamMemberModelTargetResult,
@@ -1801,6 +1807,13 @@ export default class AgentTeam extends TypertRemoteService {
     return this.enqueueAddition(request.requestId, async () => {
       const workspace = this.requireWorkspace(request.workspaceId)
       await this.assertModelRoute(request.model)
+      // The pre-check is not a token: creation re-resolves the real route itself.
+      const creationRoute = request.model ?? this.ctx.agentDefaultModel.currentSelection()
+      const resolvedCreation = await this.probeModelRoute(creationRoute)
+      // A Host that mounts no LLM service has nothing to resolve against.
+      if (!resolvedCreation.ok && this.ctx.get('llm') !== undefined) {
+        throw new Error(`the model route '${creationRoute.provider}/${creationRoute.model}' cannot be resolved: ${resolvedCreation.detail}`)
+      }
       const memberId = `member:${randomUUID()}` as AgentTeamMemberId
       const member: AgentTeamAgentMember = Object.freeze({
         memberId,
@@ -2601,6 +2614,23 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
+  /** Read-only pre-check of a new Member's route; a registered provider is not a resolvable model. */
+  @Remote('checkMemberModelRoute')
+  async checkMemberModelRoute(request: AgentTeamCheckMemberModelRouteRequest): Promise<AgentTeamCheckMemberModelRouteResult> {
+    try {
+      this.requireAccepting()
+      this.requireWorkspace(request.workspaceId)
+    } catch (error) {
+      this.ctx.logger.warn(`agent-team: model route check refused: ${error instanceof Error ? error.message : String(error)}`)
+      return Object.freeze({ kind: 'unavailable', route: null, detail: 'the Host refused this check' })
+    }
+    const route = request.model ?? this.ctx.agentDefaultModel.currentSelection()
+    const resolved = await this.probeModelRoute(route)
+    return resolved.ok
+      ? Object.freeze({ kind: 'available', route })
+      : Object.freeze({ kind: 'unavailable', route, detail: resolved.detail })
+  }
+
   /**
    * Human-only narrow submission of one Member's persistent model target: the
    * edit entry, and every legacy entry the Host delegates, land here. Business
@@ -2641,6 +2671,17 @@ export default class AgentTeam extends TypertRemoteService {
         this.writeModelEcho(request.memberId, request.model)
         const current = this.requireLedger().getMember(request.memberId)
         if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
+        // The accepted target can supersede a pause: the gate re-decides from the medium.
+        const admission = this.routeAdmissions.get(request.memberId)
+        if (admission !== undefined) {
+          await admission.refreshPause()
+          // A released pause must leave the mirror too, and the client hears it once.
+          if (admission.paused() === undefined
+            && this.clearMemberFailure(request.memberId, 'routePause')
+            && current !== undefined) {
+            this.emitMemberPresenceChanged(current)
+          }
+        }
       }
       if (outcome.committed && outcome.value.kind === 'accepted') {
         this.emitCommitted(outcome.value.operationReceipt)
@@ -2704,9 +2745,12 @@ export default class AgentTeam extends TypertRemoteService {
     const admission = this.routeAdmissions.get(memberId)
     const member = this.requireLedger().getMember(memberId)
     const fold = this.routeAttemptViews(memberId)
-    const paused = admission?.paused() ?? derivePausedDetail(fold)
+    // A live gate is the authority: it proves no pause, the fold's older one is history.
+    const paused = admission === undefined
+      ? AgentTeam.coldPause(fold, this.requireLedger().modelTargetOf(memberId).targetVersion, this.targetAcceptedSequenceOf(memberId))
+      : admission.paused()
     if (paused !== undefined) {
-      return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused })
+      return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused.detail, effectState: paused.effectState })
     }
     if (admission?.preparing() === true) return Object.freeze({ kind: 'preparing' })
     // A prepared migration the fold never closed is a crash window, not an
@@ -2716,7 +2760,7 @@ export default class AgentTeam extends TypertRemoteService {
       const unresolved = deriveUnresolvedMigration(fold, member.sessionId)
       if (unresolved !== undefined) {
         return Object.freeze({
-          kind: 'paused', code: 'commit-uncertain',
+          kind: 'paused', code: 'commit-uncertain', effectState: 'unknown',
           detail: `the route admission '${unresolved.attempt.attemptId}' was prepared and never closed; its commit outcome cannot be proven, so the Session stays stopped for explicit recovery`,
         })
       }
@@ -4209,6 +4253,18 @@ export default class AgentTeam extends TypertRemoteService {
    * adapter at all, so the Member would be created and fail its first turn with
    * an unrelated message. Checked here so the caller sees the real reason.
    */
+  /** Resolve one route against the original LLM service: a registered provider is not a resolvable model. */
+  private async probeModelRoute(route: AgentTeamModelSelection): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }> {
+    const llm = this.ctx.get('llm')
+    if (llm === undefined) return { ok: false, detail: 'the llm service is not mounted' }
+    try {
+      await llm.resolveModelInfo(route.provider, route.model)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
   private async assertModelRoute(model: AgentTeamModelSelection | null | undefined): Promise<void> {
     // No route to check: absent keeps the stored selection and null clears it.
     if (model === undefined || model === null) return
@@ -4396,6 +4452,7 @@ export default class AgentTeam extends TypertRemoteService {
           memberState: () => this.requireLedger().getMember(member.memberId)?.state,
           sessionBinding: () => this.requireLedger().getMember(member.memberId)?.sessionId,
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
+          targetAcceptedSequence: () => this.targetAcceptedSequenceOf(member.memberId),
           attempts: () => this.routeAttemptViews(member.memberId),
           records: this.routeAttemptRecords(member.memberId, member.workspaceId),
           // One seam for the original medium, so every proof the gate runs reads
@@ -4438,10 +4495,11 @@ export default class AgentTeam extends TypertRemoteService {
           },
           onResume: () => {
             const failures = this.memberFailures.get(member.memberId)
-            if (failures === undefined) return
+            if (failures === undefined || failures.routePause === undefined) return
             const { routePause: _paused, ...rest } = failures
             if (Object.keys(rest).length === 0) this.memberFailures.delete(member.memberId)
             else this.memberFailures.set(member.memberId, rest)
+            this.emitMemberPresenceChanged(member)
           },
           retired: () => this.retiringAgents.has(agent) || this.handles.get(member.memberId)?.agent !== agent,
         })
@@ -4463,7 +4521,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its route writers drained')
         await admission.reconcile()
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its cold claims reconciled')
-        const durablePause = derivePausedDetail(this.routeAttemptViews(member.memberId))
+        const durablePause = derivePausedFact(this.routeAttemptViews(member.memberId))?.detail
         if (durablePause !== undefined) {
           this.memberFailures.set(member.memberId, {
             ...this.memberFailures.get(member.memberId),
@@ -4862,6 +4920,29 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** The gate's read of every route attempt the ledger fold derives, in the shape the gate consumes. */
+  /** The durable pause a reader without a live gate reports: `unverified`, claiming nothing about the request. */
+  private static coldPause(
+    attempts: readonly import('./member-route-admission.ts').MemberRouteAttemptView[],
+    targetVersion: number,
+    targetAcceptedSequence: number | undefined,
+  ): MemberRoutePause | undefined {
+    const fact = derivePausedFact(attempts)
+    if (fact === undefined) return undefined
+    // The live gate's ordered verdict; a cold reader with no order keeps the pause.
+    if (pauseSuperseded(fact, targetVersion, targetAcceptedSequence, false)) return undefined
+    return { detail: fact.detail, effectState: fact.dispatched === false ? 'none' : 'unverified' }
+  }
+
+  /** The ledger sequence of the Member's accepted target, or undefined when it cannot be read. */
+  private targetAcceptedSequenceOf(memberId: AgentTeamMemberId): number | undefined {
+    const { receipt } = this.requireLedger().modelTargetOf(memberId)
+    if (receipt === undefined) return undefined
+    // The receipt is `receipt:<id>`, not the operation id: order reads through its inverse.
+    const operationId = modelTargetOperationOf(receipt)
+    if (operationId === undefined) return undefined
+    return this.requireLedger().getOperation(operationId)?.sequence
+  }
+
   private routeAttemptViews(memberId: AgentTeamMemberId): readonly import('./member-route-admission.ts').MemberRouteAttemptView[] {
     const views: import('./member-route-admission.ts').MemberRouteAttemptView[] = []
     for (const view of this.requireLedger().routeAttemptStates().values()) {
@@ -4885,6 +4966,8 @@ export default class AgentTeam extends TypertRemoteService {
         ...(view.headerSeq === undefined ? {} : { headerSeq: view.headerSeq }),
         ...(view.stage === undefined ? {} : { stage: view.stage }),
         ...(view.detail === undefined ? {} : { detail: view.detail }),
+        ...(view.dispatched === undefined ? {} : { dispatched: view.dispatched }),
+        ...(view.pausedSequence === undefined ? {} : { pausedSequence: view.pausedSequence }),
       })
     }
     return views
@@ -4908,7 +4991,12 @@ export default class AgentTeam extends TypertRemoteService {
         headerSeq: settlement.headerSeq,
         turn: settlement.turn, step: settlement.step,
       }) },
-      paused: async (attempt, stage, detail) => { await this.requireLedger().recordRouteAdmissionPaused({ actor, attemptId: attempt.attemptId, stage, detail }) },
+      paused: async (attempt, stage, detail, dispatched) => {
+        await this.requireLedger().recordRouteAdmissionPaused({
+          actor, attemptId: attempt.attemptId, stage, detail,
+          ...(dispatched === undefined ? {} : { dispatched }),
+        })
+      },
     }
   }
 

@@ -582,6 +582,10 @@ interface RouteAttemptFoldState {
   readonly headerSeq?: number
   readonly stage?: string
   readonly detail?: string
+  /** The dispatch verdict the pause recorded; absent means unknown. */
+  readonly dispatched?: boolean
+  /** The ledger sequence of the pause record itself, derived on replay; absent for a RAM-only latch. */
+  readonly pausedSequence?: number
   readonly settlementType?: 'assistant/message' | 'assistant/attempt'
   readonly settlementSeq?: number
 }
@@ -754,6 +758,15 @@ function modelTargetOf(member: AgentTeamAgentMember): AgentTeamMemberModelIntent
 /** The stable receipt ref of the operation that accepted a model target: `receipt:` over the operation's own identity, so replay re-derives the same ref. */
 function modelTargetReceiptOf(operationId: AgentTeamOperationId): AgentTeamReceiptRef {
   return `receipt:${operationId.slice('operation:'.length)}` as AgentTeamReceiptRef
+}
+
+/** The operation a target receipt names, so a reader can order the acceptance it records. */
+export function modelTargetOperationOf(receipt: AgentTeamReceiptRef): AgentTeamOperationId | undefined {
+  const prefix = 'receipt:'
+  if (!receipt.startsWith(prefix)) return undefined
+  const rest = receipt.slice(prefix.length)
+  if (rest === '') return undefined
+  return `operation:${rest}` as AgentTeamOperationId
 }
 
 /**
@@ -1782,8 +1795,10 @@ export class AgentTeamLedger {
       const requestId = `agent-team:route-paused:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
       if (existing !== undefined) {
+        // The verdict is part of the pause's identity: a differing retry collides.
         if (existing.kind !== 'team/route-admission-paused'
-          || existing.data.stage !== request.stage || existing.data.detail !== request.detail) {
+          || existing.data.stage !== request.stage || existing.data.detail !== request.detail
+          || existing.data.dispatched !== request.dispatched) {
           this.throwRequestCollision(requestId)
         }
         return this.resolved(this.receipt(existing))
@@ -1794,7 +1809,10 @@ export class AgentTeamLedger {
       const operation: AgentTeamRouteAdmissionPausedOperation = Object.freeze({
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-admission-paused',
-        data: Object.freeze({ attempt, stage: request.stage, detail: request.detail }),
+        data: Object.freeze({
+          attempt, stage: request.stage, detail: request.detail,
+          ...(request.dispatched === undefined ? {} : { dispatched: request.dispatched }),
+        }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -5478,7 +5496,12 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/route-admission-paused') {
       // A pause is a durable terminal state of one attempt, with its structured stage.
       const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'prepare')
-      target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'paused', stage: operation.data.stage, detail: operation.data.detail })
+      target.routeAttempts.set(prior.attempt.attemptId, {
+        ...prior, status: 'paused', stage: operation.data.stage, detail: operation.data.detail,
+        ...(operation.data.dispatched === undefined ? {} : { dispatched: operation.data.dispatched }),
+        // The record's own order, derived here so a replayed row needs no backfill.
+        pausedSequence: operation.sequence,
+      })
       return
     }
     if (operation.kind === 'team/project-member-added') {
