@@ -33,18 +33,23 @@ const candidateRef = (value: string): AgentTeamToolCandidateRef => value as Agen
 const grantRef = (value: string): AgentTeamToolGrantRef => value as AgentTeamToolGrantRef
 const tokenOf = (value: string): AgentTeamToolSelectionToken => value as AgentTeamToolSelectionToken
 
-/** A pool candidate the Human may newly authorize; `baselineDefault` marks it part of the current defaults set. */
-const selectable = (name: string, options?: { readonly baselineDefault?: boolean; readonly evidence?: boolean; readonly savedRef?: string }): AgentTeamToolCatalogOption => ({
-  kind: 'selectable',
-  name,
-  description: `${name} 的描述`,
-  sourceIdentity: { kind: 'pool', rowId: `row:${name}` },
-  ...(options?.evidence === true ? { sourceEvidence: { pluginName: `${name}-plugin`, pluginVersion: '1.2.3' } } : {}),
-  ...(options?.savedRef === undefined ? {} : { savedGrantRef: grantRef(options.savedRef) }),
-  candidateRef: candidateRef(`candidate:${name}`),
-  token: tokenOf(`seed-token:${name}`),
-  baselineDefault: options?.baselineDefault ?? false,
-})
+/** A pool candidate the Human may newly authorize; `baselineDefault` marks it part of the current defaults set.
+ * `variant` gives a second candidate its own identity while keeping the display name — the same-name directory the
+ * Host may project as two rows. */
+const selectable = (name: string, options?: { readonly baselineDefault?: boolean; readonly evidence?: boolean; readonly savedRef?: string; readonly variant?: string }): AgentTeamToolCatalogOption => {
+  const variant = options?.variant
+  return {
+    kind: 'selectable',
+    name,
+    description: variant === undefined ? `${name} 的描述` : `${name} 的描述（${variant}）`,
+    sourceIdentity: { kind: 'pool', rowId: variant === undefined ? `row:${name}` : `row:${name}:${variant}` },
+    ...(options?.evidence === true ? { sourceEvidence: { pluginName: `${name}-plugin`, pluginVersion: '1.2.3' } } : {}),
+    ...(options?.savedRef === undefined ? {} : { savedGrantRef: grantRef(options.savedRef) }),
+    candidateRef: candidateRef(variant === undefined ? `candidate:${name}` : `candidate:${name}:${variant}`),
+    token: tokenOf(variant === undefined ? `seed-token:${name}` : `seed-token:${name}:${variant}`),
+    baselineDefault: options?.baselineDefault ?? false,
+  }
+}
 
 const legacyGrants = (grants: readonly { readonly grantRef: string; readonly name: string }[]): readonly AgentTeamLegacyToolGrant[] =>
   grants.map(grant => ({ grantRef: grantRef(grant.grantRef), name: grant.name, declarationDigest: 'digest' }))
@@ -764,6 +769,140 @@ describe('edit-Agent unified tool area', () => {
     await b.changeSubscriptionsReady()
     await waitFor(() => { expect(region.textContent).toContain('当前没有可分配的工具') })
     expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull()
+    await b.runtime.dispose()
+  })
+})
+
+/**
+ * The same-name directory (card 70, Client half): the Host may project two candidates under one name, and the Client
+ * must keep them two rows — two checkboxes, two draft entries — then hold the one-definition-per-name rule in the
+ * draft so a same-name pair never reaches the ledger that would refuse it whole.
+ */
+describe('same-name directory rows', () => {
+  it('renders two same-named candidates as two independent rows, each with its own checkbox and description', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([selectable('timer_agent', { variant: 'official' }), selectable('timer_agent', { variant: 'team' })])
+    b.seedToolState({ saved: unified(1, []) })
+    // A name-keyed row list makes React collapse the pair onto one key and say so; that report is the observable proof
+    // that the two rows below are two rows rather than one row drawn twice.
+    const reported: string[] = []
+    const original = console.error
+    console.error = (...args: unknown[]): void => { reported.push(args.map(String).join(' ')); original(...args) }
+    try {
+      const dialog = await openEditor(b)
+      const region = toolRegion(dialog)
+      await waitFor(() => { expect(region.querySelectorAll('[data-tool-row="selectable"]').length).toBe(2) })
+      // Two rows, not one row drawn twice: each candidate's own description proves which row is which.
+      expect(toolRow(region, 'selectable', 0).textContent).toContain('timer_agent 的描述（official）')
+      expect(toolRow(region, 'selectable', 1).textContent).toContain('timer_agent 的描述（team）')
+      // Both are grantable, and they are separate controls: checking one leaves the other untouched.
+      expect(rowCheckbox(toolRow(region, 'selectable', 0)).disabled).toBe(false)
+      expect(rowCheckbox(toolRow(region, 'selectable', 1)).disabled).toBe(false)
+      fireEvent.click(rowCheckbox(toolRow(region, 'selectable', 0)))
+      expect(rowCheckbox(toolRow(region, 'selectable', 0)).checked).toBe(true)
+      expect(rowCheckbox(toolRow(region, 'selectable', 1)).checked).toBe(false)
+    } finally {
+      console.error = original
+    }
+    expect(reported.filter(text => text.includes('same key'))).toEqual([])
+    await b.runtime.dispose()
+  })
+
+  it('keeps one definition per name in the draft: checking the second same-named row displaces the first', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([selectable('timer_agent', { variant: 'official' }), selectable('timer_agent', { variant: 'team' })])
+    b.seedToolState({ saved: unified(1, []) })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(region.querySelectorAll('[data-tool-row="selectable"]').length).toBe(2) })
+    // Check the first, then the second: a second click is the Human changing their mind, not asking for two grants.
+    fireEvent.click(rowCheckbox(toolRow(region, 'selectable', 0)))
+    fireEvent.click(rowCheckbox(toolRow(region, 'selectable', 1)))
+    expect(rowCheckbox(toolRow(region, 'selectable', 0)).checked).toBe(false)
+    expect(rowCheckbox(toolRow(region, 'selectable', 1)).checked).toBe(true)
+    // The draft carries exactly one grant, and it is the second row's own token — the displaced one left no trace.
+    const tags = within(region).getByRole('list', { name: '已选工具' })
+    expect(tags.querySelectorAll('[role="listitem"]').length).toBe(1)
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    expect(b.submitMemberToolSelection.mock.calls[0]![0].intent).toEqual({
+      kind: 'replace',
+      selected: [{ kind: 'grant', token: 'tool-token:timer_agent#2' }],
+    })
+    // Write-then-saved: one definition under that name, and it is the second candidate's source.
+    expect(b.toolSavedGrants()).toEqual([{ grantRef: expect.stringContaining('timer_agent'), name: 'timer_agent' }])
+    await b.runtime.dispose()
+  })
+
+  it('keeps an undecided same-name payload off the wire: a linked row plus a same-named candidate never ships both', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    // One same-named candidate carries the Host's own link to the saved grant; the other is a fresh candidate.
+    b.seedToolOptions([
+      selectable('timer_agent', { variant: 'official', savedRef: 'saved:timer_agent' }),
+      selectable('timer_agent', { variant: 'team' }),
+    ])
+    b.seedToolState({ saved: unified(2, ['timer_agent']) })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(region.querySelectorAll('[data-tool-row="selectable"]').length).toBe(2) })
+    // The linked row starts checked (its grant is saved); clicking the other same-named candidate must displace it.
+    expect(rowCheckbox(toolRow(region, 'selectable', 0)).checked).toBe(true)
+    fireEvent.click(rowCheckbox(toolRow(region, 'selectable', 1)))
+    expect(rowCheckbox(toolRow(region, 'selectable', 0)).checked).toBe(false)
+    fireEvent.click(saveButton(dialog))
+    await waitFor(() => { expect(b.submitMemberToolSelection).toHaveBeenCalledTimes(1) })
+    const intent = b.submitMemberToolSelection.mock.calls[0]![0].intent
+    expect(intent).toEqual({ kind: 'replace', selected: [{ kind: 'grant', token: 'tool-token:timer_agent#2' }] })
+    // Neither the old grant nor the first candidate's token rode along: the ledger sees one definition, not a pair.
+    expect(JSON.stringify(intent)).not.toContain('saved:timer_agent')
+    expect(JSON.stringify(intent)).not.toContain('tool-token:timer_agent"')
+    await b.runtime.dispose()
+  })
+  it('states an un-distinguishable pair as its own conflict, never as a taken name', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    // The Host's verdict for two candidates it cannot tell apart: two rows, one code, no token, no way to choose.
+    const unDiscernible = (): AgentTeamToolCatalogOption => ({
+      kind: 'incompatible',
+      name: 'timer_agent',
+      description: '同名且可核信息相同',
+      observedSource: { kind: 'pool', rowId: 'row:same' },
+      reason: { code: 'definition-conflict' as never, detail: 'two candidates share this name and the same proven facts' },
+    })
+    b.seedToolOptions([
+      unDiscernible(),
+      unDiscernible(),
+      // The positive control: the taken-name verdict is renderable in this same list, so the negatives below are not
+      // passing because that sentence is missing from the build.
+      { kind: 'incompatible', name: 'shell', description: '这个名字本 Member 已带着',
+        observedSource: { kind: 'global', pluginEntryId: 'entry-shell' },
+        reason: { code: 'duplicate-name', detail: 'this Member already carries shell' } },
+    ])
+    const reported: string[] = []
+    const original = console.error
+    console.error = (...args: unknown[]): void => { reported.push(args.map(String).join(' ')); original(...args) }
+    try {
+      const dialog = await openEditor(b)
+      const region = toolRegion(dialog)
+      // Two identical rows stay two rows: nothing the user can see tells them apart, so only their arrival order can.
+      await waitFor(() => { expect(region.querySelectorAll('[data-tool-row="incompatible"]').length).toBe(3) })
+      const first = toolRow(region, 'incompatible', 0)
+      const second = toolRow(region, 'incompatible', 1)
+      const control = toolRow(region, 'incompatible', 2)
+      // The un-discernible pair says what happened, and neither row borrows the taken-name sentence.
+      expect(first.textContent).toContain('分不出该授予哪一个')
+      expect(second.textContent).toContain('分不出该授予哪一个')
+      expect(first.textContent).not.toContain('与其他工具重名')
+      expect(second.textContent).not.toContain('与其他工具重名')
+      // The control proves that sentence is in this list when it belongs there, so the two negatives above mean
+      // "not this verdict", never "sentence absent from the build".
+      expect(control.textContent).toContain('与其他工具重名')
+      // Neither row offers a choice: the pair cannot be granted, and pretending otherwise is what this card removes.
+      expect(rowCheckbox(first).disabled).toBe(true)
+      expect(rowCheckbox(second).disabled).toBe(true)
+    } finally {
+      console.error = original
+    }
+    expect(reported.filter(text => text.includes('same key'))).toEqual([])
     await b.runtime.dispose()
   })
 })

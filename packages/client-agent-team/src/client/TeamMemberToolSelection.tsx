@@ -63,6 +63,43 @@ const savedGrants = (saved: AgentTeamSavedToolSelection): readonly { readonly gr
 const rowRef = (option: AgentTeamToolCatalogOption): AgentTeamToolGrantRef | undefined =>
   option.kind === 'legacy' || option.kind === 'saved-unavailable' || option.kind === 'corrupt-unavailable' ? option.grantRef : undefined
 
+/** The identity a row is keyed by. A row that carries an identity of its own is keyed by it — a candidate by its
+ * `candidateRef`, a token-less row by its `grantRef` — never by the name it displays, because the directory may hold
+ * two candidates under one name and they must stay two rows. The two classes without either identity (`required`,
+ * `incompatible`) are described only by name plus the source the Host observed, so that is what keys them. */
+const rowIdentity = (option: AgentTeamToolCatalogOption): string => {
+  switch (option.kind) {
+    case 'selectable': return `candidate:${option.candidateRef}`
+    case 'legacy':
+    case 'saved-unavailable':
+    case 'corrupt-unavailable': return `grant:${option.grantRef}`
+    case 'required': return `required:${option.name}`
+    case 'incompatible': {
+      const source = option.observedSource
+      const origin = source.kind === 'baseline'
+        ? `baseline:${source.presetId}:${source.pluginEntryId}`
+        : source.kind === 'global' ? `global:${source.pluginEntryId}` : `pool:${source.rowId}`
+      return `incompatible:${option.name}:${origin}`
+    }
+  }
+}
+
+/** Row keys for one read, disambiguated by occurrence: two rows identical in every field the Host proved are
+ * interchangeable, so their arrival order is the only difference React could ever need to tell them apart — and a
+ * collision here would silently merge two rows' state, which is exactly what a same-name directory must not do. Keyed
+ * over the whole read, not over the filtered view, so a keyword change never re-keys a surviving row. */
+const rowKeys = (options: readonly AgentTeamToolCatalogOption[]): ReadonlyMap<AgentTeamToolCatalogOption, string> => {
+  const seen = new Map<string, number>()
+  const keys = new Map<AgentTeamToolCatalogOption, string>()
+  for (const option of options) {
+    const identity = rowIdentity(option)
+    const occurrence = seen.get(identity) ?? 0
+    seen.set(identity, occurrence + 1)
+    keys.set(option, occurrence === 0 ? identity : `${identity}#${occurrence}`)
+  }
+  return keys
+}
+
 /** The grants a Human keeps by identity: every saved grant, damaged records included — their fate is decided only by
  * the explicit removal action, never by a pre-filter that would let an unrelated edit clear them. */
 const baselineRetains = (value: AgentTeamMemberToolOptionsContract): readonly AgentTeamToolGrantRef[] =>
@@ -72,9 +109,13 @@ const baselineRetains = (value: AgentTeamMemberToolOptionsContract): readonly Ag
 const corruptRefsOf = (value: AgentTeamMemberToolOptionsContract): readonly AgentTeamToolGrantRef[] =>
   value.options.flatMap(option => option.kind === 'corrupt-unavailable' ? [option.grantRef] : [])
 
-/** The retainable rows this read projects: a same-name displacement may only touch intents the Human can see. */
+/** The saved grants this read projects as rows: a token-less row by its own `grantRef`, and a `selectable` row by the
+ * Host's explicit link on that row. Both are grants the Human can see, so a same-name displacement may touch them; a
+ * saved grant with no projecting row at all is invisible here and is never controlled through a same-named candidate. */
 const projectedRetainRefs = (value: AgentTeamMemberToolOptionsContract): ReadonlySet<AgentTeamToolGrantRef> =>
-  new Set(value.options.flatMap(option => option.kind === 'legacy' || option.kind === 'saved-unavailable' ? [option.grantRef] : []))
+  new Set(value.options.flatMap(option => option.kind === 'legacy' || option.kind === 'saved-unavailable'
+    ? [option.grantRef]
+    : option.kind === 'selectable' && option.savedGrantRef !== undefined ? [option.savedGrantRef] : []))
 
 /** A `selectable` row stands for a saved grant only when the Host links it on the row itself. The Client never guesses
  * that binding from the top-level saved set: an unprojected saved grant is a Host-side (M3b) gap, not a Client guess. */
@@ -284,19 +325,21 @@ const unlinkedSameNameRefs = (value: AgentTeamMemberToolOptionsContract, name: s
     onCommitted,
   })
 
-  /** Checking a `selectable` row authorizes **that** row's current object with the token on screen; a same-named
-   * legacy intent is removed in the same submission instead of being rebound by name, and the row it displaces stops
-   * being checked because its own `grantRef` left the draft. */
+  /** Checking a `selectable` row authorizes **that** row's current object with the token on screen. One name may carry
+   * only one definition (the ledger refuses two), so a check also clears every other same-named intent the Human can
+   * see — the kept token-less grant and the other same-named candidate's click alike. Unchecking clears only this row:
+   * dropping one row is never a reason to drop a neighbour's choice. */
   const toggleSelectable = (option: Extract<AgentTeamToolCatalogOption, { kind: 'selectable' }>, held: AgentTeamToolGrantRef | undefined, next: boolean): void => {
-    // Identity decides the draft, and the name only decides which same-named intents this click displaces: a kept grant
+    // Identity decides the draft, and the name decides only which same-named intents this click displaces: a kept grant
     // is its `grantRef`, the newly authorized object is this row's `candidateRef` with the token on screen.
     const sameName = readyValue === undefined ? [] : savedGrants(readyValue.saved).filter(grant => grant.name === option.name).map(grant => grant.grantRef)
-    // Only intents the Human can see as rows may be displaced by this click; a saved grant with no projecting row is
-    // invisible here and is never controlled through a same-named candidate.
+    // Only intents the Human can see as rows may be displaced by this click: a saved grant with no projecting row is
+    // invisible here and is never controlled through a same-named candidate. A row carrying the Host's own link is one
+    // of those visible rows, so the "other same-named row already checked" case is covered by the same set.
     const visible = readyValue === undefined ? new Set<string>() : projectedRetainRefs(readyValue)
-    // The row's own explicit link is always revocable by unchecking it; a same-name intent is displaced only when the
-    // Human can see it as a token-less row, because an invisible saved grant is not theirs to control from here.
-    const displaced = new Set<string>([...(held === undefined ? [] : [held]), ...sameName.filter(ref => visible.has(ref))])
+    // A check displaces the row's own link plus every visible same-named intent; an uncheck displaces only its own link.
+    const ownLink = held === undefined ? [] : [held]
+    const displaced = new Set<string>(next ? [...ownLink, ...sameName.filter(ref => visible.has(ref))] : ownLink)
     setDraft(previous => {
       const alreadyGranted = previous.grants.some(grant => grant.candidateRef === option.candidateRef)
       if (!next) {
@@ -308,7 +351,9 @@ const unlinkedSameNameRefs = (value: AgentTeamMemberToolOptionsContract, name: s
         ...previous,
         touched: true,
         retains: previous.retains.filter(ref => !displaced.has(ref)),
-        grants: [...previous.grants.filter(grant => grant.candidateRef !== option.candidateRef),
+        // A second same-named candidate click is the Human changing their mind, not asking for two grants: the other
+        // same-named clicks leave the draft here, before the payload could carry a pair the Host refuses as invalid.
+        grants: [...previous.grants.filter(grant => grant.candidateRef !== option.candidateRef && grant.name !== option.name),
           { candidateRef: option.candidateRef, token: option.token, name: option.name }],
       }
     })
@@ -508,6 +553,8 @@ export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandid
           || option.name.toLowerCase().includes(needle)
           || (option.description !== '' && option.description.toLowerCase().includes(needle))
         const matchesName = (name: string): boolean => needle === '' || name.toLowerCase().includes(needle)
+        // Row keys come from the whole read, not the filtered view: a keyword change must not re-key a row that survives it.
+        const keys = rowKeys(value.options)
         const visibleOptions = value.options.filter(matches)
         // Whether the keyword is active yet matches nothing: the readable state is the sentence, never a bare list.
         const noMatches = needle !== ''
@@ -587,7 +634,7 @@ export function ToolSelectionField({ projection, draft, heldRefs, grantsByCandid
                   : false
               return (
                 <CatalogRow
-                  key={`${option.kind}:${option.name}`}
+                  key={keys.get(option)}
                   option={option}
                   checked={checked}
                   held={held}
