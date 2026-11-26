@@ -75,6 +75,8 @@ export class MemberMemoryFiles {
   readonly #canonicalRoot: string
   readonly #copiesRoot: string
   readonly #copies = new Map<string, WorkingCopyRecord>()
+  readonly #owned = new Map<string, Agent>()
+  readonly #released = new WeakSet<Agent>()
   #roots: Promise<Roots> | undefined
   #queue: Promise<unknown> = Promise.resolve()
   #closed = false
@@ -87,11 +89,11 @@ export class MemberMemoryFiles {
 
   async read(filePath: string, owner: MemoryFileOwner): Promise<MemoryFileRead> {
     return await this.#serial(async () => {
-      this.#assertOpen()
-      owner.assertCurrent()
+      this.#fence(owner)
       const target = await this.#fileTarget(filePath)
-      owner.assertCurrent()
+      this.#fence(owner)
       const read = await this.#consistentRead(filePath, target, owner)
+      this.#fence(owner)
       return { filePath, revision: read.revision, content: read.content }
     })
   }
@@ -102,7 +104,7 @@ export class MemberMemoryFiles {
   ): Promise<MemoryFileOutcome> {
     return await this.#serial(async () => {
       if (this.#closed) return { kind: 'rejected' as const, reason: 'this memory files module is closed' }
-      if (!this.#ownerCurrent(owner)) return { kind: 'rejected' as const, reason: 'the caller is no longer current' }
+      if (!this.#live(owner)) return { kind: 'rejected' as const, reason: 'the caller is no longer current' }
       let target: FsTarget
       try {
         target = await this.#fileTarget(request.filePath)
@@ -115,17 +117,19 @@ export class MemberMemoryFiles {
 
   async checkout(filePath: string, owner: MemoryFileOwner): Promise<MemoryWorkingCopy> {
     return await this.#serial(async () => {
-      this.#assertOpen()
-      owner.assertCurrent()
+      this.#fence(owner)
       const target = await this.#fileTarget(filePath)
-      owner.assertCurrent()
+      this.#fence(owner)
       const read = await this.#consistentRead(filePath, target, owner)
-      owner.assertCurrent()
+      this.#fence(owner)
       const directory = join(this.#copiesRoot, `copy-${randomUUID()}`)
       const copyPath = join(directory, 'content')
       await mkdir(directory, { recursive: true })
+      this.#owned.set(directory, owner.agent)
       const copyTarget = await this.#fs.resolve(copyPath)
+      this.#fence(owner)
       await this.#fs.writeText(copyTarget, read.content ?? '')
+      this.#fence(owner)
       const copyRef = `copy:${randomUUID()}`
       this.#copies.set(copyRef, { copyRef, agent: owner.agent, binding: owner.binding,
         filePath, baseRevision: read.revision, copyPath, copyTarget, directory })
@@ -141,7 +145,7 @@ export class MemberMemoryFiles {
       if (record.agent !== owner.agent || !isDeepStrictEqual(record.binding, owner.binding)) {
         return { kind: 'rejected' as const, reason: 'this working copy belongs to another origin Agent' }
       }
-      if (!this.#ownerCurrent(owner)) return { kind: 'rejected' as const, reason: 'the caller is no longer current' }
+      if (!this.#live(owner)) return { kind: 'rejected' as const, reason: 'the caller is no longer current' }
       let target: FsTarget
       try {
         target = await this.#fileTarget(record.filePath)
@@ -155,37 +159,55 @@ export class MemberMemoryFiles {
         return { kind: 'failed' as const, code: error instanceof FsError ? error.code : 'UNKNOWN',
           effect: 'unknown' as const, reason: describe(error) }
       }
+      if (!this.#usable(copyRef, record, owner)) {
+        return { kind: 'rejected' as const, reason: 'the caller is no longer current' }
+      }
       return await this.#write(target, record.baseRevision, content, owner)
     })
   }
 
   async release(agent: Agent): Promise<void> {
-    const owned = [...this.#copies.values()].filter(record => record.agent === agent)
-    for (const record of owned) this.#copies.delete(record.copyRef)
+    this.#released.add(agent)
+    for (const [copyRef, record] of this.#copies) {
+      if (record.agent === agent) this.#copies.delete(copyRef)
+    }
     await this.#queue
-    for (const record of owned) await rm(record.directory, { recursive: true, force: true })
+    await this.#discard(directory => this.#owned.get(directory) === agent)
   }
 
   async dispose(): Promise<void> {
     this.#closed = true
-    const owned = [...this.#copies.values()]
     this.#copies.clear()
     await this.#queue
-    for (const record of owned) await rm(record.directory, { recursive: true, force: true })
+    await this.#discard(() => true)
   }
 
-  #assertOpen(): void {
+  async #discard(owned: (directory: string) => boolean): Promise<void> {
+    for (const directory of [...this.#owned.keys()]) {
+      if (!owned(directory)) continue
+      this.#owned.delete(directory)
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+
+  #fence(owner: MemoryFileOwner): void {
     if (this.#closed) throw new Error('this memory files module is closed')
+    if (this.#released.has(owner.agent)) throw new Error('this Agent was released from the memory files module')
+    if (owner.signal.aborted) throw new Error('the caller was aborted')
+    owner.assertCurrent()
   }
 
-  #ownerCurrent(owner: MemoryFileOwner): boolean {
-    if (owner.signal.aborted) return false
+  #live(owner: MemoryFileOwner): boolean {
     try {
-      owner.assertCurrent()
+      this.#fence(owner)
       return true
     } catch {
       return false
     }
+  }
+
+  #usable(copyRef: string, record: WorkingCopyRecord, owner: MemoryFileOwner): boolean {
+    return this.#copies.get(copyRef) === record && this.#live(owner)
   }
 
   async #serial<T>(operation: () => Promise<T>): Promise<T> {
@@ -237,8 +259,11 @@ export class MemberMemoryFiles {
   ): Promise<{ readonly revision: MemoryFileRevision; readonly content: string | undefined }> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const before = await this.#fs.stat(target, owner.signal)
+      this.#fence(owner)
       const content = before === undefined ? undefined : await this.#fs.readText(target, owner.signal)
+      this.#fence(owner)
       const after = await this.#fs.stat(target, owner.signal)
+      this.#fence(owner)
       const revision = revisionOf(before)
       if (isDeepStrictEqual(revision, revisionOf(after))) return { revision, content }
     }
@@ -251,7 +276,7 @@ export class MemberMemoryFiles {
     content: string,
     owner: MemoryFileOwner,
   ): Promise<MemoryFileOutcome> {
-    if (!this.#ownerCurrent(owner)) return { kind: 'rejected', reason: 'the caller is no longer current' }
+    if (!this.#live(owner)) return { kind: 'rejected', reason: 'the caller is no longer current' }
     const expected = baseRevision.kind === 'present'
       ? { kind: 'replaceIfVersion' as const, version: FsVersion(baseRevision.version) }
       : { kind: 'createIfAbsent' as const }
