@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
@@ -21,57 +20,71 @@ async function scene() {
     workspaceId: harness.workspaceId, name: 'fixture', description: 'origin execution fixture' })
   const added = await team.addMember({ requestId: requestId('fixture-add'), workspaceId: harness.workspaceId,
     handle: 'fixture', description: '', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-  const agent = harness.ctx.agents.get(added.status.member.sessionId)
-  if (agent === undefined) throw new Error('the added Member has no live Agent')
-  return { harness, team, adapter, memberId: added.status.member.memberId, agent, ledger: team['ledger']! }
+  const memberId = added.status.member.memberId
+  const ledger = team['ledger']!
+  const held = ledger.executionBindingOf(memberId, harness.workspaceId)!
+  return { harness, team, adapter, memberId, ledger, held }
 }
 
-it('injects and removes a test entry without writing the ledger or disposing what it was given', async () => {
+it('removes and reinstalls the exact origin handle without changing durable facts or disposing its Agent', async () => {
   const s = await scene()
   const fixture = originExecutionFixture(s.team, s.memberId)
-  const captured = fixture.read()
-  expect(captured, 'the Member starts with a live handle').toBeDefined()
-  expect(fixture.key.workspaceId, 'the key comes from the durable Member row').toBe(s.harness.workspaceId)
-  expect(fixture.key.memberId).toBe(s.memberId)
+  const handle = fixture.read()!
+  const records = [...s.ledger['table']!.entries()]
+  const operations = s.ledger.status().operationCount
+  const disposed = vi.spyOn(handle, 'dispose')
+  expect(fixture.key, 'the key comes from the durable Member row')
+    .toEqual({ memberId: s.memberId, workspaceId: s.harness.workspaceId })
+  expect(handle.agent, 'the registry holds the exact Agent this handle speaks for')
+    .toBe(s.harness.ctx.agents.get(s.held.currentSessionId))
 
-  const bindingBefore = s.ledger.executionBindingOf(s.memberId, s.harness.workspaceId)!
-  const statusBefore = s.ledger.status()
-  const dispose = vi.fn(async () => {})
-  const stand = { agent: s.agent, dispose } as unknown as AgentHandle
+  try {
+    fixture.remove()
+    expect(fixture.read(), 'a removed entry is absent, not a synthesized one').toBeUndefined()
+    expect(disposed, 'the fixture never disposes the handle it holds').not.toHaveBeenCalled()
+    expect(s.ledger.executionBindingOf(s.memberId, s.harness.workspaceId),
+      'the Binding is the same value, untouched by remove').toEqual(s.held)
+    expect(s.harness.ctx.agents.get(s.held.currentSessionId),
+      'the registry still holds the exact Agent, not a rebuilt one').toBe(handle.agent)
+    expect(s.ledger.status().operationCount, 'no ledger operation was written').toBe(operations)
+    expect([...s.ledger['table']!.entries()], 'no ledger record changed').toEqual(records)
+  } finally {
+    fixture.inject(handle)
+  }
 
-  fixture.inject(stand)
-  expect(fixture.read(), 'the injected entry is what the seam reads').toBe(stand)
-  fixture.remove()
-  expect(fixture.read(), 'a removed entry is absent, not a synthesized one').toBeUndefined()
-  fixture.inject(captured!)
-  expect(fixture.read(), 'the captured handle is restored exactly').toBe(captured)
-
-  expect(dispose, 'the fixture never disposes the object it was handed').not.toHaveBeenCalled()
-  expect(s.ledger.status().operationCount, 'no ledger operation was written').toBe(statusBefore.operationCount)
-  expect(s.ledger.executionBindingOf(s.memberId, s.harness.workspaceId),
-    'the Binding is the same value, untouched by inject or remove').toEqual(bindingBefore)
-  expect(s.agent.ctx.fiber.assertActive(), 'the real Agent scope is still live').toBeUndefined()
-})
+  expect(fixture.read(), 'the captured handle is restored exactly').toBe(handle)
+  expect(disposed, 'the round trip never disposed the real handle').not.toHaveBeenCalled()
+  expect(s.ledger.executionBindingOf(s.memberId, s.harness.workspaceId)).toEqual(s.held)
+  expect(s.harness.ctx.agents.get(s.held.currentSessionId)).toBe(handle.agent)
+  expect(s.ledger.status().operationCount).toBe(operations)
+  expect([...s.ledger['table']!.entries()]).toEqual(records)
+  expect(s.team['currentOriginBindingFor'](s.memberId, s.held.currentSessionId, s.held),
+    'the restored handle still qualifies through its own Binding').toEqual(s.held)
+  disposed.mockRestore()
+}, 60_000)
 
 it('leaves ordinary input available once the captured handle is restored', async () => {
   const s = await scene()
   const fixture = originExecutionFixture(s.team, s.memberId)
-  const captured = fixture.read()!
-
-  fixture.remove()
-  expect(fixture.read()).toBeUndefined()
-  fixture.inject(captured)
+  const handle = fixture.read()!
+  try {
+    fixture.remove()
+    expect(fixture.read()).toBeUndefined()
+  } finally {
+    fixture.inject(handle)
+  }
+  expect(handle.agent.ctx.fiber.assertActive(), 'the restored Agent scope is still live').toBeUndefined()
 
   const message = createUserMessage({ content: [{ type: 'text', text: 'ordinary input after the fixture round trip' }],
     source: { kind: 'user' } })
   s.adapter.enqueue(textResponse('done'))
-  captured.agent.followup(message)
+  handle.agent.followup(message)
   await vi.waitFor(() => {
-    expect(s.adapter.requestSessions.some(id => id === captured.agent.session.id),
+    expect(s.adapter.requestSessions.some(id => id === handle.agent.session.id),
       'the ordinary request reaches the model on the restored handle').toBe(true)
   })
-  await captured.agent.whenIdle()
-  expect(captured.agent.session.ownEvents()
+  await handle.agent.whenIdle()
+  expect(handle.agent.session.ownEvents()
     .filter(event => event.type === 'user/message' && event.data.id === message.id),
   'the ordinary input is delivered exactly once').toHaveLength(1)
-})
+}, 60_000)
