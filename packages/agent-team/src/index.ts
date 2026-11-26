@@ -36,6 +36,7 @@ import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adopti
 import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
 import { ToolSourcePool } from './tool-source-pool.ts'
 import { TEAM_TOOL_SOURCE_ROWS } from './tool-source-rows.ts'
+import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import { DomainFacility, type Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -3809,13 +3810,24 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
+  private currentWorkspaceBindingFor(memberId: AgentTeamMemberId, workspaceId: WorkspaceId, actualSessionId: SessionId, expectedBinding?: AgentTeamWorkspaceExecutionBinding): AgentTeamWorkspaceExecutionBinding | undefined {
+    const ledger = this.requireLedger()
+    const member = ledger.getMember(memberId)
+    return qualifyWorkspaceBinding({
+      memberId,
+      workspaceId,
+      actualSessionId,
+      enabled: member !== undefined && member.state === 'enabled',
+      binding: ledger.executionBindingOf(memberId, workspaceId),
+      ...(expectedBinding === undefined ? {} : { expectedBinding }),
+    })
+  }
+
   private currentOriginBindingFor(memberId: AgentTeamMemberId, actualSessionId: SessionId, expectedBinding?: AgentTeamWorkspaceExecutionBinding): AgentTeamWorkspaceExecutionBinding | undefined {
-    const member = this.requireLedger().getMember(memberId)
-    if (member === undefined || member.state !== 'enabled') return undefined
-    const held = this.requireLedger().executionBindingOf(memberId, member.workspaceId)
-    if (held === undefined || held.state !== 'active' || held.currentSessionId !== actualSessionId) return undefined
-    if (expectedBinding !== undefined && !isDeepStrictEqual(held, expectedBinding)) return undefined
-    return held
+    const workspaceId = this.requireLedger().getMember(memberId)?.workspaceId
+    return workspaceId === undefined
+      ? undefined
+      : this.currentWorkspaceBindingFor(memberId, workspaceId, actualSessionId, expectedBinding)
   }
 
   private optionalToolExecutionOwner(memberId: AgentTeamMemberId): MemberToolExecutionOwner | undefined {
