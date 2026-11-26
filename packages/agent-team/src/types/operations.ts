@@ -27,6 +27,9 @@ import type {
   AgentTeamThreadRef,
   AgentTeamModelSelection,
   AgentTeamReceiptRef,
+  AgentTeamManagementGrant,
+  AgentTeamManagementGrantRef,
+  AgentTeamManagedModelUpdateIntent,
 } from "./entities.ts"
 import type { AgentTeamWorkspaceExecutionBinding } from "./binding.ts"
 
@@ -384,6 +387,34 @@ export interface AgentTeamMemberModelTargetSubmittedOperation extends AgentTeamO
     readonly member: AgentTeamAgentMember
     /** The accepted intent: a selection, or `null` to clear the dedicated target and inherit the Host default. */
     readonly model: AgentTeamModelSelection | null
+    readonly targetVersion: number
+    readonly receipt: AgentTeamReceiptRef
+  }
+}
+
+export interface AgentTeamMemberManagementGrantedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-management-granted'
+  readonly data: {
+    readonly grant: AgentTeamManagementGrant
+  }
+}
+
+export interface AgentTeamMemberManagementRevokedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-management-revoked'
+  readonly data: {
+    readonly grantRef: AgentTeamManagementGrantRef
+    readonly managerId: AgentTeamMemberId
+    readonly updateTargets: readonly AgentTeamMemberId[]
+  }
+}
+
+export interface AgentTeamMemberManagedModelUpdatedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-managed-model-updated'
+  readonly data: {
+    readonly member: AgentTeamAgentMember
+    readonly managerId: AgentTeamMemberId
+    readonly grantRefs: readonly AgentTeamManagementGrantRef[]
+    readonly intent: AgentTeamManagedModelUpdateIntent
     /** The version this acceptance created; the prior version plus one. */
     readonly targetVersion: number
     /** Stable durable reference to this acceptance; replay re-derives the same ref. */
@@ -748,6 +779,9 @@ export type AgentTeamOperation =
   | AgentTeamProjectUpdatedOperation
   | AgentTeamMemberUpdatedOperation
   | AgentTeamMemberModelTargetSubmittedOperation
+  | AgentTeamMemberManagementGrantedOperation
+  | AgentTeamMemberManagementRevokedOperation
+  | AgentTeamMemberManagedModelUpdatedOperation
   | AgentTeamMemberToolSelectionSubmittedOperation
   | AgentTeamMemberToolSelectionReplacedOperation
   | AgentTeamMemberToolAdoptedOperation

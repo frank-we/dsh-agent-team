@@ -38,6 +38,31 @@ export interface AgentTeamToolSelection {
   readonly grants: readonly AgentTeamToolGrant[]
 }
 
+export type AgentTeamManagementGrantRef = Branded<'AgentTeamManagementGrantRef'>
+
+export type AgentTeamManagementField = 'model' | 'reasoningEffort'
+
+export interface AgentTeamManagementGrant {
+  readonly grantRef: AgentTeamManagementGrantRef
+  readonly managerId: AgentTeamMemberId
+  readonly updateTargets: readonly AgentTeamMemberId[]
+  readonly updateFields: readonly AgentTeamManagementField[]
+}
+
+export type AgentTeamManagedModelPatch =
+  | { readonly kind: 'clear' }
+  | {
+      readonly kind: 'patch'
+      readonly provider?: string | undefined
+      readonly model?: string | undefined
+      readonly reasoningEffort?: ReasoningEffortId | undefined
+    }
+
+export interface AgentTeamManagedModelUpdateIntent {
+  readonly expectedTargetVersion: AgentTeamTargetVersion
+  readonly patch: AgentTeamManagedModelPatch
+}
+
 /** Stable identifier of one uploaded composer attachment (cache, not archive). */
 export type AgentTeamAttachmentId = Branded<'AgentTeamAttachmentId'>
 

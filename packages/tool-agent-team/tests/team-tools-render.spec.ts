@@ -1066,3 +1066,134 @@ describe('team_thread renders one narrow control read', () => {
         workspaceId: 'workspace:alpha', projectRef: PROJECT, claimRefs: [CLAIM_B] }] })
   })
 })
+
+/**
+ * Execution-level contract of `team_member_manage`: the tool owns the parameter
+ * discipline (one intent at a time, a version to fence on) and must refuse
+ * before the Host is reached. The ledger's own guards are different cells — a
+ * missing version there lands as `stale-target`, not as `invalid-request`.
+ */
+/** One fake Host per cell, so no assertion can read another cell's calls. */
+function memberManageAgent(record: { readonly calls: unknown[] }) {
+  return {
+    id: 'agent-manager',
+    ctx: { get: () => ({
+      submitManagedMemberUpdate: async (_agent: unknown, request: unknown) => {
+        record.calls.push(request)
+        return { kind: 'rejected', reason: 'unauthorized' }
+      },
+      manageMemberForAgent: () => ({ managerId: 'member:manager', grants: [] }),
+      workspacesForAgent: () => [{ workspaceId: 'workspace:alpha', path: undefined, default: true }],
+    }) },
+  }
+}
+
+describe('team_member_manage parameter discipline', () => {
+  it('T1 refuses a clear that carries a route or an effort, without reaching the Host', async () => {
+    const record = { calls: [] as unknown[] }
+    const tool = teamTools().get('team_member_manage')!
+    await expect(tool.execute({ action: 'update', targetMemberId: 'member:target', expectedTargetVersion: 3,
+      clear: true, provider: 'mock', model: 'mock-large' }, { agent: memberManageAgent(record), callId: 'call-t1' } as never))
+      .rejects.toThrow(/clear takes no provider, model, or reasoningEffort/u)
+    expect(record.calls).toHaveLength(0)
+  })
+
+  it('T3 maps an inspect answer field by field and omits an uncovered target entirely', async () => {
+    const tool = teamTools().get('team_member_manage')!
+    const grants = [{ grantRef: 'grant:a1', managerId: 'member:manager', updateTargets: ['member:target'], updateFields: ['reasoningEffort'] }]
+    const inspectAgent = (target: unknown) => ({
+      id: 'agent-manager',
+      ctx: { get: () => ({
+        manageMemberForAgent: () => ({ managerId: 'member:manager', grants, ...(target === undefined ? {} : { target }) }),
+        workspacesForAgent: () => [{ workspaceId: 'workspace:alpha', path: undefined, default: true }],
+      }) },
+    })
+    const covered = await tool.execute({ action: 'inspect', targetMemberId: 'member:target' }, { agent: inspectAgent({
+      memberId: 'member:target', handle: 'target', updateFields: ['reasoningEffort'],
+      target: { provider: 'mock', model: 'mock', reasoningEffort: 'high' }, targetVersion: 3,
+    }), callId: 'call-t3a' } as never) as Record<string, unknown>
+    expect(covered.kind).toBe('inspect')
+    expect(covered.grants).toEqual(grants)
+    expect(covered.target).toMatchObject({ memberId: 'member:target', handle: 'target',
+      updateFields: ['reasoningEffort'], provider: 'mock', model: 'mock', reasoningEffort: 'high', inherits: false, targetVersion: 3 })
+
+    // Uncovered: the answer must not grow an empty target object either.
+    const uncovered = await tool.execute({ action: 'inspect', targetMemberId: 'member:other' },
+      { agent: inspectAgent(undefined), callId: 'call-t3b' } as never) as Record<string, unknown>
+    expect(uncovered.kind).toBe('inspect')
+    expect(uncovered).not.toHaveProperty('target')
+  })
+
+  it('T4 passes an unavailable target through the closed output schema and stops telling the caller to update it', async () => {
+    const tool = teamTools().get('team_member_manage')!
+    const unavailableAgent = {
+      id: 'agent-manager',
+      ctx: { get: () => ({
+        manageMemberForAgent: () => ({ managerId: 'member:manager', grants: [{ grantRef: 'grant:a1', managerId: 'member:manager',
+          updateTargets: ['member:target'], updateFields: ['model'] }],
+        target: { kind: 'unavailable', memberId: 'member:target', handle: 'target', state: 'suspended' } }),
+        workspacesForAgent: () => [{ workspaceId: 'workspace:alpha', path: undefined, default: true }],
+      }) },
+    }
+    // The declared output schema is the model-visible contract and it is closed: a key missing
+    // there is dropped at the boundary, so it must be asserted on the schema, not only on the
+    // value an execute call happens to return.
+    const schema = tool.output.schema as { properties: Record<string, { properties?: Record<string, unknown> }> }
+    expect(schema.properties.target?.properties).toHaveProperty('state')
+    expect(schema.properties.target?.properties).toHaveProperty('unavailable')
+
+    const value = await tool.execute({ action: 'inspect', targetMemberId: 'member:target' },
+      { agent: unavailableAgent, callId: 'call-t4' } as never) as Record<string, Record<string, unknown>>
+    expect(value.target!.state).toBe('suspended')
+    expect(value.target!.unavailable).toBe(true)
+    expect(value.target).not.toHaveProperty('targetVersion')
+
+    // T4a: a suspended Member is the one state that can come back, so "wait" is advice it can follow.
+    const text = renderText(tool, { action: 'inspect', targetMemberId: 'member:target' }, value)
+    expect(text).toContain('suspended')
+    expect(text).toContain('enabled again')
+    expect(text).not.toContain('pass it as expectedTargetVersion when you update')
+
+    // The reverse direction: a usable target must still carry the update instruction, or a
+    // render that drops the guidance everywhere would pass the assertion above.
+    const usable = await tool.execute({ action: 'inspect', targetMemberId: 'member:target' }, { agent: {
+      id: 'agent-manager',
+      ctx: { get: () => ({
+        manageMemberForAgent: () => ({ managerId: 'member:manager', grants: [{ grantRef: 'grant:a1', managerId: 'member:manager',
+          updateTargets: ['member:target'], updateFields: ['model'] }],
+        target: { kind: 'usable', memberId: 'member:target', handle: 'target', state: 'enabled', updateFields: ['model'],
+          target: { provider: 'mock', model: 'mock' }, targetVersion: 2 } }),
+        workspacesForAgent: () => [{ workspaceId: 'workspace:alpha', path: undefined, default: true }],
+      }) },
+    }, callId: 'call-t4b' } as never) as Record<string, unknown>
+    expect(renderText(tool, { action: 'inspect', targetMemberId: 'member:target' }, usable))
+      .toContain('pass it as expectedTargetVersion when you update')
+  })
+
+  it('T4b stops telling a caller to wait for a Member that cannot be enabled again', async () => {
+    const tool = teamTools().get('team_member_manage')!
+    const renderFor = (state: string): string => {
+      const value = { kind: 'inspect', managerId: 'member:manager',
+        grants: [{ grantRef: 'grant:a1', managerId: 'member:manager', updateTargets: ['member:target'], updateFields: ['model'] }],
+        target: { memberId: 'member:target', handle: 'target', state, unavailable: true } }
+      return renderText(tool, { action: 'inspect', targetMemberId: 'member:target' }, value)
+    }
+    // Both states are terminal for this Member: "until it is enabled again" is advice that
+    // never comes true, which is the same defect as reporting a version certain to be refused.
+    for (const state of ['inactive', 'archived']) {
+      const text = renderFor(state)
+      expect(text).toContain(state)
+      expect(text).not.toContain('until it is enabled again')
+      expect(text).toContain('cannot be enabled again')
+    }
+  })
+
+  it('T2 refuses an update without the version it must fence on, without reaching the Host', async () => {
+    const record = { calls: [] as unknown[] }
+    const tool = teamTools().get('team_member_manage')!
+    await expect(tool.execute({ action: 'update', targetMemberId: 'member:target', provider: 'mock', model: 'mock-large' },
+      { agent: memberManageAgent(record), callId: 'call-t2' } as never))
+      .rejects.toThrow(/expectedTargetVersion/u)
+    expect(record.calls).toHaveLength(0)
+  })
+})

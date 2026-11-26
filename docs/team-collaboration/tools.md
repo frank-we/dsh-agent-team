@@ -1,4 +1,4 @@
-# Seven-tool protocol
+# Eight-tool protocol
 
 English | [中文](tools.zh.md)
 
@@ -156,3 +156,21 @@ A committed mutation names its action (Claim created, completed, or released), r
 `transfer` takes `target` — a current Project owner's memberRef, `@Handle`, or a unique memberRef prefix, or `human` — and moves responsibility only, leaving Claims with their owners.
 
 A committed resolution names the action, the resulting status and resolution, the accountable owner, and the Claims it completed or released. A `self_acceptance_forbidden` or `accountable_owner_required` refusal names its way out from the Host's recovery registry and gains the Task's current state and accountable owner, which only the caller can read after the refusal.
+
+## `team_member_manage`
+
+`team_member_manage` has the actions `inspect` and `update`. It is the only model-facing surface that reaches another Member's model target, and the only authority behind it is a Human management grant: Project ownership, a persona, and a shared Workspace never stand in for one.
+
+`inspect` answers the caller's own active grants — grant ref, the Members each grant covers, and the fields it names — and nothing about Members no grant covers. With a `targetMemberId` it also answers that Member: the fields the manager may change, the accepted target, and the `targetVersion` to fence a write on.
+
+A target the grant covers but that cannot be updated right now answers with its `state` and no target facts, because a version certain to be refused would only teach the caller that the tool is broken. Only a `suspended` Member comes back; `inactive` and `archived` do not, so the answer names the state instead of promising a wait.
+
+`update` takes `targetMemberId`, `expectedTargetVersion`, and one intent: `clear` (drop the dedicated target and inherit the Host default) or a patch carrying `provider`/`model` together and an optional `reasoningEffort`.
+
+A patch that names only an effort still forms a dedicated target when the Member was inheriting, so it spends model authority as well: the fields a grant must cover follow what the change actually does, not only what the intent names.
+
+The answer is one of `accepted`, `unchanged` (the target already holds this value and no version moved), `conflict` (`stale-target` for the version fence, `request-collision` for a `requestId` reused with a different intent), or `rejected` with a closed reason.
+
+Authorization is decided before the outcome is classified: a manager whose grant does not cover the field a same-value patch spends is refused rather than told `unchanged`, and a refusal carries no current value. The actor never travels in the request — the Host resolves it from the calling Member's live handle.
+
+Saving writes the target and stops there: no model request runs, the target Member is not woken, and its next ordinary request uses the new target through the existing route admission.

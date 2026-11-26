@@ -14,6 +14,7 @@ import { Button, IconChevronDownOutlineRegular, Input, Menu, Modal } from '@deep
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { applicationLocaleKey, echoLocaleKey, pausedRouteKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
 import { ToolSelectionField, useMemberToolSelection } from './TeamMemberToolSelection.tsx'
+import { ManagementField, useMemberManagement } from './TeamMemberManagement.tsx'
 import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
 import createCss from './create.module.css'
@@ -236,7 +237,7 @@ type TargetProjection =
   | { readonly kind: 'ready'; readonly value: AgentTeamMemberModelTargetResult }
   | { readonly kind: 'failed'; readonly message: string }
 
-export function AgentEditorDialog({ status, workspaceId, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, subscribeChanges, loadModels, onCommitted, onClose, t }: {
+export function AgentEditorDialog({ status, workspaceId, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, loadModels, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly workspaceId: WorkspaceId
   readonly updateMember: TeamSidebarProps['updateMember']
@@ -244,6 +245,10 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
   readonly submitMemberModelTarget: TeamSidebarProps['submitMemberModelTarget']
   readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
   readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
+  readonly managementGrants: TeamSidebarProps['managementGrants']
+  readonly grantMemberManagement: TeamSidebarProps['grantMemberManagement']
+  readonly revokeMemberManagement: TeamSidebarProps['revokeMemberManagement']
+  readonly memberStatuses: readonly AgentTeamClientMemberStatus[]
   readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly onCommitted: () => Promise<void> | void
@@ -316,6 +321,15 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
   const baselineModel = projection.kind === 'ready' ? projection.value.target ?? undefined : status.member.model
   const fieldsDirty = handle.trim() !== status.member.handle || description.trim() !== status.member.description
   const modelDirty = !sameModel(model, baselineModel)
+  const management = useMemberManagement({
+    memberId,
+    workspaceId,
+    managementGrants,
+    grantMemberManagement,
+    revokeMemberManagement,
+    subscribeChanges,
+    onCommitted,
+  })
   const tools = useMemberToolSelection({
     memberId,
     workspaceId,
@@ -441,6 +455,9 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
           {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
         </div>
         <div className={createCss.editorPane}>
+          <ManagementField status={status} members={memberStatuses} projection={management.projection}
+            feedback={management.feedback} busy={management.busy} grant={management.grant} revoke={management.revoke}
+            retry={management.retry} t={t} />
           <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
           {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
         </div>

@@ -20,6 +20,10 @@ import type {
   AgentTeamMainActivity,
   AgentTeamMainMarker,
   AgentTeamMainMessage,
+  AgentTeamManagedModelPatch,
+  AgentTeamManagementField,
+  AgentTeamManagementGrant,
+  AgentTeamManagementGrantRef,
   AgentTeamMemberCapabilities,
   AgentTeamMemberId,
   AgentTeamMemberModelIntent,
@@ -292,6 +296,114 @@ export type AgentTeamSubmitMemberModelTargetResult =
   | {
       readonly kind: 'rejected'
       readonly reason: AgentTeamMemberModelSubmitRejection
+    }
+
+export interface AgentTeamManagementGrantsRequest {
+  readonly memberId: AgentTeamMemberId
+}
+
+export interface AgentTeamManagementGrantsResult {
+  readonly grants: readonly AgentTeamManagementGrant[]
+}
+
+export type AgentTeamManagementRejection =
+  | 'host-not-ready'
+  | 'binding-unresolved'
+  | 'unauthorized'
+  | 'invalid-request'
+  | 'member-not-enabled'
+  | 'target-not-allowed'
+  | 'field-not-allowed'
+  | 'grant-unknown'
+
+export interface AgentTeamGrantMemberManagementRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly managerId: AgentTeamMemberId
+  readonly updateTargets: readonly AgentTeamMemberId[]
+  readonly updateFields: readonly AgentTeamManagementField[]
+}
+
+export type AgentTeamGrantMemberManagementResult =
+  | { readonly kind: 'accepted'; readonly grant: AgentTeamManagementGrant; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged'; readonly grant: AgentTeamManagementGrant }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamManagementRejection }
+
+export interface AgentTeamRevokeMemberManagementRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly grantRef: AgentTeamManagementGrantRef
+}
+
+export type AgentTeamRevokeMemberManagementResult =
+  | { readonly kind: 'accepted'; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged' }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamManagementRejection }
+
+export interface AgentTeamManageInspectRequest {
+  readonly targetMemberId?: AgentTeamMemberId | undefined
+}
+
+export type AgentTeamManageInspectTarget =
+  | {
+      readonly kind: 'usable'
+      readonly memberId: AgentTeamMemberId
+      readonly handle: string
+      readonly state: AgentTeamAgentMember['state']
+      readonly updateFields: readonly AgentTeamManagementField[]
+      readonly target: AgentTeamMemberModelIntent
+      readonly targetVersion: AgentTeamTargetVersion
+    }
+  | {
+      readonly kind: 'unavailable'
+      readonly memberId: AgentTeamMemberId
+      readonly handle: string
+      readonly state: AgentTeamAgentMember['state']
+    }
+
+export interface AgentTeamManageInspectResult {
+  readonly managerId: AgentTeamMemberId
+  readonly grants: readonly AgentTeamManagementGrant[]
+  readonly target?: AgentTeamManageInspectTarget | undefined
+}
+
+export interface AgentTeamManagedMemberUpdateRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly targetMemberId: AgentTeamMemberId
+  readonly expectedTargetVersion: AgentTeamTargetVersion
+  readonly modelPatch: AgentTeamManagedModelPatch
+}
+
+export type AgentTeamManagedMemberUpdateRejection =
+  | 'host-not-ready'
+  | 'binding-unresolved'
+  | 'member-not-enabled'
+  | 'unauthorized'
+  | 'target-not-allowed'
+  | 'field-not-allowed'
+  | 'invalid-request'
+  | 'unsupported-configuration'
+
+export type AgentTeamManagedMemberUpdateResult =
+  | {
+      readonly kind: 'accepted'
+      readonly target: AgentTeamMemberModelIntent
+      readonly targetVersion: AgentTeamTargetVersion
+      readonly receipt: AgentTeamReceiptRef
+    }
+  | {
+      readonly kind: 'unchanged'
+      readonly target: AgentTeamMemberModelIntent
+      readonly targetVersion: AgentTeamTargetVersion
+    }
+  | {
+      readonly kind: 'conflict'
+      readonly conflictKind: 'stale-target' | 'request-collision'
+      readonly currentTarget: AgentTeamMemberModelIntent
+      readonly currentTargetVersion: AgentTeamTargetVersion
+    }
+  | {
+      readonly kind: 'rejected'
+      readonly reason: AgentTeamManagedMemberUpdateRejection
+      readonly detail?: string | undefined
     }
 
 /** Operator intent to nudge one error-stopped Member into continuing its work. */

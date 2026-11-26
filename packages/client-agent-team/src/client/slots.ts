@@ -26,6 +26,12 @@ import type {
   AgentTeamMemberResult,
   AgentTeamAddMemberResult,
   AgentTeamRecoverMemberRequest,
+  AgentTeamManagementGrantsRequest,
+  AgentTeamManagementGrantsResult,
+  AgentTeamGrantMemberManagementRequest,
+  AgentTeamGrantMemberManagementResult,
+  AgentTeamRevokeMemberManagementRequest,
+  AgentTeamRevokeMemberManagementResult,
   AgentTeamRecoverMemberResult,
   AgentTeamMembersRequest,
   AgentTeamReplyRequest,
@@ -150,6 +156,12 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     /** Unified tools write: one narrow Human-only submission whose `intent` keeps the checkbox replace apart from the
      * explicit baseline-defaults restore. Tokens are process-local, so a stale draft answers `selection-expired`. */
     submitMemberToolSelection: (request: AgentTeamMemberToolSelectionSubmission) => Promise<RemoteResult<AgentTeamSubmitMemberToolSelectionResult>>
+    /** Management authority read: the grants this Member holds, its targets and fields. A Workspace-scope wake re-reads it. */
+    managementGrants: (request: AgentTeamManagementGrantsRequest) => Promise<RemoteResult<AgentTeamManagementGrantsResult>>
+    /** Human grant write: an explicit target list and field set, never a Team-wide default. */
+    grantMemberManagement: (request: AgentTeamGrantMemberManagementRequest) => Promise<RemoteResult<AgentTeamGrantMemberManagementResult>>
+    /** Human revoke write, addressed by the grant's stable ref. */
+    revokeMemberManagement: (request: AgentTeamRevokeMemberManagementRequest) => Promise<RemoteResult<AgentTeamRevokeMemberManagementResult>>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>

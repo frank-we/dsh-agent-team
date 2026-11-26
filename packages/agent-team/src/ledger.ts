@@ -189,7 +189,28 @@ import type {
   AgentTeamUpdateProjectResult,
   AgentTeamUpdateMemberRequest,
   AgentTeamMemberModelTargetSubmittedOperation,
+  AgentTeamMemberManagementGrantedOperation,
+  AgentTeamMemberManagementRevokedOperation,
+  AgentTeamMemberManagedModelUpdatedOperation,
   AgentTeamMemberModelIntent,
+  AgentTeamModelSelection,
+  AgentTeamManagedModelPatch,
+  AgentTeamManagedMemberUpdateRejection,
+  AgentTeamManagedMemberUpdateRequest,
+  AgentTeamManagedMemberUpdateResult,
+  AgentTeamManagementField,
+  AgentTeamManageInspectRequest,
+  AgentTeamManageInspectResult,
+  AgentTeamManageInspectTarget,
+  AgentTeamManagementGrant,
+  AgentTeamManagementGrantRef,
+  AgentTeamManagementGrantsRequest,
+  AgentTeamManagementGrantsResult,
+  AgentTeamManagementRejection,
+  AgentTeamGrantMemberManagementRequest,
+  AgentTeamGrantMemberManagementResult,
+  AgentTeamRevokeMemberManagementRequest,
+  AgentTeamRevokeMemberManagementResult,
   AgentTeamReceiptRef,
   AgentTeamSubmitMemberModelTargetRequest,
   AgentTeamSubmitMemberModelTargetResult,
@@ -405,6 +426,19 @@ export interface AgentTeamAuthorizedDmRequest extends AgentTeamDmRequest {
   readonly actor: AgentTeamMemberActor
 }
 
+export interface AgentTeamAuthorizedGrantMemberManagementRequest extends AgentTeamGrantMemberManagementRequest {
+  readonly actor: AgentTeamHumanActor
+}
+
+export interface AgentTeamAuthorizedRevokeMemberManagementRequest extends AgentTeamRevokeMemberManagementRequest {
+  readonly actor: AgentTeamHumanActor
+}
+
+export interface AgentTeamAuthorizedManagedMemberUpdateRequest extends AgentTeamManagedMemberUpdateRequest {
+  readonly actor: AgentTeamMemberActor
+  readonly defaultRoute: AgentTeamModelSelection | null
+}
+
 /** Construction hooks used to make durable operation creation deterministic in tests. */
 export interface AgentTeamLedgerOptions {
   readonly operationId?: () => AgentTeamOperationId
@@ -560,6 +594,7 @@ interface Projection {
   readonly modelTargetVersions: Map<AgentTeamMemberId, number>
   /** Receipt ref of the operation that produced each Member's current model target; absent before the first acceptance. */
   readonly modelTargetReceipts: Map<AgentTeamMemberId, AgentTeamReceiptRef>
+  readonly managementGrants: Map<AgentTeamManagementGrantRef, AgentTeamManagementGrant>
   /**
    * Route admission attempts folded from the ledger's own operations, keyed by
    * attempt identity. Derived cache only: every fact re-derives on replay, and
@@ -651,7 +686,7 @@ function emptyProjection(): Projection {
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
     mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
     controlFacts: new Map(), controlFactsByMember: new Map(),
-    modelTargetVersions: new Map(), modelTargetReceipts: new Map(), routeAttempts: new Map() }
+    modelTargetVersions: new Map(), modelTargetReceipts: new Map(), managementGrants: new Map(), routeAttempts: new Map() }
 }
 
 /** Exhaustiveness guard for the closed operation union: adding a kind must update every dispatch. */
@@ -770,6 +805,20 @@ function modelTargetReceiptOf(operationId: AgentTeamOperationId): AgentTeamRecei
   return `receipt:${operationId.slice('operation:'.length)}` as AgentTeamReceiptRef
 }
 
+function managementFieldsOf(patch: AgentTeamManagedModelPatch, priorTarget: AgentTeamMemberModelIntent): readonly AgentTeamManagementField[] {
+  if (patch.kind === 'clear') return ['model']
+  const fields: AgentTeamManagementField[] = []
+  const namesRoute = patch.provider !== undefined || patch.model !== undefined
+  const formsDedicatedTarget = namesRoute || priorTarget === null
+  if (formsDedicatedTarget) fields.push('model')
+  if (patch.reasoningEffort !== undefined) fields.push('reasoningEffort')
+  return fields
+}
+
+function managementGrantRefOf(operationId: AgentTeamOperationId): AgentTeamManagementGrantRef {
+  return `grant:${operationId.slice('operation:'.length)}` as AgentTeamManagementGrantRef
+}
+
 /** The operation a target receipt names, so a reader can order the acceptance it records. */
 export function modelTargetOperationOf(receipt: AgentTeamReceiptRef): AgentTeamOperationId | undefined {
   const prefix = 'receipt:'
@@ -818,6 +867,18 @@ export interface AgentTeamAuthorizedToolSelectionRequest extends AgentTeamSubmit
 export type AgentTeamSubmitMemberModelTargetOutcome =
   | (Extract<AgentTeamSubmitMemberModelTargetResult, { readonly kind: 'accepted' }> & { readonly operationReceipt: AgentTeamOperationReceipt })
   | Extract<AgentTeamSubmitMemberModelTargetResult, { readonly kind: 'unchanged' | 'conflict' | 'rejected' }>
+
+export type AgentTeamGrantMemberManagementOutcome =
+  | { readonly kind: 'accepted'; readonly grant: AgentTeamManagementGrant; readonly operationReceipt: AgentTeamOperationReceipt }
+  | Extract<AgentTeamGrantMemberManagementResult, { readonly kind: 'unchanged' | 'rejected' }>
+
+export type AgentTeamRevokeMemberManagementOutcome =
+  | { readonly kind: 'accepted'; readonly operationReceipt: AgentTeamOperationReceipt }
+  | Extract<AgentTeamRevokeMemberManagementResult, { readonly kind: 'unchanged' | 'rejected' }>
+
+export type AgentTeamManagedMemberUpdateOutcome =
+  | (Extract<AgentTeamManagedMemberUpdateResult, { readonly kind: 'accepted' }> & { readonly operationReceipt: AgentTeamOperationReceipt })
+  | Extract<AgentTeamManagedMemberUpdateResult, { readonly kind: 'unchanged' | 'conflict' | 'rejected' }>
 
 
 
@@ -1313,6 +1374,262 @@ export class AgentTeamLedger {
       kind: 'conflict',
       currentTarget: current === undefined ? null : modelTargetOf(current),
       currentTargetVersion: (this.state.modelTargetVersions.get(request.memberId) ?? 0) as AgentTeamTargetVersion,
+    }
+  }
+
+
+  managementGrants(request: AgentTeamManagementGrantsRequest): AgentTeamManagementGrantsResult {
+    const grants: AgentTeamManagementGrant[] = []
+    for (const grant of this.state.managementGrants.values()) {
+      if (grant.managerId === request.memberId) grants.push(this.freezeGrant(grant))
+    }
+    return Object.freeze({ grants: Object.freeze(grants) })
+  }
+
+  private freezeGrant(grant: AgentTeamManagementGrant): AgentTeamManagementGrant {
+    return Object.freeze({
+      grantRef: grant.grantRef,
+      managerId: grant.managerId,
+      updateTargets: Object.freeze([...grant.updateTargets]),
+      updateFields: Object.freeze([...grant.updateFields]),
+    })
+  }
+
+  private sameGrantScope(
+    grant: AgentTeamManagementGrant,
+    request: { readonly managerId: AgentTeamMemberId; readonly updateTargets: readonly AgentTeamMemberId[]; readonly updateFields: readonly AgentTeamManagementField[] },
+  ): boolean {
+    return grant.managerId === request.managerId
+      && isDeepStrictEqual([...grant.updateTargets].sort(), [...request.updateTargets].sort())
+      && isDeepStrictEqual([...grant.updateFields].sort(), [...request.updateFields].sort())
+  }
+
+  private grantScopeRejection(
+    request: { readonly managerId: AgentTeamMemberId; readonly updateTargets: readonly AgentTeamMemberId[]; readonly updateFields: readonly AgentTeamManagementField[] },
+  ): AgentTeamManagementRejection | undefined {
+    const manager = this.state.members.get(request.managerId)
+    if (manager === undefined) return 'binding-unresolved'
+    if (manager.state !== 'enabled') return 'member-not-enabled'
+    if (request.updateTargets.length === 0 || request.updateFields.length === 0) return 'invalid-request'
+    if (new Set(request.updateTargets).size !== request.updateTargets.length) return 'invalid-request'
+    if (new Set(request.updateFields).size !== request.updateFields.length) return 'invalid-request'
+    const human = this.initialization().data.humanMemberId
+    for (const field of request.updateFields) {
+      if (field !== 'model' && field !== 'reasoningEffort') return 'field-not-allowed'
+    }
+    for (const targetId of request.updateTargets) {
+      const target = this.state.members.get(targetId)
+      if (target === undefined || target.state !== 'enabled' || targetId === request.managerId || targetId === human) return 'target-not-allowed'
+    }
+    return undefined
+  }
+
+  async grantMemberManagement(request: AgentTeamAuthorizedGrantMemberManagementRequest): Promise<AgentTeamLedgerResult<AgentTeamGrantMemberManagementOutcome>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) return this.resolved(this.grantReplayOutcome(existing, request))
+      this.assertHumanActor(request.actor)
+      const rejection = this.grantScopeRejection(request)
+      if (rejection !== undefined) return this.committed({ kind: 'rejected' as const, reason: rejection })
+      for (const grant of this.state.managementGrants.values()) {
+        if (this.sameGrantScope(grant, request)) return this.committed({ kind: 'unchanged' as const, grant: this.freezeGrant(grant) })
+      }
+      const base = this.operationBase(request, this.nextSequence())
+      const grant: AgentTeamManagementGrant = Object.freeze({
+        grantRef: managementGrantRefOf(base.operationId),
+        managerId: request.managerId,
+        updateTargets: Object.freeze([...request.updateTargets]),
+        updateFields: Object.freeze([...request.updateFields]),
+      })
+      const operation: AgentTeamMemberManagementGrantedOperation = Object.freeze({
+        ...base, kind: 'team/member-management-granted', data: Object.freeze({ grant }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({ kind: 'accepted' as const, grant: this.freezeGrant(grant), operationReceipt: this.receipt(operation) })
+    })
+  }
+
+  private grantReplayOutcome(operation: AgentTeamOperation, request: AgentTeamAuthorizedGrantMemberManagementRequest): AgentTeamGrantMemberManagementOutcome {
+    if (operation.kind === 'team/member-management-granted' && operation.actor.kind === 'human'
+      && this.sameGrantScope(operation.data.grant, request)) {
+      return {
+        kind: 'accepted',
+        grant: this.freezeGrant(operation.data.grant),
+        operationReceipt: this.receipt(operation),
+      }
+    }
+    this.throwRequestCollision(request.requestId)
+  }
+
+  async revokeMemberManagement(request: AgentTeamAuthorizedRevokeMemberManagementRequest): Promise<AgentTeamLedgerResult<AgentTeamRevokeMemberManagementOutcome>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) return this.resolved(this.revokeReplayOutcome(existing, request))
+      this.assertHumanActor(request.actor)
+      const grant = this.state.managementGrants.get(request.grantRef)
+      if (grant === undefined) return this.committed({ kind: 'rejected' as const, reason: 'grant-unknown' as const })
+      const base = this.operationBase(request, this.nextSequence())
+      const operation: AgentTeamMemberManagementRevokedOperation = Object.freeze({
+        ...base, kind: 'team/member-management-revoked',
+        data: Object.freeze({ grantRef: request.grantRef, managerId: grant.managerId, updateTargets: Object.freeze([...grant.updateTargets]) }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({ kind: 'accepted' as const, operationReceipt: this.receipt(operation) })
+    })
+  }
+
+  private revokeReplayOutcome(operation: AgentTeamOperation, request: AgentTeamAuthorizedRevokeMemberManagementRequest): AgentTeamRevokeMemberManagementOutcome {
+    if (operation.kind === 'team/member-management-revoked' && operation.actor.kind === 'human'
+      && operation.data.grantRef === request.grantRef) {
+      return { kind: 'accepted', operationReceipt: this.receipt(operation) }
+    }
+    this.throwRequestCollision(request.requestId)
+  }
+
+  managedMemberInspect(actor: AgentTeamMemberActor, request: AgentTeamManageInspectRequest): AgentTeamManageInspectResult {
+    const manager = this.assertMemberActor(actor)
+    const grants: AgentTeamManagementGrant[] = []
+    for (const grant of this.state.managementGrants.values()) {
+      if (grant.managerId === manager.memberId) grants.push(this.freezeGrant(grant))
+    }
+    const targetId = request.targetMemberId
+    if (targetId === undefined) return Object.freeze({ managerId: manager.memberId, grants: Object.freeze(grants) })
+    const covering = grants.filter(grant => grant.updateTargets.includes(targetId))
+    const target = this.state.members.get(targetId)
+    if (target === undefined || covering.length === 0) return Object.freeze({ managerId: manager.memberId, grants: Object.freeze(grants) })
+    if (target.state !== 'enabled') {
+      return Object.freeze({
+        managerId: manager.memberId,
+        grants: Object.freeze(grants),
+        target: Object.freeze({ kind: 'unavailable' as const, memberId: target.memberId, handle: target.handle, state: target.state }),
+      })
+    }
+    const fields: AgentTeamManagementField[] = []
+    for (const grant of covering) for (const field of grant.updateFields) if (!fields.includes(field)) fields.push(field)
+    return Object.freeze({
+      managerId: manager.memberId,
+      grants: Object.freeze(grants),
+      target: Object.freeze({
+        kind: 'usable' as const,
+        memberId: target.memberId,
+        handle: target.handle,
+        state: target.state,
+        updateFields: Object.freeze(fields),
+        target: modelTargetOf(target),
+        targetVersion: (this.state.modelTargetVersions.get(targetId) ?? 0) as AgentTeamTargetVersion,
+      }),
+    })
+  }
+
+  private composeManagedTarget(
+    prior: AgentTeamMemberModelIntent,
+    patch: AgentTeamManagedModelPatch,
+    defaultRoute: AgentTeamModelSelection | null,
+  ): { readonly kind: 'composed'; readonly target: AgentTeamMemberModelIntent }
+    | { readonly kind: 'rejected'; readonly reason: AgentTeamManagedMemberUpdateRejection; readonly detail: string } {
+    if (patch.kind === 'clear') return { kind: 'composed', target: null }
+    const hasProvider = patch.provider !== undefined && patch.provider.trim() !== ''
+    const hasModel = patch.model !== undefined && patch.model.trim() !== ''
+    if (hasProvider !== hasModel) {
+      return { kind: 'rejected', reason: 'invalid-request', detail: 'a model patch carries provider and model together or not at all' }
+    }
+    if (!hasProvider && patch.reasoningEffort === undefined) {
+      return { kind: 'rejected', reason: 'invalid-request', detail: 'the model patch changes nothing' }
+    }
+    const route = hasProvider ? { provider: patch.provider as string, model: patch.model as string } : (prior ?? defaultRoute)
+    if (route === null) {
+      return { kind: 'rejected', reason: 'unsupported-configuration', detail: 'the target inherits a Host default route this Host cannot resolve' }
+    }
+    const sameRoute = prior !== null && prior.provider === route.provider && prior.model === route.model
+    const effort = patch.reasoningEffort !== undefined ? patch.reasoningEffort : (sameRoute ? prior.reasoningEffort : undefined)
+    const target: AgentTeamModelSelection = effort === undefined
+      ? { provider: route.provider, model: route.model }
+      : { provider: route.provider, model: route.model, reasoningEffort: effort }
+    return { kind: 'composed', target: Object.freeze(target) }
+  }
+
+  async submitManagedMemberUpdate(request: AgentTeamAuthorizedManagedMemberUpdateRequest): Promise<AgentTeamLedgerResult<AgentTeamManagedMemberUpdateOutcome>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) return this.resolved(this.managedUpdateReplayOutcome(existing, request))
+      const manager = this.assertMemberActor(request.actor)
+      const target = this.state.members.get(request.targetMemberId)
+      if (target === undefined) return this.committed({ kind: 'rejected' as const, reason: 'binding-unresolved' as const })
+      if (target.state !== 'enabled') return this.committed({ kind: 'rejected' as const, reason: 'member-not-enabled' as const })
+      if (request.targetMemberId === manager.memberId || request.targetMemberId === this.initialization().data.humanMemberId) {
+        return this.committed({ kind: 'rejected' as const, reason: 'target-not-allowed' as const })
+      }
+      const prior = modelTargetOf(target)
+      const spent = managementFieldsOf(request.modelPatch, prior)
+      const covering = [...this.state.managementGrants.values()].filter(grant => grant.managerId === manager.memberId
+        && grant.updateTargets.includes(request.targetMemberId) && spent.every(field => grant.updateFields.includes(field)))
+      if (covering.length === 0) {
+        const coversTarget = [...this.state.managementGrants.values()]
+          .some(grant => grant.managerId === manager.memberId && grant.updateTargets.includes(request.targetMemberId))
+        return this.committed({ kind: 'rejected' as const, reason: coversTarget ? 'field-not-allowed' as const : 'target-not-allowed' as const })
+      }
+      const composed = this.composeManagedTarget(prior, request.modelPatch, request.defaultRoute)
+      if (composed.kind === 'rejected') return this.committed({ kind: 'rejected' as const, reason: composed.reason, detail: composed.detail })
+      const currentVersion = this.state.modelTargetVersions.get(request.targetMemberId) ?? 0
+      if (request.expectedTargetVersion !== currentVersion) {
+        return this.committed({
+          kind: 'conflict' as const, conflictKind: 'stale-target' as const,
+          currentTarget: prior, currentTargetVersion: currentVersion as AgentTeamTargetVersion,
+        })
+      }
+      if (isDeepStrictEqual(prior, composed.target)) {
+        return this.committed({ kind: 'unchanged' as const, target: prior, targetVersion: currentVersion as AgentTeamTargetVersion })
+      }
+      const targetVersion = currentVersion + 1
+      const base = this.operationBase(request, this.nextSequence())
+      const operation: AgentTeamMemberManagedModelUpdatedOperation = Object.freeze({
+        ...base, kind: 'team/member-managed-model-updated',
+        data: Object.freeze({
+          member: this.memberWithModel(target, composed.target),
+          managerId: manager.memberId,
+          grantRefs: Object.freeze(covering.map(grant => grant.grantRef)),
+          intent: Object.freeze({
+            expectedTargetVersion: request.expectedTargetVersion,
+            patch: Object.freeze({ ...request.modelPatch }) as AgentTeamManagedModelPatch,
+          }),
+          targetVersion,
+          receipt: modelTargetReceiptOf(base.operationId),
+        }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({
+        kind: 'accepted' as const,
+        target: composed.target,
+        targetVersion: targetVersion as AgentTeamTargetVersion,
+        receipt: modelTargetReceiptOf(operation.operationId),
+        operationReceipt: this.receipt(operation),
+      })
+    })
+  }
+
+  private managedUpdateReplayOutcome(operation: AgentTeamOperation, request: AgentTeamAuthorizedManagedMemberUpdateRequest): AgentTeamManagedMemberUpdateOutcome {
+    const current = this.state.members.get(request.targetMemberId)
+    if (operation.kind === 'team/member-managed-model-updated' && operation.actor.kind === 'member'
+      && operation.actor.memberId === request.actor.memberId
+      && operation.data.member.memberId === request.targetMemberId
+      && operation.data.intent.expectedTargetVersion === request.expectedTargetVersion
+      && isDeepStrictEqual(operation.data.intent.patch, request.modelPatch)) {
+      return {
+        kind: 'accepted',
+        target: modelTargetOf(operation.data.member),
+        targetVersion: operation.data.targetVersion as AgentTeamTargetVersion,
+        receipt: operation.data.receipt,
+        operationReceipt: this.receipt(operation),
+      }
+    }
+    return {
+      kind: 'conflict',
+      conflictKind: 'request-collision',
+      currentTarget: current === undefined ? null : modelTargetOf(current),
+      currentTargetVersion: (this.state.modelTargetVersions.get(request.targetMemberId) ?? 0) as AgentTeamTargetVersion,
     }
   }
 
@@ -4160,6 +4477,21 @@ export class AgentTeamLedger {
       case 'team/rules-version-adopted':
         // Later records validate differently; no projection anybody reads changes.
         return []
+      case 'team/member-management-granted':
+      case 'team/member-management-revoked': {
+        const scopes: AgentTeamChangeScope[] = []
+        const involved = operation.kind === 'team/member-management-granted'
+          ? [operation.data.grant.managerId, ...operation.data.grant.updateTargets]
+          : [operation.data.managerId, ...operation.data.updateTargets]
+        for (const memberId of involved) {
+          for (const workspaceId of this.state.participations.get(memberId) ?? []) {
+            if (!scopes.some(existing => existing.kind === 'workspace' && existing.workspaceId === workspaceId)) scopes.push({ kind: 'workspace', workspaceId })
+          }
+        }
+        return scopes
+      }
+      case 'team/member-managed-model-updated':
+        return this.memberWorkspaceScopes(operation.data.member.memberId)
       case 'team/route-admission-prepared':
       case 'team/route-admission-stopped':
       case 'team/route-migration-committed':
@@ -4288,6 +4620,9 @@ export class AgentTeamLedger {
       case 'team/member-binding-replaced':
       case 'team/member-binding-retired':
       case 'team/member-binding-recycled':
+      case 'team/member-management-granted':
+      case 'team/member-management-revoked':
+      case 'team/member-managed-model-updated':
         return []
       default:
         return assertUnhandledKind(operation)
@@ -4643,6 +4978,66 @@ export class AgentTeamLedger {
       // must be exactly the next one this Member's target sequence produced.
       if (!isDeepStrictEqual(modelTargetOf(operation.data.member), operation.data.model)) throw new Error('invalid model target submission')
       if (operation.data.targetVersion !== (projection.modelTargetVersions.get(operation.data.member.memberId) ?? 0) + 1) throw new Error('invalid model target version')
+      return
+    }
+    if (operation.kind === 'team/member-management-granted') {
+      assertHuman()
+      const grant = operation.data.grant
+      const manager = projection.members.get(grant.managerId)
+      if (manager === undefined || manager.state !== 'enabled' || projection.managementGrants.has(grant.grantRef)) throw new Error('invalid management grant')
+      if (grant.updateTargets.length === 0 || grant.updateFields.length === 0
+        || new Set(grant.updateTargets).size !== grant.updateTargets.length
+        || new Set(grant.updateFields).size !== grant.updateFields.length) throw new Error('invalid management grant scope')
+      for (const field of grant.updateFields) if (field !== 'model' && field !== 'reasoningEffort') throw new Error('invalid management grant field')
+      for (const targetId of grant.updateTargets) {
+        const target = projection.members.get(targetId)
+        if (target === undefined || target.state !== 'enabled' || targetId === grant.managerId || targetId === humanMemberId) throw new Error('invalid management grant target')
+      }
+      return
+    }
+    if (operation.kind === 'team/member-management-revoked') {
+      assertHuman()
+      const revoked = projection.managementGrants.get(operation.data.grantRef)
+      if (revoked === undefined || revoked.managerId !== operation.data.managerId
+        || !isDeepStrictEqual([...revoked.updateTargets].sort(), [...operation.data.updateTargets].sort())) {
+        throw new Error('management revocation names no active grant')
+      }
+      return
+    }
+    if (operation.kind === 'team/member-managed-model-updated') {
+      const manager = assertMember()
+      const { member, intent } = operation.data
+      if (operation.data.managerId !== manager.memberId) throw new Error('invalid managed update manager')
+      const prior = projection.members.get(member.memberId)
+      if (prior === undefined || member.memberId === manager.memberId || member.memberId === humanMemberId) throw new Error('invalid managed update target')
+      if (member.state !== prior.state || member.sessionId !== prior.sessionId || member.workspaceId !== prior.workspaceId
+        || member.handle !== prior.handle || member.description !== prior.description
+        || member.presetId !== prior.presetId || member.privateMemoryPath !== prior.privateMemoryPath
+        || !isDeepStrictEqual(member.toolSelection, prior.toolSelection)) throw new Error('invalid managed update acceptance')
+      const priorTargetForFields = modelTargetOf(prior)
+      const spent = managementFieldsOf(intent.patch, priorTargetForFields)
+      if (operation.data.grantRefs.length === 0) throw new Error('managed update spent no grant')
+      for (const grantRef of operation.data.grantRefs) {
+        const grant = projection.managementGrants.get(grantRef)
+        if (grant === undefined || grant.managerId !== manager.memberId || !grant.updateTargets.includes(member.memberId)
+          || !spent.every(field => grant.updateFields.includes(field))) throw new Error('managed update lacks an active grant')
+      }
+      if (operation.data.targetVersion !== (projection.modelTargetVersions.get(member.memberId) ?? 0) + 1) throw new Error('invalid managed update version')
+      const priorTarget = modelTargetOf(prior)
+      const accepted = modelTargetOf(member)
+      if (intent.patch.kind === 'clear') {
+        if (accepted !== null) throw new Error('invalid managed update acceptance')
+      } else if (accepted === null) {
+        throw new Error('invalid managed update acceptance')
+      } else if (intent.patch.provider !== undefined) {
+        if (accepted.provider !== intent.patch.provider || accepted.model !== intent.patch.model) throw new Error('invalid managed update acceptance')
+        const sameRoute = priorTarget !== null && priorTarget.provider === intent.patch.provider && priorTarget.model === intent.patch.model
+        const expectedEffort = intent.patch.reasoningEffort !== undefined ? intent.patch.reasoningEffort : (sameRoute ? priorTarget.reasoningEffort : undefined)
+        if (accepted.reasoningEffort !== expectedEffort) throw new Error('invalid managed update effort')
+      } else {
+        if (priorTarget !== null && (accepted.provider !== priorTarget.provider || accepted.model !== priorTarget.model)) throw new Error('invalid managed update route')
+        if (accepted.reasoningEffort !== intent.patch.reasoningEffort) throw new Error('invalid managed update effort')
+      }
       return
     }
     if (operation.kind === 'team/project-member-added') {
@@ -5650,6 +6045,20 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-model-target-submitted') {
+      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.modelTargetVersions.set(operation.data.member.memberId, operation.data.targetVersion)
+      target.modelTargetReceipts.set(operation.data.member.memberId, operation.data.receipt)
+      return
+    }
+    if (operation.kind === 'team/member-management-granted') {
+      target.managementGrants.set(operation.data.grant.grantRef, operation.data.grant)
+      return
+    }
+    if (operation.kind === 'team/member-management-revoked') {
+      target.managementGrants.delete(operation.data.grantRef)
+      return
+    }
+    if (operation.kind === 'team/member-managed-model-updated') {
       target.members.set(operation.data.member.memberId, operation.data.member)
       target.modelTargetVersions.set(operation.data.member.memberId, operation.data.targetVersion)
       target.modelTargetReceipts.set(operation.data.member.memberId, operation.data.receipt)

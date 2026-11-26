@@ -19,7 +19,9 @@ import type {
   AgentTeamThreadFact,
   AgentTeamThreadRef,
   AgentTeamThreadTaskCard,
+  AgentTeamTargetVersion,
 } from '@contexera/dsh-agent-team/types'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { MAIN_ENTRY_SCHEMA, MAIN_STANDING_SCHEMA, mainEntryLine, mainEntryView, standingView } from './main-stream.ts'
 import { budgetReading, fitsReadingBudget, readingCapacity, messagePartText, MESSAGE_PART_SCHEMA, type MessagePart } from './reading-budget.ts'
@@ -1469,6 +1471,148 @@ const teamView = defineTool({
   },
 })
 
+const teamMemberManage = defineTool({
+  name: 'team_member_manage',
+  description: 'Work with the management authority the Human granted you over other Members. inspect answers your own active grants and, when a grant covers targetMemberId, that Member\'s accepted model target, its targetVersion, and the fields you may change; an uncovered target is answered without its facts, because a grant is the only way to see them. update changes one covered Member\'s model target: nothing here is implied by Project ownership, persona, or a shared Workspace, and you can never manage yourself or the Human. Send either clear (drop the dedicated target and inherit the Host default) or a patch: provider and model together or not at all, reasoningEffort on its own or beside a route, and at least one of them. An unstated effort is kept when the route stays and takes the provider default when the route changes; a clear removes the effort with the route. A target your grant covers but that cannot be updated right now answers inspect with its state and no targetVersion: do not send an update then — only a suspended Member comes back, so wait for that one and ask the Human about any other state. Pass expectedTargetVersion from your inspect read: a target that moved since answers conflict, and a requestId reused with a different intent answers a collision rather than a second write. Saving never wakes or calls the target Member; the next ordinary request it makes uses the new target.',
+  parameters: {
+    action: { type: 'string', required: true, enum: ['inspect', 'update'] },
+    targetMemberId: { type: 'string', description: "The Member you hold a grant covering, as a full branded Member ref ('member:' prefix) or an unambiguous 6+ hex abbreviation. inspect without it answers your own grants only; update requires it." },
+    requestId: { type: 'string', description: 'update only, optional: the operation identity a retry reuses. Omit it and the Host derives one from this call, so a plain retry becomes a new intent; pass the value a previous result reported to replay that acceptance instead of applying a second change.' },
+    expectedTargetVersion: { type: 'number', description: 'update only, required: the targetVersion you read before composing this change. A different current version answers conflict with the current target and version, and you must re-read before trying again.' },
+    clear: { type: 'boolean', description: 'update only: drop the dedicated model target so the Member inherits the Host default again. Takes no provider, model, or reasoningEffort.' },
+    provider: { type: 'string', description: 'update only: the route provider, together with model. A provider without a model (or the reverse) is refused rather than half-applied.' },
+    model: { type: 'string', description: 'update only: the provider-owned model id, together with provider.' },
+    reasoningEffort: { type: 'string', description: 'update only: the adapter-owned effort for the resolved route. On its own it rides the target\'s current route (or the Host default it inherits); beside a route it sets that route\'s effort.' },
+  },
+  output: {
+    schema: { type: 'object', additionalProperties: false, properties: {
+      kind: { type: 'string', required: true }, managerId: { type: 'string' },
+      grants: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+        grantRef: { type: 'string', required: true }, managerId: { type: 'string', required: true },
+        updateTargets: { type: 'array', items: { type: 'string' } }, updateFields: { type: 'array', items: { type: 'string' } },
+      } } },
+      target: { type: 'object', additionalProperties: false, properties: {
+        memberId: { type: 'string', required: true }, handle: { type: 'string', required: true },
+        state: { type: 'string' }, unavailable: { type: 'boolean' },
+        updateFields: { type: 'array', items: { type: 'string' } },
+        provider: { type: 'string' }, model: { type: 'string' }, reasoningEffort: { type: 'string' }, inherits: { type: 'boolean' },
+        targetVersion: { type: 'number' },
+      } },
+      requestId: { type: 'string' }, targetVersion: { type: 'number' }, receipt: { type: 'string' },
+      provider: { type: 'string' }, model: { type: 'string' }, reasoningEffort: { type: 'string' }, inherits: { type: 'boolean' },
+      conflictKind: { type: 'string' }, reason: { type: 'string' }, detail: { type: 'string' },
+      currentTargetVersion: { type: 'number' }, currentProvider: { type: 'string' }, currentModel: { type: 'string' }, currentReasoningEffort: { type: 'string' },
+    } },
+    render: (args, value) => {
+      const routeLine = (prefix: string, provider: string | undefined, model: string | undefined, effort: string | undefined, inherits: boolean | undefined): string =>
+        inherits === true ? `${prefix}: inheriting the Host default` : `${prefix}: ${provider ?? '?'}/${model ?? '?'}${effort === undefined ? '' : ` (effort ${effort})`}`
+      if (value.kind === 'inspect') {
+        const grants = value.grants ?? []
+        const lines = [`Your management grants — ${grants.length === 0 ? 'none: you hold no authority over any Member' : `${grants.length} active`}`]
+        for (const grant of grants) {
+          lines.push(`${grant.grantRef} · fields ${(grant.updateFields ?? []).join(', ')} · targets ${(grant.updateTargets ?? []).join(', ')}`)
+        }
+        const target = value.target
+        if (target !== undefined && target.unavailable === true) {
+          // Covered but not updatable. Only a suspended Member can come back, so telling
+          // every state to "wait until it is enabled again" would send two of the three
+          // down a path that never opens.
+          lines.push(target.state === 'suspended'
+            ? `${target.handle} (${target.memberId}) is suspended — your grant covers it; an update is refused until it is enabled again, so wait or ask the Human.`
+            : `${target.handle} (${target.memberId}) is ${target.state ?? 'not enabled'} and cannot be enabled again — your grant still covers it, but choose a different target or ask the Human to handle this one.`)
+        } else if (target !== undefined) {
+          lines.push(`${target.handle} (${target.memberId}) · you may change ${(target.updateFields ?? []).join(', ')}`)
+          lines.push(routeLine('current target', target.provider, target.model, target.reasoningEffort, target.inherits))
+          lines.push(`targetVersion ${target.targetVersion ?? 0} — pass it as expectedTargetVersion when you update`)
+        } else if (args.targetMemberId !== undefined) {
+          lines.push(`No grant of yours covers ${String(args.targetMemberId)}: its target facts stay private to holders of a covering grant.`)
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      }
+      if (value.kind === 'accepted') {
+        return [{ type: 'text', text: [
+          `Accepted — ${routeLine('target', value.provider, value.model, value.reasoningEffort, value.inherits)}`,
+          `targetVersion ${value.targetVersion ?? 0}${value.requestId === undefined ? '' : ` · requestId ${value.requestId}`}`,
+          'Recorded only: the target Member is not woken or called. Its next ordinary request uses this target.',
+        ].join('\n') }]
+      }
+      if (value.kind === 'unchanged') {
+        return [{ type: 'text', text: `Unchanged — the target already holds this value; nothing was written and targetVersion stays ${value.targetVersion ?? 0}.` }]
+      }
+      if (value.kind === 'conflict') {
+        const lines = [value.conflictKind === 'request-collision'
+          ? `Conflict — requestId ${value.requestId ?? ''} already recorded a different intent.`
+          : `Conflict — the target moved since your read (current targetVersion ${value.currentTargetVersion ?? 0}).`]
+        lines.push(routeLine('current target', value.currentProvider, value.currentModel, value.currentReasoningEffort, undefined))
+        lines.push('Read it again with action=inspect and compose a new intent; do not resend the old one.')
+        return [{ type: 'text', text: lines.join('\n') }]
+      }
+      return [{ type: 'text', text: `Rejected — ${value.reason ?? 'refused'}${value.detail === undefined ? '' : `: ${value.detail}`}` }]
+    },
+  },
+  async execute(rawArgs, exec) {
+    const agent = exec.agent
+    if (agent === undefined) throw new Error('team_member_manage requires an Agent session')
+    const args = rawArgs as Record<string, unknown>
+    const host = service(agent)
+    const action = args.action
+    const target = typeof args.targetMemberId === 'string' ? args.targetMemberId as AgentTeamMemberId : undefined
+    if (action === 'inspect') {
+      const inspected = host.manageMemberForAgent(agent, target === undefined ? {} : { targetMemberId: target })
+      const targetView = inspected.target
+      return {
+        kind: 'inspect', managerId: inspected.managerId,
+        grants: inspected.grants.map(grant => ({ grantRef: grant.grantRef, managerId: grant.managerId,
+          updateTargets: [...grant.updateTargets], updateFields: [...grant.updateFields] })),
+        ...(targetView === undefined ? {} : { target: targetView.kind === 'unavailable'
+          ? { memberId: targetView.memberId, handle: targetView.handle, state: targetView.state, unavailable: true }
+          : {
+            memberId: targetView.memberId, handle: targetView.handle, state: targetView.state, unavailable: false,
+            updateFields: [...targetView.updateFields],
+            ...(targetView.target === null ? { inherits: true } : { inherits: false, provider: targetView.target.provider, model: targetView.target.model,
+              ...(targetView.target.reasoningEffort === undefined ? {} : { reasoningEffort: targetView.target.reasoningEffort }) }),
+            targetVersion: targetView.targetVersion as unknown as number,
+          } }),
+      }
+    }
+    if (action === 'update') {
+      if (target === undefined) throw new Error('team_member_manage update needs targetMemberId — inspect without it answers your own grants only.')
+      if (typeof args.expectedTargetVersion !== 'number') {
+        throw new Error('team_member_manage update needs expectedTargetVersion from your inspect read: without it the Host cannot tell a fresh target from one that moved under you.')
+      }
+      const clear = args.clear === true
+      const provider = typeof args.provider === 'string' && args.provider.trim() !== '' ? args.provider : undefined
+      const model = typeof args.model === 'string' && args.model.trim() !== '' ? args.model : undefined
+      const effort = typeof args.reasoningEffort === 'string' && args.reasoningEffort.trim() !== '' ? args.reasoningEffort : undefined
+      if (clear && (provider !== undefined || model !== undefined || effort !== undefined)) {
+        throw new Error('team_member_manage clear takes no provider, model, or reasoningEffort: clearing drops the route together with its effort, so send one intent or the other.')
+      }
+      const patch = clear
+        ? { kind: 'clear' as const }
+        : { kind: 'patch' as const, ...(provider === undefined ? {} : { provider }), ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { reasoningEffort: effort as ReasoningEffortId }) }
+      const supplied = typeof args.requestId === 'string' && args.requestId.trim() !== '' ? args.requestId as AgentTeamRequestId : requestId(agent.id, exec.callId)
+      const result = await host.submitManagedMemberUpdate(agent, {
+        requestId: supplied, targetMemberId: target, expectedTargetVersion: args.expectedTargetVersion as AgentTeamTargetVersion, modelPatch: patch,
+      })
+      if (result.kind === 'accepted' || result.kind === 'unchanged') {
+        const accepted = result.target
+        return { kind: result.kind, requestId: supplied, targetVersion: result.targetVersion as unknown as number,
+          ...(result.kind === 'accepted' ? { receipt: result.receipt as unknown as string } : {}),
+          ...(accepted === null ? { inherits: true } : { inherits: false, provider: accepted.provider, model: accepted.model,
+            ...(accepted.reasoningEffort === undefined ? {} : { reasoningEffort: accepted.reasoningEffort }) }) }
+      }
+      if (result.kind === 'conflict') {
+        return { kind: 'conflict', requestId: supplied, conflictKind: result.conflictKind, currentTargetVersion: result.currentTargetVersion as unknown as number,
+          ...(result.currentTarget === null ? { inherits: true } : { currentProvider: result.currentTarget.provider, currentModel: result.currentTarget.model,
+            ...(result.currentTarget.reasoningEffort === undefined ? {} : { currentReasoningEffort: result.currentTarget.reasoningEffort }) }),
+        }
+      }
+      return { kind: 'rejected', requestId: supplied, reason: result.reason, ...(result.detail === undefined ? {} : { detail: result.detail }) }
+    }
+    throw new Error(`team_member_manage action '${String(action)}' is not open in this version: inspect and update are implemented, and create or maxTokens are refused here rather than quietly ignored.`)
+  },
+})
+
 export function apply(ctx: Context): void {
   ctx.tools.register(teamInbox)
   ctx.tools.register(teamThread)
@@ -1476,5 +1620,6 @@ export function apply(ctx: Context): void {
   ctx.tools.register(teamMessage)
   ctx.tools.register(teamDm)
   ctx.tools.register(teamTask)
+  ctx.tools.register(teamMemberManage)
   ctx.tools.register(teamView)
 }
