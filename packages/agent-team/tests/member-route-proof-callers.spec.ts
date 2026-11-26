@@ -27,6 +27,7 @@ import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-j
 import { join } from 'node:path'
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
 import { bootMemberHarness, requestId, textResponse, type MemberBootResult } from './helpers/member-boot.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 import { committedMigrationProven } from '../src/member-route-admission.ts'
 import type { AgentTeamMemberId, AgentTeamModelSelection } from '../src/types.ts'
 
@@ -1593,8 +1594,7 @@ describe('M05 rework: the continuation chain rechecks its owner after every star
       suspended = true
       hold.resolve()
       await adding
-      const handles = (harness.ctx.agentTeam as unknown as { handles: Map<string, unknown> }).handles
-      expect(handles.has(target.memberId as never),
+      expect(originExecutionFixture(harness.ctx.agentTeam, target.memberId).read() !== undefined,
         'a Member suspended while its activation attached must not get a handle').toBe(false)
       expect(suspended).toBe(true)
     } finally {
@@ -2203,8 +2203,7 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
       const agents = harness.ctx.agents as unknown as { get: (id: string) => unknown }
       expect(agents.get(target.sessionId) === undefined,
         'a revoked setup must not leave its published Agent behind for a successor to trip over').toBe(true)
-      const handles = (harness.ctx.agentTeam as unknown as { handles: Map<string, unknown> }).handles
-      expect(handles.has(target.memberId as never),
+      expect(originExecutionFixture(harness.ctx.agentTeam, target.memberId).read() !== undefined,
         'a Member suspended inside its own setup never gets a handle').toBe(false)
       expect(diagnosticOf({ team: harness.ctx.agentTeam, memberId: target.memberId } as unknown as Journey),
         'a withdrawn lease owns no activation diagnostic').toBe(undefined)
@@ -2282,8 +2281,7 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
       const target = harness.ctx.agentTeam.members().at(-1)!.member
       // The cleanup ran (no handle, no live Agent) and the real failure still
       // belongs to the current enabled Member and its recorded Session.
-      const handles = (harness.ctx.agentTeam as unknown as { handles: Map<string, unknown> }).handles
-      expect(handles.has(target.memberId as never)).toBe(false)
+      expect(originExecutionFixture(harness.ctx.agentTeam, target.memberId).read() !== undefined).toBe(false)
       expect(harness.ctx.agents.get(target.sessionId as never)).toBeUndefined()
       const diagnostic = harness.ctx.agentTeam.members()
         .find(entry => entry.member.memberId === target.memberId)!.diagnostic
@@ -2360,8 +2358,7 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
       expect(disposed).toBe(1)
       expect(harness.ctx.agentTeam.members().find(entry => entry.member.memberId === target.memberId)!
         .diagnostic).toBeUndefined()
-      const handles = (harness.ctx.agentTeam as unknown as { handles: Map<string, unknown> }).handles
-      expect(handles.has(target.memberId as never)).toBe(false)
+      expect(originExecutionFixture(harness.ctx.agentTeam, target.memberId).read() !== undefined).toBe(false)
     } finally {
       workspace.attachSession = attach
       release.resolve()
