@@ -45,17 +45,10 @@ interface DefinitionSnapshot {
 interface SourceProof extends DefinitionSnapshot {
   readonly memberId: AgentTeamMemberId
   readonly token: AgentTeamToolSelectionToken
-  /**
-   * Present only when the exact object came from a pool generation: currentness
-   * is then decided by the pool's published generation, not the global registry.
-   */
+  /** Pool generation: currentness is the published generation, not the registry. */
   readonly generationId?: AgentTeamToolSourceGenerationId
   readonly candidate?: PoolToolCandidate
-  /**
-   * Present only for a baseline fact: the object lives at the preset lease
-   * scope, invisible to the global registry view, so currentness is decided by
-   * that exact retained scope while the live Agent generation owns it.
-   */
+  /** Baseline fact: object lives at the preset lease scope, so the producer decides currentness. */
   readonly baselineFact?: AgentTeamBaselineToolGrant
   readonly baselineScope?: ScopeKey
   valid: boolean
@@ -66,14 +59,41 @@ interface Binding {
   readonly wrapper: ToolDefinition
 }
 
-/** One proven current source fact the catalog may project; only the non-duplicate branch carries a mintable token. */
-type CandidateFact = {
+/** One live source object's published ref, held while that exact object is still served. */
+interface HeldCandidateRef {
+  readonly ref: AgentTeamToolCandidateRef
+  readonly definition: ToolDefinition
+}
+
+/** One proven current source fact, before this read decides how its same-name group projects. */
+interface ProvenCandidate {
   readonly name: string
   readonly definition: ToolDefinition
   readonly digest: string
   readonly identity: AgentTeamToolSourceIdentity
   readonly candidateRef: AgentTeamToolCandidateRef
-} & ({ readonly duplicate: true } | { readonly duplicate: false; readonly token: AgentTeamToolSelectionToken })
+  /** Absent only for a branch-A taken name: still a current observation, never a token. */
+  readonly proof?: SourceProof
+  readonly baselineFact?: AgentTeamBaselineToolGrant
+}
+
+/** `blocked` is the only place the two refusal classes differ; only the unblocked branch carries a token. */
+type CandidateFact = ProvenCandidate & (
+  | { readonly blocked: 'duplicate-name' }
+  | { readonly blocked: 'definition-conflict' }
+  | { readonly blocked?: undefined; readonly token: AgentTeamToolSelectionToken })
+
+/** Partition a same-name group into classes the user cannot tell apart: distinguishable iff `sourceIdentity` or `description` differs. `digest` never decides — a difference only it could see was never a choice. */
+function indistinguishableClasses(facts: readonly ProvenCandidate[]): ProvenCandidate[][] {
+  const classes: ProvenCandidate[][] = []
+  for (const fact of facts) {
+    const peers = classes.find(group => group[0]!.definition.description === fact.definition.description
+      && isDeepStrictEqual(group[0]!.identity, fact.identity))
+    if (peers === undefined) classes.push([fact])
+    else peers.push(fact)
+  }
+  return classes
+}
 
 /** Per-Member live snapshot registry: the one read a submission may answer against, keyed by revision. */
 interface CatalogSnapshotRecord extends AgentTeamToolCatalogSnapshot {
@@ -102,12 +122,7 @@ export interface MemberOptionalToolsDeps {
   readonly changed: (id: AgentTeamMemberId) => void
   /** The Host-owned source pool; `undefined` keeps the assembler on the global registry only. */
   readonly pool?: () => ToolSourcePool | undefined
-  /**
-   * The Host's read-only baseline resolution for one Member: every manageable
-   * baseline definition with its exact object and a stable Loader entry id.
-   * `undefined` states the absence of a producer, which is a stated gap — the
-   * projector then offers no baseline-default tokens and `restore` refuses.
-   */
+  /** Baseline resolution: exact object + stable entry id per fact. `undefined` is a stated gap. */
   readonly baseline?: (member: AgentTeamAgentMember) => readonly (AgentTeamBaselineToolGrant & {
     /** The exact current definition the producer resolved; preset-row tools are not globally visible. */
     readonly definition: ToolDefinition
@@ -131,9 +146,7 @@ interface BaselineFact extends AgentTeamBaselineToolGrant {
   readonly definition: ToolDefinition
 }
 
-/** Why one complete options read cannot resolve an intent; every rejection writes nothing. The
- * vocabulary is the ledger's closed `AgentTeamToolSelectionRejection`: a resolver refusal is an
- * ordinary submission rejection, never a new durability fact. */
+/** Why one complete options read cannot resolve an intent; every rejection writes nothing, and a resolver refusal is an ordinary submission rejection. */
 export type AgentTeamToolIntentRejection = Extract<AgentTeamToolSelectionRejection, 'invalid-request' | 'selection-expired' | 'tool-conflict'>
 
 function snapshot(definition: ToolDefinition): DefinitionSnapshot {
@@ -146,9 +159,26 @@ function snapshot(definition: ToolDefinition): DefinitionSnapshot {
     definition.isConcurrencySafe, definition.presentCall, definition.presentResult] }
 }
 
+/** Whether a proof-table key names one candidate source object (not the legacy name-keyed surface). */
+function isCandidateKey(key: string): boolean {
+  return key.startsWith('baseline-tool:') || key.startsWith('global-tool:') || key.startsWith('pool-tool:')
+}
+
+/** The proof-table key of one baseline fact: its durable grant names exactly one source object. */
+function baselineCandidateKey(grantRef: AgentTeamToolGrantRef): string {
+  return `baseline-tool:${grantRef}`
+}
+
+/** The proof-table key of one observed global registration: entry id + name. */
+function globalCandidateKey(entryId: string, name: string): string {
+  return `global-tool:${entryId}:${name}`
+}
+
 /** Explicit global-tool grants, their exact runtime proofs, and Agent-owned wrappers. */
 export class MemberOptionalTools {
   private readonly selections = new Map<AgentTeamMemberId, Map<string, SourceProof>>()
+  /** Per-Member `candidateRef` table, replaced by each read's exact live set (§3.5). */
+  private readonly candidateRefs = new Map<AgentTeamMemberId, Map<string, HeldCandidateRef>>()
   private readonly snapshots = new Map<AgentTeamToolCatalogRevision, CatalogSnapshotRecord>()
   private readonly grants = new Map<AgentTeamToolGrantRef, SourceProof>()
   private readonly pendingGrants = new Map<symbol, readonly { readonly grant: AgentTeamToolGrant; readonly proof: SourceProof }[]>()
@@ -176,7 +206,8 @@ export class MemberOptionalTools {
         || !isDeepStrictEqual(grant.sourceIdentity, fact.sourceIdentity)) continue
       const proof = { ...snapshot(fact.definition), memberId, token: randomUUID() as AgentTeamToolSelectionToken,
         baselineFact: fact, baselineScope: baseline.scope, valid: true }
-      rows.set(fact.name, proof)
+      // Keyed by candidate identity, not name: a name slot would overwrite one of two sources.
+      rows.set(baselineCandidateKey(fact.grantRef), proof)
       this.grants.set(fact.grantRef, proof)
     }
   }
@@ -223,7 +254,7 @@ export class MemberOptionalTools {
     for (const id of changed) this.reportChanged(id)
   }
 
-  /** Read currently global definitions and saved/effective state without starting a Member. */
+  /** Pre-contract read: collapses by name on purpose, so it emits no same-name pair and keeps name-keyed proof slots. */
   options(member: AgentTeamAgentMember, forbidden: ReadonlySet<string>): AgentTeamMemberToolOptionsResult {
     this.recheckSources()
     const rows = this.selections.get(member.memberId) ?? new Map<string, SourceProof>()
@@ -283,17 +314,17 @@ export class MemberOptionalTools {
   }
 
   /**
-   * Project the next-contract catalog from real runtime and source facts.
-   * Only a current pool candidate, or a global registration this process's
-   * observer saw with an exact object and a Loader entry id, may carry a
-   * token: an unverifiable source projects no authorizable row and mints no
-   * identity. A pool candidate whose name a required row or an offered global
-   * object already carries is a proven `duplicate-name` row. Saved grants link
-   * by name *and* exact identity *and* declaration digest — never by name
-   * alone — and a token comes from the same process-local proof table
-   * `options` mints, so a later submission resolves it exactly once.
-   * `baselineDefault` stays `false` here: no manageable-baseline producer
-   * exists yet, and a guessed default is worse than a stated gap.
+   * Project the next-contract catalog from real runtime and source facts. Only a
+   * current pool candidate, or a global registration the observer saw with an
+   * exact object and a Loader entry id, may carry a token.
+   *
+   * Two facts sharing one name are *not* one unusable row: a carried name is
+   * `duplicate-name` (unchanged), two merely shared names are `selectable` if
+   * `sourceIdentity` or `description` differs, else `incompatible` under
+   * `definition-conflict` — never `duplicate-name`, which would print "the name
+   * is taken" about a name offered twice. Proofs are keyed by ref (§3.4): bucketed
+   * by name a later source overwrites an earlier one, so the first row's token
+   * would resolve to the *other* row's definition.
    */
   catalog(member: AgentTeamAgentMember, forbidden: ReadonlySet<string>): AgentTeamMemberToolOptionsContract {
     this.recheckSources()
@@ -303,14 +334,16 @@ export class MemberOptionalTools {
     for (const name of forbidden) {
       options.push({ kind: 'required', name, description: this.deps.ctx.tools.get(name)?.description ?? '' })
     }
-    const candidates: CandidateFact[] = []
+    const proven: ProvenCandidate[] = []
     const observer = observerFor()
+    // This read's exact live ref set becomes the next read's reuse table.
+    const heldRefs = this.candidateRefs.get(member.memberId) ?? new Map<string, HeldCandidateRef>()
+    const liveRefs = new Map<string, HeldCandidateRef>()
     // The Host's baseline producer is the only identity source for `baseline`
     // rows: its absence is a stated gap, never a minted identity or a guessed
     // default. Baseline facts join the candidate set like pool/global rows so
     // the saved-grant link and the restore set share one exactness rule.
     const baselineFacts = this.deps.baseline?.(member)
-    const baselineAccepted: BaselineFact[] = []
     for (const grant of baselineFacts ?? []) {
       const name = grant.name
       // The producer cites the exact object it resolved; the registry's global
@@ -319,43 +352,79 @@ export class MemberOptionalTools {
       const definition = grant.definition
       if (definition === undefined || definition.name !== name
         || snapshot(definition).digest !== grant.declarationDigest) continue
-      const collision = forbidden.has(name) || candidates.some(offered => offered.name === name)
-      if (collision) continue
-      // A baseline proof is not registry-current (the object is invisible to
-      // the global view), so it carries its fact: sourceCurrent re-asks the
-      // producer instead of the registry.
+      // The `required` row above already speaks for a name this Member must carry.
+      if (forbidden.has(name)) continue
+      // Not registry-current: sourceCurrent re-asks the producer.
       const baselineScope = this.grants.get(grant.grantRef)?.baselineScope
-      const proof = { ...this.reuseOrMint(rows, member.memberId, definition, undefined), baselineFact: grant,
-        ...(baselineScope === undefined ? {} : { baselineScope }) }
+      const key = baselineCandidateKey(grant.grantRef)
+      const candidateRef = this.stableCandidateRef(heldRefs, liveRefs, key, definition, 'baseline-tool')
+      const proof = { ...this.reuseOrMint(rows, member.memberId, definition, undefined, key),
+        baselineFact: grant, ...(baselineScope === undefined ? {} : { baselineScope }) }
       proof.valid = true
-      rows.set(name, proof)
-      baselineAccepted.push({ ...grant, token: proof.token })
-      candidates.push({ name, definition, digest: proof.digest, duplicate: false, token: proof.token,
-        candidateRef: `baseline-tool:${randomUUID()}` as AgentTeamToolCandidateRef, identity: grant.sourceIdentity })
+      rows.set(key, proof)
+      proven.push({ name, definition, digest: proof.digest, identity: grant.sourceIdentity, candidateRef, proof,
+        baselineFact: grant })
     }
     for (const schema of this.deps.ctx.tools.schemas()) {
       if (forbidden.has(schema.name)) continue
       const definition = this.deps.ctx.tools.get(schema.name)!
       const record = observer?.sourceOf(definition)
       if (record === undefined || record.scope !== undefined || record.entryId === undefined) continue
-      const proof = this.reuseOrMint(rows, member.memberId, definition, undefined)
-      candidates.push({ name: schema.name, definition, digest: proof.digest, duplicate: false, token: proof.token,
-        candidateRef: `global-tool:${randomUUID()}` as AgentTeamToolCandidateRef,
-        identity: { kind: 'global', pluginEntryId: record.entryId } })
+      const key = globalCandidateKey(record.entryId, schema.name)
+      const candidateRef = this.stableCandidateRef(heldRefs, liveRefs, key, definition, 'global-tool')
+      const proof = this.reuseOrMint(rows, member.memberId, definition, undefined, key)
+      proven.push({ name: schema.name, definition, digest: proof.digest,
+        identity: { kind: 'global', pluginEntryId: record.entryId }, candidateRef, proof })
     }
     for (const candidate of this.deps.pool?.()?.candidates() ?? []) {
       const name = candidate.definition.name
       // A retired generation's candidate is not a source fact any more.
       if (!candidate.current()) continue
-      const fact = { name, definition: candidate.definition, identity: candidate.sourceIdentity,
-        candidateRef: candidate.candidateRef, digest: snapshot(candidate.definition).digest }
-      if (forbidden.has(name) || candidates.some(offered => offered.name === name)) {
-        candidates.push({ ...fact, duplicate: true })
+      const key = `pool-tool:${candidate.candidateRef}`
+      // The pool's own ref: a generation admits one row per name, so it is per-row
+      // unique and it still changes when the generation swaps (§3.5).
+      const candidateRef = this.stableCandidateRef(heldRefs, liveRefs, key, candidate.definition, 'pool-tool',
+        () => candidate.candidateRef)
+      const takenName = forbidden.has(name)
+      // Branch A mints nothing: the `required` row already speaks for this name.
+      if (takenName) {
+        proven.push({ name, definition: candidate.definition, digest: snapshot(candidate.definition).digest,
+          identity: candidate.sourceIdentity, candidateRef })
         continue
       }
-      const proof = this.reuseOrMint(rows, member.memberId, candidate.definition, candidate)
-      candidates.push({ ...fact, digest: proof.digest, duplicate: false, token: proof.token })
+      const proof = this.reuseOrMint(rows, member.memberId, candidate.definition, candidate, key)
+      proven.push({ name, definition: candidate.definition, digest: proof.digest, identity: candidate.sourceIdentity,
+        candidateRef, proof })
     }
+    // Branch A answers `duplicate-name` on its own; the rest split by what the user can tell apart.
+    const conflicts = new Set<ProvenCandidate>()
+    const groups = new Map<string, ProvenCandidate[]>()
+    for (const fact of proven) {
+      if (fact.proof === undefined) continue
+      const group = groups.get(fact.name) ?? []
+      group.push(fact)
+      groups.set(fact.name, group)
+    }
+    for (const group of groups.values()) {
+      for (const peers of indistinguishableClasses(group)) {
+        if (peers.length === 1) continue
+        for (const fact of peers) conflicts.add(fact)
+      }
+    }
+    const candidates: CandidateFact[] = proven.flatMap((fact): CandidateFact[] => {
+      if (fact.proof === undefined) return [{ ...fact, blocked: 'duplicate-name' as const }]
+      if (conflicts.has(fact)) return [{ ...fact, blocked: 'definition-conflict' as const }]
+      return [{ ...fact, token: fact.proof.token }]
+    })
+    this.candidateRefs.set(member.memberId, liveRefs)
+    // Drop next-credential slots of sources no longer live: their keys are
+    // unreachable, and one per retired generation would live forever. The legacy
+    // `options` read's name-keyed slots are not candidate keys and stay.
+    for (const key of [...rows.keys()]) if (isCandidateKey(key) && !liveRefs.has(key)) rows.delete(key)
+    // Restore answers with exactly the baseline facts this read could offer.
+    const baselineAccepted: BaselineFact[] = candidates
+      .filter((fact): fact is CandidateFact & { blocked?: undefined } => fact.blocked === undefined)
+      .flatMap(fact => fact.baselineFact === undefined ? [] : [{ ...fact.baselineFact, token: fact.token, definition: fact.definition }])
     const saved = member.toolSelection ?? { version: 0 as AgentTeamToolSelectionVersion, grants: [] }
     const linked = new Map<CandidateFact, AgentTeamToolGrantRef>()
     const unavailable: AgentTeamSavedUnavailableToolOption[] = []
@@ -370,12 +439,13 @@ export class MemberOptionalTools {
             reason: 'unified-source-identity-missing' })
           continue
         }
+        // A blocked fact still observes the grant's source, so it decides incompatible vs missing.
         const named = candidates.filter(fact => fact.name === grant.name && isDeepStrictEqual(fact.identity, identity))
-        const exact = named.find(fact => fact.duplicate === false && fact.digest === grant.declarationDigest)
+        const exact = named.find(fact => fact.blocked === undefined && fact.digest === grant.declarationDigest)
         if (exact !== undefined) { linked.set(exact, grant.grantRef); continue }
         unavailable.push({ kind: 'saved-unavailable', name: grant.name, description: '', grantRef: grant.grantRef, sourceIdentity: identity,
           ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: grant.sourceEvidence }),
-          reason: named.some(fact => fact.duplicate) ? 'source-incompatible'
+          reason: named.some(fact => fact.blocked !== undefined) ? 'source-incompatible'
             : named.length > 0 ? 'confirmation-required' : 'source-missing' })
       }
       for (const grant of saved.legacyGrants) legacy.push(this.legacyRow(grant))
@@ -383,9 +453,13 @@ export class MemberOptionalTools {
       for (const grant of saved.grants) legacy.push(this.legacyRow(grant))
     }
     for (const fact of candidates) {
-      if (fact.duplicate === true) {
+      if (fact.blocked !== undefined) {
+        // Different sentences on purpose: a carried name vs two rows the user cannot tell apart.
         options.push({ kind: 'incompatible', name: fact.name, description: fact.definition.description, observedSource: fact.identity,
-          reason: { code: 'duplicate-name', detail: `tool '${fact.name}' duplicates a name this Member already carries` } })
+          reason: fact.blocked === 'duplicate-name'
+            ? { code: 'duplicate-name', detail: `tool '${fact.name}' duplicates a name this Member already carries` }
+            : { code: 'definition-conflict',
+              detail: `tool '${fact.name}' has more than one current definition and no visible difference tells them apart` } })
         continue
       }
       const ref = linked.get(fact)
@@ -423,13 +497,13 @@ export class MemberOptionalTools {
     for (const fact of candidates) {
       // Baseline facts join the same token map: an ordinary replace clicking a
       // baseline token resolves exactly like any other offered source.
-      if (fact.duplicate === true) continue
+      if (fact.blocked !== undefined) continue
       tokens.set(fact.token, { grantRef: `tool-grant:${randomUUID()}` as AgentTeamToolGrantRef, name: fact.name,
         declarationDigest: fact.digest, sourceIdentity: fact.identity })
     }
     const baselineTokens: AgentTeamToolSelectionToken[] = []
     for (const fact of candidates) {
-      if (fact.duplicate === true || fact.identity.kind !== 'baseline') continue
+      if (fact.blocked !== undefined || fact.identity.kind !== 'baseline') continue
       baselineTokens.push(fact.token)
     }
     const record: CatalogSnapshotRecord = { memberId: member.memberId, revision, tokens, baselineTokens,
@@ -439,13 +513,7 @@ export class MemberOptionalTools {
     return record.contract
   }
 
-  /**
-   * Resolve one submission against one frozen read into the ledger's two
-   * collections, or a closed rejection; nothing here writes. Retained unified
-   * and legacy grants return exactly as the prior record holds them, new
-   * grants carry the exact source identity their read proved, and restore
-   * answers with the full baseline-default set only.
-   */
+  /** Resolve one submission against one frozen read, or a closed rejection; nothing here writes. */
   resolveSubmission(acceptance: symbol, prior: AgentTeamAgentMember, submission: {
     readonly intent: AgentTeamToolSelectionIntent
   }): import('./types/tool-selection.ts').AgentTeamUnifiedToolSelectionResolution {
@@ -535,15 +603,26 @@ export class MemberOptionalTools {
       ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: grant.sourceEvidence }) }
   }
 
-  /** Reuse this Member's existing proof for the exact same source, else mint the next read's credential. */
+  /** Reuse the proof for the exact same source, else mint. Keyed by candidate identity, never name (§3.4). */
   private reuseOrMint(rows: Map<string, SourceProof>, memberId: AgentTeamMemberId, definition: ToolDefinition,
-    candidate: PoolToolCandidate | undefined): SourceProof {
-    const existing = rows.get(definition.name)
+    candidate: PoolToolCandidate | undefined, key: string): SourceProof {
+    const existing = rows.get(key)
     if (existing !== undefined && existing.candidate === candidate && this.sourceCurrent(existing)) return existing
     const proof: SourceProof = { ...snapshot(definition), memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true,
       ...(candidate === undefined ? {} : { generationId: candidate.generationId, candidate }) }
-    rows.set(definition.name, proof)
+    rows.set(key, proof)
     return proof
+  }
+
+  /** The one `candidateRef` a live source object carries across reads (§3.5); `live` is the next reuse table. */
+  private stableCandidateRef(held: ReadonlyMap<string, HeldCandidateRef>, live: Map<string, HeldCandidateRef>,
+    key: string, definition: ToolDefinition, prefix: string, mint?: () => AgentTeamToolCandidateRef): AgentTeamToolCandidateRef {
+    const previous = held.get(key)
+    const ref = previous !== undefined && previous.definition === definition
+      ? previous.ref
+      : mint?.() ?? `${prefix}:${randomUUID()}` as AgentTeamToolCandidateRef
+    live.set(key, { ref, definition })
+    return ref
   }
 
   /** Resolve only this Member's exact current tokens; retained invalid grants preserve intent, not permission. */
@@ -568,11 +647,7 @@ export class MemberOptionalTools {
     return { kind: 'resolved', grants }
   }
 
-  /**
-   * The exact runtime proof per saved grantRef of one Member, read-only: the
-   * startup adoption re-binds a grant only through the same object its old
-   * runtime decoded, never through a name.
-   */
+  /** The exact runtime proof per saved grantRef: adoption re-binds by object, never by name. */
   proofTable(memberId: AgentTeamMemberId): ReadonlyMap<AgentTeamToolGrantRef, AgentTeamLegacyGrantProof> {
     const proofs = new Map<AgentTeamToolGrantRef, AgentTeamLegacyGrantProof>()
     for (const [ref, proof] of this.grants) {
