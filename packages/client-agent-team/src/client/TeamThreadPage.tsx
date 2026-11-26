@@ -283,7 +283,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   }, [rosterKey])
   const memberOf = useMemo(() => {
     const humanMemberId = projectView?.humanMemberId
-    return (ref: AgentTeamMemberId) => rosterMember(members, humanMemberId, humanName, ref)
+    return (ref: AgentTeamMemberId) => rosterMember(members, humanMemberId, humanName, ref, workspaceId)
   }, [rosterKey, humanName])
 
   const messageRefVersion = useResolvedMessageRefVersion()

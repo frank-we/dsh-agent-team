@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   AgentTeamProject, AgentTeamProjectRef, AgentTeamClientMemberStatus, AgentTeamMemberId,
@@ -279,23 +280,30 @@ export const rosterProjectName = (
 ): string | undefined =>
   uniqueByPrefix(projects.filter(project => project.state === 'active'), project => project.projectRef, projectRef)?.name
 
-/** Undefined when nobody on the roster answers to it. The Human resolves to a handle with no session, never a link. */
+/**
+ * Undefined when nobody on the roster answers to it. The Human resolves to a handle with no session, never a link.
+ * The Session a chip opens is the one the reading Workspace holds, not the Member's origin Session: a body read in
+ * Workspace B that linked to A's conversation would be the same defect the roster row no longer has.
+ */
 export const rosterMember = (
   members: readonly AgentTeamClientMemberStatus[],
   humanMemberId: AgentTeamMemberId | undefined,
   humanHandle: string,
   memberRef: AgentTeamMemberId,
+  workspaceId: WorkspaceId,
 ): ResolvedMemberRef | undefined => {
   if (humanMemberId !== undefined && refKeyOf(memberRef) === refKeyOf(humanMemberId)) {
     return { memberId: humanMemberId, handle: humanHandle, openable: false }
   }
   const hit = uniqueByPrefix(members, status => status.member.memberId, memberRef)
   if (hit === undefined) return undefined
-  const openable = hit.availability === 'active'
+  // A Workspace with no Session has nothing to open, so the chip stays plain text rather than a dead link.
+  const sessionId = hit.sessions.find(session => session.workspaceId === workspaceId)?.sessionId
+  const openable = hit.availability === 'active' && sessionId !== undefined
   return {
     memberId: hit.member.memberId,
     handle: hit.member.handle.replace(/^@/, ''),
-    ...(openable ? { sessionId: hit.member.sessionId } : {}),
+    ...(openable ? { sessionId } : {}),
     openable,
   }
 }

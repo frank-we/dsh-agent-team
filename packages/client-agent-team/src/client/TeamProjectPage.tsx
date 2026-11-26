@@ -199,7 +199,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   }, [rosterKey])
   const memberOf = useMemo(() => {
     const humanMemberId = view?.humanMemberId
-    return (ref: AgentTeamMemberId) => rosterMember(members, humanMemberId, humanName, ref)
+    return (ref: AgentTeamMemberId) => rosterMember(members, humanMemberId, humanName, ref, workspaceId)
   }, [rosterKey, humanName])
   const taskNumberOf = useMemo(() => {
     const numbers = view?.taskNumbers ?? []

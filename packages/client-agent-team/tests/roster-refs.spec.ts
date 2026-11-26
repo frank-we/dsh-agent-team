@@ -62,7 +62,7 @@ describe('rosterMember', () => {
   ]
   const humanMemberId = 'member:00000000-0000-4000-8000-000000000001' as AgentTeamMemberId
   it('resolves active members as openable with their session', () => {
-    expect(rosterMember(members, humanMemberId, 'Human', 'member:6e8a5b10-df16-4ec0-943a-63738010953f' as AgentTeamMemberId)).toEqual({
+    expect(rosterMember(members, humanMemberId, 'Human', 'member:6e8a5b10-df16-4ec0-943a-63738010953f' as AgentTeamMemberId, workspaceId)).toEqual({
       memberId: 'member:6e8a5b10-df16-4ec0-943a-63738010953f',
       handle: 'tars',
       sessionId: 'session-tars',
@@ -70,19 +70,39 @@ describe('rosterMember', () => {
     })
   })
   it('resolves suspended members as labelled but not openable, and the human without a session', () => {
-    expect(rosterMember(members, humanMemberId, 'Human', 'member:6e8a99aa-d55a-40a0-b931-9f5b563feeba' as AgentTeamMemberId)).toEqual({
+    expect(rosterMember(members, humanMemberId, 'Human', 'member:6e8a99aa-d55a-40a0-b931-9f5b563feeba' as AgentTeamMemberId, workspaceId)).toEqual({
       memberId: 'member:6e8a99aa-d55a-40a0-b931-9f5b563feeba',
       handle: 'ferry',
       openable: false,
     })
-    expect(rosterMember(members, humanMemberId, 'Human', humanMemberId)).toEqual({
+    expect(rosterMember(members, humanMemberId, 'Human', humanMemberId, workspaceId)).toEqual({
       memberId: humanMemberId,
       handle: 'Human',
       openable: false,
     })
   })
+  it('opens the Session of the Workspace being read, never another Workspace\u2019s', () => {
+    const beta = 'workspace:00000000-0000-4000-8000-0000000000bb' as WorkspaceId
+    const memberId = 'member:6e8a5b10-df16-4ec0-943a-63738010953f' as AgentTeamMemberId
+    const spanning = [{
+      ...status(memberId, 'tars', 'active'),
+      workspaceIds: [workspaceId, beta],
+      sessions: [
+        { workspaceId, sessionId: 'session-tars-in-alpha' as unknown as SessionId, state: 'active' as const, started: true },
+        { workspaceId: beta, sessionId: 'session-tars-in-beta' as unknown as SessionId, state: 'active' as const, started: true },
+      ],
+    }]
+    // Each Workspace's body links to its own conversation.
+    expect(rosterMember(spanning, humanMemberId, 'Human', memberId, workspaceId)?.sessionId).toBe('session-tars-in-alpha')
+    expect(rosterMember(spanning, humanMemberId, 'Human', memberId, beta)?.sessionId).toBe('session-tars-in-beta')
+    // A Workspace with no Session keeps the chip as plain text instead of linking into another Workspace.
+    const alphaOnly = [{ ...spanning[0]!, sessions: spanning[0]!.sessions.slice(0, 1) }]
+    expect(rosterMember(alphaOnly, humanMemberId, 'Human', memberId, beta)).toEqual({
+      memberId, handle: 'tars', openable: false,
+    })
+  })
   it('leaves unknown and ambiguous member refs unresolved', () => {
-    expect(rosterMember(members, humanMemberId, 'Human', 'member:99999999-0000-4000-8000-000000000000' as AgentTeamMemberId)).toBeUndefined()
-    expect(rosterMember(members, humanMemberId, 'Human', 'member:6e8a' as AgentTeamMemberId)).toBeUndefined()
+    expect(rosterMember(members, humanMemberId, 'Human', 'member:99999999-0000-4000-8000-000000000000' as AgentTeamMemberId, workspaceId)).toBeUndefined()
+    expect(rosterMember(members, humanMemberId, 'Human', 'member:6e8a' as AgentTeamMemberId, workspaceId)).toBeUndefined()
   })
 })
