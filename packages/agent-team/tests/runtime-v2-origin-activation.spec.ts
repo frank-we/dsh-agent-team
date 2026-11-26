@@ -10,6 +10,7 @@ import type { AgentTeamLedger } from '../src/ledger.ts'
 import type { AgentTeamAgentMember, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamWorkspaceExecutionBinding } from '../src/types.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 
 const boots: MemberBootResult[] = []
 afterEach(async () => {
@@ -79,7 +80,7 @@ const bindingOf = (scene: Scene): AgentTeamWorkspaceExecutionBinding | undefined
   scene.ledger.executionBindingOf(scene.memberId, scene.workspaceId)
 
 const handle = (scene: Scene): { readonly agent: Agent } | undefined =>
-  scene.team['handles'].get(scene.memberId) as { readonly agent: Agent } | undefined
+  originExecutionFixture(scene.team, scene.memberId).read() as { readonly agent: Agent } | undefined
 
 const replace = (scene: Scene, expected: AgentTeamWorkspaceExecutionBinding, target: SessionId, tag: string) =>
   scene.ledger.replaceExecutionBinding({
@@ -255,7 +256,7 @@ describe('AgentTeam origin activation effects', () => {
     expect(subject.ledger.getMember(subject.memberId)!.sessionId, 'the Member row never follows the Binding').toBe(canonical)
     expect(subject.ledger.executionTransitionOf(subject.memberId, subject.workspaceId),
       'a plain replacement records no recovery step to finish').toBeUndefined()
-    expect(subject.team['handles'].get(subject.memberId)!.agent,
+    expect(originExecutionFixture(subject.team, subject.memberId).read()!.agent,
       'the live handle still runs the Session the replacement retired').toBe(oldAgent)
     expect(subject.harness.ctx.agentPresets.composedPreset(oldAgent.ctx) !== undefined,
       'the stranded handle is a real composed Agent, not a dead reference').toBe(true)
@@ -438,7 +439,7 @@ describe('AgentTeam origin activation effects', () => {
       const team = second.ctx.agentTeam
       const replay = team['ledger']!
 
-      const live = team['handles'].get(memberId)
+      const live = originExecutionFixture(team, memberId).read()
       expect(live !== undefined, 'startup activates the recorded target').toBe(true)
       expect(live!.agent.session.id, 'the started generation runs the recorded target').toBe(target)
       expect(second.archived.includes(previous),

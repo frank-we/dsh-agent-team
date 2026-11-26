@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { ToolSourcePool } from '../src/tool-source-pool.ts'
 import { bootMemberHarness, ScriptedAdapter, textResponse, requestId, type MemberBootResult } from './helpers/member-boot.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 
 const harnesses: MemberBootResult[] = []
 afterEach(async () => { for (const harness of harnesses.splice(0)) await harness.dispose() })
@@ -37,7 +38,7 @@ async function addMember(harness: MemberBootResult, handle: string) {
   const added = await harness.ctx.agentTeam.addMember({ requestId: requestId(`source-add-${handle}`),
     workspaceId: harness.workspaceId, handle, description: '', presetId: 'team-member', projectRefs: [] })
   const memberId = added.status.member.memberId
-  return { memberId, agent: harness.ctx.agentTeam['handles'].get(memberId)!.agent }
+  return { memberId, agent: originExecutionFixture(harness.ctx.agentTeam, memberId).read()!.agent }
 }
 
 describe('official tool source wiring', () => {
