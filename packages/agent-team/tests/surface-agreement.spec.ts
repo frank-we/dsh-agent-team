@@ -12,6 +12,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentTeamProjectRef, AgentTeamMemberActor, AgentTeamRequestId } from '../src/types.ts'
 import { isFactOnSurface, visibleTeamSurface } from '../src/surface-visibility.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 
 /**
@@ -92,7 +93,7 @@ describe('the Host notice rendering and the probe agree on the same bytes', () =
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
 
     // A real commit that names the Member, which is what makes the fact direct.
     const body = '@reader please review this before the release'
@@ -122,7 +123,7 @@ describe('the Host notice rendering and the probe agree on the same bytes', () =
     const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
     const member = await addLiveMember(ctx, project.project.projectRef)
     const { agent, state } = wakeSeam()
-    ctx.agentTeam['handles'].set(member.memberId, { agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent, dispose: async () => {} })
 
     // A commit that does not name the Member. An ordinary update only reaches a
     // Member who follows the Thread, so the Member follows explicitly and the

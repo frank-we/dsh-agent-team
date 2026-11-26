@@ -7,6 +7,7 @@ import { TEAM_INBOX_NOTICE_SUMMARY } from '../src/context-projection.ts'
 import { cleanups, GatedAdapter, realHarness, ScriptedAdapter, textResponse, requestId, waitFor, waitForIdle } from './helpers/member-harness.ts'
 import type { AgentTeamMemberId, AgentTeamProjectRef, AgentTeamRequestId } from '../src/types.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -190,7 +191,7 @@ describe('timely classification journeys', () => {
     const recipient = await addMember(ctx, workspaceId, projectRef, 'away')
     // No live session for the recipient's handle: the DM commits and reports
     // the structured delivery failure instead of inventing a lane for it.
-    ctx.agentTeam['handles'].delete(recipient.memberId)
+    originExecutionFixture(ctx.agentTeam, recipient.memberId).remove()
     const before = ctx.agentTeam.status().sequence
     await expect(ctx.agentTeam.dmForAgent(sender.agent, { requestId: requestId('dm'), workspaceId,
       recipientMemberId: recipient.memberId, body: 'Are you around?' }))
@@ -438,7 +439,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     const { ctx, workspaceId, projectRef } = await setup(adapter)
     const member = await addMember(ctx, workspaceId, projectRef, 'builder')
     const seam = raceSeam(member.added.status.member.sessionId as never)
-    ctx.agentTeam['handles'].set(member.memberId, { agent: seam.agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seam.agent, dispose: async () => {} })
     const started = await ctx.agentTeam.startThread({ requestId: requestId('anchor'), workspaceId,
       projectRef, kind: 'discussion', body: `@builder FIRST-FACT` })
     if (started.kind !== 'committed') throw new Error('anchor failed')
@@ -471,7 +472,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     await ctx.agentTeam.changeAttentionForAgent(member.agent, { requestId: requestId('follow'), workspaceId,
       threadRef: started.thread.threadRef, action: 'follow' })
     const seam = raceSeam(member.added.status.member.sessionId as never)
-    ctx.agentTeam['handles'].set(member.memberId, { agent: seam.agent, dispose: async () => {} })
+    originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seam.agent, dispose: async () => {} })
 
     // An ordinary fact first: the following builder learns of it on the
     // ordinary lane — armed at the commit, released one tick later — and the
