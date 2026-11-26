@@ -455,3 +455,42 @@ describe('Member optional pool tools', () => {
       arguments: { todos: [{ content: 'again', status: 'pending' }] }, agent, signal: new AbortController().signal })).isError).toBe(false)
   })
 })
+
+describe('Member optional same-name tools (#70)', () => {
+  it('grants only the same-name row the user picked and refuses the two-name submission', async () => {
+    const { harness, agent, memberId, team } = await boot()
+    const pool = hostPool(harness)
+    await pool.publish(await pool.prepare([todoRow()]))
+    // A real global registration serving the same name as the pool's row: two
+    // rows, one name, different definitions — the shape #70 exists for.
+    await harness.ctx.loader.create({ id: 'optional-row-same-name', name: pathToFileURL(
+      new URL('./helpers/optional-row-same-name.mjs', import.meta.url).pathname).href } as never)
+    await harness.ctx.loader.await()
+    const options = await team.memberToolOptions({ memberId })
+    const rows = options.options.filter(option => option.name === 'todo_write' && option.kind === 'selectable')
+    expect(rows).toHaveLength(2)
+    if (rows.length !== 2) throw new Error('the same-name pair is not offered twice')
+    const globalRow = rows.find(row => row.kind === 'selectable' && row.sourceIdentity.kind === 'global')
+    const poolRow = rows.find(row => row.kind === 'selectable' && row.sourceIdentity.kind === 'pool')
+    if (globalRow?.kind !== 'selectable' || poolRow?.kind !== 'selectable') throw new Error('both rows must be selectable')
+    expect(globalRow.candidateRef).not.toBe(poolRow.candidateRef)
+    expect(globalRow.token).not.toBe(poolRow.token)
+
+    // Choosing the global row saves exactly its identity; the pool row gains nothing.
+    expect((await team.submitMemberToolSelection({ requestId: requestId('same-name-save'), memberId,
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: [{ kind: 'grant', token: globalRow.token }] } })).kind).toBe('accepted')
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    const saved = await team.memberToolOptions({ memberId })
+    expect(saved.saved.grants).toHaveLength(1)
+    expect(saved.saved.grants[0]).toMatchObject({ name: 'todo_write', sourceIdentity: { kind: 'global', pluginEntryId: 'optional-row-same-name' } })
+
+    // The ledger is the last line: two same-name grants in one submission never commit.
+    const both = await team.submitMemberToolSelection({ requestId: requestId('same-name-both'), memberId,
+      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [
+        { kind: 'grant', token: globalRow.token }, { kind: 'grant', token: poolRow.token }] } })
+    expect(both).toEqual({ kind: 'rejected', reason: 'invalid-request' })
+    // Nothing was written: the saved set is still exactly the one global grant.
+    expect((await team.memberToolOptions({ memberId })).saved.grants).toHaveLength(1)
+    expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'todo_write')).toBe(true)
+  })
+})

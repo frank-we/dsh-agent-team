@@ -82,11 +82,17 @@ export interface AgentTeamToolBindingInput {
 /** The current, proven identity the Host observed for an `incompatible` row; no current observation means no `incompatible` row and never a fabricated plan item. */
 export type AgentTeamToolOptionSource = AgentTeamToolSourceIdentity
 
-/** Why the observed source fails compatibility: a closed code vocabulary, with a non-empty `detail` (runtime `.min(1)`); saved-grant states never appear here. */
+/**
+ * Why the observed source fails compatibility: a closed code vocabulary, with a
+ * non-empty `detail` (runtime `.min(1)`); saved-grant states never appear here.
+ * `duplicate-name` = a name this Member already carries; `definition-conflict` =
+ * two candidates under this name the user cannot tell apart. Different sentences.
+ */
 export type AgentTeamToolIncompatibilityCode =
   | 'not-tool-only'
   | 'provider-consumer-required'
   | 'duplicate-name'
+  | 'definition-conflict'
   | 'required-service-missing'
   | 'generation-coexistence-unsafe'
 
