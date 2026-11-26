@@ -216,15 +216,21 @@ it('drops only the released Agent copies, drains a held writer on dispose, and r
     holding.mockRestore()
   }
 
+}, 60_000)
+
+it('rejects a pre-aborted owner before any writer runs', async () => {
+  const w = await world()
+  const base = await w.files.read('memory.md', w.useA)
   const aborted = new AbortController()
   aborted.abort()
-  const preAborted = { ...w.useB, signal: aborted.signal }
-  const after = await w.files.read('memory.md', w.useB).catch(() => undefined)
-  if (after !== undefined) {
-    const writingAfter = vi.spyOn(w.boot.ctx.fs, 'writeText')
-    expect((await w.files.commit({ filePath: 'memory.md', baseRevision: after.revision, content: 'never' }, preAborted)).kind)
+  const preAborted = { ...w.useA, signal: aborted.signal }
+  const writing = vi.spyOn(w.boot.ctx.fs, 'writeText')
+  try {
+    expect((await w.files.commit({ filePath: 'memory.md', baseRevision: base.revision, content: 'never' }, preAborted)).kind)
       .toBe('rejected')
-    expect(writingAfter).not.toHaveBeenCalled()
-    writingAfter.mockRestore()
+    expect(writing, 'a pre-aborted owner never reaches a writer').not.toHaveBeenCalled()
+    expect(await w.bytes()).toBe('base')
+  } finally {
+    writing.mockRestore()
   }
 }, 60_000)
