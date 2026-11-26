@@ -413,7 +413,8 @@ describe('Team agent surfaces', () => {
     await new Promise(resolve => setTimeout(resolve, 30))
     b.members.mockImplementation(async () => ({ ok: true, value: [
       b.status('member:builder', 'w1', 'builder', 'available'),
-    ].map(entry => ({ ...entry, member: { ...entry.member, sessionId: 'session:builder-next' } })) }))
+    ].map(entry => ({ ...entry, member: { ...entry.member, sessionId: 'session:builder-next' },
+      sessions: [{ workspaceId: 'w1', sessionId: 'session:builder-next', state: 'active' as const, started: true }] })) }))
     b.publishProjectUpdate()
     await waitFor(() => { expect(b.view.queryByRole('button', { name: '打开 worker 的会话' })).toBeNull() }, { timeout: 3000 })
     expect(b.openSession.mock.calls.some(([id]) => String(id).includes('builder-next'))).toBe(false)
@@ -426,7 +427,8 @@ describe('Team agent surfaces', () => {
     const opened = b.openSession.mock.calls.length
 
     b.members.mockImplementation(async () => ({ ok: true, value: [
-      { ...b.status('member:builder', 'w1', 'builder', 'unavailable', { class: 'rollover', detail: 'context rollover in progress' }), member: { ...b.status('member:builder', 'w1', 'builder', 'unavailable').member, sessionId: 'session:builder-next-2' } },
+      { ...b.status('member:builder', 'w1', 'builder', 'unavailable', { class: 'rollover', detail: 'context rollover in progress' }), member: { ...b.status('member:builder', 'w1', 'builder', 'unavailable').member, sessionId: 'session:builder-next-2' },
+        sessions: [{ workspaceId: 'w1', sessionId: 'session:builder-next-2', state: 'active' as const, started: true }] },
     ] }))
     b.publishProjectUpdate()
     await new Promise(resolve => setTimeout(resolve, 50))
@@ -436,7 +438,8 @@ describe('Team agent surfaces', () => {
     await waitFor(() => { expect(b.view.getByRole('button', { name: '打开 builder 的会话' }).getAttribute('aria-current')).toBe(null) })
     b.members.mockImplementation(async () => ({ ok: true, value: [
       b.status('member:builder', 'w1', 'builder', 'available'),
-    ].map(entry => ({ ...entry, member: { ...entry.member, sessionId: 'session:builder-next-2' } })) }))
+    ].map(entry => ({ ...entry, member: { ...entry.member, sessionId: 'session:builder-next-2' },
+      sessions: [{ workspaceId: 'w1', sessionId: 'session:builder-next-2', state: 'active' as const, started: true }] })) }))
     b.publishProjectUpdate()
     await new Promise(resolve => setTimeout(resolve, 80))
     expect(b.openSession.mock.calls.filter(([id]) => String(id).includes('builder-next-2')).length).toBe(0)
@@ -446,6 +449,135 @@ describe('Team agent surfaces', () => {
     await waitFor(() => {
       expect(b.openSession.mock.calls.filter(([id]) => String(id).includes('builder-next-2')).length).toBe(1)
     })
+    await b.runtime.dispose()
+  })
+
+  it('shows a row without an open action in a Workspace that Member has not started', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    // One Member, two participations, one Binding: the Host projects a Session row for the origin Workspace only.
+    const inBoth = { ...b.status('member:builder', 'w1', 'builder', 'available'), workspaceIds: ['w1', 'w2'] }
+    b.members.mockImplementation(async ({ workspaceId }: { workspaceId?: string }) => ({
+      ok: true,
+      value: workspaceId === undefined || workspaceId === 'w1' || workspaceId === 'w2' ? [inBoth] : [],
+    }))
+    expect(await b.view.findByText('builder')).toBeTruthy()
+    // The row is still there and still readable, but it offers no action that cannot resolve, and it says why.
+    expect(b.view.queryByRole('button', { name: '打开 builder 的会话' })).toBeNull()
+    expect(b.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
+    // The row menu keeps working, so the row is not a dead end.
+    expect(b.view.getByRole('button', { name: 'builder 的操作' })).toBeTruthy()
+    fireEvent.click(b.view.getByText('builder'))
+    expect(b.openSession).not.toHaveBeenCalled()
+    // The origin Workspace still opens its own Session through the same row.
+    b.members.mockImplementation(async ({ workspaceId }: { workspaceId?: string }) => ({
+      ok: true, value: workspaceId === undefined || workspaceId === 'w1' ? [b.status('member:builder', 'w1', 'builder', 'available')] : [],
+    }))
+    fireEvent.click(b.view.getByRole('button', { name: '工作区，Beta' }))
+    await waitFor(() => { fireEvent.click(within(document.body).getByRole('menuitem', { name: 'Alpha' })) })
+    fireEvent.click(await b.view.findByRole('button', { name: '打开 builder 的会话' }))
+    await waitFor(() => { expect(b.openSession).toHaveBeenCalledWith('session:member:builder') })
+    await b.runtime.dispose()
+  })
+
+  it('keeps the member-level failure visible in a Workspace that has no Session', async () => {
+    const failing = (b: Awaited<ReturnType<typeof runtimeWithTeam>>) => ({
+      ...b.status('member:builder', 'w1', 'builder', 'error', { class: 'runtime', detail: 'model failed' }),
+      workspaceIds: ['w1', 'w2'],
+    })
+    // B: participating, no Session there, and the Member itself is failing.
+    const beta = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    beta.members.mockImplementation(async () => ({ ok: true, value: [failing(beta)] }))
+    expect(await beta.view.findByText('builder')).toBeTruthy()
+    expect(beta.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
+    // The failure outranks the missing Session, and it is named: the row must not read as merely "not started".
+    expect(beta.view.getByRole('img', { name: /model failed/ }).getAttribute('aria-label')).toContain('错误')
+    // The action that helps stays reachable, so the symptom and its remedy are on the same row.
+    fireEvent.click(beta.view.getByRole('button', { name: 'builder 的操作' }))
+    expect(await within(document.body).findByRole('menuitem', { name: '恢复' })).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    const betaLabel = beta.view.getByRole('img', { name: /model failed/ }).getAttribute('aria-label')
+    await beta.runtime.dispose()
+    // A: the same status, with a Session. The label must match, which proves both rows read one source.
+    const alpha = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    alpha.members.mockImplementation(async () => ({ ok: true, value: [failing(alpha)] }))
+    expect(await alpha.view.findByText('builder')).toBeTruthy()
+    expect(alpha.view.queryByText('尚未在此 Workspace 开始')).toBeNull()
+    expect(alpha.view.getByRole('img', { name: /model failed/ }).getAttribute('aria-label')).toBe(betaLabel)
+    await alpha.runtime.dispose()
+  })
+
+  it('names where a failure happened only when the projection can prove it', async () => {
+    // One Member failing in another Workspace's Session; read once where it did not fail, once where it did.
+    const elsewhere = (b: Awaited<ReturnType<typeof runtimeWithTeam>>) => ({
+      ...b.status('member:builder', 'w1', 'builder', 'error', { class: 'activation', detail: 'session unreadable', sessionId: 'session:builder-in-beta' } as never),
+      workspaceIds: ['w1', 'w2'],
+      sessions: [
+        { workspaceId: 'w1', sessionId: 'session:member:builder', state: 'active' as const, started: true },
+        { workspaceId: 'w2', sessionId: 'session:builder-in-beta', state: 'active' as const, started: true },
+      ],
+    })
+    const alpha = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    alpha.members.mockImplementation(async () => ({ ok: true, value: [elsewhere(alpha)] }))
+    expect(await alpha.view.findByText('builder')).toBeTruthy()
+    // Both links are projected, so the row can place the failure: it says which Workspace's Session failed.
+    expect(alpha.view.getByText('错误在另一个 Workspace 的会话里')).toBeTruthy()
+    await alpha.runtime.dispose()
+    const beta = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    beta.members.mockImplementation(async () => ({ ok: true, value: [elsewhere(beta)] }))
+    expect(await beta.view.findByText('builder')).toBeTruthy()
+    // Read where it failed: no qualifier, because the failure is this Workspace's own Session.
+    expect(beta.view.queryByText('错误在另一个 Workspace 的会话里')).toBeNull()
+    await beta.runtime.dispose()
+  })
+
+  it('invents no location for a failure that names none, or names one no Workspace claims', async () => {
+    for (const sessionId of [undefined, 'session:nobody-claims-it']) {
+      const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+      b.members.mockImplementation(async () => ({ ok: true, value: [{
+        ...b.status('member:builder', 'w1', 'builder', 'error', { class: 'runtime', detail: 'model failed', ...(sessionId === undefined ? {} : { sessionId }) } as never),
+        workspaceIds: ['w1', 'w2'],
+        sessions: [{ workspaceId: 'w1', sessionId: 'session:member:builder', state: 'active' as const, started: true }],
+      }] }))
+      expect(await b.view.findByText('builder')).toBeTruthy()
+      // The failure itself is still shown; only the location stays unsaid.
+      expect(b.view.getByRole('img', { name: /model failed/ })).toBeTruthy()
+      expect(b.view.queryByText('错误在另一个 Workspace 的会话里')).toBeNull()
+      await b.runtime.dispose()
+    }
+  })
+
+  it('follows a Session swap only in the Workspace whose Session the seat shows', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true })
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('builder')
+    for (const id of ['session:member:builder', 'session:builder-in-beta', 'session:builder-in-beta-next', 'session:builder-in-alpha-next']) {
+      await b.runtime.sessions.add({ id: id as never, summary: { title: 'builder', cwd: '/work/alpha' } } as never)
+    }
+    fireEvent.click(b.view.getByRole('button', { name: '打开 builder 的会话' }))
+    await waitFor(() => { expect(b.view.getByRole('button', { name: '打开 builder 的会话' }).getAttribute('aria-current')).toBe('page') })
+    const opened = b.openSession.mock.calls.length
+    const twoWorkspaces = (alphaSessionId: string, betaSessionId: string) => ({
+      ...b.status('member:builder', 'w1', 'builder', 'available'), workspaceIds: ['w1', 'w2'],
+      sessions: [
+        { workspaceId: 'w1', sessionId: alphaSessionId, state: 'active' as const, started: true },
+        { workspaceId: 'w2', sessionId: betaSessionId, state: 'active' as const, started: true },
+      ],
+    })
+    b.members.mockImplementation(async () => ({ ok: true, value: [twoWorkspaces('session:member:builder', 'session:builder-in-beta')] }))
+    b.publishProjectUpdate()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    // The other Workspace's Session moves on: the page the user is reading in this one must not move with it.
+    b.members.mockImplementation(async () => ({ ok: true, value: [twoWorkspaces('session:member:builder', 'session:builder-in-beta-next')] }))
+    b.publishProjectUpdate()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(b.openSession.mock.calls.length).toBe(opened)
+    // The seat's own Workspace swaps: the page follows that exactly once.
+    b.members.mockImplementation(async () => ({ ok: true, value: [twoWorkspaces('session:builder-in-alpha-next', 'session:builder-in-beta-next')] }))
+    b.publishProjectUpdate()
+    await waitFor(() => { expect(b.openSession.mock.calls.filter(([id]) => String(id) === 'session:builder-in-alpha-next').length).toBe(1) })
+    b.publishProjectUpdate()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(b.openSession.mock.calls.filter(([id]) => String(id) === 'session:builder-in-alpha-next').length).toBe(1)
     await b.runtime.dispose()
   })
 

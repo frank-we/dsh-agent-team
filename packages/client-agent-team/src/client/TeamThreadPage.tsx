@@ -29,7 +29,7 @@ import { cachedResolvedMessageRef, useResolvedMessageRefVersion } from './refs.t
 import { factKey, firstUnreadMention, mergeFacts, messageFact, stableMentionNames, type ThreadFactKey } from './thread-facts.ts'
 import { hostTaskRefLookup, jumpToTaskThread } from './refs.ts'
 import { hostThreadRefLookup, jumpToThread, resolvedThreadDestination } from './refs.ts'
-import { rosterProjectName, rosterMember } from './refs.ts'
+import { rosterProjectName, rosterMember, rosterSessionKey } from './refs.ts'
 import css from './conversation.module.css'
 import threadCss from './thread.module.css'
 
@@ -274,7 +274,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   // Keyed on roster content, not array identity, so memoized rows survive change bursts that leave the roster untouched.
   const rosterKey = useMemo(() => [
     (projectView?.projects ?? []).map(project => `${project.projectRef}=${project.name}=${project.state}`).join(','),
-    members.map(status => `${status.member.memberId}=${status.member.handle}=${status.member.sessionId}=${status.availability}`).join(','),
+    members.map(status => `${status.member.memberId}=${status.member.handle}=${status.member.sessionId}=${status.availability}=${rosterSessionKey(status)}`).join(','),
     projectView?.humanMemberId ?? '',
   ].join(';'), [projectView, members])
   const projectNameOf = useMemo(() => {
@@ -283,8 +283,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   }, [rosterKey])
   const memberOf = useMemo(() => {
     const humanMemberId = projectView?.humanMemberId
-    return (ref: AgentTeamMemberId) => rosterMember(members, humanMemberId, humanName, ref)
-  }, [rosterKey, humanName])
+    return (ref: AgentTeamMemberId) => rosterMember(members, humanMemberId, humanName, ref, workspaceId)
+  }, [rosterKey, humanName, workspaceId])
 
   const messageRefVersion = useResolvedMessageRefVersion()
   // One stable object per row: TeamMessage is memoized and an object literal per render would undo it.

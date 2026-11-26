@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AgentTeamAddMemberRequest,
   AgentTeamCheckMemberModelRouteResult,
+  AgentTeamClientMemberSession,
   AgentTeamClientMemberStatus,
   AgentTeamModelSelection,
 } from '@contexera/dsh-agent-team/types'
@@ -56,6 +57,23 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
 
 type MemberSessionId = AgentTeamClientMemberStatus['member']['sessionId']
 
+/** The Session this Member runs in one Workspace; absent when that Workspace has not started one there. */
+function sessionFor(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId): AgentTeamClientMemberSession | undefined {
+  return status.sessions.find(session => session.workspaceId === workspaceId)
+}
+
+/**
+ * Where a failure happened, said only when the projection can prove it. A diagnostic names its Session or nothing; the
+ * Session names its Workspace only when that Workspace holds a Binding here. Without both links the row stays silent
+ * about location rather than guessing one, because naming the wrong Workspace is the same defect this card removes.
+ */
+function failureLocationNote(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId, t: TeamSidebarProps['t']): string | undefined {
+  const failedSessionId = status.diagnostic?.sessionId
+  if (failedSessionId === undefined) return undefined
+  const holder = status.sessions.find(session => session.sessionId === failedSessionId)
+  return holder === undefined || holder.workspaceId === workspaceId ? undefined : t('diagnosticOtherWorkspaceSession')
+}
+
 /** Both departure Remotes answer a `RemoteResult`; a failure always carries its message. */
 type AggregateDepartureResult = Awaited<ReturnType<TeamSidebarProps['archiveMember']>> | Awaited<ReturnType<TeamSidebarProps['leaveWorkspace']>>
 
@@ -65,15 +83,18 @@ type RolloverFollow =
   | { readonly kind: 'followed'; readonly nextSessionId: MemberSessionId }
 
 /**
- * Follow a Host-initiated Session swap exactly once. The panel follows only once the refreshed status is active, so the
- * commit window never redirects to a Session that does not exist. The seat must still show the previous Session at
- * completion; navigating away first cancels the follow.
+ * Follow a Host-initiated Session swap exactly once, in the Workspace whose Session the seat shows. The per-Workspace
+ * collection is the only source: `member.sessionId` means the origin Session, so reading it here would mistake an origin
+ * rollover for a swap in whichever Workspace the reader happens to be browsing, and drag a seat that is not in it. A seat
+ * names its Workspace by being that Workspace's Session, so the previous index answers which Workspace may steer it; with
+ * no seat, or one no Workspace claims, nothing is followed. The panel follows only once the refreshed status is active, so
+ * the commit window never redirects to a Session that does not exist; navigating away first cancels the follow.
  */
 function useMemberSessionFollow(
   seatSessionId: MemberSessionId | undefined,
   openMemberSession: TeamSidebarProps['openMemberSession'],
 ): (statuses: readonly AgentTeamClientMemberStatus[]) => void {
-  const observed = useRef(new Map<string, MemberSessionId>())
+  const observed = useRef(new Map<string, ReadonlyMap<WorkspaceId, MemberSessionId | undefined>>())
   const follows = useRef(new Map<string, RolloverFollow>())
   // Refs, so the follow decision reads the live value even through a refresh closure captured before the seat rebinds.
   const seatRef = useRef(seatSessionId)
@@ -83,25 +104,29 @@ function useMemberSessionFollow(
   return useCallback((statuses: readonly AgentTeamClientMemberStatus[]) => {
     for (const status of statuses) {
       const memberId = status.member.memberId
-      const current = status.member.sessionId
+      const current: ReadonlyMap<WorkspaceId, MemberSessionId | undefined> =
+        new Map(status.sessions.map(session => [session.workspaceId, session.sessionId]))
       const previous = observed.current.get(memberId)
-      if (previous === undefined) {
-        observed.current.set(memberId, current)
+      observed.current.set(memberId, current)
+      if (previous === undefined) continue
+      const seat = seatRef.current
+      // No seat means no page in this Member's Session, so nothing may be steered; a seat no Workspace claims is stale.
+      const seatWorkspaceId = seat === undefined
+        ? undefined
+        : [...previous.entries()].find(([, sessionId]) => sessionId === seat)?.[0]
+      if (seat === undefined || seatWorkspaceId === undefined) {
+        follows.current.delete(memberId)
         continue
       }
-      if (previous !== current) {
-        observed.current.set(memberId, current)
-        // Only the exact previous live page arms a follow. A binding change seen before any page is embedded is still recorded as the baseline.
-        const seat = seatRef.current
-        follows.current.set(memberId, seat !== undefined && previous === seat
-          ? { kind: 'pending', previousSessionId: previous, nextSessionId: current }
-          : { kind: 'idle' })
+      const now = current.get(seatWorkspaceId)
+      if (previous.get(seatWorkspaceId) !== now) {
+        // Only a swap in the seat's own Workspace arms a follow, and only while the seat still shows the replaced Session.
+        follows.current.set(memberId, now === undefined ? { kind: 'idle' } : { kind: 'pending', previousSessionId: seat, nextSessionId: now })
       }
       const follow = follows.current.get(memberId)
-      if (follow?.kind === 'pending' && follow.nextSessionId === current && status.availability === 'active') {
-        const seat = seatRef.current
-        follows.current.set(memberId, { kind: 'followed', nextSessionId: current })
-        if (seat !== undefined && seat === follow.previousSessionId) openRef.current(follow.nextSessionId)
+      if (follow?.kind === 'pending' && follow.nextSessionId !== undefined && follow.nextSessionId === now && status.availability === 'active') {
+        follows.current.set(memberId, { kind: 'followed', nextSessionId: follow.nextSessionId })
+        if (seat === follow.previousSessionId) openRef.current(follow.nextSessionId)
       }
     }
   }, [])
@@ -201,7 +226,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
     try {
       const result = await addMember(request)
       if (result.ok) {
-        const committed = { ...result.value.status, workspaceIds: result.value.workspaceIds }
+        const committed = { ...result.value.status, workspaceIds: result.value.workspaceIds, sessions: result.value.sessions }
         setMembers(current => {
           const retained = current.filter(status => status.member.memberId !== committed.member.memberId)
           return committed.member.state === 'inactive' || committed.member.state === 'archived' ? retained : [...retained, committed]
@@ -300,7 +325,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         <div className={css.agentList}>
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberToolOptions={memberToolOptions} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} t={t} />
+              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberToolOptions={memberToolOptions} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} t={t} />
             </SortableRow>
           ))}
         </div>
@@ -406,7 +431,8 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       setRowAlert(undefined)
       // A page opened while the Member was down predates the live Session;
       // re-selecting is a no-op when already bound and rebinds when stale.
-      if (current === true) openMemberSession(status.member.sessionId)
+      const session = sessionFor(status, workspaceId)?.sessionId
+      if (current === true && session !== undefined) openMemberSession(session)
     } catch (cause) {
       setRowAlert(t('restartFailed', { message: cause instanceof Error ? cause.message : String(cause) }))
     }
@@ -460,16 +486,30 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
     observedFlight.current = flight
     void settleArchive(flight.requestId, flight)
   }, [departureKey, departures])
+  // A Workspace this Member has not started has no Session to open, and the row says so instead of offering an action
+  // that cannot resolve. Disabling the button would not be honest either: the row styles show no disabled shape, so a
+  // refused click would look exactly like a working one.
+  const sessionId = sessionFor(status, workspaceId)?.sessionId
+  // The failure keeps its line whether or not this Workspace has a Session; the missing Session is a second, later fact.
+  const locationNote = failureLocationNote(status, workspaceId, t)
+  const notes = [
+    ...(locationNote === undefined ? [] : [locationNote]),
+    ...(sessionId === undefined ? [t('agentNotStartedHere')] : []),
+  ]
   return (
     <>
-      <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || undefined}>
-        <button type="button" className={css.agentSelect} aria-label={t('openAgentSession', { name: status.member.handle })} aria-current={current ? 'page' : undefined} disabled={status.availability !== 'active'} onClick={() => {
-          openMemberSession(status.member.sessionId, message => {
-            setRowAlert(t('openAgentSessionFailed', { name: status.member.handle.replace(/^@/, ''), message }))
-          })
-        }}>
-          <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} t={t} />
-        </button>
+      <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || undefined} {...(sessionId === undefined ? { 'data-not-started': '' } : {})}>
+        {sessionId === undefined
+          ? <div className={`${css.agentSelect} ${css.agentNotStarted}`}>
+            <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} note={notes} t={t} />
+          </div>
+          : <button type="button" className={css.agentSelect} aria-label={t('openAgentSession', { name: status.member.handle })} aria-current={current ? 'page' : undefined} disabled={status.availability !== 'active'} onClick={() => {
+            openMemberSession(sessionId, message => {
+              setRowAlert(t('openAgentSessionFailed', { name: status.member.handle.replace(/^@/, ''), message }))
+            })
+          }}>
+            <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} {...(notes.length === 0 ? {} : { note: notes })} t={t} />
+          </button>}
         <span className={css.rowMenu}>
           <TeamRowMenu
             label={t('actionsAgent', { name: status.member.handle })}

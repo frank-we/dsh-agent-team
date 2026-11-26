@@ -17,6 +17,7 @@ function member(handle: string, opts: { presence?: 'available' | 'working' | 'er
     presence: opts.presence ?? 'available',
     capabilityState: 'applied',
     workspaceIds: ['workspace:alpha' as never],
+    sessions: [{ workspaceId: 'workspace:alpha' as never, sessionId: 'session:one' as never, state: 'active', started: true }],
   }
 }
 
