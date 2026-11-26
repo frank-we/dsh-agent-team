@@ -71,6 +71,9 @@ describe('edit-Agent model target', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '重试' }))
     expect((await within(dialog).findByRole('alert')).textContent).toContain('transport died mid-call')
     await waitFor(() => { expect(saveButton(dialog).hasAttribute('disabled')).toBe(true) })
+    // Control for the zero-button count in the pause case: this branch's retry button lives inside the very same
+    // `[data-team-model-target]` region, so the counter must find it there. A dead query would report zero for both.
+    expect(within(targetRegion(dialog)).queryAllByRole('button')).toHaveLength(1)
     await b.runtime.dispose()
   })
 
@@ -191,6 +194,13 @@ describe('edit-Agent model target', () => {
       expect(targetRegion(dialog).textContent).not.toContain('应用已暂停，等待人工恢复')
       // The two routes are exclusive: a verdict never carries both, and none of them promises the member returns by itself.
       expect(targetRegion(dialog).textContent).not.toMatch(/会自动好|下一回合/)
+      // The pause block offers no action of its own, and no verdict names a restart as the way back. Both are
+      // zero-counts here, so their control sits in the read-failure case below: its retry button is inside this
+      // same target region — the same `targetRegion(dialog)` call, not a second helper.
+      expect(within(targetRegion(dialog)).queryAllByRole('button')).toHaveLength(0)
+      // Judged as a sentence, not as a word: a verdict may mention a restart (the row menu owns that action) but
+      // must never tie it to recovery. Counting 「重启」 would flag the four legitimate restart keys instead.
+      expect(lines.some(line => /(?:重启|重新启动|重新打开|重开)[^。]{0,16}恢复/.test(line))).toBe(false)
       await b.runtime.dispose()
     })
   }

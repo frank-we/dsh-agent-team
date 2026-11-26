@@ -356,15 +356,30 @@ describe('Team agent surfaces', () => {
     expect(within(healthyMenu).getByRole('menuitem', { name: '编辑 Agent' })).toBeTruthy()
     expect(within(healthyMenu).queryAllByRole('menuitem', { name: '恢复' })).toEqual([])
     expect(within(healthyMenu).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
+    // One menu at a time, so each read below belongs to a named Member instead of to whichever menu is still mounted.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(within(document.body).queryAllByRole('menu')).toEqual([]) })
+    // Pin the fixture the recovery menu is read from: `active` availability with an `error` presence is the shape
+    // the Host reports for a route-paused Member. That equivalence is a Host fact — this client test cannot prove it.
+    const pausedShape = (await b.members({ workspaceId: 'w1' })).value.find(row => row.member.memberId === 'member:failed')
+    expect({ availability: pausedShape?.availability, presence: pausedShape?.presence }).toEqual({ availability: 'active', presence: 'error' })
     // The error Member additionally gets the recovery entry.
     fireEvent.click(b.view.getByRole('button', { name: 'failed 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '恢复' }))
+    const errorMenu = await within(document.body).findByRole('menu')
+    // Both halves are asserted: resume is present and restart is absent. Restart is gated on
+    // `availability === 'unavailable'`, so a paused-shaped Member can never reach it — the unavailable Member
+    // below is the control where the same query must find that entry.
+    expect(within(errorMenu).getByRole('menuitem', { name: '恢复' })).toBeTruthy()
+    expect(within(errorMenu).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
+    fireEvent.click(within(errorMenu).getByRole('menuitem', { name: '恢复' }))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:failed' }))
     })
     // The unavailable Member gets the restart entry for a failed activation.
     fireEvent.click(b.view.getByRole('button', { name: 'offline 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
+    const offlineMenu = await within(document.body).findByRole('menu')
+    expect(within(offlineMenu).queryAllByRole('menuitem', { name: '重启' })).toHaveLength(1)
+    fireEvent.click(within(offlineMenu).getByRole('menuitem', { name: '重启' }))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:offline' }))
     })
