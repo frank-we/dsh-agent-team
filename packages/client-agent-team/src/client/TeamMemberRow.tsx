@@ -20,8 +20,12 @@ export function TeamMemberIdentity({ status, name, className, note, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly name?: string | undefined
   readonly className?: string | undefined
-  /** One line the calling surface adds under the description when the Member's state in this view needs saying. */
-  readonly note?: string | undefined
+  /**
+   * Lines the calling surface adds under the description when the Member's state in this view needs saying, most
+   * important first. A list rather than one string: a row can owe the reader both a failure and a fact, and neither may
+   * be dropped for the other.
+   */
+  readonly note?: readonly string[] | undefined
   readonly t: TeamSidebarProps['t']
 }) {
   return <>
@@ -29,7 +33,7 @@ export function TeamMemberIdentity({ status, name, className, note, t }: {
     <span className={className === undefined ? css.copy : `${css.copy} ${className}`}>
       <strong>{name ?? `@${status.member.handle.replace(/^@/, '')}`}</strong>
       <small>{status.member.description}</small>
-      {note !== undefined && <small>{note}</small>}
+      {note?.map(line => <small key={line}>{line}</small>)}
     </span>
   </>
 }

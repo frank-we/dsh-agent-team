@@ -506,6 +506,46 @@ describe('Team agent surfaces', () => {
     await alpha.runtime.dispose()
   })
 
+  it('names where a failure happened only when the projection can prove it', async () => {
+    // One Member failing in another Workspace's Session; read once where it did not fail, once where it did.
+    const elsewhere = (b: Awaited<ReturnType<typeof runtimeWithTeam>>) => ({
+      ...b.status('member:builder', 'w1', 'builder', 'error', { class: 'activation', detail: 'session unreadable', sessionId: 'session:builder-in-beta' } as never),
+      workspaceIds: ['w1', 'w2'],
+      sessions: [
+        { workspaceId: 'w1', sessionId: 'session:member:builder', state: 'active' as const, started: true },
+        { workspaceId: 'w2', sessionId: 'session:builder-in-beta', state: 'active' as const, started: true },
+      ],
+    })
+    const alpha = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    alpha.members.mockImplementation(async () => ({ ok: true, value: [elsewhere(alpha)] }))
+    expect(await alpha.view.findByText('builder')).toBeTruthy()
+    // Both links are projected, so the row can place the failure: it says which Workspace's Session failed.
+    expect(alpha.view.getByText('错误在另一个 Workspace 的会话里')).toBeTruthy()
+    await alpha.runtime.dispose()
+    const beta = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    beta.members.mockImplementation(async () => ({ ok: true, value: [elsewhere(beta)] }))
+    expect(await beta.view.findByText('builder')).toBeTruthy()
+    // Read where it failed: no qualifier, because the failure is this Workspace's own Session.
+    expect(beta.view.queryByText('错误在另一个 Workspace 的会话里')).toBeNull()
+    await beta.runtime.dispose()
+  })
+
+  it('invents no location for a failure that names none, or names one no Workspace claims', async () => {
+    for (const sessionId of [undefined, 'session:nobody-claims-it']) {
+      const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+      b.members.mockImplementation(async () => ({ ok: true, value: [{
+        ...b.status('member:builder', 'w1', 'builder', 'error', { class: 'runtime', detail: 'model failed', ...(sessionId === undefined ? {} : { sessionId }) } as never),
+        workspaceIds: ['w1', 'w2'],
+        sessions: [{ workspaceId: 'w1', sessionId: 'session:member:builder', state: 'active' as const, started: true }],
+      }] }))
+      expect(await b.view.findByText('builder')).toBeTruthy()
+      // The failure itself is still shown; only the location stays unsaid.
+      expect(b.view.getByRole('img', { name: /model failed/ })).toBeTruthy()
+      expect(b.view.queryByText('错误在另一个 Workspace 的会话里')).toBeNull()
+      await b.runtime.dispose()
+    }
+  })
+
   it('follows a Session swap only in the Workspace whose Session the seat shows', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true })
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))

@@ -59,6 +59,18 @@ function sessionFor(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceI
   return status.sessions.find(session => session.workspaceId === workspaceId)
 }
 
+/**
+ * Where a failure happened, said only when the projection can prove it. A diagnostic names its Session or nothing; the
+ * Session names its Workspace only when that Workspace holds a Binding here. Without both links the row stays silent
+ * about location rather than guessing one, because naming the wrong Workspace is the same defect this card removes.
+ */
+function failureLocationNote(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId, t: TeamSidebarProps['t']): string | undefined {
+  const failedSessionId = status.diagnostic?.sessionId
+  if (failedSessionId === undefined) return undefined
+  const holder = status.sessions.find(session => session.sessionId === failedSessionId)
+  return holder === undefined || holder.workspaceId === workspaceId ? undefined : t('diagnosticOtherWorkspaceSession')
+}
+
 /** Both departure Remotes answer a `RemoteResult`; a failure always carries its message. */
 type AggregateDepartureResult = Awaited<ReturnType<TeamSidebarProps['archiveMember']>> | Awaited<ReturnType<TeamSidebarProps['leaveWorkspace']>>
 
@@ -471,19 +483,25 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   // that cannot resolve. Disabling the button would not be honest either: the row styles show no disabled shape, so a
   // refused click would look exactly like a working one.
   const sessionId = sessionFor(status, workspaceId)?.sessionId
+  // The failure keeps its line whether or not this Workspace has a Session; the missing Session is a second, later fact.
+  const locationNote = failureLocationNote(status, workspaceId, t)
+  const notes = [
+    ...(locationNote === undefined ? [] : [locationNote]),
+    ...(sessionId === undefined ? [t('agentNotStartedHere')] : []),
+  ]
   return (
     <>
       <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || undefined} {...(sessionId === undefined ? { 'data-not-started': '' } : {})}>
         {sessionId === undefined
           ? <div className={`${css.agentSelect} ${css.agentNotStarted}`}>
-            <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} note={t('agentNotStartedHere')} t={t} />
+            <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} note={notes} t={t} />
           </div>
           : <button type="button" className={css.agentSelect} aria-label={t('openAgentSession', { name: status.member.handle })} aria-current={current ? 'page' : undefined} disabled={status.availability !== 'active'} onClick={() => {
             openMemberSession(sessionId, message => {
               setRowAlert(t('openAgentSessionFailed', { name: status.member.handle.replace(/^@/, ''), message }))
             })
           }}>
-            <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} t={t} />
+            <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} {...(notes.length === 0 ? {} : { note: notes })} t={t} />
           </button>}
         <span className={css.rowMenu}>
           <TeamRowMenu
