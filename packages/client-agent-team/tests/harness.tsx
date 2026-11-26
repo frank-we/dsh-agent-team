@@ -368,6 +368,26 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     projects = projects.filter(project => project.projectRef !== request.projectRef)
     return { ok: true as const, value: { receipt: {}, project: archived, releasedClaims: [] } }
   })
+  // The route pre-check answers for a Member that does not exist yet; `null` asks for the inherited default.
+  type RouteCheckSeed =
+    | { readonly kind: 'available' }
+    | { readonly kind: 'unavailable'; readonly detail: string }
+  let routeCheckSeed: RouteCheckSeed = { kind: 'available' }
+  const seedRouteCheck = (seed: RouteCheckSeed): void => { routeCheckSeed = seed }
+  const checkMemberModelRoute = vi.fn(async (request: { readonly model: { readonly provider: string; readonly model: string } | null }) => {
+    if (routeCheckSeed.kind === 'unavailable') {
+      // The refusal is a result variant, not a Remote failure: the dialog reads `kind`, never a thrown message.
+      return { ok: true as const, value: { kind: 'unavailable' as const, route: null, detail: routeCheckSeed.detail } }
+    }
+    return {
+      ok: true as const,
+      value: {
+        kind: 'available' as const,
+        route: request.model ?? { provider: 'deepseek-official', model: 'deepseek-chat' },
+      },
+    }
+  })
+
   const modelCatalog = vi.fn(async () => ({ ok: true as const, value: {
     groups: [{ id: 'deepseek-official', name: 'DeepSeek', models: [
       { id: 'deepseek-chat', name: 'DeepSeek Chat', reasoning: { efforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }] } },
@@ -388,6 +408,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     application: 'idle' as AppKind,
     appCode: undefined as string | undefined,
     appDetail: undefined as string | undefined,
+    appEffectState: undefined as 'unverified' | 'none' | 'unknown' | undefined,
     lastActual: null as { provider: string; model: string } | null,
   }
   const seedModelProjection = (seed: Partial<typeof modelTargetSeed>): void => {
@@ -407,7 +428,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
           ? { kind: 'failed', code: (modelTargetSeed.echoCode ?? 'selection-echo-refused') as never, detail: modelTargetSeed.echoDetail }
           : { kind: modelTargetSeed.echo } as never,
         application: modelTargetSeed.application === 'paused'
-          ? { kind: 'paused', code: (modelTargetSeed.appCode ?? 'preparation-failed') as never, detail: modelTargetSeed.appDetail }
+          ? { kind: 'paused', code: (modelTargetSeed.appCode ?? 'preparation-failed') as never, detail: modelTargetSeed.appDetail, effectState: modelTargetSeed.appEffectState }
           : { kind: modelTargetSeed.application } as never,
         lastActual: modelTargetSeed.lastActual,
       },
@@ -1186,7 +1207,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // refuses by contract.
   runtime.remote.provideNamespaces({
     session: { modelCatalog },
-    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, projectLatestThreads, projectLatestThreadsState },
+    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, checkMemberModelRoute, memberToolOptions, submitMemberToolSelection, projectLatestThreads, projectLatestThreadsState },
   })
   Object.assign(runtime.remote, {
     $stream: <T,>(options: ConstructorParameters<typeof RemoteStream<T>>[1]) => new RemoteStream(connection, options),
@@ -1230,5 +1251,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, publishToolCatalogUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, seedToolOptions, seedToolOptionsSnapshot, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, toolSavedGrants, failMember }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, publishToolCatalogUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, seedRouteCheck, checkMemberModelRoute, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, seedToolOptions, seedToolOptionsSnapshot, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, toolSavedGrants, failMember }
 }

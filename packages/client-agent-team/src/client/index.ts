@@ -24,6 +24,7 @@ import type {
   AgentTeamJoinWorkspaceRequest,
   AgentTeamLeaveWorkspaceRequest,
   AgentTeamMembersRequest,
+  AgentTeamCheckMemberModelRouteRequest,
   AgentTeamMemberModelTargetRequest,
   AgentTeamMemberModelTargetResult,
   AgentTeamPromoteThreadRequest,
@@ -237,6 +238,9 @@ function teamSharedRemotes(
     archiveMember: withDepartures(ctx, (request: AgentTeamArchiveMemberRequest) => ctx.remote.agentTeam.archiveMember(request), archiveKey),
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => ctx.remote.agentTeam.joinWorkspace(request),
     leaveWorkspace: withDepartures(ctx, (request: AgentTeamLeaveWorkspaceRequest) => ctx.remote.agentTeam.leaveWorkspace(request), withdrawKey),
+    // Creating a Member is the one moment the Client can refuse a route before it exists: the Host resolves it here
+    // with the same rule it re-checks on submit, so the dialog disables creation instead of savouring a dead Member.
+    checkModelRoute: (request: AgentTeamCheckMemberModelRouteRequest) => ctx.remote.agentTeam.checkMemberModelRoute(request),
     // The Host-scoped catalog needs no live Member, so suspended ones stay editable too.
     loadModels: () => ctx.remote.session.modelCatalog(),
     openMemberSession: (sessionId: AgentTeamClientMemberStatus['member']['sessionId'], reportFailure?: (message: string) => void) => {

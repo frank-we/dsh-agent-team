@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AgentTeamClientMemberStatus,
+  AgentTeamMemberModelApplicationState,
   AgentTeamMemberModelTargetResult,
   AgentTeamModelSelection,
   AgentTeamSubmitMemberModelTargetRequest,
@@ -11,7 +12,7 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { TeamModelCatalog, TeamModelEffortOption, TeamModelProviderGroup, TeamSidebarProps } from './slots.ts'
 import { Button, IconChevronDownOutlineRegular, Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
-import { applicationLocaleKey, echoLocaleKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
+import { applicationLocaleKey, echoLocaleKey, pausedRouteKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
 import { ToolSelectionField, useMemberToolSelection } from './TeamMemberToolSelection.tsx'
 import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
@@ -69,6 +70,23 @@ export function warmModelCatalog(loadModels: TeamSidebarProps['loadModels']): vo
  * Shared provider/model dropdown for the create and edit forms. Mounts open with the warmed value and revalidate behind it;
  * a refused or failed read with no warmed value renders a retryable error rather than stranding the field on "loading".
  */
+/**
+ * One pause is three separate lines: the verdict, the Host's own reason, and the
+ * recovery line that verdict earns. They stay apart so the page can be asserted on
+ * "this cell carries no recovery line" instead of on a sentence nobody split.
+ */
+function applicationHint(application: AgentTeamMemberModelApplicationState, t: TeamSidebarProps['t']): JSX.Element {
+  const route = pausedRouteKey(application)
+  const detail = application.kind === 'paused' ? application.detail : undefined
+  return (
+    <>
+      <small className={css.editHint}>{t(applicationLocaleKey(application))}</small>
+      {detail === undefined ? null : <small className={css.editHint}>{t('targetAppPausedReason', { detail })}</small>}
+      {route === undefined ? null : <small className={css.editHint}>{t(route)}</small>}
+    </>
+  )
+}
+
 export function ModelPickerField({ model, onModelChange, loadModels, disabled, t }: {
   readonly model: AgentTeamModelSelection | undefined
   readonly onModelChange: (choice: AgentTeamModelSelection | undefined) => void
@@ -403,7 +421,7 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
               </p>
             )}
             {projection.kind === 'ready' && <>
-              <small className={css.editHint}>{t(applicationLocaleKey(projection.value.application))}</small>
+              {applicationHint(projection.value.application, t)}
               <small className={css.editHint}>{t(echoLocaleKey(projection.value.echo))}</small>
             </>}
             {feedback !== undefined && feedback.severity === 'success' && <p role="status" className={css.editHint}>{t(feedback.key)}</p>}

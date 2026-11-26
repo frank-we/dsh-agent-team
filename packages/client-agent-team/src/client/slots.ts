@@ -59,6 +59,8 @@ import type {
   AgentTeamMainStreamReadResult,
   AgentTeamMainStreamHistoryRequest,
   AgentTeamMainStreamHistory,
+  AgentTeamCheckMemberModelRouteRequest,
+  AgentTeamCheckMemberModelRouteResult,
   AgentTeamMemberModelTargetRequest,
   AgentTeamMemberModelTargetResult,
   AgentTeamSubmitMemberModelTargetRequest,
@@ -152,6 +154,9 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>
     leaveWorkspace: (request: AgentTeamLeaveWorkspaceRequest) => Promise<RemoteResult<AgentTeamLeaveWorkspaceResult>>
+    /** Read-only route pre-check for a Member that does not exist yet; `null` asks for the inherited default.
+     * The Host resolves the real route, so an `available` answer means the route parsed — not that nothing threw. */
+    checkModelRoute: (request: AgentTeamCheckMemberModelRouteRequest) => Promise<RemoteResult<AgentTeamCheckMemberModelRouteResult>>
     /** Session-independent Host model catalog (`llm.models`); needs no live Member. */
     loadModels: () => Promise<RemoteResult<TeamModelCatalog>>
     openMemberSession: (sessionId: AgentTeamClientMemberStatus['member']['sessionId'], reportFailure?: (message: string) => void) => void

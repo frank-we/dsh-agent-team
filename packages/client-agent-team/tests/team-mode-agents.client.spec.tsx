@@ -356,15 +356,30 @@ describe('Team agent surfaces', () => {
     expect(within(healthyMenu).getByRole('menuitem', { name: '编辑 Agent' })).toBeTruthy()
     expect(within(healthyMenu).queryAllByRole('menuitem', { name: '恢复' })).toEqual([])
     expect(within(healthyMenu).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
+    // One menu at a time, so each read below belongs to a named Member instead of to whichever menu is still mounted.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(within(document.body).queryAllByRole('menu')).toEqual([]) })
+    // Pin the fixture the recovery menu is read from: `active` availability with an `error` presence is the shape
+    // the Host reports for a route-paused Member. That equivalence is a Host fact — this client test cannot prove it.
+    const pausedShape = (await b.members({ workspaceId: 'w1' })).value.find(row => row.member.memberId === 'member:failed')
+    expect({ availability: pausedShape?.availability, presence: pausedShape?.presence }).toEqual({ availability: 'active', presence: 'error' })
     // The error Member additionally gets the recovery entry.
     fireEvent.click(b.view.getByRole('button', { name: 'failed 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '恢复' }))
+    const errorMenu = await within(document.body).findByRole('menu')
+    // Both halves are asserted: resume is present and restart is absent. Restart is gated on
+    // `availability === 'unavailable'`, so a paused-shaped Member can never reach it — the unavailable Member
+    // below is the control where the same query must find that entry.
+    expect(within(errorMenu).getByRole('menuitem', { name: '恢复' })).toBeTruthy()
+    expect(within(errorMenu).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
+    fireEvent.click(within(errorMenu).getByRole('menuitem', { name: '恢复' }))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:failed' }))
     })
     // The unavailable Member gets the restart entry for a failed activation.
     fireEvent.click(b.view.getByRole('button', { name: 'offline 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
+    const offlineMenu = await within(document.body).findByRole('menu')
+    expect(within(offlineMenu).queryAllByRole('menuitem', { name: '重启' })).toHaveLength(1)
+    fireEvent.click(within(offlineMenu).getByRole('menuitem', { name: '重启' }))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:offline' }))
     })
@@ -712,5 +727,41 @@ describe('Team member editor partial update payload', () => {
     expect('model' in payload).toBe(false)
     expect('capabilities' in payload).toBe(false)
     expect(b.submitMemberModelTarget).not.toHaveBeenCalled()
+  })
+})
+
+describe('Team create dialog route pre-check', () => {
+  it('refuses to create a Member on an unresolvable inherited default, names the reason, and keeps the draft', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedRouteCheck({ kind: 'unavailable', detail: 'pi-ai provider "magpie" has no configured model "group/glm-5.3-flash"' })
+    fireEvent.click(await b.view.findByRole('button', { name: '添加 Agent' }))
+    const dialog = await b.view.findByRole('dialog', { name: '添加 Agent' })
+    // Locate the two fields by position: the description's label carries the optional suffix, so its text is not a
+    // stable handle while the name field's is.
+    const [nameField, descriptionField] = within(dialog).getAllByRole('textbox') as HTMLInputElement[]
+    fireEvent.change(nameField!, { target: { value: 'route-blocked' } })
+    fireEvent.change(descriptionField!, { target: { value: 'kept while blocked' } })
+    await waitFor(() => { expect(within(dialog).getByRole('status').textContent).toContain('默认路由不可用：pi-ai provider "magpie"') })
+    expect(within(dialog).getByRole('status').textContent).toContain('改用具体路由')
+    const create = within(dialog).getByRole('button', { name: '创建 Agent' })
+    expect(create.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(create)
+    expect(b.addMember).not.toHaveBeenCalled()
+    // The refusal is the deployment's fault, not the Human's input: the draft must survive it.
+    const [keptName, keptDescription] = within(dialog).getAllByRole('textbox') as HTMLInputElement[]
+    expect(keptName!.value).toBe('route-blocked')
+    expect(keptDescription!.value).toBe('kept while blocked')
+    await b.runtime.dispose()
+  })
+
+  it('says nothing while the route resolves, so a blocked dialog is never the default state', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    fireEvent.click(await b.view.findByRole('button', { name: '添加 Agent' }))
+    const dialog = await b.view.findByRole('dialog', { name: '添加 Agent' })
+    fireEvent.change(within(dialog).getByLabelText('名称'), { target: { value: 'route-ok' } })
+    await waitFor(() => { expect(b.checkMemberModelRoute).toHaveBeenCalled() })
+    expect(within(dialog).queryByRole('status')).toBeNull()
+    expect(within(dialog).getByRole('button', { name: '创建 Agent' }).hasAttribute('disabled')).toBe(false)
+    await b.runtime.dispose()
   })
 })
