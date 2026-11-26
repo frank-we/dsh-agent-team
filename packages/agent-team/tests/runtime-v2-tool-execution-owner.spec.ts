@@ -9,6 +9,7 @@ import { ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse, type MemberBootResult } from './helpers/member-boot.ts'
 import { installOwnerToolGateway } from './helpers/owner-tool-gateway.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 
 const boots: MemberBootResult[] = []
 afterEach(async () => { for (const harness of boots.splice(0).reverse()) await harness.dispose() })
@@ -36,7 +37,7 @@ async function bootOwner(options: { readonly fork: boolean; readonly label: stri
     await team.suspendMember({ requestId: requestId(`${options.label}-suspend`), memberId })
     await team.resumeMember({ requestId: requestId(`${options.label}-resume`), memberId })
   }
-  const agent = team['handles'].get(memberId)!.agent
+  const agent = originExecutionFixture(team, memberId).read()!.agent
   const optionalTools = team['optionalTools']
   return { harness, adapter, team, owner, memberId, ledger, canonical, target, agent, optionalTools }
 }
@@ -164,7 +165,7 @@ describe('Member tool execution owner', () => {
       // A later legitimate schedule — the same Session that Binding names — applies it.
       await team.suspendMember({ requestId: requestId('owner-absent-suspend'), memberId })
       await team.resumeMember({ requestId: requestId('owner-absent-resume'), memberId })
-      const revived = team['handles'].get(memberId)!.agent
+      const revived = originExecutionFixture(team, memberId).read()!.agent
       expect(revived.session.id).toBe(SessionId('session:owner-absent-elsewhere'))
       await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
       expect((await revived.ctx.tools.execute({ callId: ToolCallId('owner-absent-call'), name: 'todo_write',
