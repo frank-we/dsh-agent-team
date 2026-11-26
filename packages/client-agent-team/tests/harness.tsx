@@ -523,11 +523,26 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const failToolOptions = (message?: string): void => { toolReadFailure = message }
   const failToolSubmit = (message?: string): void => { toolWriteFailure = message }
   const rejectToolSubmit = (reason?: AgentTeamToolSelectionRejection | null): void => { toolWriteRejection = reason === null ? undefined : (reason ?? 'host-not-ready') }
-  const mintedToken = (name: string): AgentTeamToolSelectionToken => tokenOf(toolTokenSalt === 0 ? `tool-token:${name}` : `tool-token:${toolTokenSalt}:${name}`)
+  /** One read's tokens, keyed by the row object itself: a name may carry two candidates, so a token cannot be a
+   * function of the name alone. The first row under a name keeps the historical `tool-token:<name>` form, so every
+   * fixture written before same-name pairs existed still asserts exactly the token it always did. */
+  const tokensFor = (rows: ToolCatalogSeed): ReadonlyMap<AgentTeamToolCatalogOption, AgentTeamToolSelectionToken> => {
+    const seen = new Map<string, number>()
+    const tokens = new Map<AgentTeamToolCatalogOption, AgentTeamToolSelectionToken>()
+    for (const row of rows) {
+      if (row.kind !== 'selectable') continue
+      const occurrence = seen.get(row.name) ?? 0
+      seen.set(row.name, occurrence + 1)
+      const base = toolTokenSalt === 0 ? `tool-token:${row.name}` : `tool-token:${toolTokenSalt}:${row.name}`
+      tokens.set(row, tokenOf(occurrence === 0 ? base : `${base}#${occurrence + 1}`))
+    }
+    return tokens
+  }
   const memberToolOptions = vi.fn(async (_request: AgentTeamMemberToolOptionsRequest) => {
     if (toolReadFailure !== undefined) return { ok: false as const, error: { message: toolReadFailure } }
+    const tokens = tokensFor(toolCatalogSeed)
     const options = toolCatalogSeed.map(option => option.kind === 'selectable'
-      ? { ...option, token: mintedToken(option.name) }
+      ? { ...option, token: tokens.get(option)! }
       : option)
     mintedTokens = new Map(options.flatMap(option => {
       if (option.kind !== 'selectable') return []
@@ -575,7 +590,8 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
         return { ok: true as const, value: { kind: 'conflict' as const, saved: savedGrantNames(toolStateSeed.saved), selectionVersion: toolStateSeed.saved.version } }
       }
       const baselineRows = toolCatalogSeed.flatMap(option => option.kind === 'selectable' && option.baselineDefault ? [option] : [])
-      if (JSON.stringify([...request.intent.baselineTokens].sort()) !== JSON.stringify(baselineRows.map(row => mintedToken(row.name)).sort())) {
+      const baselineTokens = tokensFor(toolCatalogSeed)
+      if (JSON.stringify([...request.intent.baselineTokens].sort()) !== JSON.stringify(baselineRows.map(row => baselineTokens.get(row)!).sort())) {
         return { ok: true as const, value: { kind: 'rejected' as const, reason: 'invalid-request' } }
       }
       grants = baselineRows.map(row => ({
