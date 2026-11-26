@@ -110,7 +110,8 @@ async function boot(baselineProducer?: (member: AgentTeamAgentMember) => readonl
   const baseline: Array<AgentTeamBaselineToolGrant & { definition: typeof presetDefinition }> = [{
     grantRef: ref('tool-grant:baseline-row'), name: 'resolver_row_tool', declarationDigest: digestOf(presetDefinition),
     sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'resolver-row' }, definition: presetDefinition }]
-  const tools = new MemberOptionalTools({ ctx, member: () => undefined, agent: () => undefined, accepting: () => false,
+  const tools = new MemberOptionalTools({ ctx, member: () => undefined, agent: () => undefined,
+    executionOwner: () => undefined, accepting: () => false,
     forbidden: () => new Set(['working_directory']), changed: () => {},
     ...(baselineProducer === undefined ? {} : { baseline: baselineProducer }) })
   void observer

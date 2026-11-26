@@ -325,21 +325,41 @@ describe('large-ledger projection equivalence (issue #21)', () => {
     // A Member that never moved has left no Session behind.
     expect(ledger.previousSessionForMember(memberId)).toBeUndefined()
 
-    // The Host's own swap is the one live transition writer today; the
-    // renewal and rollover records an earlier build wrote feed the same index
-    // on replay, so the fixture appends them as durable records instead of
-    // committing them through a request path that no longer exists.
-    await ledger.recycleMemberSession({ requestId: requestId('lineage-recycle-1'), workspaceId: alpha, memberId, actor: hostActor(),
-      previousSessionId: session('0'), newSessionId: session('1') })
-    expect(ledger.previousSessionForMember(memberId)).toBe(session('0'))
+    // The recycle writer is gone: origin Binding replacement owns the Session
+    // transition now, and this kind survives only as old-ledger replay. The
+    // fixture therefore appends the durable record the retired writer used to
+    // produce — a stored shape is not a replayable history, so the index is
+    // only proven by a cold reader over this table.
     const head = [...table.entries()].find(([, operation]) => operation.sequence === ledger.status().sequence)!
-    await table.put('operation:lineage-legacy-renewed' as AgentTeamOperationId, {
+    await table.put('operation:lineage-recycled' as AgentTeamOperationId, {
       sequence: ledger.status().sequence + 1,
+      operationId: 'operation:lineage-recycled' as AgentTeamOperationId,
+      requestId: 'lineage-recycled' as AgentTeamRequestId,
+      occurredAt: head[1].occurredAt,
+      actor: hostActor(),
+      previousOperationId: head[0],
+      kind: 'team/member-session-recycled',
+      data: {
+        member: { memberId, sessionId: session('1'), workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member', privateMemoryPath: '/tmp/lineage', state: 'enabled' },
+        previousSessionId: session('0'),
+        newSessionId: session('1'),
+      },
+    } as AgentTeamOperation)
+
+    const recycledReader = new AgentTeamLedger(table)
+    expect(recycledReader.previousSessionForMember(memberId)).toBe(session('0'))
+    expect(recycledReader.lastTransitionForMember(memberId)).toEqual({ previousSessionId: session('0'), targetSessionId: session('1') })
+
+    // The renewed record an earlier build wrote feeds the same index; it is
+    // chained onto the head the cold reader just proved, not the old handle's.
+    const recycledHead = [...table.entries()].find(([, operation]) => operation.sequence === recycledReader.status().sequence)!
+    await table.put('operation:lineage-legacy-renewed' as AgentTeamOperationId, {
+      sequence: recycledReader.status().sequence + 1,
       operationId: 'operation:lineage-legacy-renewed' as AgentTeamOperationId,
       requestId: 'lineage-legacy-renewed' as AgentTeamRequestId,
-      occurredAt: head[1].occurredAt,
+      occurredAt: recycledHead[1].occurredAt,
       actor: human,
-      previousOperationId: head[0],
+      previousOperationId: recycledHead[0],
       kind: 'team/member-session-renewed',
       data: {
         member: { memberId, sessionId: session('2'), workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member', privateMemoryPath: '/tmp/lineage', state: 'enabled' },

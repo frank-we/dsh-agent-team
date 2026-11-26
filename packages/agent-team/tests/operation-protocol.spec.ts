@@ -31,6 +31,7 @@ import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { AgentTeamLedger, agentTeamHumanActor, threadReadTargetOf } from '../src/ledger.ts'
@@ -276,6 +277,48 @@ const memberWorkspaceJoined: Op<'team/member-workspace-joined'> = {
   previousOperationId,
   kind: 'team/member-workspace-joined',
   data: { workspaceId: beta, memberId },
+}
+
+const memberBindingCreated: Op<'team/member-binding-created'> = {
+  ...opBase('operation:protocol-binding', 'request:protocol-member-binding-created', 46, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-created',
+  data: { binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding' as SessionId, generation: 1, state: 'active' } },
+}
+
+const memberBindingReplaced: Op<'team/member-binding-replaced'> = {
+  ...opBase('operation:protocol-binding-replaced', 'request:protocol-member-binding-replaced', 47, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-replaced',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-next' as SessionId, generation: 2, state: 'active' },
+    previousSessionId: 'session:protocol-binding' as SessionId,
+    previousGeneration: 1,
+  },
+}
+
+const memberBindingRetired: Op<'team/member-binding-retired'> = {
+  ...opBase('operation:protocol-binding-retired', 'request:protocol-member-binding-retired', 48, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-retired',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-next' as SessionId, generation: 2, state: 'retired' },
+    previousSessionId: 'session:protocol-binding-next' as SessionId,
+    previousGeneration: 2,
+  },
+}
+
+const memberBindingRecycled: Op<'team/member-binding-recycled'> = {
+  ...opBase('operation:protocol-binding-recycled', 'request:protocol-member-binding-recycled', 49, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-recycled',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-successor' as SessionId, generation: 2, state: 'active' },
+    member: { ...fixtureMember, sessionId: 'session:protocol-binding-successor' as SessionId },
+    previousSessionId: 'session:protocol-binding' as SessionId,
+    previousGeneration: 1,
+    inputFromSeq: 0 as SessionLogOffset,
+  },
 }
 
 const memberWorkspaceLeft: Op<'team/member-workspace-left'> = {
@@ -1011,28 +1054,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
   'team/member-session-recycled': {
     stored: memberSessionRecycled,
     legacyShapes: [],
-    retry: {
-      same: async () => {
-        const out = await ledger.recycleMemberSession({
-          requestId: memberSessionRecycled.requestId,
-          actor: hostActor,
-          workspaceId: alpha,
-          memberId,
-          previousSessionId: memberSessionRecycled.data.previousSessionId,
-          newSessionId: memberSessionRecycled.data.newSessionId,
-        })
-        expect(out.value.member.sessionId, 'the recycle mapper answers with the stored Session move').toBe(memberSessionRecycled.data.newSessionId)
-        return out
-      },
-      changed: () => ledger.recycleMemberSession({
-        requestId: memberSessionRecycled.requestId,
-        actor: hostActor,
-        workspaceId: alpha,
-        memberId,
-        previousSessionId: memberSessionRecycled.data.previousSessionId,
-        newSessionId: SessionId('session:protocol-other-fresh'),
-      }),
-    },
+    retry: { replayOnly: 'legacy replay-only kind: origin Binding replacement owns the Session transition now, so the Host recycle writer is gone and only old-ledger replay reads this kind' },
     legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'derived', inbox: 'none' },
   },
@@ -1309,6 +1331,37 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'derived', inbox: 'none' },
   },
+  'team/member-binding-recycled': {
+    stored: memberBindingRecycled,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.recycleExecutionBinding({
+          requestId: memberBindingRecycled.requestId,
+          actor: hostActor,
+          memberId: memberBindingRecycled.data.binding.memberId,
+          workspaceId: memberBindingRecycled.data.binding.workspaceId,
+          expectedSessionId: memberBindingRecycled.data.previousSessionId,
+          expectedGeneration: memberBindingRecycled.data.previousGeneration,
+          sessionId: memberBindingRecycled.data.binding.currentSessionId,
+          inputFromSeq: memberBindingRecycled.data.inputFromSeq,
+        })
+        expect(out.value.binding, 'the recycle mapper answers with the stored record').toEqual(memberBindingRecycled.data.binding)
+        return out
+      },
+      changed: () => ledger.recycleExecutionBinding({
+        requestId: memberBindingRecycled.requestId,
+        actor: hostActor,
+        memberId: memberBindingRecycled.data.binding.memberId,
+        workspaceId: memberBindingRecycled.data.binding.workspaceId,
+        expectedSessionId: memberBindingRecycled.data.previousSessionId,
+        expectedGeneration: memberBindingRecycled.data.previousGeneration,
+        sessionId: memberBindingRecycled.data.binding.currentSessionId,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
   'team/project-member-added': {
     stored: projectMemberAdded,
     legacyShapes: [],
@@ -1342,6 +1395,90 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         actor: human,
         workspaceId: gamma,
         memberId: memberWorkspaceJoined.data.memberId,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-created': {
+    stored: memberBindingCreated,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.createExecutionBinding({
+          requestId: memberBindingCreated.requestId,
+          actor: hostActor,
+          memberId: memberBindingCreated.data.binding.memberId,
+          workspaceId: memberBindingCreated.data.binding.workspaceId,
+          sessionId: memberBindingCreated.data.binding.currentSessionId,
+        })
+        expect(out.value.binding, 'the Binding mapper answers with the stored record').toEqual(memberBindingCreated.data.binding)
+        return out
+      },
+      changed: () => ledger.createExecutionBinding({
+        requestId: memberBindingCreated.requestId,
+        actor: hostActor,
+        memberId: memberBindingCreated.data.binding.memberId,
+        workspaceId: memberBindingCreated.data.binding.workspaceId,
+        sessionId: 'session:protocol-binding-changed' as SessionId,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-replaced': {
+    stored: memberBindingReplaced,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.replaceExecutionBinding({
+          requestId: memberBindingReplaced.requestId,
+          actor: hostActor,
+          memberId: memberBindingReplaced.data.binding.memberId,
+          workspaceId: memberBindingReplaced.data.binding.workspaceId,
+          expectedSessionId: memberBindingReplaced.data.previousSessionId,
+          expectedGeneration: memberBindingReplaced.data.previousGeneration,
+          sessionId: memberBindingReplaced.data.binding.currentSessionId,
+        })
+        expect(out.value.binding, 'the replacement mapper answers with the stored record').toEqual(memberBindingReplaced.data.binding)
+        return out
+      },
+      changed: () => ledger.replaceExecutionBinding({
+        requestId: memberBindingReplaced.requestId,
+        actor: hostActor,
+        memberId: memberBindingReplaced.data.binding.memberId,
+        workspaceId: memberBindingReplaced.data.binding.workspaceId,
+        expectedSessionId: memberBindingReplaced.data.previousSessionId,
+        expectedGeneration: memberBindingReplaced.data.previousGeneration,
+        sessionId: 'session:protocol-binding-other' as SessionId,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-retired': {
+    stored: memberBindingRetired,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.retireExecutionBinding({
+          requestId: memberBindingRetired.requestId,
+          actor: hostActor,
+          memberId: memberBindingRetired.data.binding.memberId,
+          workspaceId: memberBindingRetired.data.binding.workspaceId,
+          expectedSessionId: memberBindingRetired.data.binding.currentSessionId,
+          expectedGeneration: memberBindingRetired.data.binding.generation,
+        })
+        expect(out.value.binding, 'the retirement mapper answers with the stored record').toEqual(memberBindingRetired.data.binding)
+        return out
+      },
+      changed: () => ledger.retireExecutionBinding({
+        requestId: memberBindingRetired.requestId,
+        actor: hostActor,
+        memberId: memberBindingRetired.data.binding.memberId,
+        workspaceId: memberBindingRetired.data.binding.workspaceId,
+        expectedSessionId: memberBindingRetired.data.binding.currentSessionId,
+        expectedGeneration: memberBindingRetired.data.previousGeneration - 1,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

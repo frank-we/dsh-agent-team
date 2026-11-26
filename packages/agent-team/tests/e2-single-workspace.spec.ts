@@ -4,8 +4,16 @@ import { pathToFileURL } from 'node:url'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { bootMemberHarness, EmptyAdapter, requestId, type MemberBootResult } from './helpers/member-boot.ts'
-import type { AgentTeamMemberId } from '../src/types.ts'
+import { agentTeamHumanActor } from './helpers/host-harness.ts'
+import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
+import { AgentTeamLedger } from '../src/ledger.ts'
+import { AgentTeamLegacyProjector } from '../src/binding/binding-ledger.ts'
+import type { AgentTeamHostActor, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId } from '../src/types.ts'
 
+const host: AgentTeamHostActor = { kind: 'host', handle: 'agent-team' }
+/** The durable ledger a cold reader builds over the table this harness already wrote. */
+const ledgerAtBoot = (harness: MemberBootResult) =>
+  new AgentTeamLedger(harness.storageDomain.get('agent_team')!.table('operations') as unknown as KvTable<AgentTeamOperationId, AgentTeamOperation>)
 const harnesses: MemberBootResult[] = []
 afterEach(async () => { for (const harness of harnesses.splice(0)) await harness.dispose() })
 
@@ -121,19 +129,20 @@ describe('wired binding parity, same process only', () => {
     expect(after.handle).toBe(before.handle)
   })
 
-  // C0-2 regression guard, NOT wiring evidence: this uses a test-owned ledger,
-  // so it stays green with the Host wiring removed. The C0-2 obligation to
-  // cover the Workspace dimension on the production path is still open.
+  // C0-2 regression guard, NOT wiring evidence: this uses the durable ledger a
+  // cold boot builds over the same table, so it stays green with the Host wiring
+  // removed. The C0-2 obligation to cover the Workspace dimension on the
+  // production path is still open.
   it('keeps separate bindings across Workspaces', async () => {
-    const harness = await boot()
-    const member = await addMember(harness, 'e2-ws')
+    const test = await boot()
+    const member = await addMember(test, 'e2-ws')
+    const ledger = ledgerAtBoot(test)
     const other = WorkspaceId('workspace:e2-other')
-    const ledger = new (await import('../src/binding/binding-ledger.ts')).AgentTeamBindingLedger()
     const otherSession = SessionId('session:e2-other')
-    await ledger.ensure({ memberId: member.memberId, workspaceId: member.workspaceId, sessionId: member.sessionId })
-    await ledger.ensure({ memberId: member.memberId, workspaceId: other, sessionId: otherSession })
-    expect(ledger.read(member.memberId, member.workspaceId)?.currentSessionId).toBe(member.sessionId)
-    expect(ledger.read(member.memberId, other)?.currentSessionId).toBe(otherSession)
+    await ledger.joinWorkspace({ requestId: requestId('e2-ws-join'), actor: agentTeamHumanActor(), memberId: member.memberId, workspaceId: other })
+    await ledger.createExecutionBinding({ requestId: requestId('e2-ws-bind'), actor: host, memberId: member.memberId, workspaceId: other, sessionId: otherSession })
+    expect(ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId).toBe(member.sessionId)
+    expect(ledger.executionBindingOf(member.memberId, other)?.currentSessionId).toBe(otherSession)
   })
 
   it('does not project a non-origin Workspace as a binding', async () => {
@@ -145,33 +154,42 @@ describe('wired binding parity, same process only', () => {
     })).toThrow(/not origin/)
   })
 
-  it('ensure rejects a retired binding instead of reviving it', async () => {
-    const { AgentTeamBindingLedger } = await import('../src/binding/binding-ledger.ts')
-    const ledger = new AgentTeamBindingLedger()
-    const memberId = 'member:retired' as AgentTeamMemberId
-    const alpha = WorkspaceId('workspace:alpha')
-    await ledger.create({ memberId, workspaceId: alpha, sessionId: SessionId('session:1') })
-    await ledger.retire({ memberId, workspaceId: alpha })
-    await expect(ledger.ensure({ memberId, workspaceId: alpha, sessionId: SessionId('session:2') }))
-      .rejects.toThrow(/retired/)
+  it('keeps a retired binding retired instead of reviving it', async () => {
+    const test = await boot()
+    const member = await addMember(test, 'e2-retired')
+    const ledger = ledgerAtBoot(test)
+    const bound = ledger.executionBindingOf(member.memberId, member.workspaceId)!
+    await ledger.retireExecutionBinding({ requestId: requestId('e2-retired-retire'), actor: host, memberId: member.memberId,
+      workspaceId: member.workspaceId, expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation })
+    const head = ledger.status().operationCount
+    const kept = await new AgentTeamLegacyProjector(member.workspaceId).adopt(ledger, member.memberId)
+    expect(kept.committed).toBe(false)
+    expect(kept.binding.state).toBe('retired')
+    expect(kept.binding.generation).toBe(bound.generation)
+    expect(ledger.status().operationCount).toBe(head)
   })
 
-  it('ensure advances the generation when the session changes', async () => {
-    const { AgentTeamBindingLedger } = await import('../src/binding/binding-ledger.ts')
-    const ledger = new AgentTeamBindingLedger()
-    const memberId = 'member:generation' as AgentTeamMemberId
-    const alpha = WorkspaceId('workspace:alpha')
-    const s1 = SessionId('session:1')
-    const s2 = SessionId('session:2')
-    await ledger.create({ memberId, workspaceId: alpha, sessionId: s1 })
-    // Same session: the idempotent branch returns the stored binding as it is.
-    const same = await ledger.ensure({ memberId, workspaceId: alpha, sessionId: s1 })
+  it('advances the generation only when the durable binding moves to another Session', async () => {
+    const test = await boot()
+    const member = await addMember(test, 'e2-generation')
+    const ledger = ledgerAtBoot(test)
+    const bound = ledger.executionBindingOf(member.memberId, member.workspaceId)!
+    expect(bound.generation).toBe(1)
+    const head = ledger.status().operationCount
+    // Same Session: adoption answers the stored binding and writes nothing.
+    const same = await new AgentTeamLegacyProjector(member.workspaceId).adopt(ledger, member.memberId)
+    expect(same.committed).toBe(false)
     expect(same.binding.generation).toBe(1)
-    // Recycled session: this is the replacement branch, the reachable production
-    // path after a session recycle hands a new sessionId to the activation call.
-    const swapped = await ledger.ensure({ memberId, workspaceId: alpha, sessionId: s2 })
-    expect(swapped.binding.generation).toBe(2)
-    expect(swapped.binding.currentSessionId).toBe(s2)
+    expect(ledger.status().operationCount).toBe(head)
+    // Recycled Session: the durable replacement is the reachable production path
+    // after a session recycle hands a new sessionId to the activation call.
+    const swapped = await ledger.replaceExecutionBinding({ requestId: requestId('e2-generation-replace'), actor: host,
+      memberId: member.memberId, workspaceId: member.workspaceId,
+      expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation,
+      sessionId: SessionId('session:e2-generation-next') })
+    expect(swapped.committed).toBe(true)
+    expect(swapped.value.binding.generation).toBe(2)
+    expect(swapped.value.binding.currentSessionId).toBe(SessionId('session:e2-generation-next'))
   })
 })
 

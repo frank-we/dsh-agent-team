@@ -31,7 +31,7 @@ Cancellation follows the Agent's own stop/dispose semantics; only budget failure
 
 This is a trigger, not a physical ceiling: a tool result can cross it before the next request. `memberCompaction.enabled: false` restores upstream pressure handling, including its output reservation, headroom, and retained-tail policy. The adapter is mounted only in the Team preset; ordinary Sessions are unchanged.
 
-**Generation swaps.** A swap is a Host decision taken at a wake boundary and executed by Team's own coordinator (`team-context-management.ts`). It commits `team/member-session-recycled` as the Host actor, retires the old Session (dispose and archive, never delete), and activates a fresh one parented at the one it replaces, then rederives the Inbox.
+**Generation swaps.** A swap is a Host decision taken at a wake boundary and executed by Team's own coordinator (`team-context-management.ts`). It commits `team/member-binding-recycled` as the Host actor, retires the old Session (dispose and archive, never delete), and activates a fresh one parented at the one it replaces, then rederives the Inbox.
 
 The successor's identity derives from the retired Session, so a restart between the commit and the activation finishes the same swap rather than minting a second one. An older log's pending intent or checkpoint anchor is read only for legacy recovery; no current build writes one.
 
@@ -60,7 +60,7 @@ Automatic recovery acts only on two conservatively matched error families — tr
 
 Every delivery and recovery decision leaves one bounded line through the Host logger: an Inbox wake names the Member id, the Session, the causing request and operation, the attempt it spent, and says a queued notice is not yet read by the model. Unchanged facts spend no second attempt and add no line above diagnostic level. A failed wake logs at warn, keeps the committed operation as its result, and stops that Member's automatic retry until explicit recovery; automatic recovery reports its classification, count, wait, wakeup, stand-down, and the reason tracking ended.
 
-Manual control of a Member's context is gone: no row action and no Remote write starts a new generation. The ledger keeps the older transition kinds (`team/member-session-renewed`, `team/member-session-rolled-over`) readable so recorded ledgers still replay, but nothing writes them.
+Manual control of a Member's context is gone: no row action and no Remote write starts a new generation. The ledger keeps the older transition kinds (`team/member-session-renewed`, `team/member-session-rolled-over`, `team/member-session-recycled`) readable so recorded ledgers still replay, but nothing writes them.
 
 While a swap's ledger binding has moved and the successor has not activated, the Member reads unavailable with a `context rollover in progress` diagnostic; when that Member's Session is embedded in the right rail, the Client follows the old→new binding once, and archived views never follow.
 

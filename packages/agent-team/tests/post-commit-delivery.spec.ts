@@ -10,7 +10,7 @@ import { changeBaseline, nextChange } from './helpers/change-stream.ts'
 import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import AgentTeam from '../src/index.ts'
-import { agentTeamHumanActor } from '../src/ledger.ts'
+import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
 import { planInboxDelivery } from '../src/inbox-delivery.ts'
@@ -80,6 +80,12 @@ async function addLiveMember(ctx: Context, projectRef: AgentTeamProjectRef, hand
       presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' as const,
     },
   })
+  // A real activation adopts this Member's origin Binding before the handle
+  // exists, and the execution qualification reads that record alone: a fixture
+  // that installs a fake Agent must carry the same durable fact.
+  await ctx.agentTeam['ledger']!.createExecutionBinding({
+    requestId: requestId(`ledger-binding-${memberId}`), workspaceId: alpha, memberId, sessionId: SessionId('session:post-commit-delivery'), actor: agentTeamHostActor(),
+  })
   return { kind: 'member', memberId, handle }
 }
 
@@ -101,6 +107,7 @@ function wakeSeam(): { readonly agent: Agent; readonly state: { fail: boolean; r
     inbox: { nextTurn: [], nextStep: [], remove: () => {} },
     steer: wake,
     followup: wake,
+    ctx: { fiber: { assertActive: () => {} } },
   } as unknown as Agent
   return { agent, state }
 }
@@ -595,7 +602,7 @@ describe('post-commit delivery', () => {
     expect(events.at(-1)?.method).toBe('followup')
     checkpoint('carried-input-followup')
     Object.defineProperty(agent.inbox, 'nextTurn', { value: [], configurable: true })
-    team['steerResume'](team['ledger']!.getMember(member.memberId)!, 'Resume the interrupted work.', 'operator recovery')
+    team['steerResume']({ agent, binding: team['ledger']!.executionBindingOf(member.memberId, alpha)! }, 'Resume the interrupted work.', 'operator recovery')
     checkpoint('recovery-prefix')
     expect(events.at(-1)?.text).toContain('Resume the interrupted work.')
     team.validateLedger()

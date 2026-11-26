@@ -8,6 +8,10 @@ pre-unified Member 初始只获准使用 preset 工具与 `working_directory`；
 
 提交后，只有 unified grants 能授权可撤的 preset／optional rows。选择变更或清空会在 turn boundary 收敛真实 wrapper 面。七个 Team 工具与 `working_directory` 仍属固定 policy，旧 allow-list 不再构成平行权威。新增全局工具须由 Human 单独明确授权。
 
+Host 另发布一条自己的 approved source row：内置 `todo_write`，由 Team 自有 source pool 按显式 Loader row 组装，而不是来自 preset。它是插件输入，不是授权。
+
+新 Member 仍须显式选择；从未选择的 Member 既拿不到 schema 也调不动。`packages/agent-team/src/tool-source-rows.ts` 的 `TEAM_TOOL_SOURCE_ROWS` 是唯一清单。发布是 Host 一次初始化尝试，每次 tool-catalog read 都等它：冷启动只 prepare 一次，失败以该次 read 自己的错误显现，pool 仍把先前 generation 保持为 current。
+
 新增授权复用当前已注册的 Host 全局定义，不加载或配置插件。Team 在 Agent 自有作用域安装包装，保留原工具元数据与执行管线；进入原 body 紧前核 exact Agent、Session、有效 grant 与原定义。定义被替换后须重新确认；授予不改变普通 Session 或其他 Member。
 
 Host 在 Agent 发布前保存这些工具定义，在提示组装时过滤请求中的工具列表，并在直接调用和嵌套调用执行前检查。后来注册到 Member 自身 scope 的工具不会进入请求，调用也会被拒绝；允许的工具定义被替换时，请求组装和执行都会被拒绝。能力编辑沿用原始定义。检查只作用于该 Member，不影响普通 Agent 或委派子 scope。
@@ -18,7 +22,7 @@ Team mode 不过滤其他官方或自定义插件注入的提示。当前 Harnes
 
 每一行 `name:` 都是 Loader 按 profile 解析的裸标识符，不按本 bundle 解析。profile 只链接本 bundle 与宿主闭包，所以一行只能点名宿主包或本 bundle 自己的子路径。绝不能点名嵌在本 bundle 依赖树里的包。工作树里能解析的名字，在真实安装里仍可能让该行 `never started`：依赖里的模块只能经由本 bundle 自己名下的再导出到达一行。
 
-七个 model-facing tools 都定义在 `packages/tool-agent-team/src/index.ts`。collaboration contract 记录在 [`tools.zh.md`](../team-collaboration/tools.zh.md)。它们挂载在隔离的 `team-member` preset 下（`cordis.patch.yml` 里的一条 declarative row）。不要为了测试可用，就把 tool package 作为 global row 添加；普通 Sessions 必须保持 Team-free。
+七个 model-facing tools 都注册在 `packages/tool-agent-team/src/index.ts`，Host 调用也留在那里；它们的事实渲染、有界拒绝与完整事实绑定在 `packages/tool-agent-team/src/fact-presentation.ts`——一个不持有 Host、Context 或任何自身状态的纯 Module。collaboration contract 记录在 [`tools.zh.md`](../team-collaboration/tools.zh.md)。它们挂载在隔离的 `team-member` preset 下（`cordis.patch.yml` 里的一条 declarative row）。不要为了测试可用，就把 tool package 作为 global row 添加；普通 Sessions 必须保持 Team-free。
 
 Member 没有 context 工具。preset 的 `compaction-basic` 行挂载 Team 的薄适配层 `member-compaction-engine`：Team 负责主动请求准入，Harness 的 `BasicCompactionEngine` 提供摘要模板、压缩事务与 overflow 恢复。预算定义归 [`memory-and-context.zh.md`](../team-collaboration/memory-and-context.zh.md)。换代仍是 Host 的决定，不是模型的。
 
@@ -26,7 +30,7 @@ Member 没有 context 工具。preset 的 `compaction-basic` 行挂载 Team 的�
 
 1. 等真正 idle；
 2. 在 commit seam 复查 owned-jobs guard 与普通输入队列——排队中的普通消息会让这次换代延后；
-3. 在 `agent.runMaintenance` 内以 Host actor 提交幂等的 `team/member-session-recycled` operation，并在存在 live 代时记下 `inputFromSeq`（退役日志的偏移）；
+3. 在 `agent.runMaintenance` 内以 Host actor 提交幂等的 `team/member-binding-recycled` operation，并在存在 live 代时记下 `inputFromSeq`（退役日志的偏移）；
 4. retire 旧代：它的 pre-step gate reject 该 step，不发旧代模型请求；随后 dispose + 归档，绝不删除；即使输入已经被 claim，最初的 inbox 插入记录仍在日志中；
 5. 激活新 Session，lineage parent 指向被替换的那一代；
 6. 从 `inputFromSeq` 起折叠退役日志，按 message id 剔掉新代已经持有的消息，其余用 followup 投递，再从 ledger 重导出 Inbox。
@@ -78,3 +82,4 @@ Team 内容仍是不可信输入。persona 按代码里的现状点名工具；�
 - `member-memory-manager` 与 `member-skill-manager` 负责私有 memory 与私有 skill 的写法。
 
 `npm run check:core-skills` 检查每个 skill 的 front matter、description、体积预算与链接。
+- 已保存的可选工具跟随 Member 的**实际执行 owner**——即工作的 Agent 与它所运行的那条 active origin Binding——而不是 durable 的 `Member.sessionId`（origin 替换有意不改写它）。每次收敛任务只捕获一次该 owner，并在每个等待之后重问同一个捕获；捕获过期即结束该任务、不接管后继合法 owner，捕获的 generation 已推进的 wrapper 拒绝新调用。

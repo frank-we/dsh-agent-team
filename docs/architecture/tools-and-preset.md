@@ -8,6 +8,10 @@ A pre-unified Member starts restricted to its preset tools plus `working_directo
 
 After that commit, only unified grants authorize revocable preset and optional rows. Changing or clearing the selection converges the actual wrapper surface at a turn boundary. The seven Team tools and `working_directory` remain fixed policy, and the legacy allow-list is no longer a parallel authority. Optional global tools require a separate explicit Human grant.
 
+The Host also publishes one approved source row of its own: the built-in `todo_write`, composed by the Team-owned source pool from an explicit Loader row rather than from a preset. It is a plugin input, not a grant.
+
+A new Member still selects it explicitly, and a Member that never selects it gains neither the schema nor the call. `TEAM_TOOL_SOURCE_ROWS` in `packages/agent-team/src/tool-source-rows.ts` is the only list. Publication is one Host initialization attempt awaited by every tool-catalog read: a cold start prepares once, a failure surfaces as that read's error, and the pool keeps any earlier generation current.
+
 Optional grants reuse currently registered Host-global definitions without loading or configuring plugins. Team installs Agent-owned wrappers that retain the original tool metadata and execution pipeline. A wrapper checks the exact Agent, Session, live grant and original definition immediately before calling its body; a replaced definition needs new confirmation. Ordinary Sessions and other Members are unchanged by a grant.
 
 The Host captures those definitions before Agent publication, filters request schemas during prompt assembly, and guards direct and nested execution. Later own-scope tools are hidden from requests and denied execution; replacing an allowed definition rejects request assembly and execution. Capability edits retain the original bindings. These checks apply to the exact Member, not ordinary Agents or delegated child scopes.
@@ -18,7 +22,7 @@ This uses public Harness hooks rather than an enforced final request policy. Oth
 
 Every row `name:` is a bare specifier the Loader resolves against the profile, not against this bundle. A profile links this bundle and the host closure, so a row may name a host package or one of this bundle's own subpaths, and never a package nested inside this bundle's dependency tree. A name that resolves in a working tree can still leave the row `never started` in a real install, so a dependency's module reaches a row only through a re-export under this bundle's own name.
 
-The seven tools are defined in `packages/tool-agent-team/src/index.ts`; their contract is in [`tools.md`](../team-collaboration/tools.md). They mount under the isolated `team-member` preset. The Web Client is the only Human control surface and delegates every mutation through `ctx.agentTeam` typed Remote; do not restore a slash-command adapter.
+The seven tools are defined in `packages/tool-agent-team/src/index.ts`, which keeps their registration and Host calls; their fact rendering, bounded rejections, and complete-fact bindings live in `packages/tool-agent-team/src/fact-presentation.ts`, a pure Module that holds no Host, Context, or state of its own. Their contract is in [`tools.md`](../team-collaboration/tools.md). They mount under the isolated `team-member` preset. The Web Client is the only Human control surface and delegates every mutation through `ctx.agentTeam` typed Remote; do not restore a slash-command adapter.
 
 A Member has no context tool. The preset's `compaction-basic` row mounts Team's thin `member-compaction-engine` adapter: Team owns proactive admission, while the Harness's `BasicCompactionEngine` supplies the summary template, compaction transaction, and overflow recovery. [`memory-and-context.md`](../team-collaboration/memory-and-context.md) defines the budgets. Generation swaps remain Host decisions, never model ones.
 
@@ -26,7 +30,7 @@ The generation swap is owned by `team-context-management.ts`, Team's own coordin
 
 1. wait for true idle;
 2. recheck the owned-jobs guard and the ordinary-input queue at the commit seam — a queued ordinary message defers the swap;
-3. inside `agent.runMaintenance`, commit the idempotent `team/member-session-recycled` operation as the Host actor, recording `inputFromSeq` (the retired log's offset) when a live generation exists;
+3. inside `agent.runMaintenance`, commit the idempotent `team/member-binding-recycled` operation as the Host actor, recording `inputFromSeq` (the retired log's offset) when a live generation exists;
 4. retire the old generation: its pre-step gate rejects the step without a model request, then dispose and archive (never delete); the original inbox insertions remain in the log even if already claimed;
 5. activate the fresh Session, parented at the one it replaces;
 6. fold the retired log from `inputFromSeq`, drop every message the successor already holds by id, deliver the rest by followup, then rederive the Inbox from the ledger.
@@ -74,3 +78,4 @@ Detail lives in bundled core skills under `packages/agent-team/core-skills/`, lo
 - `member-memory-manager` and `member-skill-manager` cover private memory and private skill craft.
 
 `npm run check:core-skills` validates each skill's front matter, description, size budget, and links.
+- A saved optional tool follows the Member's **actual execution owner** — the working Agent plus the active origin Binding it runs as — never the durable `Member.sessionId`, which an origin replacement deliberately leaves unchanged. Each convergence job captures that owner once and re-asks the same capture after every wait; an owner that expires ends the job instead of adopting a legitimate successor, and a wrapper whose captured generation moved rejects new calls.

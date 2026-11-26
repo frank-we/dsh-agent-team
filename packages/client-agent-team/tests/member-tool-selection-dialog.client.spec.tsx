@@ -22,6 +22,7 @@ import type {
   AgentTeamToolSelectionToken,
 } from '@contexera/dsh-agent-team/types'
 import { runtimeWithTeam } from './harness.tsx'
+import createCss from '../src/client/create.module.css'
 
 usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
@@ -769,6 +770,37 @@ describe('edit-Agent unified tool area', () => {
     await b.changeSubscriptionsReady()
     await waitFor(() => { expect(region.textContent).toContain('当前没有可分配的工具') })
     expect(within(region).queryByRole('checkbox', { name: 'timer_agent' })).toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('lays every row out block-wise: the name, its description and each fact line are separate blocks of the row', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    b.seedToolOptions([
+      selectable('todo_write', { evidence: true }),
+      { kind: 'saved-unavailable', name: 'old_probe', description: '已保存但已失源', grantRef: grantRef('saved:old_probe'),
+        sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-old' }, reason: 'source-missing' },
+    ])
+    b.seedToolState({ saved: unified(3, ['old_probe']), effective: { kind: 'unknown' }, application: { kind: 'pending' } })
+    const dialog = await openEditor(b)
+    const region = toolRegion(dialog)
+    await waitFor(() => { expect(toolCheckbox(dialog, 'todo_write')).toBeTruthy() })
+    // Structure only — the computed geometry is the browser lane's (`team-agent-tool-row-layout.e2e.ts`). What this
+    // holds is the shape the layout needs: one text container per row, the name as its own block, and every fact line
+    // a child of that container. Inline siblings would let the name and its description share a baseline again.
+    const rows = Array.from(region.querySelectorAll('[data-tool-row]'))
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) {
+      const text = row.lastElementChild as HTMLElement
+      expect(text.className).toBe(createCss.toolText)
+      const name = text.firstElementChild as HTMLElement
+      expect(name.className).toBe(createCss.toolName)
+      expect(name.textContent).not.toBe('')
+      // The name is the container's first child, so nothing can precede it on that line.
+      expect(text.childNodes[0]).toBe(name)
+      const facts = Array.from(text.children).slice(1)
+      expect(facts.length).toBeGreaterThan(0)
+      for (const fact of facts) expect(fact.tagName).toBe('SMALL')
+    }
     await b.runtime.dispose()
   })
 })

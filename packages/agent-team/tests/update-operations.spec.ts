@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { pathToFileURL } from 'node:url'
+import Loader from '@deepseek-ai/cordis-plugin-loader'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Storage from '@deepseek-ai/dsh-storage'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
@@ -11,7 +15,7 @@ import AgentTeam from '../src/index.ts'
 import { AgentTeamLedger } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
-import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { provideAgentPresetStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import { installOwnerToolGateway } from './helpers/owner-tool-gateway.ts'
 import type { AgentTeamProjectRef, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId } from '../src/types.ts'
 
@@ -25,6 +29,7 @@ afterEach(async () => {
 
 async function harness(pool = new MemoryMediaPool()): Promise<{ readonly ctx: Context; readonly facility: DomainFacility }> {
   const ctx = new Context()
+  ctx.baseUrl = pathToFileURL('./').href
   await ctx.plugin(Storage)
   ctx.storage.backend.register('memory', new MemoryStorageBackend(pool))
   const facility = new DomainFacility(ctx, { backend: 'memory', routes: {} })
@@ -38,14 +43,17 @@ async function harness(pool = new MemoryMediaPool()): Promise<{ readonly ctx: Co
   ctx.provide('agents', { create: async () => { throw new Error('unused') }, resume: async () => { throw new Error('unused') }, currentInitiator: () => undefined })
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
   provideAgentPresetStub(ctx)
-  // The unified catalog resolves a name through `tools.get` as well as listing
-  // schemas; this Host mounts no real tools, so both answer empty.
-  ctx.provide('tools', { schemas: () => [], get: () => undefined })
+  // The Host composes its approved source rows through the real Tools service:
+  // a Host with no registry cannot publish them, so this one mounts the real one.
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(ToolRuntime)
   ctx.provide('sessionPersistence', { list: async () => [] })
   provideQuietTokenMeter(ctx)
   await ctx.plugin(agentTeamInvariant)
   await ctx.plugin(SessionProjectionRegistry)
-  provideLoaderStub(ctx)
+  // The Host publishes its approved source rows through the real Loader, so a
+  // Host that reads a catalog needs one: an empty stub fails composition.
+  await ctx.plugin(Loader)
   const fiber = await ctx.plugin(AgentTeam)
   cleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })
   return { ctx, facility }

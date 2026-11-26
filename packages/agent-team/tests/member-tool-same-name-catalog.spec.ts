@@ -102,6 +102,7 @@ const projector = (ctx: Context, options: {
   readonly pool?: ToolSourcePool
   readonly baseline?: () => readonly (AgentTeamBaselineToolGrant & { readonly definition: ReturnType<typeof defineTool> })[]
 } = {}): MemberOptionalTools => new MemberOptionalTools({ ctx, member: () => undefined, agent: () => undefined,
+  executionOwner: () => undefined,
   accepting: () => false, forbidden: () => new Set(), changed: () => {},
   ...(options.pool === undefined ? {} : { pool: () => options.pool }),
   ...(options.baseline === undefined ? {} : { baseline: options.baseline }) })

@@ -102,8 +102,14 @@ interface CatalogSnapshotRecord extends AgentTeamToolCatalogSnapshot {
   /** The producer facts this read accepted, in token order; restore answers from exactly these. */
   readonly baseline: readonly BaselineFact[]
 }
+export interface MemberToolExecutionOwner {
+  readonly agent: Agent
+  current(): boolean
+}
+
 interface Mount {
   readonly agent: Agent
+  readonly owner: MemberToolExecutionOwner
   scope: Scope
   readonly bindings: ReadonlyMap<string, Binding>
   leases: Map<string, PoolToolLease>
@@ -117,6 +123,7 @@ export interface MemberOptionalToolsDeps {
   readonly ctx: Context
   readonly member: (id: AgentTeamMemberId) => AgentTeamAgentMember | undefined
   readonly agent: (id: AgentTeamMemberId) => Agent | undefined
+  readonly executionOwner: (id: AgentTeamMemberId) => MemberToolExecutionOwner | undefined
   readonly accepting: () => boolean
   readonly forbidden: (id: AgentTeamMemberId) => ReadonlySet<string>
   readonly changed: (id: AgentTeamMemberId) => void
@@ -669,9 +676,8 @@ export class MemberOptionalTools {
   }
 
   private bindingCurrent(memberId: AgentTeamMemberId, mount: Mount, binding: Binding): boolean {
-    const member = this.deps.member(memberId)
     return this.deps.accepting() && !this.stop.signal.aborted && !this.unknown.has(memberId) && mount.active
-      && member?.state === 'enabled' && member.sessionId === mount.agent.session.id
+      && mount.owner.current()
       && this.deps.agent(memberId) === mount.agent && this.sourceCurrent(binding.proof)
       && this.deps.ctx.tools.get(binding.grant.name, mount.agent) === binding.wrapper
   }
@@ -722,27 +728,32 @@ export class MemberOptionalTools {
 
   private async converge(memberId: AgentTeamMemberId): Promise<void> {
     while (!this.stop.signal.aborted) {
-      const agent = this.deps.agent(memberId)
+      const owner = this.deps.executionOwner(memberId)
       const member = this.deps.member(memberId)
-      if (agent === undefined || member?.state !== 'enabled') return
+      if (owner === undefined) return
+      const agent = owner.agent
+      if (member?.state !== 'enabled') return
       // Empty intent with no owned effects must not take idle away from activation's compaction work.
       if ((member.toolSelection?.grants.length ?? 0) === 0 && !this.mounts.has(memberId)
         && !this.ownedScopes.has(memberId) && !this.unknown.has(memberId) && !this.failures.has(memberId)) return
       await Promise.race([agent.whenIdle(), this.stopped.promise])
-      if (this.stop.signal.aborted || this.deps.agent(memberId) !== agent) return
+      if (this.stop.signal.aborted || !owner.current()) return
       if (agent.status !== 'idle') continue
       let task: Promise<void>
       try {
         task = agent.runMaintenance(async signal => {
-          if (signal.aborted || this.stop.signal.aborted) return
+          if (signal.aborted || this.stop.signal.aborted || !owner.current()) return
           const latest = this.deps.member(memberId)
-          if (latest === undefined || latest.state !== 'enabled' || latest.sessionId !== agent.session.id) return
-          await this.install(memberId, agent, latest)
+          if (latest === undefined || latest.state !== 'enabled') return
+          await this.install(memberId, owner, latest)
         })
       } catch { continue }
       await task
+      if (this.stop.signal.aborted || !owner.current()) return
       const latest = this.deps.member(memberId)
-      if (latest === undefined || this.mounts.get(memberId)?.version === (latest.toolSelection?.version ?? 0)) return
+      const mount = this.mounts.get(memberId)
+      if (latest === undefined) return
+      if (mount !== undefined && mount.version === (latest.toolSelection?.version ?? 0)) return
     }
   }
 
@@ -773,7 +784,8 @@ export class MemberOptionalTools {
     leases.clear()
   }
 
-  private async install(memberId: AgentTeamMemberId, agent: Agent, member: AgentTeamAgentMember): Promise<void> {
+  private async install(memberId: AgentTeamMemberId, owner: MemberToolExecutionOwner, member: AgentTeamAgentMember): Promise<void> {
+    const agent = owner.agent
     const previous = this.mounts.get(memberId)
     const version = member.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion
     const prepared: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []
@@ -783,7 +795,7 @@ export class MemberOptionalTools {
       if (this.deps.forbidden(memberId).has(grant.name)) throw new Error(`Optional tool conflicts with baseline: ${grant.name}`)
       prepared.push({ grant, proof })
     }
-    if (previous?.active && previous.agent === agent && previous.version === version
+    if (previous?.active && previous.agent === agent && previous.version === version && previous.owner.current()
       && isDeepStrictEqual([...previous.bindings.values()].map(value => value.grant), prepared.map(value => value.grant))) return
     const leases = new Map<string, PoolToolLease>()
     try {
@@ -807,13 +819,13 @@ export class MemberOptionalTools {
         throw error
       }
     }
-    if (this.stop.signal.aborted || this.deps.agent(memberId) !== agent || this.deps.member(memberId)?.sessionId !== agent.session.id) {
+    if (this.stop.signal.aborted || !owner.current()) {
       await this.releaseLeases(leases)
       return
     }
     const scope = this.createOwnedScope(memberId, agent)
     const bindings = new Map<string, Binding>()
-    const candidate: Mount = { agent, scope, bindings, leases, version, flights: new Set(), active: false }
+    const candidate: Mount = { agent, owner, scope, bindings, leases, version, flights: new Set(), active: false }
     try {
       for (const { grant, proof } of prepared) {
         const original = proof.definition
@@ -848,8 +860,7 @@ export class MemberOptionalTools {
       try {
         await this.disposeOwnedScope(memberId, scope)
         await this.releaseLeases(leases)
-        if (previous !== undefined && !this.stop.signal.aborted && this.deps.agent(memberId) === agent
-          && this.deps.member(memberId)?.state === 'enabled') {
+        if (previous !== undefined && !this.stop.signal.aborted && previous.owner.current()) {
           const restored = new Map<string, PoolToolLease>()
           try {
             for (const binding of previous.bindings.values()) {

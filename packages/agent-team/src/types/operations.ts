@@ -28,6 +28,7 @@ import type {
   AgentTeamModelSelection,
   AgentTeamReceiptRef,
 } from "./entities.ts"
+import type { AgentTeamWorkspaceExecutionBinding } from "./binding.ts"
 
 /** The first durable operation in every Agent Team ledger. */
 export interface AgentTeamInitializedOperation extends AgentTeamOperationBase {
@@ -55,6 +56,32 @@ export interface AgentTeamMemberAddedOperation extends AgentTeamOperationBase {
     readonly member: AgentTeamAgentMember
     readonly projectRefs: readonly AgentTeamProjectRef[]
   }
+}
+
+export interface AgentTeamMemberBindingCreatedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-binding-created'
+  readonly data: { readonly binding: AgentTeamWorkspaceExecutionBinding }
+}
+
+export interface AgentTeamMemberBindingTransitionData {
+  readonly binding: AgentTeamWorkspaceExecutionBinding
+  readonly previousSessionId: SessionId
+  readonly previousGeneration: number
+}
+
+export interface AgentTeamMemberBindingReplacedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-binding-replaced'
+  readonly data: AgentTeamMemberBindingTransitionData
+}
+
+export interface AgentTeamMemberBindingRetiredOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-binding-retired'
+  readonly data: AgentTeamMemberBindingTransitionData
+}
+
+export interface AgentTeamMemberBindingRecycledOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-binding-recycled'
+  readonly data: AgentTeamMemberBindingTransitionData & { readonly member: AgentTeamAgentMember; readonly inputFromSeq?: SessionLogOffset | undefined }
 }
 
 /** Durable suspension of one existing Agent Member. */
@@ -128,7 +155,7 @@ export interface AgentTeamMemberSessionRolledOverOperation extends AgentTeamOper
   }
 }
 
-/** Durable Host-initiated recycling of one Member's Session: the Host judged a live generation cold enough to replace before delivering the waking message. Records the old log offset from which unanswered input is replayed; no handoff prose or checkpoint lineage is copied. */
+/** Legacy record of a Host-initiated recycling of one Member's Session, which kept the old log offset unanswered input replays from; no handoff prose or checkpoint lineage was copied. Never written; kept so existing ledgers replay. */
 export interface AgentTeamMemberSessionRecycledOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-session-recycled'
   readonly actor: AgentTeamHostActor
@@ -703,6 +730,10 @@ export type AgentTeamOperation =
   | AgentTeamInitializedOperation
   | AgentTeamProjectCreatedOperation
   | AgentTeamMemberAddedOperation
+  | AgentTeamMemberBindingCreatedOperation
+  | AgentTeamMemberBindingReplacedOperation
+  | AgentTeamMemberBindingRetiredOperation
+  | AgentTeamMemberBindingRecycledOperation
   | AgentTeamMemberSuspendedOperation
   | AgentTeamMemberResumedOperation
   | AgentTeamMemberArchivedOperation
