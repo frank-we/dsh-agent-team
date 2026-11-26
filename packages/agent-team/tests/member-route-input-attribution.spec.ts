@@ -255,11 +255,15 @@ const makePark = (): Park => {
   }
 }
 
-/** Drive one turn and wait for it to settle. */
-const drive = async (attribution: Attribution, text: string): Promise<void> => {
-  attribution.agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+/** Drive one turn with a message the journey built itself, and wait for it to settle. */
+const driveMessage = async (attribution: Attribution, message: ReturnType<typeof createUserMessage>): Promise<void> => {
+  attribution.agent.followup(message)
   await attribution.agent.whenIdle()
 }
+
+/** Drive one turn and wait for it to settle. */
+const drive = async (attribution: Attribution, text: string): Promise<void> =>
+  driveMessage(attribution, createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
 
 /** The id of the message this Session's pending queue still holds, if any. */
 const pendingIds = (agent: Agent): readonly string[] =>
@@ -271,12 +275,6 @@ const restoredMessageIds = (agent: Agent): readonly string[] => {
   return recorded.flatMap(entry => {
     try { return (JSON.parse(entry) as readonly { readonly id?: string }[]).map(message => message.id ?? '') } catch { return [] }
   })
-}
-
-/** The id the restore handed back, when exactly one message was restored. */
-const restoredMessageId = (agent: Agent): string | undefined => {
-  const ids = restoredMessageIds(agent)
-  return ids.length === 1 ? ids[0] : undefined
 }
 
 /** The ordinary (non-compaction) requests this journey really sent. */
@@ -337,7 +335,12 @@ describe('M05-R1 input attribution', () => {
 
   it('R1-c: a target that moved while the admission was parked keeps its input pending', async () => {
     const attribution = await boot('target-moved')
-    const turn = drive(attribution, 'r1 target input')
+    // This journey builds the input itself, so the id under test is the one it minted here and no reading of the
+    // restore's payload has to guess which message it got back. A Host that composes its own context adds messages of
+    // its own beside this input, so neither the number restored nor their order can identify it.
+    const input = createUserMessage({ content: [{ type: 'text', text: 'r1 target input' }], source: { kind: 'user' } })
+    const restoredId = input.id
+    const turn = driveMessage(attribution, input)
     await attribution.holdPrepared.entered
     // The frozen facts this admission read no longer hold: a legitimate ending.
     attribution.setTarget({ provider: 'mock', model: 'pinned' }, 1)
@@ -345,9 +348,7 @@ describe('M05-R1 input attribution', () => {
     await turn
     // The exact message id comes back: the restore is a hand-back of THIS
     // message, not a re-render of its text.
-    const restoredId = restoredMessageId(attribution.agent)
-    expect(restoredId).toBeDefined()
-    expect(restoredMessageIds(attribution.agent)).toContain(restoredId!)
+    expect(restoredMessageIds(attribution.agent)).toContain(restoredId)
     // After the stop the same id is still pending on this Agent's own queue.
     expect(pendingIds(attribution.agent)).toContain(restoredId)
     // A stopped Session holds its pending input until it is woken, so the wake is
@@ -366,9 +367,9 @@ describe('M05-R1 input attribution', () => {
     } finally {
       offClaim()
     }
-    expect(claimedIds, 'the restored id was really claimed by the next turn').toContain(restoredId!)
+    expect(claimedIds, 'the restored id was really claimed by the next turn').toContain(restoredId)
     expect(normalsOf(attribution).length).toBeGreaterThan(before)
-    expect(JSON.stringify(normalsOf(attribution).at(-1)?.messages)).toContain(`"id":"${restoredId!}"`)
+    expect(JSON.stringify(normalsOf(attribution).at(-1)?.messages)).toContain(`"id":"${restoredId}"`)
   })
 
   it('R1-d: a pause with its own durable stop keeps its input pending', async () => {

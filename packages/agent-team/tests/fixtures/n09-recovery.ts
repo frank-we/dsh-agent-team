@@ -17,6 +17,78 @@ import { bootMemberHarness, ScriptedAdapter, requestId, textResponse } from '../
 import { StoredSessionReader } from '../../src/stored-session-reader.ts'
 import { name as memberContextName } from '../../src/member-context.ts'
 import { name as memberTimeContextName } from '../../src/member-time-context.ts'
+/** The loop-owned source kind of the Host's own runtime-context snapshot message. */
+const hostRuntimeContextKind = 'runtime-context'
+
+/** The summary a delivered Team Inbox notice carries; every other message ends the trailing scan. */
+const teamInboxSummary = 'Team Inbox has unread work.'
+
+/** One message of a model request, as far as the trailing notice scan reads it. */
+interface RequestMessage {
+  readonly source?: { readonly kind?: string; readonly summary?: string; readonly form?: string }
+  readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>
+}
+
+/**
+ * The Team Inbox notice texts a request carried, read off its trailing end.
+ *
+ * A Host that composes its own dynamic context appends that snapshot as a loop-owned user message between the Team
+ * notices and the Member's context blocks, so the scan steps over that one source kind — and over the Member's own
+ * context blocks — instead of stopping on them. Every other message still ends the scan, which is what keeps an older
+ * notice from being read as one this process delivered.
+ */
+const trailingTeamInboxNotices = (messages: readonly RequestMessage[]): readonly string[] => {
+  const texts: string[] = []
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const source = messages[index]!.source
+    if (source?.kind === memberTimeContextName || source?.kind === memberContextName) continue
+    if (source?.kind === hostRuntimeContextKind) continue
+    if (source?.summary !== teamInboxSummary) break
+    texts.unshift(messages[index]!.content?.map(part => part.text ?? '').join('\n') ?? '')
+  }
+  return texts
+}
+
+/**
+ * The step-over predicate, stated as a rule rather than as one sample: step over the Host's own runtime-context
+ * message **by its `source.kind`**, never by `form`. The loop emits two shapes of that one source — a snapshot
+ * carrying `form: 'snapshot'` with `sections`, and a cleared marker with **no `form`** whose body is
+ * `Current runtime context: none. …` — so a `form` test steps over one shape and stops on the other.
+ */
+const hostRuntimeContextCleared = 'Current runtime context: none. Earlier runtime-context snapshots no longer apply.'
+
+/**
+ * The scan's own control, in the shape a real request has: the notice this activation delivered sits behind an older
+ * notice and an ordinary message, and the Host's runtime-context snapshot plus the Member's clock block trail it. It
+ * fails both ways — if that one Host source is not stepped over, the trailing block ends the scan and this report
+ * carries no notice at all; if the step-over is broad enough to walk past the ordinary message too, the report gains a
+ * notice this activation never delivered.
+ */
+const scanControl = trailingTeamInboxNotices([
+  { source: { summary: teamInboxSummary }, content: [{ type: 'text', text: 'an older notice this activation does not carry' }] },
+  { source: { kind: 'user' }, content: [{ type: 'text', text: 'an ordinary message from the Human' }] },
+  { source: { summary: teamInboxSummary }, content: [{ type: 'text', text: 'the notice this activation delivered' }] },
+  // Spelled out rather than read from the constant above: this sample is what fails when that constant stops naming
+  // the loop's own runtime-context source, and one reusing the constant would agree with any rename instead.
+  { source: { kind: 'runtime-context', form: 'snapshot' }, content: [{ type: 'text', text: 'Current runtime context.' }] },
+  { source: { kind: memberTimeContextName }, content: [{ type: 'text', text: 'Team clock sampled while preparing turn 1, step 1.' }] },
+])
+if (scanControl.length !== 1 || scanControl[0] !== 'the notice this activation delivered') {
+  throw new Error(`the notice scan does not read exactly this activation's own notice: it read ${JSON.stringify(scanControl)}`)
+}
+
+/**
+ * The second shape of that same source: a cleared marker with no `form`. A step-over keyed on `form: 'snapshot'` passes
+ * the control above and fails here, which is the whole reason the rule above names `kind`.
+ */
+const scanControlCleared = trailingTeamInboxNotices([
+  { source: { summary: teamInboxSummary }, content: [{ type: 'text', text: 'the notice this activation delivered' }] },
+  { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: hostRuntimeContextCleared }] },
+  { source: { kind: memberTimeContextName }, content: [{ type: 'text', text: 'Team clock sampled while preparing turn 1, step 1.' }] },
+])
+if (scanControlCleared.length !== 1 || scanControlCleared[0] !== 'the notice this activation delivered') {
+  throw new Error(`the notice scan stops on the cleared runtime-context shape: it read ${JSON.stringify(scanControlCleared)}`)
+}
 
 const env = (key: string): string => {
   const value = process.env[key]
@@ -153,17 +225,8 @@ async function main(): Promise<void> {
     // the refs folded to an identity line; F14 asserts this re-attempt against
     // the producer's own trusted record (folded before its kill), so nothing
     // here reads the recovery's log back as its own source.
-    const recoveryNotices = adapter.requests.slice(0, requestsBefore).flatMap(request => {
-      const messages = (request as { messages?: ReadonlyArray<{ source?: { kind?: string; summary?: string }; content?: ReadonlyArray<{ type?: string; text?: string }> }> }).messages ?? []
-      const texts: string[] = []
-      for (let index = messages.length - 1; index >= 0; index -= 1) {
-        const source = messages[index]!.source
-        if (source?.kind === memberTimeContextName || source?.kind === memberContextName) continue
-        if (source?.summary !== 'Team Inbox has unread work.') break
-        texts.unshift(messages[index]!.content?.map(part => part.text ?? '').join('\n') ?? '')
-      }
-      return texts
-    })
+    const recoveryNotices = adapter.requests.slice(0, requestsBefore).flatMap(request =>
+      trailingTeamInboxNotices((request as { messages?: readonly RequestMessage[] }).messages ?? []))
     const noticeRefs = (text: string): { detail: string[]; identity: string[] } => {
       const detail: string[] = []
       const identity: string[] = []
