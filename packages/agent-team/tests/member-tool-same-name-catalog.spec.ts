@@ -233,6 +233,26 @@ describe('#70 same-name tool definitions', () => {
     expect(contract.options.find(option => option.kind === 'required' && option.name === 'todo_write')).toBeDefined()
   })
 
+  it('resolves the earlier-writer row\'s identity when that row is the one chosen', async () => {
+    // 判据 2 must assert choosing *each* row once: picking only the later writer
+    // (the pool row) stays green even under the old name-bucketed proof table,
+    // because that overwrite happens to favour it. This case picks the earlier
+    // writer (the global row), where the collapsed bucket loses the very proof
+    // its token was minted against.
+    const { ctx, pool } = await bootDistinguishable()
+    const tools = projector(ctx, { pool })
+    const rows = selectableRows(tools.catalog(member('chosen-global'), new Set(['working_directory'])), 'todo_write')
+    const chosen = rows.find(row => row.sourceIdentity.kind === 'global')!
+    const other = rows.find(row => row.sourceIdentity.kind === 'pool')!
+    const resolution = tools.resolveSubmission(Symbol('chosen-global'), member('chosen-global'),
+      { intent: { kind: 'replace', selected: [{ kind: 'grant', token: chosen.token }] } })
+    expect(resolution.kind).toBe('resolved')
+    if (resolution.kind !== 'resolved') throw new Error('the chosen row did not resolve')
+    expect(resolution.grants).toHaveLength(1)
+    expect(resolution.grants[0]!.sourceIdentity).toEqual(chosen.sourceIdentity)
+    expect(resolution.grants.some(grant => JSON.stringify(grant.sourceIdentity) === JSON.stringify(other.sourceIdentity))).toBe(false)
+  })
+
   it('resolves only the chosen row\'s identity when one of two same-name rows is granted', async () => {
     const { ctx, pool } = await bootDistinguishable()
     const tools = projector(ctx, { pool })
