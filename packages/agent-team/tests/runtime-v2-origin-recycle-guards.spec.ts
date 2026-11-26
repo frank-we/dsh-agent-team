@@ -22,13 +22,13 @@ import type { SessionId as SessionIdBrand } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
-import type { Context } from '@deepseek-ai/cordis'
 import type {
   AgentTeamMemberId, AgentTeamProjectRef, AgentTeamRequestId, AgentTeamWorkspaceExecutionBinding,
 } from '../src/types.ts'
 import { bootMemberHarness, requestId, textResponse, waitFor, waitForIdle, ScriptedAdapter } from './helpers/member-boot.ts'
 import type { MemberBootResult } from './helpers/member-boot.ts'
 import { hasUserMessage, readSession } from './helpers/durable-reader.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 
 const boots: MemberBootResult[] = []
 
@@ -55,11 +55,7 @@ interface HostInternals {
   activateMember: (member: unknown, ...rest: readonly unknown[]) => Promise<void>
   notifyMember: (agent: unknown, notice: Notice) => void
   drainRouteWriters: () => Promise<void>
-  handles: Map<AgentTeamMemberId, { readonly agent: LiveAgent }>
 }
-
-/** The Agent the Host keeps behind one Member handle. */
-type LiveAgent = NonNullable<ReturnType<Context['agents']['get']>>
 
 interface Subject {
   readonly harness: MemberBootResult
@@ -91,7 +87,7 @@ async function subject(tag: string): Promise<Subject> {
   const host = team as unknown as HostInternals
   const ledger = team['ledger'] as AgentTeamLedger
   const memberId = added.status.member.memberId
-  const live = host.handles.get(memberId)!
+  const live = originExecutionFixture(team, memberId).read()!
   await live.agent.whenIdle()
   await host.drainRouteWriters()
   return { harness, adapter, host, ledger, memberId, workspaceId: harness.workspaceId, projectRef: project.project.projectRef }
@@ -109,7 +105,7 @@ async function createDebt(s: Subject, tag: string): Promise<number> {
 const bindingOf = (s: Subject): AgentTeamWorkspaceExecutionBinding | undefined =>
   s.ledger.executionBindingOf(s.memberId, s.workspaceId)
 
-const liveOf = (s: Subject) => s.host.handles.get(s.memberId)
+const liveOf = (s: Subject) => originExecutionFixture(s.harness.ctx.agentTeam, s.memberId).read()
 
 const planFor = (s: Subject, tag: string): Plan => ({
   previousSessionId: bindingOf(s)!.currentSessionId,
@@ -304,7 +300,7 @@ describe('origin recycle: generation succession refusals', () => {
       await entered.promise
       expect(hits, 'the retire really ran for the live generation').toBe(1)
       expect(bindingOf(s)!.currentSessionId, 'retire left the committed successor in place').toBe(plan.newSessionId)
-      expect(s.host.handles.has(s.memberId), 'the retire really removed the previous handle').toBe(false)
+      expect(originExecutionFixture(s.harness.ctx.agentTeam, s.memberId).read() !== undefined, 'the retire really removed the previous handle').toBe(false)
       release.resolve()
       const failure = await outcome
       expect(failure).toBeInstanceOf(Error)
@@ -319,7 +315,7 @@ describe('origin recycle: generation succession refusals', () => {
     expect(asideCommitted, 'the fixture replaced the Binding after the retire really completed').toBe(true)
     expect(archivedDuringRetire, 'the retire archived the Session it replaced').toBe(true)
     expect(bindingOf(s)!.currentSessionId, 'the aside Binding is the one that survives').toBe(asideOf('gate2'))
-    expect(s.host.handles.has(s.memberId), 'the second guard leaves no live handle at all').toBe(false)
+    expect(originExecutionFixture(s.harness.ctx.agentTeam, s.memberId).read() !== undefined, 'the second guard leaves no live handle at all').toBe(false)
     expect(transitionNotices(notices), 'no successor is announced over the debt still owed').toEqual([])
     expect(debt).toBeGreaterThan(0)
   })
