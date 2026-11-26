@@ -281,6 +281,14 @@ export const rosterProjectName = (
   uniqueByPrefix(projects.filter(project => project.state === 'active'), project => project.projectRef, projectRef)?.name
 
 /**
+ * The per-Workspace Sessions of one roster row, flattened for content keys. A memo keyed on roster content must include
+ * this: `member.sessionId` names one Session only, so a Session starting in another Workspace would leave the key
+ * unchanged and the cached lookup would keep answering from the state before it existed.
+ */
+export const rosterSessionKey = (status: AgentTeamClientMemberStatus): string =>
+  status.sessions.map(session => `${session.workspaceId}:${session.sessionId ?? ''}:${session.state}:${session.started}`).join('|')
+
+/**
  * Undefined when nobody on the roster answers to it. The Human resolves to a handle with no session, never a link.
  * The Session a chip opens is the one the reading Workspace holds, not the Member's origin Session: a body read in
  * Workspace B that linked to A's conversation would be the same defect the roster row no longer has.

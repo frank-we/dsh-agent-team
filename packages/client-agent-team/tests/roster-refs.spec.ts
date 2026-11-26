@@ -7,7 +7,7 @@ import type {
 } from '@contexera/dsh-agent-team/types'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import { rosterProjectName, rosterMember } from '../src/client/refs.ts'
+import { rosterProjectName, rosterMember, rosterSessionKey } from '../src/client/refs.ts'
 
 const workspaceId = 'workspace:00000000-0000-4000-8000-000000000000' as WorkspaceId
 
@@ -52,6 +52,21 @@ describe('rosterProjectName', () => {
     expect(rosterProjectName(projects, 'project:1111' as AgentTeamProjectRef)).toBeUndefined()
     const archived = [project('project:33333333-2222-4333-8333-333333333333', '旧项目', 'archived')]
     expect(rosterProjectName(archived, 'project:33333333-2222-4333-8333-333333333333' as AgentTeamProjectRef)).toBeUndefined()
+  })
+})
+
+describe('rosterSessionKey', () => {
+  it('moves when any Workspace\u2019s Session moves, so a content-keyed memo cannot go stale', () => {
+    const base = status('member:one', 'tars', 'active')
+    expect(rosterSessionKey(base)).toBe(rosterSessionKey({ ...base, sessions: [...base.sessions] }))
+    // A Session appearing in a second Workspace leaves member.sessionId untouched; the key must still move.
+    const grown = { ...base, sessions: [...base.sessions, { workspaceId: 'workspace:beta' as WorkspaceId, sessionId: 'session-beta' as unknown as SessionId, state: 'active' as const, started: true }] }
+    expect(rosterSessionKey(grown)).not.toBe(rosterSessionKey(base))
+    // So must a swap inside one Workspace, and a state change with the same Session id.
+    expect(rosterSessionKey({ ...base, sessions: [{ ...base.sessions[0]!, sessionId: 'session-next' as unknown as SessionId }] }))
+      .not.toBe(rosterSessionKey(base))
+    expect(rosterSessionKey({ ...base, sessions: [{ ...base.sessions[0]!, state: 'suspended' as const }] }))
+      .not.toBe(rosterSessionKey(base))
   })
 })
 
