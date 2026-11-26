@@ -26,6 +26,18 @@ describe('C0 contract freeze: compile-negative fixtures', () => {
     rev.revisionId = 'changed'
   })
 
+  it('accepts the explicit read-version Memory shape', () => {
+    const request: AgentTeamMemoryCommitRequest = { memberId: 'm' as never, workspaceId: 'w' as never,
+      filePath: 'notes/topic.md', baseRevision: { kind: 'absent' }, content: 'x' }
+    expect(request.baseRevision.kind).toBe('absent')
+  })
+
+  it('rejects a bare string baseRevision', () => {
+    // @ts-expect-error - baseRevision is the explicit present/absent read version, not a bare string
+    const bad: AgentTeamMemoryCommitRequest = { memberId: 'm' as never, workspaceId: 'w' as never, filePath: 'x', baseRevision: 'v1', content: 'y' }
+    expect(bad).toBeDefined()
+  })
+
   it('rejects MemoryCommitRequest without baseRevision', () => {
     // @ts-expect-error - baseRevision is required
     const bad: AgentTeamMemoryCommitRequest = { memberId: 'm' as never, workspaceId: 'w' as never, filePath: 'x', content: 'y' }
