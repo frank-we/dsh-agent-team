@@ -12,6 +12,7 @@ export interface PrivateMemoryWriteRules {
 interface Target {
   readonly raw: string
   readonly quoted: boolean
+  readonly shell: boolean
 }
 
 type Evaluable = Pick<ToolExecution, 'name' | 'arguments' | 'agent'>
@@ -78,7 +79,7 @@ function collectBashTargets(command: string): Target[] {
   const out: Target[] = []
   const push = (raw: string | undefined, quoted: boolean): void => {
     if (raw === undefined || raw === '') return
-    out.push({ raw, quoted })
+    out.push({ raw, quoted, shell: true })
   }
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index] as Token
@@ -86,43 +87,51 @@ function collectBashTargets(command: string): Target[] {
     const next = tokens[index + 1]
     if (next !== undefined && !next.operator) push(next.text, next.quoted)
   }
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index] as Token
-    if (token.operator || token.text !== 'tee') continue
-    for (let scan = index + 1; scan < tokens.length; scan += 1) {
-      const candidate = tokens[scan] as Token
-      if (candidate.operator) break
-      if (candidate.text.startsWith('-')) continue
-      push(candidate.text, candidate.quoted)
-      break
-    }
-  }
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index] as Token
-    if (token.operator || token.text !== 'sed') continue
-    let inPlace = false
-    const operands: Target[] = []
-    for (let scan = index + 1; scan < tokens.length; scan += 1) {
-      const candidate = tokens[scan] as Token
-      if (candidate.operator) break
-      if (candidate.text.startsWith('-i')) {
-        inPlace = true
-        continue
+  let segment: Token[] = []
+  const segments: Token[][] = []
+  for (const token of tokens) {
+    if (token.operator) {
+      if (token.text === '|' || token.text === ';' || token.text === '&' || token.text === '(' || token.text === ')') {
+        if (segment.length > 0) segments.push(segment)
+        segment = []
       }
-      if (candidate.text.startsWith('-')) continue
-      operands.push({ raw: candidate.text, quoted: candidate.quoted })
+      continue
+    }
+    segment.push(token)
+  }
+  if (segment.length > 0) segments.push(segment)
+  for (const words of segments) {
+    const head = words[0]
+    if (head === undefined) continue
+    if (head.text === 'tee') {
+      for (const word of words.slice(1)) {
+        if (word.text.startsWith('-')) continue
+        push(word.text, word.quoted)
+        break
+      }
+      continue
+    }
+    if (head.text !== 'sed') continue
+    let inPlace = false
+    const operands: Token[] = []
+    for (const word of words.slice(1)) {
+      if (word.text.startsWith('-i')) inPlace = true
+      else if (!word.text.startsWith('-')) operands.push(word)
     }
     if (!inPlace) continue
     const file = operands[operands.length - 1]
-    if (file !== undefined) push(file.raw, file.quoted)
+    if (file !== undefined) push(file.text, file.quoted)
   }
   return out
 }
 
 function resolveTarget(target: Target, base: string, shellHome: string): string | undefined {
-  if (target.raw.includes('$') || target.raw.includes('`')) return undefined
-  if (!target.quoted && (target.raw === '~' || target.raw.startsWith('~/'))) {
-    return resolve(shellHome, target.raw.slice(2))
+  if (target.shell) {
+    if (target.raw.includes('$') || target.raw.includes('`')) return undefined
+    if (!target.quoted && (target.raw === '~' || target.raw.startsWith('~/'))) {
+      return resolve(shellHome, target.raw.slice(2))
+    }
+    return resolve(base, target.raw)
   }
   return resolve(base, target.raw)
 }
@@ -142,7 +151,7 @@ function evaluate(agent: Agent, rules: PrivateMemoryWriteRules, execution: Evalu
   let targets: Target[] = []
   if (STRUCTURED_TOOLS.has(execution.name)) {
     const filePath = record['file_path']
-    if (typeof filePath === 'string' && filePath !== '') targets = [{ raw: filePath, quoted: false }]
+    if (typeof filePath === 'string' && filePath !== '') targets = [{ raw: filePath, quoted: false, shell: false }]
   } else if (execution.name === 'bash') {
     const workdir = record['workdir']
     if (typeof workdir === 'string' && workdir !== '') base = resolve(currentDirectory, workdir)

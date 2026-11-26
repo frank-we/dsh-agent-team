@@ -183,6 +183,30 @@ describe('private-memory-write-protection', () => {
     stop()
   })
 
+  it('does not treat a data argument named tee or sed as a command', async () => {
+    const stub = stubAgent()
+    const stop = installPrivateMemoryWriteProtection(stub.agent, rules())
+    for (const command of [
+      `printf '%s\\n' 'tee' '${ROOT}/memory.md'`,
+      `printf '%s\\n' 'sed' '-i' '${ROOT}/memory.md'`,
+    ]) {
+      expect((await decide(stub, bashExec(stub.agent, command))).guard).toBeUndefined()
+    }
+    stop()
+  })
+
+  it('resolves structured literal file paths by file-system semantics, not shell expansion', async () => {
+    const stub = stubAgent()
+    const stop = installPrivateMemoryWriteProtection(stub.agent, rules())
+    for (const path of [`${ROOT}/notes/$literal.md`, `${ROOT}/notes/\`literal\`.md`]) {
+      expect((await decide(stub, writeExec(stub.agent, path))).guard).toBeDefined()
+    }
+    const edit = { name: 'edit', arguments: { file_path: `${ROOT}/notes/$literal.md`, old_string: 'a', new_string: 'b' }, agent: stub.agent }
+    expect((await decide(stub, edit)).guard).toBeDefined()
+    expect((await decide(stub, bashExec(stub.agent, 'printf x > $TARGET'))).guard).toBeUndefined()
+    stop()
+  })
+
   it('keeps the guard load-bearing: a pre-execute allow that skips the policy cannot bypass it, and removing the guard lets the write through', async () => {
     const stub = stubAgent()
     const stop = installPrivateMemoryWriteProtection(stub.agent, rules())

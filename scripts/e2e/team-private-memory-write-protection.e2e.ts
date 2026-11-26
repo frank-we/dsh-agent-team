@@ -184,6 +184,24 @@ it('installs the private memory protection module over the real assembly and hol
   console.log('PROBE_PMP_R3_QUOTED_VAR', JSON.stringify({ quotedTildeGuard: denies(quotedTilde), variableGuard: denies(variableTarget) }))
   expect(denies(quotedTilde)).toBe(false)
   expect(denies(variableTarget)).toBe(false)
+
+  const noteDir = join(canonicalRoot, 'notes')
+  const printTee = await exec(agentA.agent, 'bash', { description: 'print tee data', command: `printf '%s\\n' 'tee' '${memoryPath}'` })
+  const printSed = await exec(agentA.agent, 'bash', { description: 'print sed data', command: `printf '%s\\n' 'sed' '-i' '${memoryPath}'` })
+  const realTee = await exec(agentA.agent, 'bash', { description: 'real tee', command: `printf 'x\\n' | tee ${memoryPath}` })
+  console.log('PROBE_PMP_R3_PRINT_DATA', JSON.stringify({ printTeeGuard: denies(printTee), printSedGuard: denies(printSed), realTeeGuard: denies(realTee) }))
+  expect(denies(printTee)).toBe(false)
+  expect(denies(printSed)).toBe(false)
+  expect(denies(realTee)).toBe(true)
+
+  const dollarLiteral = await exec(agentA.agent, 'write', { file_path: `${noteDir}/$literal.md`, content: 'x' })
+  const backtickLiteral = await exec(agentA.agent, 'edit', { file_path: `${noteDir}/\`literal\`.md`, old_string: 'a', new_string: 'b' })
+  const shellVariable = await exec(agentA.agent, 'bash', { description: 'shell variable', command: 'printf x > $PMP_UNSET' })
+  console.log('PROBE_PMP_R3_STRUCTURED_LITERAL', JSON.stringify({ dollarGuard: denies(dollarLiteral), backtickGuard: denies(backtickLiteral), shellVariableGuard: denies(shellVariable) }))
+  expect(denies(dollarLiteral)).toBe(true)
+  expect(denies(backtickLiteral)).toBe(true)
+  expect(denies(shellVariable)).toBe(false)
+
   await scaffold.ctx.workingDirectory.set(agentA.agent, scaffold.workspaceCwd)
 
   stopA()
