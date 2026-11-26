@@ -434,8 +434,6 @@ export interface AgentTeamAuthorizedRevokeMemberManagementRequest extends AgentT
   readonly actor: AgentTeamHumanActor
 }
 
-// `defaultRoute` is process-local Host knowledge, never model JSON: an Agent cannot name
-// the route it inherits into.
 export interface AgentTeamAuthorizedManagedMemberUpdateRequest extends AgentTeamManagedMemberUpdateRequest {
   readonly actor: AgentTeamMemberActor
   readonly defaultRoute: AgentTeamModelSelection | null
@@ -596,7 +594,6 @@ interface Projection {
   readonly modelTargetVersions: Map<AgentTeamMemberId, number>
   /** Receipt ref of the operation that produced each Member's current model target; absent before the first acceptance. */
   readonly modelTargetReceipts: Map<AgentTeamMemberId, AgentTeamReceiptRef>
-  // One durable authorization fact each: revoking deletes the entry, never the record.
   readonly managementGrants: Map<AgentTeamManagementGrantRef, AgentTeamManagementGrant>
   /**
    * Route admission attempts folded from the ledger's own operations, keyed by
@@ -808,8 +805,6 @@ function modelTargetReceiptOf(operationId: AgentTeamOperationId): AgentTeamRecei
   return `receipt:${operationId.slice('operation:'.length)}` as AgentTeamReceiptRef
 }
 
-// An effort-only patch still forms a dedicated target when the Member was inheriting: the
-// actual change decides what the intent cannot claim less than.
 function managementFieldsOf(patch: AgentTeamManagedModelPatch, priorTarget: AgentTeamMemberModelIntent): readonly AgentTeamManagementField[] {
   if (patch.kind === 'clear') return ['model']
   const fields: AgentTeamManagementField[] = []
@@ -820,7 +815,6 @@ function managementFieldsOf(patch: AgentTeamManagedModelPatch, priorTarget: Agen
   return fields
 }
 
-/** The stable ref of one management grant: `grant:` over the operation's own identity, so replay re-derives the same ref. */
 function managementGrantRefOf(operationId: AgentTeamOperationId): AgentTeamManagementGrantRef {
   return `grant:${operationId.slice('operation:'.length)}` as AgentTeamManagementGrantRef
 }
@@ -1383,9 +1377,7 @@ export class AgentTeamLedger {
     }
   }
 
-  // ---- management authorization ------------------------------------------------
 
-  /** Read the management grants active for one manager. Empty means no authority: the Team is never a default scope. */
   managementGrants(request: AgentTeamManagementGrantsRequest): AgentTeamManagementGrantsResult {
     const grants: AgentTeamManagementGrant[] = []
     for (const grant of this.state.managementGrants.values()) {
@@ -1403,7 +1395,6 @@ export class AgentTeamLedger {
     })
   }
 
-  /** Whether two grant scopes name the same targets and fields, in any order. */
   private sameGrantScope(
     grant: AgentTeamManagementGrant,
     request: { readonly managerId: AgentTeamMemberId; readonly updateTargets: readonly AgentTeamMemberId[]; readonly updateFields: readonly AgentTeamManagementField[] },
@@ -1413,7 +1404,6 @@ export class AgentTeamLedger {
       && isDeepStrictEqual([...grant.updateFields].sort(), [...request.updateFields].sort())
   }
 
-  /** Why one grant scope is inadmissible, or undefined. Project ownership, persona and a shared Workspace never stand in for this. */
   private grantScopeRejection(
     request: { readonly managerId: AgentTeamMemberId; readonly updateTargets: readonly AgentTeamMemberId[]; readonly updateFields: readonly AgentTeamManagementField[] },
   ): AgentTeamManagementRejection | undefined {
@@ -1429,13 +1419,11 @@ export class AgentTeamLedger {
     }
     for (const targetId of request.updateTargets) {
       const target = this.state.members.get(targetId)
-      // The Human is not managed through this surface, and no Member manages itself.
       if (target === undefined || target.state !== 'enabled' || targetId === request.managerId || targetId === human) return 'target-not-allowed'
     }
     return undefined
   }
 
-  /** Human grant of one management authorization; a replayed requestId answers the original grant. */
   async grantMemberManagement(request: AgentTeamAuthorizedGrantMemberManagementRequest): Promise<AgentTeamLedgerResult<AgentTeamGrantMemberManagementOutcome>> {
     return this.enqueue(async () => {
       const existing = this.state.byRequest.get(request.requestId)
@@ -1474,7 +1462,6 @@ export class AgentTeamLedger {
     this.throwRequestCollision(request.requestId)
   }
 
-  /** Human withdrawal of one management grant by its stable ref; a replayed requestId answers the original withdrawal. */
   async revokeMemberManagement(request: AgentTeamAuthorizedRevokeMemberManagementRequest): Promise<AgentTeamLedgerResult<AgentTeamRevokeMemberManagementOutcome>> {
     return this.enqueue(async () => {
       const existing = this.state.byRequest.get(request.requestId)
@@ -1501,7 +1488,6 @@ export class AgentTeamLedger {
     this.throwRequestCollision(request.requestId)
   }
 
-  /** Agent-side pre-check: its own grants, and a target's accepted facts only when a grant covers that target. */
   managedMemberInspect(actor: AgentTeamMemberActor, request: AgentTeamManageInspectRequest): AgentTeamManageInspectResult {
     const manager = this.assertMemberActor(actor)
     const grants: AgentTeamManagementGrant[] = []
@@ -1512,10 +1498,7 @@ export class AgentTeamLedger {
     if (targetId === undefined) return Object.freeze({ managerId: manager.memberId, grants: Object.freeze(grants) })
     const covering = grants.filter(grant => grant.updateTargets.includes(targetId))
     const target = this.state.members.get(targetId)
-    // An uncovered target stays invisible: no handle, no target, no version.
     if (target === undefined || covering.length === 0) return Object.freeze({ managerId: manager.memberId, grants: Object.freeze(grants) })
-    // Covered but not updatable is a different answer from not covered at all: the caller may
-    // ask again later instead of hunting for a grant it already holds.
     if (target.state !== 'enabled') {
       return Object.freeze({
         managerId: manager.memberId,
@@ -1540,8 +1523,6 @@ export class AgentTeamLedger {
     })
   }
 
-  // A clear inherits, a full route replaces it (unstated effort kept on the same route,
-  // provider default on a new one), and an effort-only patch rides the current or default route.
   private composeManagedTarget(
     prior: AgentTeamMemberModelIntent,
     patch: AgentTeamManagedModelPatch,
@@ -1569,8 +1550,6 @@ export class AgentTeamLedger {
     return { kind: 'composed', target: Object.freeze(target) }
   }
 
-  // The actor is the real managing Member, the grants it spends are re-checked inside the
-  // queue, and the acceptance writes the managed-update operation, never the Human-only one.
   async submitManagedMemberUpdate(request: AgentTeamAuthorizedManagedMemberUpdateRequest): Promise<AgentTeamLedgerResult<AgentTeamManagedMemberUpdateOutcome>> {
     return this.enqueue(async () => {
       const existing = this.state.byRequest.get(request.requestId)
@@ -1631,8 +1610,6 @@ export class AgentTeamLedger {
     })
   }
 
-  // The original acceptance when the same manager re-sends the same narrow intent,
-  // and a request collision otherwise — never a silent second acceptance.
   private managedUpdateReplayOutcome(operation: AgentTeamOperation, request: AgentTeamAuthorizedManagedMemberUpdateRequest): AgentTeamManagedMemberUpdateOutcome {
     const current = this.state.members.get(request.targetMemberId)
     if (operation.kind === 'team/member-managed-model-updated' && operation.actor.kind === 'member'
@@ -4502,8 +4479,6 @@ export class AgentTeamLedger {
         return []
       case 'team/member-management-granted':
       case 'team/member-management-revoked': {
-        // Both sides' Workspace participations: the manager's authority surface and every
-        // target's row move with one grant.
         const scopes: AgentTeamChangeScope[] = []
         const involved = operation.kind === 'team/member-management-granted'
           ? [operation.data.grant.managerId, ...operation.data.grant.updateTargets]
@@ -5016,7 +4991,6 @@ export class AgentTeamLedger {
       for (const field of grant.updateFields) if (field !== 'model' && field !== 'reasoningEffort') throw new Error('invalid management grant field')
       for (const targetId of grant.updateTargets) {
         const target = projection.members.get(targetId)
-        // Replay never accepts a grant over the Human or over its own manager.
         if (target === undefined || target.state !== 'enabled' || targetId === grant.managerId || targetId === humanMemberId) throw new Error('invalid management grant target')
       }
       return
@@ -5040,8 +5014,6 @@ export class AgentTeamLedger {
         || member.handle !== prior.handle || member.description !== prior.description
         || member.presetId !== prior.presetId || member.privateMemoryPath !== prior.privateMemoryPath
         || !isDeepStrictEqual(member.toolSelection, prior.toolSelection)) throw new Error('invalid managed update acceptance')
-      // Authorization replays in order: the spent grants must still be active, name this
-      // manager and target, and cover every field the intent touched.
       const priorTargetForFields = modelTargetOf(prior)
       const spent = managementFieldsOf(intent.patch, priorTargetForFields)
       if (operation.data.grantRefs.length === 0) throw new Error('managed update spent no grant')
@@ -5063,8 +5035,6 @@ export class AgentTeamLedger {
         const expectedEffort = intent.patch.reasoningEffort !== undefined ? intent.patch.reasoningEffort : (sameRoute ? priorTarget.reasoningEffort : undefined)
         if (accepted.reasoningEffort !== expectedEffort) throw new Error('invalid managed update effort')
       } else {
-        // An effort-only patch keeps the route; for an inherited target the Host resolved
-        // its default, so only the effort is re-derivable here.
         if (priorTarget !== null && (accepted.provider !== priorTarget.provider || accepted.model !== priorTarget.model)) throw new Error('invalid managed update route')
         if (accepted.reasoningEffort !== intent.patch.reasoningEffort) throw new Error('invalid managed update effort')
       }
@@ -6081,7 +6051,6 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-management-granted') {
-      // The grant record is durable history; this map holds only what is still in force.
       target.managementGrants.set(operation.data.grant.grantRef, operation.data.grant)
       return
     }

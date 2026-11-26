@@ -387,14 +387,11 @@ export interface AgentTeamMemberModelTargetSubmittedOperation extends AgentTeamO
     readonly member: AgentTeamAgentMember
     /** The accepted intent: a selection, or `null` to clear the dedicated target and inherit the Host default. */
     readonly model: AgentTeamModelSelection | null
-    /** The version this acceptance created; the prior version plus one. */
     readonly targetVersion: number
-    /** Stable durable reference to this acceptance; replay re-derives the same ref. */
     readonly receipt: AgentTeamReceiptRef
   }
 }
 
-// Nothing here is implied by Project ownership, persona, or a shared Workspace.
 export interface AgentTeamMemberManagementGrantedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-management-granted'
   readonly data: {
@@ -402,25 +399,19 @@ export interface AgentTeamMemberManagementGrantedOperation extends AgentTeamOper
   }
 }
 
-// The grant record stays readable history; its scope simply stops applying.
 export interface AgentTeamMemberManagementRevokedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-management-revoked'
   readonly data: {
     readonly grantRef: AgentTeamManagementGrantRef
-    /** The scope the grant had when it was withdrawn, so replay and change scopes never depend on what the projection still holds. */
     readonly managerId: AgentTeamMemberId
     readonly updateTargets: readonly AgentTeamMemberId[]
   }
 }
 
-// The actor is the real managing Member, the grants it spent ride along, and the narrow
-// intent is kept so a retry compares the patch it sent rather than a target that moved
-// since; the old Human-only operation keeps its shape untouched.
 export interface AgentTeamMemberManagedModelUpdatedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-managed-model-updated'
   readonly data: {
     readonly member: AgentTeamAgentMember
-    /** The managing Member the recorded actor names; repeated here so a reader needs no actor decoding. */
     readonly managerId: AgentTeamMemberId
     readonly grantRefs: readonly AgentTeamManagementGrantRef[]
     readonly intent: AgentTeamManagedModelUpdateIntent

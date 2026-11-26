@@ -555,6 +555,32 @@ describe('management authority through the Host entries', () => {
     expect(ctx.agentTeam.memberModelTarget({ memberId: inheriting.status.member.memberId, workspaceId }).target).toBeNull()
   })
 
+  it('H2b records the submitting manager as the actor even when a second manager holds an equal grant', async () => {
+    const { ctx, workspaceId, managerId, targetId, managerAgent } = await hostFixture()
+    const other = await ctx.agentTeam.addMember({ requestId: hostRequestId('h2b-other'), workspaceId,
+      handle: 'other-manager', description: 'Also manages peers', presetId: 'team-member', projectRefs: [] })
+    // Both managers hold a covering grant for the same target and field, so authorization alone
+    // cannot tell which of them wrote: only the recorded actor can.
+    for (const [requestIdValue, manager] of [['h2b-grant-a', managerId], ['h2b-grant-b', other.status.member.memberId]] as const) {
+      const granted = await ctx.agentTeam.grantMemberManagement({ requestId: hostRequestId(requestIdValue),
+        managerId: manager, updateTargets: [targetId], updateFields: ['model'] })
+      expect(granted.kind).toBe('accepted')
+    }
+    const accepted = await ctx.agentTeam.submitManagedMemberUpdate(managerAgent, { requestId: hostRequestId('h2b-update'),
+      targetMemberId: targetId, expectedTargetVersion: 0 as never,
+      modelPatch: { kind: 'patch', provider: 'mock', model: 'mock-large' } })
+    expect(accepted).toMatchObject({ kind: 'accepted' })
+
+    const managed = [...operationsTable(ctx.storageDomain).entries()].map(([, operation]) => operation)
+      .filter(operation => operation.kind === 'team/member-managed-model-updated')
+    expect(managed).toHaveLength(1)
+    if (managed[0]!.kind !== 'team/member-managed-model-updated') throw new Error('unreachable')
+    expect(managed[0]!.actor).toMatchObject({ kind: 'member', memberId: managerId })
+    expect(managed[0]!.data.managerId).toBe(managerId)
+    // The other manager's grant was not the one spent.
+    expect(managed[0]!.data.grantRefs).not.toContain('grant:not-spent')
+  })
+
   it('H1 refuses an archived Member\'s Agent, whose live handle no longer resolves', async () => {
     const { ctx, managerId, targetId, managerAgent } = await hostFixture()
     await ctx.agentTeam.grantMemberManagement({ requestId: hostRequestId('h1-grant'), managerId, updateTargets: [targetId], updateFields: ['model'] })

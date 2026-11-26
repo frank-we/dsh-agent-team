@@ -157,6 +157,10 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 应用状态只陈述、不冒认：`applied` 必须由真实普通请求实际装配的 route 证明，回显或读取 selection 都不算。真正会到达另外两个状态的是安全 route 准入：迁移进行中为 `preparing`，准入结果无法证明则为 `paused`。保存不唤醒 Member，也不产生模型调用。
 - 走 config 路径（`updateMember`）的模型变更推进同一个 per-Member 版本，因此过期栅栏会 conflict 而不是覆盖后来的编辑；保持模型不变的 config 编辑不推版本。
 
+- 管理更新是 Agent 侧唯一能写另一个 Member 模型目标的入口，且只有 Human 的管理授权能授权它。授权必须覆盖哪些字段，由这次变化实际做了什么决定，而不只由意图写了什么决定：当 Member 原本在继承时，只声明 effort 的 patch 仍会形成专用目标——选择器类型无法表达「继承的 route + 一个 effort」——因此这次变化同样消耗 model 写权。
+
+- 授权先于结果分类，`unchanged` 也不例外：授权不覆盖同值 patch 所消耗字段的管理者得到拒绝，而不是被告知目标已是该值；且拒绝不携带当前值。被授权覆盖但当前不可更新的目标，只回答它的状态、不给任何目标事实——一个下一次写入注定被拒的版本号，只会教调用方「这工具坏了」。
+
 ## 私有记忆、归档与身份效应
 - Member preset 根据当前 Host facts 与当前 Session surface 派生身份、Project ownership、Workspace 参与及私有记忆上下文。分类和记忆更新规则见 [Member 上下文注入](../team-collaboration/memory-and-context.zh.md#member-上下文注入)，不建立第二份持久状态。
 - `$DSH_HOME/agent-team/members/` 下的 private-memory directories 是 Member identity 的 Host-owned effects，不是第二权威。Member activation 确保 private-memory directory、`notes/` 和缺失的 `memory.md` 存在。startup 不会清理 ledger 不知道的 `member:` directories。显式 Member removal 会归档这个 Member 的 Session，并移除这个 Member 的 private-memory directory。Team removal path 之外的 entries 保持不动。

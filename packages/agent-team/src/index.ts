@@ -2764,14 +2764,12 @@ export default class AgentTeam extends TypertRemoteService {
     return result
   }
 
-  /** Read the management grants one Member currently holds. */
   @Remote('managementGrants')
   managementGrants(request: AgentTeamManagementGrantsRequest): AgentTeamManagementGrantsResult {
     this.requireAccepting()
     return this.requireLedger().managementGrants(request)
   }
 
-  /** Human grant of one management authorization: an explicit target list and field set, nothing implied. */
   @Remote('grantMemberManagement')
   async grantMemberManagement(request: AgentTeamGrantMemberManagementRequest): Promise<AgentTeamGrantMemberManagementResult> {
     if (!this.accepting || this.ledger === undefined) return Object.freeze({ kind: 'rejected', reason: 'host-not-ready' })
@@ -2783,7 +2781,6 @@ export default class AgentTeam extends TypertRemoteService {
     return outcome.value
   }
 
-  /** Human withdrawal of one management grant by its stable ref. */
   @Remote('revokeMemberManagement')
   async revokeMemberManagement(request: AgentTeamRevokeMemberManagementRequest): Promise<AgentTeamRevokeMemberManagementResult> {
     if (!this.accepting || this.ledger === undefined) return Object.freeze({ kind: 'rejected', reason: 'host-not-ready' })
@@ -2793,15 +2790,11 @@ export default class AgentTeam extends TypertRemoteService {
     return outcome.value
   }
 
-  // The Agent arrives as a process-local argument, never as model JSON, so no caller can
-  // name an actor.
   manageMemberForAgent(agent: Agent, request: AgentTeamManageInspectRequest): AgentTeamManageInspectResult {
     this.requireAccepting()
     return this.requireLedger().managedMemberInspect(this.memberActor(agent), request)
   }
 
-  // Authorization is the live handle plus the grants the ledger re-checks inside its write
-  // queue; the default route an inheriting target resolves is Host knowledge, never the request's.
   async submitManagedMemberUpdate(agent: Agent, request: AgentTeamManagedMemberUpdateRequest): Promise<AgentTeamManagedMemberUpdateResult> {
     const refused = (reason: AgentTeamManagedMemberUpdateRejection, detail?: string): AgentTeamManagedMemberUpdateResult =>
       Object.freeze(detail === undefined ? { kind: 'rejected', reason } : { kind: 'rejected', reason, detail })
@@ -2830,8 +2823,6 @@ export default class AgentTeam extends TypertRemoteService {
     const outcome = await this.enqueueLifecycle(request.targetMemberId, async () => {
       const result = await this.requireLedger().submitManagedMemberUpdate({ ...request, actor, defaultRoute })
       if (result.committed && (result.value.kind === 'accepted' || result.value.kind === 'unchanged')) {
-        // The echo follows the durable answer inside the serialized lifecycle, as the Human
-        // entry does: a save never calls a model.
         this.writeModelEcho(request.targetMemberId, result.value.target)
         const current = this.requireLedger().getMember(request.targetMemberId)
         if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)

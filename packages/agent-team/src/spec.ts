@@ -117,10 +117,8 @@ const toolSourceEvidenceSchema = z.union([
 
 const toolGrantRefSchema = z.string().regex(/^tool-grant:[^:]+$/).transform(value => value as AgentTeamToolGrantRef)
 const toolSelectionVersionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(value => value as AgentTeamToolSelectionVersion)
-/** Stable ref of one management grant; the record is authorization, never a credential. */
 const managementGrantRefSchema = z.string().min(1).transform(value => value as AgentTeamManagementGrantRef)
 
-/** One active management grant: an explicit Member list and field set, never a Team default. */
 const managementGrantSchema = z.object({
   grantRef: managementGrantRefSchema,
   managerId: memberIdSchema,
@@ -128,7 +126,6 @@ const managementGrantSchema = z.object({
   updateFields: z.array(z.enum(['model', 'reasoningEffort'])).min(1),
 }).strict()
 
-/** The narrow model edit a managed update carries: a clear, or a route and/or effort patch. */
 const managedModelPatchSchema = z.union([
   z.object({ kind: z.literal('clear') }).strict(),
   z.object({

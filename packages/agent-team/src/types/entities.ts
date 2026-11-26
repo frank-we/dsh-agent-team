@@ -38,22 +38,17 @@ export interface AgentTeamToolSelection {
   readonly grants: readonly AgentTeamToolGrant[]
 }
 
-/** Stable durable reference to one Human management grant. It names one authorization fact only: never a login credential, never a second configuration version. */
 export type AgentTeamManagementGrantRef = Branded<'AgentTeamManagementGrantRef'>
 
-/** One field a management grant may touch. This card opens the model target; effort is the target's second field. */
 export type AgentTeamManagementField = 'model' | 'reasoningEffort'
 
-/** One active Human management grant: which Member may update which Members' fields. Scope is exactly what this record names — absence is an empty set, never the whole Team. */
 export interface AgentTeamManagementGrant {
   readonly grantRef: AgentTeamManagementGrantRef
   readonly managerId: AgentTeamMemberId
-  /** The Members this grant covers. Every one is re-checked against live participation when the grant is used. */
   readonly updateTargets: readonly AgentTeamMemberId[]
   readonly updateFields: readonly AgentTeamManagementField[]
 }
 
-// A patch carries provider and model together or not at all; `clear` never combines with them.
 export type AgentTeamManagedModelPatch =
   | { readonly kind: 'clear' }
   | {
@@ -63,7 +58,6 @@ export type AgentTeamManagedModelPatch =
       readonly reasoningEffort?: ReasoningEffortId | undefined
     }
 
-/** The original narrow intent one managed update accepted, kept so a retry compares the patch it sent rather than a target that changed since. */
 export interface AgentTeamManagedModelUpdateIntent {
   readonly expectedTargetVersion: AgentTeamTargetVersion
   readonly patch: AgentTeamManagedModelPatch
