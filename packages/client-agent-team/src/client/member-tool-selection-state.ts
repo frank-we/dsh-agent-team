@@ -49,6 +49,7 @@ export type MemberToolSelectionKey =
   | 'toolIncompatibleNotToolOnly'
   | 'toolIncompatibleProviderConsumer'
   | 'toolIncompatibleDuplicateName'
+  | 'toolIncompatibleDefinitionConflict'
   | 'toolIncompatibleServiceMissing'
   | 'toolIncompatibleCoexistence'
   | 'toolsCheckedMissing'
@@ -76,6 +77,11 @@ const INCOMPATIBILITY_KEYS: Record<AgentTeamToolIncompatibilityCode, MemberToolS
   'not-tool-only': 'toolIncompatibleNotToolOnly',
   'provider-consumer-required': 'toolIncompatibleProviderConsumer',
   'duplicate-name': 'toolIncompatibleDuplicateName',
+  // Two codes, two questions. `duplicate-name` means this name is one the Member already carries, so its sentence
+  // may say the name is taken. `definition-conflict` means the directory holds more than one candidate under this
+  // name and nothing the user can see tells them apart — that sentence must never read as a taken name, or the user
+  // would go looking for the other tool supposedly holding it.
+  'definition-conflict': 'toolIncompatibleDefinitionConflict',
   'required-service-missing': 'toolIncompatibleServiceMissing',
   'generation-coexistence-unsafe': 'toolIncompatibleCoexistence',
 }
