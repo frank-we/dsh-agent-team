@@ -50,6 +50,14 @@ const trailingTeamInboxNotices = (messages: readonly RequestMessage[]): readonly
 }
 
 /**
+ * The step-over predicate, stated as a rule rather than as one sample: step over the Host's own runtime-context
+ * message **by its `source.kind`**, never by `form`. The loop emits two shapes of that one source — a snapshot
+ * carrying `form: 'snapshot'` with `sections`, and a cleared marker with **no `form`** whose body is
+ * `Current runtime context: none. …` — so a `form` test steps over one shape and stops on the other.
+ */
+const hostRuntimeContextCleared = 'Current runtime context: none. Earlier runtime-context snapshots no longer apply.'
+
+/**
  * The scan's own control, in the shape a real request has: the notice this activation delivered sits behind an older
  * notice and an ordinary message, and the Host's runtime-context snapshot plus the Member's clock block trail it. It
  * fails both ways — if that one Host source is not stepped over, the trailing block ends the scan and this report
@@ -67,6 +75,19 @@ const scanControl = trailingTeamInboxNotices([
 ])
 if (scanControl.length !== 1 || scanControl[0] !== 'the notice this activation delivered') {
   throw new Error(`the notice scan does not read exactly this activation's own notice: it read ${JSON.stringify(scanControl)}`)
+}
+
+/**
+ * The second shape of that same source: a cleared marker with no `form`. A step-over keyed on `form: 'snapshot'` passes
+ * the control above and fails here, which is the whole reason the rule above names `kind`.
+ */
+const scanControlCleared = trailingTeamInboxNotices([
+  { source: { summary: teamInboxSummary }, content: [{ type: 'text', text: 'the notice this activation delivered' }] },
+  { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: hostRuntimeContextCleared }] },
+  { source: { kind: memberTimeContextName }, content: [{ type: 'text', text: 'Team clock sampled while preparing turn 1, step 1.' }] },
+])
+if (scanControlCleared.length !== 1 || scanControlCleared[0] !== 'the notice this activation delivered') {
+  throw new Error(`the notice scan stops on the cleared runtime-context shape: it read ${JSON.stringify(scanControlCleared)}`)
 }
 
 const env = (key: string): string => {
