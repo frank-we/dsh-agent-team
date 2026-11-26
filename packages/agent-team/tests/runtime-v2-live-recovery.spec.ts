@@ -12,6 +12,7 @@ import { hasUserMessage, noticeIdForRef, readSession, type RecordedEvent } from 
 import { agentTeamHumanActor } from './helpers/host-harness.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 import { driveAdmittedBarrier } from './helpers/n09-scenario.ts'
 
 const boots: MemberBootResult[] = []
@@ -52,7 +53,7 @@ async function scene(tag: string, fork: boolean): Promise<Scene> {
   const memberId = barrier.memberId as AgentTeamMemberId
   const projectRef = barrier.projectRef as AgentTeamProjectRef
   const canonical = ledger.getMember(memberId)!.sessionId
-  const agent = (): Agent => team['handles'].get(memberId)!.agent
+  const agent = (): Agent => originExecutionFixture(team, memberId).read()!.agent
   const scene: Scene = { harness, team, ledger, memberId, projectRef, canonical, adapter, agent }
   await settle(scene)
   if (fork) {
@@ -333,7 +334,7 @@ describe('live recovery continuation follows the exact origin owner', () => {
     // wake must judge the owner it finds now, not the one this round was born on.
     const replacement = (await s.harness.ctx.agents.create({ sessionId: SessionId(`session:live-recovery-stale-${s.memberId}`) })).agent
     expect(replacement !== stale).toBe(true)
-    s.team['handles'].set(s.memberId, { agent: replacement, dispose: async () => {} })
+    originExecutionFixture(s.team, s.memberId).inject({ agent: replacement, dispose: async () => {} })
     // The Binding still names the old Session, so the new handle runs no current
     // origin execution at all: the wake has no owner and must fail as one.
     expect(bindingOf(s).currentSessionId).toBe(held.currentSessionId)
@@ -483,7 +484,7 @@ describe('live recovery continuation follows the exact origin owner', () => {
         // The same Session and the same Binding, but a dead scope: the guard
         // under test is the fiber liveness question alone.
         subject = liveShapedAgent(real, () => { throw new Error('scope disposed') })
-        s.team['handles'].set(s.memberId, { agent: subject, dispose: async () => {} })
+        originExecutionFixture(s.team, s.memberId).inject({ agent: subject, dispose: async () => {} })
       } else if (which === 'accepting') {
         s.team['accepting'] = false
       } else if (which === 'retiring') {
@@ -494,7 +495,7 @@ describe('live recovery continuation follows the exact origin owner', () => {
         // A live-scoped Agent on this same Session stands as the exact handle, so
         // the durable enabled state is the ONLY guard that can refuse the steer.
         subject = liveShapedAgent(real, () => {})
-        s.team['handles'].set(s.memberId, { agent: subject, dispose: async () => {} })
+        originExecutionFixture(s.team, s.memberId).inject({ agent: subject, dispose: async () => {} })
         expect(s.team['liveRecoveryOwner'](s.memberId) === undefined).toBe(true)
       } else if (which === 'identity') {
         // The live handle is now a DIFFERENT Agent object on the very same
@@ -502,9 +503,9 @@ describe('live recovery continuation follows the exact origin owner', () => {
         // every other guard passes, so exact handle identity is the only thing
         // that can refuse — this is where a stale intent would otherwise be
         // handed to a successor handle.
-        s.team['handles'].set(s.memberId, { agent: liveShapedAgent(real, () => {}), dispose: async () => {} })
-        expect(s.team['handles'].get(s.memberId)!.agent !== subject).toBe(true)
-        expect(String(s.team['handles'].get(s.memberId)!.agent.session.id)).toBe(String(subject.session.id))
+        originExecutionFixture(s.team, s.memberId).inject({ agent: liveShapedAgent(real, () => {}), dispose: async () => {} })
+        expect(originExecutionFixture(s.team, s.memberId).read()!.agent !== subject).toBe(true)
+        expect(String(originExecutionFixture(s.team, s.memberId).read()!.agent.session.id)).toBe(String(subject.session.id))
         expect(s.team['currentOriginBindingFor'](s.memberId, subject.session.id, binding) !== undefined).toBe(true)
       }
       // Taken immediately before the call: breaking a guard (a suspension, a
@@ -515,7 +516,7 @@ describe('live recovery continuation follows the exact origin owner', () => {
       // Spied before the handle is removed: the seam under test is the steer,
       // which must not reach any of these once the handle is gone.
       const spies = which === 'missing' || which === 'identity' ? spyOnEffectsOn(s, real) : spyOnEffects(s)
-      if (which === 'missing') s.team['handles'].delete(s.memberId)
+      if (which === 'missing') originExecutionFixture(s.team, s.memberId).remove()
       try {
         const steered = s.team['steerResume']({ agent: subject, binding }, 'resume', 'operator recovery')
         expect(steered).toBe(false)

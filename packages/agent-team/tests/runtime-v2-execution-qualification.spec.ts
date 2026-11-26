@@ -11,6 +11,7 @@ import type { AgentTeamMemberId, AgentTeamWorkspaceExecutionBinding } from '../s
 import { agentTeamHumanActor } from './helpers/host-harness.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 
 const boots: MemberBootResult[] = []
 afterEach(async () => {
@@ -266,13 +267,14 @@ describe('notification and recovery execution qualification reads the origin Bin
 
     // A lost exact handle: the Member is enabled with an active Binding, the
     // Agent is simply no longer this Member's handle.
-    const handle = s.team['handles'].get(s.memberId)!
-    s.team['handles'].delete(s.memberId)
+    const fixture = originExecutionFixture(s.team, s.memberId)
+    const handle = fixture.read()!
+    fixture.remove()
     try {
       expect(qualification(s, s.agent.session.id), 'the Binding is still there for the helper to read').toEqual(before)
       expect(await readOf(s), 'a lost handle ends the read before it starts').toBe('superseded')
     } finally {
-      s.team['handles'].set(s.memberId, handle)
+      fixture.inject(handle)
     }
 
     // An unloaded Host: the caller's own accepting guard still stands.
@@ -305,12 +307,12 @@ describe('notification and recovery execution qualification reads the origin Bin
       description: '', presetId: 'team-member', projectRefs: [s.projectRef], actor: agentTeamHumanActor(),
       member: { memberId, sessionId, workspaceId: s.harness.workspaceId, handle: 'unbound', description: '',
         presetId: 'team-member', privateMemoryPath: '/tmp/unbound', state: 'enabled' } })
-    s.team['handles'].set(memberId, handle)
+    originExecutionFixture(s.team, memberId).inject(handle)
     const member = s.ledger.getMember(memberId)!
     // The input is what it claims to be, checked before the qualification reads it.
     expect(member.state, 'the Member really is enabled').toBe('enabled')
     expect(s.ledger.executionBindingOf(memberId, s.harness.workspaceId), 'and it really holds no Binding').toBeUndefined()
-    expect(s.team['handles'].get(memberId)?.agent, 'the exact real handle is installed').toBe(agent)
+    expect(originExecutionFixture(s.team, memberId).read()?.agent, 'the exact real handle is installed').toBe(agent)
     expect(agent.ctx.fiber.assertActive, 'its scope is live').toBeTypeOf('function')
     expect(s.team['currentOriginBindingFor'](memberId, sessionId),
       'a missing Binding answers undefined — never a value synthesized from the Member Session').toBeUndefined()

@@ -24,6 +24,7 @@ import { SESSION_MODEL_SUBMISSION_REFUSALS, SessionModelSubmissionRefusal } from
 import type { AgentTeamAgentMember, AgentTeamMemberId } from '../src/types.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 
 const boots: MemberBootResult[] = []
 afterEach(async () => {
@@ -158,7 +159,7 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
     expect(s.controller.defaultSaves).toEqual([])
 
     const handle = await s.harness.ctx.agents.create({ sessionId: target })
-    s.team['handles'].set(s.memberId, handle)
+    originExecutionFixture(s.team, s.memberId).inject(handle)
     expect(handle.agent.session.id, 'the exact real handle holds the Binding target').toBe(target)
     expect(s.classify(target), 'the same Session now qualifies through the Binding, not the row')
       .toEqual({ kind: 'team-member', memberId: s.memberId })
@@ -174,9 +175,9 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
     const target = SessionId('session:model-submission-replacement')
     // The live handle of the generation the suspend is about to retire: it is
     // the Agent a stale submission would still be holding.
-    const retired = s.team['handles'].get(s.memberId)!
+    const retired = originExecutionFixture(s.team, s.memberId).read()!
     await divergeBinding(s, target)
-    expect(s.team['handles'].has(s.memberId), 'the suspend released the old Agent').toBe(false)
+    expect(originExecutionFixture(s.team, s.memberId).read() !== undefined, 'the suspend released the old Agent').toBe(false)
     expect(s.classify(s.creationSession), 'the compat Session is a deny-only clue without a live handle')
       .toMatchObject({ kind: 'refused' })
     expect(await refusalCode(s.submit(s.creationSession, 'old-model')))
@@ -185,7 +186,7 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
 
     // A handle that still holds the retired Session cannot revive the Member's
     // qualification either: the Binding no longer records it.
-    s.team['handles'].set(s.memberId, retired)
+    originExecutionFixture(s.team, s.memberId).inject(retired)
     expect(retired.agent.session.id, 'the reinstated handle really holds the retired Session').toBe(s.creationSession)
     expect(s.classify(s.creationSession), 'a live handle on the retired Session is refused, never granted')
       .toMatchObject({ kind: 'refused' })
@@ -215,7 +216,7 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
       handle: 'unbound', description: '', presetId: 'team-member', projectRefs: [], actor: agentTeamHumanActor(),
       member: { memberId, sessionId: unbound, workspaceId: s.harness.workspaceId, handle: 'unbound', description: '',
         presetId: 'team-member', privateMemoryPath: '/tmp/unbound-model', state: 'enabled' } })
-    s.team['handles'].set(memberId, handle)
+    originExecutionFixture(s.team, memberId).inject(handle)
     expect(s.ledger.getMember(memberId)!.state, 'the Member really is enabled').toBe('enabled')
     expect(s.ledger.executionBindingOf(memberId, s.harness.workspaceId), 'and holds no Binding').toBeUndefined()
     expect(handle.agent.session.id).toBe(unbound)
@@ -249,7 +250,7 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
     expect(retired.state, 'the Binding is retired, not active').toBe('retired')
     expect(retired.currentSessionId, 'and it still records the target').toBe(target)
     expect(s.ledger.getMember(s.memberId)!.sessionId, 'which the compatible row no longer names').toBe(s.creationSession)
-    expect(s.team['handles'].has(s.memberId), 'and no live Agent holds it').toBe(false)
+    expect(originExecutionFixture(s.team, s.memberId).read() !== undefined, 'and no live Agent holds it').toBe(false)
     expect(s.classify(target), 'the deny clue answers for any Binding state, not only an active one')
       .toMatchObject({ kind: 'refused' })
     expect(await refusalCode(s.submit(target, 'retired-target-model')))

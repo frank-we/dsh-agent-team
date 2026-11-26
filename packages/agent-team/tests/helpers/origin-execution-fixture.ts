@@ -1,0 +1,33 @@
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import type AgentTeam from '../../src/index.ts'
+import type { AgentTeamMemberId } from '../../src/types.ts'
+
+/** The test-owned view of one Member's origin execution entry. */
+export interface OriginExecutionFixture {
+  readonly key: { readonly memberId: AgentTeamMemberId; readonly workspaceId: WorkspaceId }
+  read(): AgentHandle | undefined
+  inject(handle: AgentHandle): void
+  remove(): void
+}
+
+/**
+ * The origin execution handle fixture every fault family writes through.
+ *
+ * It delegates to the one live handle store the Host already owns, so a later
+ * index replacement changes this Adapter alone. The key is navigation for the
+ * tests, never a cached runtime fact: it is captured from the durable Member
+ * row, and nothing here adopts a Binding, mounts a preset, or disposes an
+ * object the caller captured.
+ */
+export function originExecutionFixture(team: AgentTeam, memberId: AgentTeamMemberId): OriginExecutionFixture {
+  const member = team['ledger']?.getMember(memberId)
+  if (member === undefined) throw new Error('origin fixture requires a durable Member')
+  const key = Object.freeze({ memberId, workspaceId: member.workspaceId })
+  return {
+    key,
+    read: () => team['handles'].get(key.memberId),
+    inject: handle => { team['handles'].set(key.memberId, handle) },
+    remove: () => { team['handles'].delete(key.memberId) },
+  }
+}
