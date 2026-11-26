@@ -228,6 +228,17 @@ import type {
   AgentTeamMemberModelTargetResult,
   AgentTeamSubmitMemberModelTargetRequest,
   AgentTeamSubmitMemberModelTargetResult,
+  AgentTeamManagedMemberUpdateRejection,
+  AgentTeamManagedMemberUpdateRequest,
+  AgentTeamManagedMemberUpdateResult,
+  AgentTeamManageInspectRequest,
+  AgentTeamManageInspectResult,
+  AgentTeamManagementGrantsRequest,
+  AgentTeamManagementGrantsResult,
+  AgentTeamGrantMemberManagementRequest,
+  AgentTeamGrantMemberManagementResult,
+  AgentTeamRevokeMemberManagementRequest,
+  AgentTeamRevokeMemberManagementResult,
   AgentTeamTargetVersion,
   AgentTeamMemberToolOptionsRequest,
   AgentTeamMemberToolOptionsContract,
@@ -2751,6 +2762,97 @@ export default class AgentTeam extends TypertRemoteService {
       return Object.freeze({ kind, target, targetVersion, receipt })
     }
     return result
+  }
+
+  /** Read the management grants one Member currently holds. */
+  @Remote('managementGrants')
+  managementGrants(request: AgentTeamManagementGrantsRequest): AgentTeamManagementGrantsResult {
+    this.requireAccepting()
+    return this.requireLedger().managementGrants(request)
+  }
+
+  /** Human grant of one management authorization: an explicit target list and field set, nothing implied. */
+  @Remote('grantMemberManagement')
+  async grantMemberManagement(request: AgentTeamGrantMemberManagementRequest): Promise<AgentTeamGrantMemberManagementResult> {
+    if (!this.accepting || this.ledger === undefined) return Object.freeze({ kind: 'rejected', reason: 'host-not-ready' })
+    const outcome = await this.requireLedger().grantMemberManagement({ ...request, actor: agentTeamHumanActor() })
+    if (outcome.committed && outcome.value.kind === 'accepted') this.emitCommitted(outcome.value.operationReceipt)
+    if (outcome.value.kind === 'accepted') {
+      return Object.freeze({ kind: 'accepted', grant: outcome.value.grant, receipt: outcome.value.operationReceipt })
+    }
+    return outcome.value
+  }
+
+  /** Human withdrawal of one management grant by its stable ref. */
+  @Remote('revokeMemberManagement')
+  async revokeMemberManagement(request: AgentTeamRevokeMemberManagementRequest): Promise<AgentTeamRevokeMemberManagementResult> {
+    if (!this.accepting || this.ledger === undefined) return Object.freeze({ kind: 'rejected', reason: 'host-not-ready' })
+    const outcome = await this.requireLedger().revokeMemberManagement({ ...request, actor: agentTeamHumanActor() })
+    if (outcome.committed && outcome.value.kind === 'accepted') this.emitCommitted(outcome.value.operationReceipt)
+    if (outcome.value.kind === 'accepted') return Object.freeze({ kind: 'accepted', receipt: outcome.value.operationReceipt })
+    return outcome.value
+  }
+
+  // The Agent arrives as a process-local argument, never as model JSON, so no caller can
+  // name an actor.
+  manageMemberForAgent(agent: Agent, request: AgentTeamManageInspectRequest): AgentTeamManageInspectResult {
+    this.requireAccepting()
+    return this.requireLedger().managedMemberInspect(this.memberActor(agent), request)
+  }
+
+  // Authorization is the live handle plus the grants the ledger re-checks inside its write
+  // queue; the default route an inheriting target resolves is Host knowledge, never the request's.
+  async submitManagedMemberUpdate(agent: Agent, request: AgentTeamManagedMemberUpdateRequest): Promise<AgentTeamManagedMemberUpdateResult> {
+    const refused = (reason: AgentTeamManagedMemberUpdateRejection, detail?: string): AgentTeamManagedMemberUpdateResult =>
+      Object.freeze(detail === undefined ? { kind: 'rejected', reason } : { kind: 'rejected', reason, detail })
+    if (!this.accepting || this.ledger === undefined) return refused('host-not-ready')
+    let actor
+    try {
+      actor = this.memberActor(agent)
+    } catch (error) {
+      this.ctx.logger.warn(`agent-team: managed update refused: ${error instanceof Error ? error.message : String(error)}`)
+      return refused('unauthorized')
+    }
+    const patch = request.modelPatch
+    if (patch.kind === 'patch' && patch.provider !== undefined && patch.model !== undefined) {
+      if (patch.provider.trim() === '' || patch.model.trim() === '') return refused('invalid-request')
+      const selection = patch.reasoningEffort === undefined
+        ? { provider: patch.provider, model: patch.model }
+        : { provider: patch.provider, model: patch.model, reasoningEffort: patch.reasoningEffort }
+      try {
+        await this.assertModelRoute(selection)
+      } catch (error) {
+        this.ctx.logger.warn(`agent-team: managed update '${request.requestId}' failed its route check: ${error instanceof Error ? error.message : String(error)}`)
+        return refused('invalid-request')
+      }
+    }
+    const defaultRoute = this.ctx.agentDefaultModel.currentSelection()
+    const outcome = await this.enqueueLifecycle(request.targetMemberId, async () => {
+      const result = await this.requireLedger().submitManagedMemberUpdate({ ...request, actor, defaultRoute })
+      if (result.committed && (result.value.kind === 'accepted' || result.value.kind === 'unchanged')) {
+        // The echo follows the durable answer inside the serialized lifecycle, as the Human
+        // entry does: a save never calls a model.
+        this.writeModelEcho(request.targetMemberId, result.value.target)
+        const current = this.requireLedger().getMember(request.targetMemberId)
+        if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
+        const admission = this.routeAdmissions.get(request.targetMemberId)
+        if (admission !== undefined) {
+          await admission.refreshPause()
+          if (admission.paused() === undefined
+            && this.clearMemberFailure(request.targetMemberId, 'routePause')
+            && current !== undefined) {
+            this.emitMemberPresenceChanged(current)
+          }
+        }
+      }
+      if (result.committed && result.value.kind === 'accepted') this.emitCommitted(result.value.operationReceipt)
+      return result.value
+    })
+    if (outcome.kind === 'accepted') {
+      const { kind, target, targetVersion, receipt } = outcome
+      return Object.freeze({ kind, target, targetVersion, receipt })
+    }
+    return outcome
   }
 
   /**

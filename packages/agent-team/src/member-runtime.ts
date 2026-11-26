@@ -41,6 +41,7 @@ export const AGENT_TEAM_TOOL_NAMES = Object.freeze([
   'team_dm',
   'team_task',
   'team_view',
+  'team_member_manage',
 ] as const)
 
 /** Copy a Remote-supplied capability overlay into owned frozen storage. */

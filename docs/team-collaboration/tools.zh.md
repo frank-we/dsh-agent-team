@@ -1,4 +1,4 @@
-# 七工具协议
+# 八工具协议
 
 [English](tools.md) | 中文
 
@@ -138,3 +138,15 @@ DM 只用于快速澄清与状态同步。任务工作、决策和任何需要�
 拒绝与 message 拒绝使用相同形式及[完整性与令牌规则](boundaries.zh.md#mutation-fences)；每次尝试仍重新检查 Task 权限。
 
 `accept`、`close`、`reopen`、`transfer` 了结的是 Task 而非 Claim，权限由 Host 判定：`accept` 属于 Human，或从未在该 Task 上持有过 Claim 的 Project owner，且仅在 in_review 时；`close`、`reopen`、`transfer` 属于 Human 与当前负责人。工具只转发 action 与写令牌，不重新推导该权限。`transfer` 取 `target`——当前 Project owner 的 memberRef、`@Handle` 或唯一 memberRef 前缀，或 `human`——只转移责任，Claim 仍留在其 owner 手上。commit 的了结结果点名动作、结果 status 与 resolution、负责人，以及它完成或释放的 Claims。`self_acceptance_forbidden` 或 `accountable_owner_required` 拒绝的出路来自 Host 的 recovery registry，并补上 Task 的当前状态与负责人——那只有拒绝之后调用方自己才读得到。
+
+## `team_member_manage`
+
+`team_member_manage` 的动作为 `inspect` 与 `update`。它是唯一能触达其他 Member 模型目标的模型侧入口，背后唯一的授权来源是 Human 的管理授权：Project 所有者身份、persona、同 Workspace 都不代授权。
+
+`inspect` 回答调用方自己的活跃授权——grant ref、每条授权覆盖的 Members、它声明的字段——对没有授权覆盖的 Member 一概不答。带上 `targetMemberId` 时再回答该 Member：管理者可改的字段、已接受的目标，以及用来围栏写入的 `targetVersion`。被授权覆盖但当前不可更新的目标，回答它的 `state` 且不给任何目标事实——一个注定被拒的版本号只会教调用方「这工具坏了」。只有 `suspended` 会回来，`inactive` 与 `archived` 不会，所以回答点名状态，而不是承诺一次等待。
+
+`update` 取 `targetMemberId`、`expectedTargetVersion` 与唯一一种意图：`clear`（清掉专用目标、回继承 Host 默认），或携带成对 `provider`/`model` 与可选 `reasoningEffort` 的 patch。当 Member 原本在继承时，只写 effort 的 patch 仍会形成专用目标，因此同样消耗 model 写权——授权需要覆盖哪些字段，由这次变化实际做了什么决定，而不只由意图写了什么决定。
+
+回答是 `accepted`、`unchanged`（目标已是该值、版本未动）、`conflict`（版本围栏为 `stale-target`，同一 `requestId` 换了意图为 `request-collision`），或带封闭原因的 `rejected`。授权先于结果分类判定：授权不覆盖同值 patch 所消耗字段的管理者得到拒绝，而不是被告知 `unchanged`，且拒绝不携带当前值。actor 从不进入请求——Host 从调用 Member 的 live handle 解析。
+
+保存只写目标就结束：不发起模型请求，不唤醒目标 Member，它的下一次普通请求沿既有 route admission 使用新目标。

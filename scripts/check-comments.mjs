@@ -428,11 +428,18 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // at 4133 comment lines. Its header states why a capped grid squashed its rows and why that geometry lane is
 // kept apart from the jsdom structure spec; no one-to-one restatement of code was found. The ceiling is deliberately
 // raised to 4133; counting, traversal, exclusions and citation rules are unchanged. Other scopes are untouched.
+// 2026-11-26 (management authority): one Human grant/revoke authority plus the Agent-only
+// managed model update re-measure `packages/agent-team/src` at 6172 comment lines and, with
+// this rationale, `scripts` at 4140. The increment states only constraints the code cannot:
+// why an effort-only patch on an inheriting target still spends model authority, why
+// authorization is decided before the outcome is classified, and why a covered but disabled
+// target reports no version. Ceilings are deliberately raised to 6172 / 4140; counting,
+// traversal, exclusions and citation rules are unchanged. Other scopes are untouched.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6098,
+  'packages/agent-team/src': 6172,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4133,
+  'scripts': 4140,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'

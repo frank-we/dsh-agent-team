@@ -20,6 +20,10 @@ import type {
   AgentTeamMainActivity,
   AgentTeamMainMarker,
   AgentTeamMainMessage,
+  AgentTeamManagedModelPatch,
+  AgentTeamManagementField,
+  AgentTeamManagementGrant,
+  AgentTeamManagementGrantRef,
   AgentTeamMemberCapabilities,
   AgentTeamMemberId,
   AgentTeamMemberModelIntent,
@@ -292,6 +296,130 @@ export type AgentTeamSubmitMemberModelTargetResult =
   | {
       readonly kind: 'rejected'
       readonly reason: AgentTeamMemberModelSubmitRejection
+    }
+
+/** Human read of the management grants active for one Member; no grant answers with an empty list, never a whole-Team default. */
+export interface AgentTeamManagementGrantsRequest {
+  readonly memberId: AgentTeamMemberId
+}
+
+export interface AgentTeamManagementGrantsResult {
+  readonly grants: readonly AgentTeamManagementGrant[]
+}
+
+/** Closed vocabulary of business rejections for the Human management writes. Business rejections ride the `rejected` variant; branded errors carry transport failures only. */
+export type AgentTeamManagementRejection =
+  | 'host-not-ready'
+  | 'binding-unresolved'
+  | 'unauthorized'
+  | 'invalid-request'
+  | 'member-not-enabled'
+  | 'target-not-allowed'
+  | 'field-not-allowed'
+  | 'grant-unknown'
+
+/** Human intent to grant one Member management authority over an explicit target list and field set. */
+export interface AgentTeamGrantMemberManagementRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly managerId: AgentTeamMemberId
+  readonly updateTargets: readonly AgentTeamMemberId[]
+  readonly updateFields: readonly AgentTeamManagementField[]
+}
+
+export type AgentTeamGrantMemberManagementResult =
+  | { readonly kind: 'accepted'; readonly grant: AgentTeamManagementGrant; readonly receipt: AgentTeamOperationReceipt }
+  /** Same request replayed: the original grant is answered, nothing new was recorded. */
+  | { readonly kind: 'unchanged'; readonly grant: AgentTeamManagementGrant }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamManagementRejection }
+
+/** Human intent to withdraw one management grant by its stable ref. */
+export interface AgentTeamRevokeMemberManagementRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly grantRef: AgentTeamManagementGrantRef
+}
+
+export type AgentTeamRevokeMemberManagementResult =
+  | { readonly kind: 'accepted'; readonly receipt: AgentTeamOperationReceipt }
+  /** The grant was already gone: the same request replays its original answer. */
+  | { readonly kind: 'unchanged' }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamManagementRejection }
+
+/** Agent-only pre-check of a managed update: its own grants, and — for a target it may update — that Member's accepted target facts. Never another Member's private content. */
+export interface AgentTeamManageInspectRequest {
+  readonly targetMemberId?: AgentTeamMemberId | undefined
+}
+
+// `unavailable` is a target the manager may know about but cannot update now, and it
+// carries no target facts: a version the next update is certain to refuse would only
+// teach the caller that the tool is broken.
+export type AgentTeamManageInspectTarget =
+  | {
+      readonly kind: 'usable'
+      readonly memberId: AgentTeamMemberId
+      readonly handle: string
+      readonly state: AgentTeamAgentMember['state']
+      /** The fields this manager may change on this target, in the grant's own order. */
+      readonly updateFields: readonly AgentTeamManagementField[]
+      readonly target: AgentTeamMemberModelIntent
+      readonly targetVersion: AgentTeamTargetVersion
+    }
+  | {
+      readonly kind: 'unavailable'
+      readonly memberId: AgentTeamMemberId
+      readonly handle: string
+      readonly state: AgentTeamAgentMember['state']
+    }
+
+export interface AgentTeamManageInspectResult {
+  readonly managerId: AgentTeamMemberId
+  readonly grants: readonly AgentTeamManagementGrant[]
+  /** Present only when the manager holds a grant covering this target. */
+  readonly target?: AgentTeamManageInspectTarget | undefined
+}
+
+/** Agent-only narrow update of one managed Member's model target; the managing Agent itself never rides in the request. */
+export interface AgentTeamManagedMemberUpdateRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly targetMemberId: AgentTeamMemberId
+  readonly expectedTargetVersion: AgentTeamTargetVersion
+  readonly modelPatch: AgentTeamManagedModelPatch
+}
+
+/** Closed rejection codes for one managed update. `detail` explains only; no caller branches on it. */
+export type AgentTeamManagedMemberUpdateRejection =
+  | 'host-not-ready'
+  | 'binding-unresolved'
+  | 'member-not-enabled'
+  | 'unauthorized'
+  | 'target-not-allowed'
+  | 'field-not-allowed'
+  | 'invalid-request'
+  | 'unsupported-configuration'
+
+export type AgentTeamManagedMemberUpdateResult =
+  | {
+      readonly kind: 'accepted'
+      readonly target: AgentTeamMemberModelIntent
+      readonly targetVersion: AgentTeamTargetVersion
+      readonly receipt: AgentTeamReceiptRef
+    }
+  | {
+      /** Same-value suppression: the composed target equals the accepted one; nothing was written and no version moved. */
+      readonly kind: 'unchanged'
+      readonly target: AgentTeamMemberModelIntent
+      readonly targetVersion: AgentTeamTargetVersion
+    }
+  | {
+      /** `stale-target` is the version fence; `request-collision` is a requestId reused with a different intent. */
+      readonly kind: 'conflict'
+      readonly conflictKind: 'stale-target' | 'request-collision'
+      readonly currentTarget: AgentTeamMemberModelIntent
+      readonly currentTargetVersion: AgentTeamTargetVersion
+    }
+  | {
+      readonly kind: 'rejected'
+      readonly reason: AgentTeamManagedMemberUpdateRejection
+      readonly detail?: string | undefined
     }
 
 /** Operator intent to nudge one error-stopped Member into continuing its work. */

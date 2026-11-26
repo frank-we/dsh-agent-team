@@ -52,6 +52,7 @@ import type {
   AgentTeamInboxDelta,
   AgentTeamMainActivity,
   AgentTeamMemberActor,
+  AgentTeamManagementGrantRef,
   AgentTeamMemberId,
   AgentTeamMessageRef,
   AgentTeamOperation,
@@ -773,6 +774,44 @@ const memberModelTargetSubmitted: Op<'team/member-model-target-submitted'> = {
   },
 }
 
+/** A manager distinct from the fixture Member: a real grant can never cover its own manager. */
+const protocolManagerId = 'member:agent-protocol-manager' as AgentTeamMemberId
+
+const memberManagementGranted: Op<'team/member-management-granted'> = {
+  ...opBase('operation:protocol-management-grant', 'request:protocol-management-grant', 47),
+  previousOperationId,
+  kind: 'team/member-management-granted',
+  data: {
+    grant: {
+      grantRef: 'grant:protocol-management' as AgentTeamManagementGrantRef,
+      managerId: protocolManagerId,
+      updateTargets: [memberId],
+      updateFields: ['model', 'reasoningEffort'],
+    },
+  },
+}
+
+const memberManagementRevoked: Op<'team/member-management-revoked'> = {
+  ...opBase('operation:protocol-management-revoke', 'request:protocol-management-revoke', 48),
+  previousOperationId,
+  kind: 'team/member-management-revoked',
+  data: { grantRef: 'grant:protocol-management' as AgentTeamManagementGrantRef, managerId: protocolManagerId, updateTargets: [memberId] },
+}
+
+const memberManagedModelUpdated: Op<'team/member-managed-model-updated'> = {
+  ...opBase('operation:protocol-managed-update', 'request:protocol-managed-update', 49, memberActor),
+  previousOperationId,
+  kind: 'team/member-managed-model-updated',
+  data: {
+    member: { ...fixtureMember, model: { provider: 'protocol', model: 'protocol-large' } },
+    managerId: protocolManagerId,
+    grantRefs: ['grant:protocol-management' as AgentTeamManagementGrantRef],
+    intent: { expectedTargetVersion: 0 as AgentTeamTargetVersion, patch: { kind: 'patch', provider: 'protocol', model: 'protocol-large' } },
+    targetVersion: 1,
+    receipt: 'receipt:protocol-managed-update' as AgentTeamReceiptRef,
+  },
+}
+
 const memberToolAdopted: Op<'team/member-tool-adopted'> = {
   ...opBase('operation:protocol-tool-adopted', 'request:protocol-tool-adopted', 46),
   previousOperationId,
@@ -1142,6 +1181,87 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         memberId,
         handle: 'protocol-agent-two',
         description: memberUpdated.data.member.description,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-management-granted': {
+    stored: memberManagementGranted,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.grantMemberManagement({
+          requestId: memberManagementGranted.requestId,
+          actor: human,
+          managerId: protocolManagerId,
+          updateTargets: [memberId],
+          updateFields: ['reasoningEffort', 'model'],
+        })
+        if (out.value.kind !== 'accepted') throw new Error(`expected the accepted replay, received '${out.value.kind}'`)
+        // The retry harness reads the committing operation's receipt off the value.
+        return { ...out, value: out.value.operationReceipt }
+      },
+      changed: () => ledger.grantMemberManagement({
+        requestId: memberManagementGranted.requestId,
+        actor: human,
+        managerId: protocolManagerId,
+        updateTargets: [memberId],
+        updateFields: ['model'],
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-management-revoked': {
+    stored: memberManagementRevoked,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.revokeMemberManagement({
+          requestId: memberManagementRevoked.requestId,
+          actor: human,
+          grantRef: memberManagementRevoked.data.grantRef,
+        })
+        if (out.value.kind !== 'accepted') throw new Error(`expected the accepted replay, received '${out.value.kind}'`)
+        return { ...out, value: out.value.operationReceipt }
+      },
+      // Same request id, different grant: the durable identity must collide.
+      changed: () => ledger.revokeMemberManagement({
+        requestId: memberManagementRevoked.requestId,
+        actor: human,
+        grantRef: 'grant:protocol-other' as AgentTeamManagementGrantRef,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-managed-model-updated': {
+    stored: memberManagedModelUpdated,
+    legacyShapes: [],
+    // A reused requestId with a different patch answers the current target as a
+    // documented conflict instead of throwing, so the caller can re-read.
+    retry: {
+      changedOutcome: 'resolved-conflict',
+      same: async () => {
+        const out = await ledger.submitManagedMemberUpdate({
+          requestId: memberManagedModelUpdated.requestId,
+          actor: memberActor,
+          targetMemberId: memberId,
+          expectedTargetVersion: 0 as AgentTeamTargetVersion,
+          modelPatch: { kind: 'patch', provider: 'protocol', model: 'protocol-large' },
+          defaultRoute: null,
+        })
+        if (out.value.kind !== 'accepted') throw new Error(`expected the accepted replay, received '${out.value.kind}'`)
+        return { ...out, value: out.value.operationReceipt }
+      },
+      changed: () => ledger.submitManagedMemberUpdate({
+        requestId: memberManagedModelUpdated.requestId,
+        actor: memberActor,
+        targetMemberId: memberId,
+        expectedTargetVersion: 0 as AgentTeamTargetVersion,
+        modelPatch: { kind: 'patch', provider: 'protocol', model: 'protocol-other' },
+        defaultRoute: null,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

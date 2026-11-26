@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { AgentTeamMemberCapabilities, AgentTeamModelSelection } from './types.ts'
+import type { AgentTeamManagementGrantRef, AgentTeamMemberCapabilities, AgentTeamModelSelection } from './types.ts'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -117,6 +117,28 @@ const toolSourceEvidenceSchema = z.union([
 
 const toolGrantRefSchema = z.string().regex(/^tool-grant:[^:]+$/).transform(value => value as AgentTeamToolGrantRef)
 const toolSelectionVersionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(value => value as AgentTeamToolSelectionVersion)
+/** Stable ref of one management grant; the record is authorization, never a credential. */
+const managementGrantRefSchema = z.string().min(1).transform(value => value as AgentTeamManagementGrantRef)
+
+/** One active management grant: an explicit Member list and field set, never a Team default. */
+const managementGrantSchema = z.object({
+  grantRef: managementGrantRefSchema,
+  managerId: memberIdSchema,
+  updateTargets: z.array(memberIdSchema).min(1),
+  updateFields: z.array(z.enum(['model', 'reasoningEffort'])).min(1),
+}).strict()
+
+/** The narrow model edit a managed update carries: a clear, or a route and/or effort patch. */
+const managedModelPatchSchema = z.union([
+  z.object({ kind: z.literal('clear') }).strict(),
+  z.object({
+    kind: z.literal('patch'),
+    provider: z.string().min(1).optional(),
+    model: z.string().min(1).optional(),
+    reasoningEffort: z.string().min(1).transform(value => value as ReasoningEffortId).optional(),
+  }).strict(),
+])
+
 const toolGrantSchema = z.object({
   grantRef: toolGrantRefSchema,
   name: z.string().min(1),
@@ -738,6 +760,34 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     data: z.object({
       member: memberSchema,
       model: z.union([modelSelectionSchema, z.null()]),
+      targetVersion: targetVersionSchema,
+      receipt: receiptRefSchema,
+    }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-management-granted'),
+    data: z.object({ grant: managementGrantSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-management-revoked'),
+    data: z.object({ grantRef: managementGrantRefSchema, managerId: memberIdSchema, updateTargets: z.array(memberIdSchema).min(1) }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-managed-model-updated'),
+    data: z.object({
+      member: memberSchema,
+      managerId: memberIdSchema,
+      grantRefs: z.array(managementGrantRefSchema).min(1),
+      intent: z.object({
+        expectedTargetVersion: targetVersionSchema,
+        patch: managedModelPatchSchema,
+      }).strict(),
       targetVersion: targetVersionSchema,
       receipt: receiptRefSchema,
     }).strict(),

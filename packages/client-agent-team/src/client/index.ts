@@ -1,4 +1,5 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
   AgentTeamAddMemberRequest,
@@ -30,6 +31,12 @@ import type {
   AgentTeamPromoteThreadRequest,
   AgentTeamPutAttachmentRequest,
   AgentTeamRecoverMemberRequest,
+  AgentTeamManagementGrantsRequest,
+  AgentTeamManagementGrantsResult,
+  AgentTeamGrantMemberManagementRequest,
+  AgentTeamGrantMemberManagementResult,
+  AgentTeamRevokeMemberManagementRequest,
+  AgentTeamRevokeMemberManagementResult,
   AgentTeamReplyRequest,
   AgentTeamResolveMessageRefsRequest,
   AgentTeamResolveTaskRefsRequest,
@@ -204,6 +211,17 @@ function memberModelTargetQuery(request: AgentTeamMemberModelTargetRequest): Tea
   }
 }
 
+/**
+ * One Member's management grants. A grant moves with a Workspace-scope commit on either the
+ * manager's or a target's participation, and carries no payload, so a wake means re-read.
+ */
+function managementGrantsQuery(request: AgentTeamManagementGrantsRequest & { readonly workspaceId: WorkspaceId }): TeamQueryIdentity<RemoteResult<AgentTeamManagementGrantsResult>> {
+  return {
+    key: teamQueryKey<RemoteResult<AgentTeamManagementGrantsResult>>(`memberManagement:${request.workspaceId}:${request.memberId}`),
+    rule: { kinds: ['workspace'], workspaceId: request.workspaceId },
+  }
+}
+
 function teamSharedRemotes(
   ctx: ClientContext,
   navigation: TeamNavigation,
@@ -232,6 +250,12 @@ function teamSharedRemotes(
     // directory and the tokens this Host instance just minted.
     memberToolOptions: (request: AgentTeamMemberToolOptionsRequest) => ctx.remote.agentTeam.memberToolOptions(request),
     submitMemberToolSelection: (request: AgentTeamMemberToolSelectionSubmission) => ctx.remote.agentTeam.submitMemberToolSelection(request),
+    // Management authority: the read follows the Workspace-scope invalidation stream like every
+    // other member projection, and both writes answer with a result variant (never optimistic).
+    managementGrants: (request: AgentTeamManagementGrantsRequest & { readonly workspaceId: WorkspaceId }) =>
+      queries.read(managementGrantsQuery(request), () => ctx.remote.agentTeam.managementGrants({ memberId: request.memberId })),
+    grantMemberManagement: (request: AgentTeamGrantMemberManagementRequest) => ctx.remote.agentTeam.grantMemberManagement(request),
+    revokeMemberManagement: (request: AgentTeamRevokeMemberManagementRequest) => ctx.remote.agentTeam.revokeMemberManagement(request),
     recoverMember: (request: AgentTeamRecoverMemberRequest) => ctx.remote.agentTeam.recoverMember(request),
     // A departure outlives the row that submitted it: the panel remounts on every Workspace switch, so these two
     // join the call already in flight instead of issuing a second write for the same Member.
