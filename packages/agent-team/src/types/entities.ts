@@ -179,10 +179,18 @@ export interface AgentTeamMemberDiagnostic {
 /** Browser-safe Member identity with Host-only paths removed. */
 export type AgentTeamClientMember = Omit<AgentTeamAgentMember, 'privateMemoryPath'>
 
+export interface AgentTeamClientMemberSession {
+  readonly workspaceId: WorkspaceId
+  readonly sessionId?: SessionId
+  readonly state: 'active' | 'suspended' | 'retired'
+  readonly started: boolean
+}
+
 /** Browser-safe lifecycle projection. */
 export interface AgentTeamClientMemberStatus extends Omit<AgentTeamAgentMemberStatus, 'member'> {
   readonly member: AgentTeamClientMember
   readonly workspaceIds: readonly WorkspaceId[]
+  readonly sessions: readonly AgentTeamClientMemberSession[]
 }
 
 /** Human roster: omit Workspace to select from the global Member catalog. */

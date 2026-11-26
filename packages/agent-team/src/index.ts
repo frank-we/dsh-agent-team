@@ -113,6 +113,7 @@ import type {
   AgentTeamControlReadRequest,
   AgentTeamControlReadResult,
   AgentTeamClaimResult,
+  AgentTeamClientMemberSession,
   AgentTeamClientMemberStatus,
   AgentTeamAttachmentId,
   AgentTeamModelSelection,
@@ -1742,7 +1743,21 @@ export default class AgentTeam extends TypertRemoteService {
     const ledger = this.requireLedger()
     return this.members()
       .filter(status => request.workspaceId === undefined || ledger.participatesIn(status.member.memberId, request.workspaceId))
-      .map(({ member: { privateMemoryPath: _privateMemoryPath, ...member }, ...status }) => Object.freeze({ ...status, member: Object.freeze(member), workspaceIds: ledger.workspacesOf(member.memberId) }))
+      .map(({ member: { privateMemoryPath: _privateMemoryPath, ...member }, ...status }) => {
+        const workspaceIds = ledger.workspacesOf(member.memberId)
+        return Object.freeze({ ...status, member: Object.freeze(member), workspaceIds, sessions: this.memberSessionsOf(member.memberId, workspaceIds) })
+      })
+  }
+
+  private memberSessionsOf(memberId: AgentTeamMemberId, workspaceIds: readonly WorkspaceId[]): readonly AgentTeamClientMemberSession[] {
+    const ledger = this.requireLedger()
+    const sessions: AgentTeamClientMemberSession[] = []
+    for (const workspaceId of workspaceIds) {
+      const binding = ledger.executionBindingOf(memberId, workspaceId)
+      if (binding === undefined) continue
+      sessions.push(Object.freeze({ workspaceId, sessionId: binding.currentSessionId, state: binding.state, started: true }))
+    }
+    return Object.freeze(sessions)
   }
 
   /** Emit a current baseline, then coalesced invalidations until canceled. */
@@ -1881,7 +1896,11 @@ export default class AgentTeam extends TypertRemoteService {
       if (!this.handles.has(stored.memberId)) await this.activateMember(stored, workspace.path)
       // Creation seeds exactly the creation Workspace participation; attach it
       // here (like membersForClient) so the Client never synthesizes it.
-      return Object.freeze({ receipt: result.value.receipt, status: this.memberStatus(stored), workspaceIds: ledger.workspacesOf(stored.memberId) })
+      const workspaceIds = ledger.workspacesOf(stored.memberId)
+      return Object.freeze({
+        receipt: result.value.receipt, status: this.memberStatus(stored), workspaceIds,
+        sessions: this.memberSessionsOf(stored.memberId, workspaceIds),
+      })
     })
   }
 

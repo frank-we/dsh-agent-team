@@ -7,6 +7,7 @@ import type {
   AgentTeamAgentMember,
   AgentTeamAgentMemberStatus,
   AgentTeamAttachmentId,
+  AgentTeamClientMemberSession,
   AgentTeamProject,
   AgentTeamProjectMembership,
   AgentTeamProjectRef,
@@ -185,6 +186,7 @@ export interface AgentTeamUpdateMemberResult extends AgentTeamMemberResult {
 /** Result of creating a Member: lifecycle status plus the participation set the Host seeded at creation. */
 export interface AgentTeamAddMemberResult extends AgentTeamMemberResult {
   readonly workspaceIds: readonly WorkspaceId[]
+  readonly sessions: readonly AgentTeamClientMemberSession[]
 }
 
 /** Why the derived Session echo of an accepted model target is known to have failed. The target stays saved; the echo rebuilds from durable facts. */

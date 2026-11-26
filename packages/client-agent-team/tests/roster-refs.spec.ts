@@ -37,6 +37,7 @@ function status(memberId: string, handle: string, availability: AgentTeamClientM
     capabilityState: availability === 'active' ? 'applied' : 'pending',
     presence: 'available',
     workspaceIds: [workspaceId],
+    sessions: [{ workspaceId, sessionId: `session-${handle}` as unknown as SessionId, state: 'active', started: true }],
   }
 }
 

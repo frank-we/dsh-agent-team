@@ -597,6 +597,11 @@
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
 }
+/* A Member participating in a Workspace that has not started there is a plain row, not an action: it keeps the openable
+   row's grid so the list does not shift, while the default cursor keeps the affordance honest. */
+.agentNotStarted {
+  cursor: default;
+}
 /* The leaf-row convention: while this Member's Session is the conversation seat, its card carries the resident fill. */
 .agentSelect[aria-current='page'] {
   background: var(--dsw-alias-interactive-bg-hover);

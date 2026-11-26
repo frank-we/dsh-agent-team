@@ -243,12 +243,15 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     releaseDraftAttachments: () => {},
     rebindDraftFiles: () => {},
   } as never)
+  // The Host projects one Session row per Workspace holding a Binding. A Member that only ever ran in its origin
+  // Workspace therefore carries exactly one row; a test that needs a second Workspace's Session supplies it explicitly.
   const status = (memberId: string, workspaceId: string, handle: string, presence: 'available' | 'working' | 'error' | 'unavailable', diagnostic?: AgentTeamMemberDiagnostic) => ({
     member: {
       memberId, workspaceId, handle, description: `${handle} description`,
       presetId: 'team-member', state: 'enabled', sessionId: `session:${memberId}`,
     },
     workspaceIds: [workspaceId],
+    sessions: [{ workspaceId, sessionId: `session:${memberId}`, state: 'active', started: true }],
     availability: presence === 'unavailable' ? 'unavailable' : 'active',
     presence,
     ...(diagnostic === undefined ? {} : { diagnostic }),
@@ -279,8 +282,10 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
         presetId: request.presetId, state: 'enabled', sessionId: 'session:new',
       },
       availability: 'active', presence: 'available',
+      sessions: [{ workspaceId: request.workspaceId, sessionId: 'session:new', state: 'active', started: true }],
     },
     workspaceIds: [request.workspaceId],
+    sessions: [{ workspaceId: request.workspaceId, sessionId: 'session:new', state: 'active', started: true }],
   } }))
   let projects: Array<Record<string, unknown>> = options?.initialProjects === true
     ? [{ projectRef: 'project:engineering', workspaceId: 'w1', name: 'engineering', description: 'Engineering work', createdAtSequence: 1 }]

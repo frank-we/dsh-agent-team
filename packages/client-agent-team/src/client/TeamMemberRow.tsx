@@ -16,10 +16,12 @@ export interface TeamMemberAction {
  * The one place a Member's identity is drawn, so identity, tone and truncation cannot drift between surfaces. A fragment, not a
  * row: each surface owns its row element and grid and places this in the first two tracks. The handle spelling is the surface's call.
  */
-export function TeamMemberIdentity({ status, name, className, t }: {
+export function TeamMemberIdentity({ status, name, className, note, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly name?: string | undefined
   readonly className?: string | undefined
+  /** One line the calling surface adds under the description when the Member's state in this view needs saying. */
+  readonly note?: string | undefined
   readonly t: TeamSidebarProps['t']
 }) {
   return <>
@@ -27,6 +29,7 @@ export function TeamMemberIdentity({ status, name, className, t }: {
     <span className={className === undefined ? css.copy : `${css.copy} ${className}`}>
       <strong>{name ?? `@${status.member.handle.replace(/^@/, '')}`}</strong>
       <small>{status.member.description}</small>
+      {note !== undefined && <small>{note}</small>}
     </span>
   </>
 }
