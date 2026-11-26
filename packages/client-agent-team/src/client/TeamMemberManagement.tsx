@@ -164,7 +164,7 @@ export function ManagementField({ status, members, projection, feedback, busy, g
     ))}
     {projection.kind === 'ready' && <>
       <small className={css.editHint}>{t('managementTargets')}</small>
-      {candidates.length === 0 && <small className={css.editHint}>{t('managementEmpty')}</small>}
+      {candidates.length === 0 && <small className={css.editHint}>{t('managementNoCandidates')}</small>}
       {candidates.map(candidate => (
         <label key={candidate.member.memberId} className={css.editHint}>
           <input type="checkbox" checked={targets.includes(candidate.member.memberId)}
