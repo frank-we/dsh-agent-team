@@ -33,11 +33,13 @@ Host 接线与真实 Member 旅程属主线后续片。届时需要把本文件�
 ### 三条收口限定（随记录走，未随「通过」消失）
 
 1. **P10-2 真 fiber dispose 未核**：只有桩 ctx 的 scope 形状读数；真 fiber 那半归主线集成。
-2. **P6-2c 探针验过一次、格未建**（不是「不可判」，也不是「行为已绿」）。可执行建格配方：
-   - 判据＝窗口内新步骤 `rejected`，且 `reason` 为承重守卫那一串；
-   - 刀＝把 `#stopAgent` 里 `#installations.delete(agent)` 挪到 `await` 之后；
-   - 反控＝只删 `cancelled.aborted` 那道**不可达的防御性冗余**检查，必须**保持绿**。
-   - 代价已认：断言公开 `reason` 造成文案耦合；替代观测不存在。
+2. **P6-2c 配方已实跑、格未建**（不是「不可判」，也不是「行为已绿」）。可执行建格配方，三只脚已由两名成员**各自独立**跑出同值读数：
+   - 判据＝窗口内新步骤 `rejected`，且 `reason` 为承重守卫那一串（`this Agent has no active memory installation`）；
+   - 刀＝把 `#stopAgent` 里 `#installations.delete(agent)` 挪到 `await` 之后 ⇒ `reason` 变为 `this Agent installation was released` ⇒ 断言 `reason` 的格**单刀即红**；
+   - 反控＝只删 `cancelled.aborted` 那道**不可达的防御性冗余**检查、不动次序 ⇒ **仍绿**（格只跟真守卫走，不跟冗余走）。
+   - **只看 `kind` 的格看不见这把刀**：刀落上去后，只断言 `kind` 的十四格仍全绿。所以「判据必须断言 `reason`」不是洁癖，是这条缝唯一的观测面。
+   - 代价已认：断言公开 `reason` 造成文案耦合，两个串**不可随手统一润色**——它现在是判据的一部分；替代观测（内部方法是否被调用）不可观测，没有更便宜的替代。
+   - 探针本身有一次教训：读取「release 是否仍 pending」必须在放开 hold **之前**取值，放在收敛之后取值会把读数读反。
 3. **本片绿 ≠ 完整产品**：安装态旅程、Host 资格 Adapter、产品工具与 preset 注册归主线。
 
 ### 五个已知入口（接 Host 时按序处理）
