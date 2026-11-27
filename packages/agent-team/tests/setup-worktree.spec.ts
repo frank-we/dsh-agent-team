@@ -9,9 +9,8 @@
 // mistake is the last one (an incomplete shared source), proven with a knife that moves the shared/owned
 // judgement ahead of the link.
 // Fixture preconditions (declared, because they are not what the script is judged on):
-//   - dependencies come from `corepack pnpm install --offline --no-frozen-lockfile` inside the clone.
-//     The committed lockfile does not match package.json for @deepseek-ai/dsh-attachment-local, so
-//     the frozen form cannot install; that is issue 53's known gap, not this script's behaviour.
+//   - dependencies come from `corepack pnpm install --offline --frozen-lockfile` inside the clone, the
+//     same form CI uses: it leaves the lockfile untouched, so the fixture never edits the tree it judges.
 //   - `packages/*/lib` is copied from the checkout under test. Missing build outputs turn a preset
 //     boot red for reasons unrelated to linking, and 53 §4 puts that failure in the fixture bucket.
 import { execFile } from 'node:child_process'
@@ -68,7 +67,7 @@ const prepareClone = async (): Promise<string> => {
   const clone = ownedPath('clone')
   const cloned = await shell(fixtureParent, 'git', ['clone', '--local', '--no-hardlinks', '--quiet', repoRoot, clone])
   expect(cloned.code, `fixture: git clone failed\n${cloned.stderr}`).toBe(0)
-  const installed = await shell(clone, 'corepack', ['pnpm', 'install', '--offline', '--no-frozen-lockfile'])
+  const installed = await shell(clone, 'corepack', ['pnpm', 'install', '--offline', '--frozen-lockfile'])
   expect(installed.code, `fixture: pnpm install failed (declared precondition)\n${installed.stdout}\n${installed.stderr}`).toBe(0)
   seedScript(clone)
   for (const name of builtPackages) {
