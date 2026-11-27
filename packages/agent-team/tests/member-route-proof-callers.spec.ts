@@ -2246,10 +2246,16 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
       await harness.ctx.agentTeam.suspendMember({ requestId: requestId('c3-suspend'), memberId: target.memberId })
       release.resolve()
       await adding
-      const failures = (harness.ctx.agentTeam as unknown as {
-        memberFailures: Map<string, { activation?: unknown }>
-      }).memberFailures
-      expect(failures.get(target.memberId as never)?.activation,
+      // #68 moved the activation slot into the keyed Module, read at the
+      // Member's own origin address; the old Member-level map is only this
+      // Adapter's pre-migration fallback.
+      const host = harness.ctx.agentTeam as unknown as {
+        diagnostics?: { read(key: { memberId: string; workspaceId: string }): { activation?: unknown } | undefined }
+        memberFailures?: Map<string, { activation?: unknown }>
+      }
+      const slots = host.diagnostics?.read({ memberId: target.memberId, workspaceId: target.workspaceId })
+        ?? host.memberFailures?.get(target.memberId)
+      expect(slots?.activation,
         'an activation that lost its lease mid-setup must not keep its failure as an activation diagnostic').toBeUndefined()
     } finally {
       presets.mount = mount
