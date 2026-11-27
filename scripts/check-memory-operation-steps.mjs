@@ -34,10 +34,12 @@ const root = rootFlag === -1
   : resolve(args[rootFlag + 1] ?? '.')
 const MODULE = join(root, 'packages', 'agent-team', 'src', 'memory', 'member-memory-files.ts')
 
-/** FileSystem methods that start an effect, and so may only start inside a step. */
-const IO_METHODS = new Set(['resolve', 'stat', 'readText', 'writeText'])
-/** `node:fs/promises` imports that start an effect in this module. */
-const IO_IMPORTS = new Set(['mkdir', 'rm'])
+/**
+ * The only FileSystem methods that start no effect. The list is a synchronous allowlist because the
+ * default must fail closed: a method this checker has never seen is treated as an effect, so adding
+ * one to the module is refused until someone classifies it here.
+ */
+const SYNC_METHODS = new Set(['contains', 'processPathFromHostPath'])
 /** Awaits that are already classified aggregates; each is inspected in its own right. */
 const AGGREGATE_AWAITS = new Set(['#step', '#serial', '#consistentRead', '#fileTarget', '#write'])
 /** Methods whose own effects are classified by ownership rather than by a step. */
@@ -66,18 +68,29 @@ const isThisFs = (node) => {
   return isThis(node.expression) && ts.isPrivateIdentifier(node.name) && privateText(node.name) === 'fs'
 }
 
-const importedEffects = (source) => {
-  const bindings = new Map()
+/**
+ * Every `node:fs/promises` binding, whichever spelling imports it: a named import is an effect under
+ * its imported name, and a namespace import makes every member call an effect. Spelling must not
+ * decide the verdict — `rm(...)` and `fsp.rm(...)` are the same effect at the same position.
+ */
+const effectBindings = (source) => {
+  const named = new Map()
+  const namespaces = new Set()
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement)) continue
     if (!ts.isStringLiteralLike(statement.moduleSpecifier)) continue
     if (statement.moduleSpecifier.text !== 'node:fs/promises') continue
-    for (const element of statement.importClause?.namedBindings?.elements ?? []) {
-      const imported = element.propertyName?.text ?? element.name.text
-      if (IO_IMPORTS.has(imported)) bindings.set(element.name.text, imported)
+    const bindings = statement.importClause?.namedBindings
+    if (bindings === undefined) continue
+    if (ts.isNamespaceImport(bindings)) {
+      namespaces.add(bindings.name.text)
+      continue
+    }
+    for (const element of bindings.elements) {
+      named.set(element.name.text, element.propertyName?.text ?? element.name.text)
     }
   }
-  return bindings
+  return { named, namespaces }
 }
 
 let text
@@ -90,7 +103,7 @@ try {
 
 const source = ts.createSourceFile(MODULE, text, ts.ScriptTarget.Latest, /* setParentNodes */ true)
 const lineOf = node => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
-const effects = importedEffects(source)
+const effects = effectBindings(source)
 
 const violations = []
 const report = (node, message) => violations.push(`${relative(root, MODULE)}:${lineOf(node)} ${message}`)
@@ -99,10 +112,17 @@ const report = (node, message) => violations.push(`${relative(root, MODULE)}:${l
 const effectOf = (node) => {
   if (!ts.isCallExpression(node)) return undefined
   const callee = node.expression
-  if (ts.isPropertyAccessExpression(callee) && isThisFs(callee.expression) && IO_METHODS.has(callee.name.text)) {
-    return callee.name.text
+  if (ts.isPropertyAccessExpression(callee)) {
+    if (isThisFs(callee.expression)) {
+      const method = privateText(callee.name)
+      return SYNC_METHODS.has(method) ? undefined : method
+    }
+    if (ts.isIdentifier(callee.expression) && effects.namespaces.has(callee.expression.text)) {
+      return privateText(callee.name)
+    }
+    return undefined
   }
-  if (ts.isIdentifier(callee) && effects.has(callee.text)) return effects.get(callee.text)
+  if (ts.isIdentifier(callee)) return effects.named.get(callee.text)
   return undefined
 }
 
@@ -187,15 +207,18 @@ const checkStepThunk = (call) => {
 /** `#step` must read permission before the effect and again after it recovered. */
 const checkStepShape = (body) => {
   const awaits = []
-  const fences = []
   const visit = (node) => {
     if (ts.isAwaitExpression(node)) awaits.push(node)
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
-      && isThis(node.expression.expression) && ts.isPrivateIdentifier(node.expression.name)
-      && privateText(node.expression.name) === 'fence') fences.push(node)
     ts.forEachChild(node, visit)
   }
   visit(body)
+  // A fence nested inside try/if can be swallowed; only a statement of the step body counts.
+  const fences = body.statements
+    .filter(statement => ts.isExpressionStatement(statement))
+    .map(statement => statement.expression)
+    .filter(call => ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression)
+      && isThis(call.expression.expression) && ts.isPrivateIdentifier(call.expression.name)
+      && privateText(call.expression.name) === 'fence')
   const start = awaits.find(node => ts.isCallExpression(node.expression)
     && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'start')
   if (start === undefined || awaits.length !== 1) {
@@ -225,10 +248,14 @@ for (const member of owner.members) {
   let methodEffects = 0
 
   const visit = (node, inThunk) => {
-    if (ts.isPropertyAccessExpression(node) && isThisFs(node.expression) && IO_METHODS.has(node.name.text)) {
+    if (ts.isPropertyAccessExpression(node) && !SYNC_METHODS.has(privateText(node.name))) {
+      const fromFileSystem = isThisFs(node.expression)
+      const fromNamespace = ts.isIdentifier(node.expression) && effects.namespaces.has(node.expression.text)
       const parent = node.parent
       const isCallee = parent !== undefined && ts.isCallExpression(parent) && parent.expression === node
-      if (!isCallee) report(node, `'${node.name.text}' is taken out of the FileSystem instead of called inside a step`)
+      if ((fromFileSystem || fromNamespace) && !isCallee) {
+        report(node, `'${privateText(node.name)}' is taken out of its module instead of called inside a step`)
+      }
     }
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
       && isThis(node.expression.expression) && ts.isPrivateIdentifier(node.expression.name)

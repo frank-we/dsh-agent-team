@@ -51,12 +51,27 @@ const replace = async (anchor: string, replacement: string): Promise<string> => 
   return mutated
 }
 
+/** Apply several anchor swaps to the delivered module in one write. */
+const mutate = async (pairs: ReadonlyArray<readonly [string, string]>): Promise<string> => {
+  let text = delivered
+  for (const [anchor, replacement] of pairs) {
+    expect(text.split(anchor)).toHaveLength(2)
+    text = text.replace(anchor, replacement)
+  }
+  await source(text)
+  return text
+}
+
 const lineOf = (text: string, marker: string): number => {
   const at = text.indexOf(marker)
   expect(at).toBeGreaterThanOrEqual(0)
   return text.slice(0, at).split('\n').length
 }
 
+const IMPORT = "import { mkdir, rm } from 'node:fs/promises'"
+const NAMESPACE = `${IMPORT}\nimport * as fsp from 'node:fs/promises'`
+const RELEASE = `    await this.#queue
+    await this.#discard(directory => this.#owned.get(directory) === agent)`
 const STEP_READ = '        : await this.#step(owner, () => this.#fs.readText(target, owner.signal))'
 const STEP_OPEN = `  async #step<T>(owner: MemoryFileOwner, start: () => Promise<T>): Promise<T> {
     this.#fence(owner)
@@ -138,7 +153,50 @@ describe('memory operation step check', () => {
     const result = await check()
     expect(result.code).toBe(1)
     expect(result.output).toContain(`${moduleRelative}:${line}`)
-    expect(result.output).toContain('is taken out of the FileSystem')
+    expect(result.output).toContain('is taken out of its module')
+  })
+
+  it('refuses the same effect under a namespace import', async () => {
+    const mutated = await mutate([
+      [IMPORT, NAMESPACE],
+      [RELEASE, RELEASE.replace('    await this.#queue', '    await this.#queue\n    void fsp.rm(this.#copiesRoot)')],
+    ])
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${lineOf(mutated, 'void fsp.rm(')}`)
+    expect(result.output).toContain("'rm' starts outside a step")
+  })
+
+  it('refuses a verb the checker has never seen', async () => {
+    const mutated = await mutate([
+      [IMPORT, "import { mkdir, rename, rm } from 'node:fs/promises'"],
+      [RELEASE, RELEASE.replace('    await this.#queue', '    await this.#queue\n    void rename(this.#copiesRoot, this.#copiesRoot)')],
+    ])
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${lineOf(mutated, 'void rename(')}`)
+    expect(result.output).toContain("'rename' starts outside a step")
+  })
+
+  it('refuses a namespace member taken out of its module', async () => {
+    const mutated = await mutate([
+      [IMPORT, NAMESPACE],
+      [RELEASE, RELEASE.replace('    await this.#queue', '    const purge = fsp.rm\n    void purge\n    await this.#queue')],
+    ])
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${lineOf(mutated, 'const purge = fsp.rm')}`)
+    expect(result.output).toContain('is taken out of its module')
+  })
+
+  it('refuses a permission read an exception can swallow', async () => {
+    const mutated = await replace(STEP_OPEN, `  async #step<T>(owner: MemoryFileOwner, start: () => Promise<T>): Promise<T> {
+    try { this.#fence(owner) } catch { /* swallowed */ }
+    const value = await start()`)
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${lineOf(mutated, 'const value = await start()')}`)
+    expect(result.output).toContain('reads permission before it starts the effect')
   })
 
   it('fails on a root that cannot be read', async () => {

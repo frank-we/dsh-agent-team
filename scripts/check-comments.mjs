@@ -445,14 +445,16 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // `packages/agent-team/src` at 6144 comment lines; no one-to-one restatement of
 // code was found. The ceiling is deliberately raised to 6144; counting,
 // traversal, exclusions and citation rules are unchanged. This entry also
-// re-measures `scripts` at 4192 comment lines for the new step checker: its
+// re-measures `scripts` at 4203 comment lines for the new step checker: its
 // header carries why the rule exists, why it reads the syntax tree, and which
-// per-method exceptions are deliberate. Other scopes are untouched.
+// per-method exceptions are deliberate, and the counters it names document that
+// the verdict follows the effect rather than the import spelling. Other scopes
+// are untouched.
 const COMMENT_BUDGETS = {
   'packages/agent-team/src': 6144,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4192,
+  'scripts': 4203,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
