@@ -42,15 +42,21 @@ interface HostInternals {
   runAcceptanceCompaction: (agent: Agent, memberId: AgentTeamMemberId, engine: unknown) => Promise<void>
   notifyMemberAtWake: (memberId: AgentTeamMemberId, agent: Agent, cause: unknown, sequenced: boolean) => Promise<void>
   wakeGateFor: (agent: Agent) => Promise<Error | undefined>
+  executionOwners: {
+    forAgent: (agent: Agent) => { readonly key: Key } | undefined
+    lookup: (key: Key) => { readonly handle: AgentHandle } | undefined
+  }
   recoverNotificationBookkeeping: (...args: unknown[]) => Promise<unknown>
   verifyRecoveryDurability: (...args: unknown[]) => Promise<unknown>
   sessionReader: { read: (sessionId: unknown) => Promise<unknown> }
 }
 
-/** One observation: a wait boundary opened, or an origin address was derived. */
+/** One observation: a wait boundary opened, an origin address was derived, an entry was read, or a key was handed to the execution lookup. */
 interface Step {
-  readonly kind: 'wait' | 'derive'
+  readonly kind: 'wait' | 'derive' | 'capture' | 'lookup'
   readonly frames: readonly string[]
+  /** The key a capture returned or a lookup received, as a flat value. */
+  readonly key?: Key | undefined
 }
 
 interface Subject {
@@ -94,12 +100,42 @@ function framesOf(): string[] {
 }
 
 /** Record each origin derivation with the caller that made it. Delegates to the real entry every time. */
-function traceAddressUse(host: HostInternals): Step[] {
-  const steps: Step[] = []
+function traceAddressUse(host: HostInternals, into?: Step[]): Step[] {
+  const steps: Step[] = into ?? []
   const realKey = host.originExecutionKeyFor.bind(host)
   host.originExecutionKeyFor = (memberId: AgentTeamMemberId): Key | undefined => {
     steps.push({ kind: 'derive', frames: framesOf() })
     return realKey(memberId)
+  }
+  return steps
+}
+
+/**
+ * Record every read of an Agent's exact entry, with the caller and the key it
+ * answered. This is the capture the wake window must make before its gate: the
+ * candidate reads `executionOwners.forAgent(agent).key`, which never passes
+ * through `originExecutionKeyFor`, so the address tracer above cannot see it.
+ */
+function traceEntryCapture(host: HostInternals, into?: Step[]): Step[] {
+  const steps: Step[] = into ?? []
+  const owners = host.executionOwners
+  const real = owners.forAgent.bind(owners)
+  owners.forAgent = (agent: Agent) => {
+    const entry = real(agent)
+    steps.push({ kind: 'capture', frames: framesOf(), key: entry?.key })
+    return entry
+  }
+  return steps
+}
+
+/** Record every key handed to the execution lookup, so the key used after the gate can be compared with the captured one. */
+function traceKeyedLookup(host: HostInternals, into?: Step[]): Step[] {
+  const steps: Step[] = into ?? []
+  const owners = host.executionOwners
+  const real = owners.lookup.bind(owners)
+  owners.lookup = (key: Key) => {
+    steps.push({ kind: 'lookup', frames: framesOf(), key })
+    return real(key)
   }
   return steps
 }
@@ -133,6 +169,11 @@ function holdWakeGate(host: HostInternals, steps: Step[]) {
   return { entered: entered.promise, release: () => release.resolve(), restore: () => { host.wakeGateFor = real } }
 }
 
+/** Captures whose DIRECT caller is `name`. `frames.includes` would also match a
+ * capture made deeper in its stack (memberForAgent runs under the same window),
+ * so the ordering assertion would read the wrong step. */
+const capturesBy = (steps: Step[], name: string): number[] =>
+  steps.flatMap((step, index) => (step.kind === 'capture' && step.frames[1] === name ? [index] : []))
 const derivedBy = (steps: Step[], name: string): number[] =>
   steps.flatMap((step, index) => (step.kind === 'derive' && step.frames.includes(name) ? [index] : []))
 const waitAt = (steps: Step[], name: string): number =>
@@ -183,7 +224,11 @@ it('W1 control: the same idle wait with its origin unchanged reaches compaction'
 
 it('W2: the wake window takes its origin address before the wake gate is awaited', async () => {
   const s = await subject('wake-window')
-  const steps = traceAddressUse(s.host)
+  // One shared log: three tracers write into it so their step indices are comparable.
+  const steps: Step[] = []
+  traceAddressUse(s.host, steps)
+  traceEntryCapture(s.host, steps)
+  traceKeyedLookup(s.host, steps)
   const hold = holdWakeGate(s.host, steps)
   let run: Promise<void> | undefined
   try {
@@ -197,10 +242,39 @@ it('W2: the wake window takes its origin address before the wake gate is awaited
     hold.restore()
   }
   const waited = waitAt(steps, 'wakeGateFor')
-  const derived = derivedBy(steps, 'notifyMemberAtWake')
-  expect(derived.length, 'the wake window derives the origin address at all').toBeGreaterThan(0)
-  expect(waited !== -1 && derived[0]! < waited,
-    'the origin address is fixed before the wake gate is awaited, not derived after it answers').toBe(true)
+  expect(waited, 'the wake gate really opened on this call').toBeGreaterThanOrEqual(0)
+
+  // The address this wake works with is the Agent's exact entry, read as a VALUE
+  // before the gate. Counting origin derivations cannot see it: the candidate
+  // reads `executionOwners.forAgent(agent).key`, which never passes through
+  // `originExecutionKeyFor`, and the first origin derivation it does produce is
+  // the origin-only Adapter re-check inside `executionHandleFor` AFTER the gate.
+  const captures = capturesBy(steps, 'notifyMemberAtWake')
+  expect(captures.length, 'the wake window reads the exact entry at all').toBeGreaterThan(0)
+  expect(captures[0]! < waited,
+    'the entry is captured before the wake gate is awaited, not after it answers').toBe(true)
+  const capturedKey = steps[captures[0]!]!.key
+  expect(capturedKey === undefined ? 'none' : String(capturedKey.workspaceId), 'the capture answered a real entry')
+    .toBe(String(s.fixture.key.workspaceId))
+
+  // The re-check after the gate must consume that captured value. Re-deriving the
+  // address there would be a re-selection, which is what this window forbids.
+  // Objective identity, not a call count: the window holds ONE captured value and
+  // hands that same value over after the gate. Counting origin derivations would
+  // vary with whatever the downstream lookup does internally; which object it was
+  // given does not.
+  const lookups = steps
+    .map((step, index) => ({ step, index }))
+    .filter(item => item.index > waited && item.step.kind === 'lookup' && item.step.frames.includes('notifyMemberAtWake'))
+  expect(lookups.length, 'the window looks the execution up again after the gate').toBeGreaterThan(0)
+  // The CONTRACT: the re-check consumes the address fixed before the gate. A
+  // defence-in-depth copy of that address still satisfies it, so this compares
+  // the two halves and nothing else.
+  const passedKey = lookups[0]!.step.key
+  expect(passedKey === undefined ? 'none' : [String(passedKey.memberId), String(passedKey.workspaceId)],
+    'the re-check consumes the address fixed before the gate, not one re-selected after it')
+    .toEqual([String(capturedKey?.memberId), String(capturedKey?.workspaceId)])
+
 }, 60_000)
 
 it('W2 control: the same wake wait with its origin unchanged finds the captured handle', async () => {
