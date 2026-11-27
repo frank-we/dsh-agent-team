@@ -1,7 +1,7 @@
 /**
  * #235 / issue 59 — E3 Team caller entry qualification.
  *
- * One gap, five cells. #233 already read the real succession window: the recycle
+ * One gap, eight cells. #233 already read the real succession window: the recycle
  * has committed, the identity index still holds the exact prior Agent, the P1
  * qualification reader refuses that Agent's Session, and the public Team write
  * entry still commits — Main gains a message from a generation the ledger no
@@ -18,6 +18,14 @@
  *       what it is, because it carries no P1 evidence
  *   E5  the original entries                        participation, the Human entry,
  *       and the live Agent keep their own rules
+ *   E6  a structural entry in another Workspace     an active Binding there still
+ *       buys no execution: the same request with the entry filed under the origin
+ *       key writes, and that is the only difference between the two readings
+ *   E7  a disposed execution                        the entry still holds the exact
+ *       handle and the Binding is still active on its Session, so the dead scope
+ *       is the only failing input
+ *   E8  no Binding at all                           refuse, and the durable Member
+ *       Session never seeds the read; the same Agent writes once the ledger binds
  *
  * Every observation is flattened to a string, a boolean or a count: a live
  * handle reaches an Agent and its Context, and the failure formatter cannot
@@ -31,11 +39,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 60_000 })
 
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionId as SessionIdBrand } from '@deepseek-ai/dsh-session'
 import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { agentTeamHostActor } from '../src/ledger.ts'
+import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
 import { currentWorkspaceBindingFor } from '../src/workspace-execution-qualification.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-boot.ts'
@@ -57,11 +66,23 @@ interface TransitionPlan {
 }
 
 /** The Host seams this file holds open. Both are private, both are real code paths. */
+interface ExecutionKey {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+}
+
 interface HostInternals {
   executeMemberTransition: (memberId: AgentTeamMemberId, plan: TransitionPlan) => Promise<void>
   drainRouteWriters: () => Promise<void>
-  retireMemberGeneration: (key: { readonly memberId: AgentTeamMemberId; readonly workspaceId: WorkspaceId },
-    handle: AgentHandle, previousSessionId: SessionIdBrand) => Promise<void>
+  retireMemberGeneration: (key: ExecutionKey, handle: AgentHandle, previousSessionId: SessionIdBrand) => Promise<void>
+  /** The one live handle store: the only place an execution entry exists. */
+  executionOwners: {
+    forAgent: (agent: AgentHandle['agent']) => { readonly key: ExecutionKey; readonly handle: AgentHandle } | undefined
+    install: (key: ExecutionKey, handle: AgentHandle) => void
+    removeExact: (key: ExecutionKey, handle: AgentHandle) => boolean
+  }
+  /** The named origin adapter: answers only for the Workspace the durable Member row names. */
+  executionHandleFor: (key: ExecutionKey) => AgentHandle | undefined
 }
 
 /**
@@ -188,8 +209,13 @@ describe('E3 Team caller entry qualification', () => {
       windowedWrote = mainBodies(w, w.workspaceId, w.projectRef).length !== before.length
     } finally {
       release.resolve()
-      await transition.catch(() => undefined)
-      w.ledger.recycleExecutionBinding = originalRecycle
+      try {
+        // The transition's own failure is a reading, not noise: a drain that
+        // swallowed it would report a settled window that never settled.
+        await transition
+      } finally {
+        w.ledger.recycleExecutionBinding = originalRecycle
+      }
     }
 
     // The window is real only if all four held; otherwise nothing below is a
@@ -334,8 +360,13 @@ describe('E3 Team caller entry qualification', () => {
       residueWrote = mainBodies(w, w.workspaceId, w.projectRef).length !== before.length
     } finally {
       release.resolve()
-      await transition.catch(() => undefined)
-      delete (w.team as unknown as { retireMemberGeneration?: unknown }).retireMemberGeneration
+      try {
+        // Same rule as E1: the drain keeps the transition's real outcome, and the
+        // restore below runs whether it succeeded or not.
+        await transition
+      } finally {
+        delete (w.team as unknown as { retireMemberGeneration?: unknown }).retireMemberGeneration
+      }
     }
 
     expect(instrument, 'the residue window really arrived: the index still names the prior Agent while the Host has marked it retiring').toBe('true|true')
@@ -377,5 +408,192 @@ describe('E3 Team caller entry qualification', () => {
     const live = await outcomeOf(() => w.team.postMainMessageForAgent(w.prior.agent,
       postRequest('e5-live', w.workspaceId, w.projectRef, 'e5 live')))
     expect(`${live.ok}|${live.kind}`, `the live Agent still writes: ${live.text}`).toBe('true|committed')
+  })
+
+  it('E6: a structural entry in another Workspace buys no execution, and the origin entry is the only difference', async () => {
+    const w = await callerWorld('e6')
+    const beta = WorkspaceId('workspace:e6-beta')
+    w.harness.workspaces.set(beta, { id: beta, path: join(w.harness.root, 'e6-beta-checkout'), attachSession: async () => {} })
+    await w.team.joinWorkspace({ requestId: requestId('e6-join'), workspaceId: beta, memberId: w.memberId })
+    const betaProject = await w.team.createProject({
+      requestId: requestId('e6-beta-project'), workspaceId: beta, name: 'beta', description: '',
+      memberIds: [w.memberId],
+    })
+    const betaRef = betaProject.project.projectRef
+
+    // A real active Binding in the joined Workspace, written through the ledger's
+    // own Host entry. This is the structural participation a second execution
+    // site would read — a synthetic input, and the contract says it buys nothing.
+    const structural = await w.ledger.createExecutionBinding({
+      requestId: requestId('e6-bind'), actor: agentTeamHostActor(),
+      memberId: w.memberId, workspaceId: beta, sessionId: w.prior.agent.session.id,
+    })
+    expect(structural.committed, 'the ledger really carries an active Binding in the joined Workspace').toBe(true)
+    expect(structural.value.binding.state, 'and it really is active').toBe('active')
+    expect(w.ledger.getMember(w.memberId)?.workspaceId, 'the Member still executes in its origin Workspace').toBe(w.workspaceId)
+
+    const betaKey = { memberId: w.memberId, workspaceId: beta }
+    let refused: Outcome | undefined
+    let refusedWrote = false
+    let instrument = ''
+    try {
+      // The index files this exact Agent under the joined Workspace: one Agent
+      // under one key, so the origin entry leaves by its own exact handle first.
+      expect(w.host.executionOwners.removeExact(w.fixture.key, w.prior), 'the origin entry leaves by its exact handle').toBe(true)
+      w.host.executionOwners.install(betaKey, w.prior)
+      const qualifiedInBeta = currentWorkspaceBindingFor({
+        memberId: w.memberId, workspaceId: beta, enabled: true,
+        actualSessionId: w.prior.agent.session.id,
+        binding: w.ledger.executionBindingOf(w.memberId, beta),
+      })
+      instrument = [
+        w.host.executionOwners.forAgent(w.prior.agent)?.key.workspaceId === beta,
+        qualifiedInBeta !== undefined,
+        w.host.executionHandleFor(betaKey) === undefined,
+        w.prior.agent.ctx.fiber !== undefined,
+      ].join('|')
+      const before = mainBodies(w, beta, betaRef)
+      refused = await outcomeOf(() => w.team.postMainMessageForAgent(w.prior.agent,
+        postRequest('e6-structural', beta, betaRef, 'e6 structural')))
+      refusedWrote = mainBodies(w, beta, betaRef).length !== before.length
+    } finally {
+      w.host.executionOwners.removeExact(betaKey, w.prior)
+      w.host.executionOwners.install(w.fixture.key, w.prior)
+    }
+
+    // The synthetic input is what it claims to be: the entry is filed in the
+    // joined Workspace, P1 qualifies the Binding there, and the named origin
+    // adapter answers nothing for that key.
+    expect(instrument, 'the structural B input really arrived: the exact Agent is filed in B, B has an active '
+      + 'Binding on this Session, and the origin adapter refuses that key').toBe('true|true|true|true')
+    expect(`${refused?.ok}|${refused?.kind}`,
+      `a structural entry plus an active Binding in B must not start a call, got ${refused?.text}`).toBe('false|threw')
+    expect(refusedWrote, 'and it must write no Main entry in B').toBe(false)
+
+    // CONTROL: the same request, the same Binding in the joined Workspace, the
+    // same Agent — the only difference is which key the live entry is filed
+    // under. That is what keeps this cell about the origin boundary.
+    const fromOrigin = await outcomeOf(() => w.team.postMainMessageForAgent(w.prior.agent,
+      postRequest('e6-origin', beta, betaRef, 'e6 from origin')))
+    expect(`${fromOrigin.ok}|${fromOrigin.kind}`,
+      `the same Agent, filed under its origin key, really writes into the joined Workspace: ${fromOrigin.text}`).toBe('true|committed')
+    expect(mainBodies(w, beta, betaRef).some(body => body.includes('e6 from origin')),
+      'and B really carries that message').toBe(true)
+    expect(w.ledger.executionBindingOf(w.memberId, w.workspaceId)?.generation,
+      'the origin execution is never replaced by this cell').toBe(1)
+  })
+
+  it('E7: a disposed execution the index and the Binding still name does not start a call', async () => {
+    const w = await callerWorld('e7')
+    const binding = w.ledger.executionBindingOf(w.memberId, w.workspaceId)
+    if (binding === undefined) throw new Error('the added Member has no origin Binding')
+
+    // A real Agent on a real Session, bound by the ledger and filed in the one
+    // store: the Member's execution moves onto it before its scope ends.
+    const sessionId = SessionId('session:e7-disposed')
+    const handle = await w.harness.ctx.agents.create({ sessionId })
+    try {
+      const moved = await w.ledger.replaceExecutionBinding({
+        requestId: requestId('e7-move'), actor: agentTeamHostActor(),
+        memberId: w.memberId, workspaceId: w.workspaceId,
+        expectedSessionId: binding.currentSessionId, expectedGeneration: binding.generation,
+        sessionId,
+      })
+      expect(moved.committed, 'the ledger really moved the Binding onto the new Session').toBe(true)
+      w.fixture.inject(handle)
+
+      // CONTROL before the dispose: this exact Agent really writes, so the
+      // refusal below is about the scope and not about a stranger.
+      const live = await outcomeOf(() => w.team.postMainMessageForAgent(handle.agent,
+        postRequest('e7-live', w.workspaceId, w.projectRef, 'e7 live')))
+      expect(`${live.ok}|${live.kind}`, `the bound Agent really writes while its scope is live: ${live.text}`).toBe('true|committed')
+
+      await handle.dispose()
+
+      // Nothing else moved: same exact handle in the store, same active Binding
+      // on the same Session, not retiring. The dead scope is the only failing input.
+      const scopeRefuses = (() => {
+        try {
+          handle.agent.ctx.fiber.assertActive()
+          return false
+        } catch {
+          return true
+        }
+      })()
+      const settled = w.ledger.executionBindingOf(w.memberId, w.workspaceId)
+      const instrument = [
+        w.fixture.read() === handle,
+        String(settled?.currentSessionId) === String(sessionId),
+        settled?.state,
+        scopeRefuses,
+        (w.team as unknown as { retiringAgents: WeakSet<AgentHandle['agent']> }).retiringAgents.has(handle.agent),
+      ].join('|')
+      expect(instrument, 'the disposed input really arrived: the store still holds this exact handle, the Binding is '
+        + 'still active on its Session, nothing marks it retiring, and only the scope refuses').toBe('true|true|active|true|false')
+
+      const before = mainBodies(w, w.workspaceId, w.projectRef)
+      const dead = await outcomeOf(() => w.team.postMainMessageForAgent(handle.agent,
+        postRequest('e7-dead', w.workspaceId, w.projectRef, 'e7 dead scope')))
+      expect(`${dead.ok}|${dead.kind}`,
+        `an execution whose scope has ended must not start a call, got ${dead.text}`).toBe('false|threw')
+      expect(mainBodies(w, w.workspaceId, w.projectRef).length - before.length,
+        'and it must add no Main entry').toBe(0)
+      expect(dead.text, 'the refusal is the qualification one, not a missing identity')
+        .not.toContain(identityRefusal)
+    } finally {
+      // The exact handle this cell captured, never the Member or its Binding.
+      w.fixture.remove()
+      await handle.dispose()
+    }
+  })
+
+  it('E8: a Member that holds no Binding at all starts no call, and its Session field never seeds the read', async () => {
+    const w = await callerWorld('e8')
+    // The existing real construction: a real Agent from the registry and a Member
+    // written straight into the ledger, so no activation ever adopts a Binding.
+    const sessionId = SessionId('session:e8-unbound')
+    const handle = await w.harness.ctx.agents.create({ sessionId })
+    const memberId = `member:agent-${randomUUID()}` as AgentTeamMemberId
+    await w.ledger.addMember({
+      requestId: requestId('e8-unbound'), workspaceId: w.workspaceId, handle: 'unbound',
+      description: '', presetId: 'team-member', projectRefs: [w.projectRef], actor: agentTeamHumanActor(),
+      member: {
+        memberId, sessionId, workspaceId: w.workspaceId, handle: 'unbound', description: '',
+        presetId: 'team-member', privateMemoryPath: '/tmp/unbound', state: 'enabled',
+      },
+    })
+    const fixture = originExecutionFixture(w.team, memberId)
+    fixture.inject(handle)
+    try {
+      // The input is what it claims to be, checked before the entry reads it.
+      expect(w.ledger.getMember(memberId)?.state, 'the Member really is enabled').toBe('enabled')
+      expect(w.ledger.executionBindingOf(memberId, w.workspaceId), 'and it really holds no Binding').toBeUndefined()
+      expect(fixture.read()?.agent, 'the exact real handle is installed').toBe(handle.agent)
+      expect(handle.agent.ctx.fiber.assertActive, 'and its scope really is live').toBeTypeOf('function')
+
+      const before = mainBodies(w, w.workspaceId, w.projectRef)
+      const unbound = await outcomeOf(() => w.team.postMainMessageForAgent(handle.agent,
+        postRequest('e8-unbound', w.workspaceId, w.projectRef, 'e8 unbound')))
+      expect(`${unbound.ok}|${unbound.kind}`,
+        `a Member with no Binding at all must not start a call, got ${unbound.text}`).toBe('false|threw')
+      expect(mainBodies(w, w.workspaceId, w.projectRef).length - before.length,
+        'and its Session field seeds nothing: no Main entry').toBe(0)
+
+      // CONTROL: the same Agent, once the ledger really binds it, writes.
+      const bound = await w.ledger.createExecutionBinding({
+        requestId: requestId('e8-bind'), actor: agentTeamHostActor(),
+        memberId, workspaceId: w.workspaceId, sessionId,
+      })
+      expect(bound.committed, 'the ledger really published a Binding for this Member').toBe(true)
+      const written = await outcomeOf(() => w.team.postMainMessageForAgent(handle.agent,
+        postRequest('e8-bound', w.workspaceId, w.projectRef, 'e8 bound')))
+      expect(`${written.ok}|${written.kind}`,
+        `the same Agent writes once the ledger binds its Session: ${written.text}`).toBe('true|committed')
+      expect(mainBodies(w, w.workspaceId, w.projectRef).some(body => body.includes('e8 bound')),
+        'and Main really carries it').toBe(true)
+    } finally {
+      fixture.remove()
+      await handle.dispose()
+    }
   })
 })

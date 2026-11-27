@@ -4601,22 +4601,21 @@ export default class AgentTeam extends TypertRemoteService {
     return actor
   }
 
-  /** Refuse a call whose execution key — the entry holding this Agent, never the request's Workspace — no longer holds a current Binding for this Session. */
+  /** Refuse a call whose origin execution entry no longer holds a current Binding for this Session: the entry holding this Agent names the key, never the request's Workspace, and a second execution site is refused even with an active Binding of its own. */
   private requireCurrentExecution(agent: Agent): void {
     const entry = this.executionOwners.forAgent(agent)
     if (entry === undefined) throw new Error('Agent is not an active Team Member')
     const unqualified = 'Agent no longer holds the current execution Binding of its Member'
+    // Origin-only: this entry must be the very handle the Host files under the Member's origin key.
+    if (this.executionHandleFor(entry.key) !== entry.handle) throw new Error(unqualified)
     if (entry.handle.agent !== agent || this.retiringAgents.has(agent)) throw new Error(unqualified)
     try {
       agent.ctx.fiber.assertActive()
     } catch {
       throw new Error(unqualified)
     }
-    const execution = entry.key
-    if (!this.requireLedger().participatesIn(execution.memberId, execution.workspaceId)) throw new Error(unqualified)
-    if (this.currentWorkspaceBindingFor(execution.memberId, execution.workspaceId, agent.session.id) === undefined) {
-      throw new Error(unqualified)
-    }
+    if (!this.requireLedger().participatesIn(entry.key.memberId, entry.key.workspaceId)) throw new Error(unqualified)
+    if (this.currentWorkspaceBindingFor(entry.key.memberId, entry.key.workspaceId, agent.session.id) === undefined) throw new Error(unqualified)
   }
 
   private memberActor(agent: Agent): AgentTeamMemberActor {
