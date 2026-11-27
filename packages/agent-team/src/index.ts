@@ -6040,7 +6040,12 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private async disposeWithWakeGuard(handle: AgentHandle): Promise<void> {
     this.expectPendingTeamWakes(handle.agent)
-    if (this.memoryHost.runtime() !== undefined) await this.memoryHost.release(handle.agent).catch(() => {})
+    if (this.memoryHost.runtime() !== undefined) {
+      const retiring = handle.agent
+      await this.memoryHost.release(retiring).catch(error => {
+        this.ctx.logger.warn(`agent-team: private memory did not drain for ${retiring.id}: ${(error as Error).message}`)
+      })
+    }
     return handle.dispose()
   }
 
