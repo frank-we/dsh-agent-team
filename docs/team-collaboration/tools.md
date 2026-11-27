@@ -174,3 +174,13 @@ The answer is one of `accepted`, `unchanged` (the target already holds this valu
 Authorization is decided before the outcome is classified: a manager whose grant does not cover the field a same-value patch spends is refused rather than told `unchanged`, and a refusal carries no current value. The actor never travels in the request — the Host resolves it from the calling Member's live handle.
 
 Saving writes the target and stops there: no model request runs, the target Member is not woken, and its next ordinary request uses the new target through the existing route admission.
+
+## `team_memory`
+
+`team_memory` is the only way to write a Member's own private memory. The Host refuses a direct `write` or `edit` whose path lands on `memory.md` or `notes/`, and a shell redirect, `tee` argument, or write call aimed at them, before it runs; the refusal names this tool and the version to commit against. Reading with ordinary tools is unaffected, and `skills/` is outside the rule. There is no Member parameter: the target is always the calling Agent's own Member.
+
+`read` takes `filePath` and returns the file's current `revision` and its content; no `revision` means the file does not exist yet. `commit` takes `filePath`, the `content` to write, and the `revision` it is based on as `baseVersion` — omitting `baseVersion` creates a file that does not exist yet.
+
+A batch of edits takes `checkout` with `filePath`, which stages a private working copy and returns `copyRef` and `copyPath`; the copy is edited with ordinary tools and published back with `publish` and that `copyRef`.
+
+A `conflict` means the file moved since the read: nothing was written, so re-read, merge, and commit again with the new revision. A `failed` result means the effect is unknown rather than absent — the write may already have landed, so re-read before retrying instead of assuming it did not.
