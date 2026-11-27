@@ -61,6 +61,9 @@ describe('workspace execution owners: the one live handle store', () => {
 
     const snapshot = s.owners.entries(MEMBER)
     const whole = s.owners.entries()
+    // A snapshot a caller cannot mutate is part of the promise, not only its stability.
+    expect(Object.isFrozen(snapshot)).toBe(true)
+    expect(Object.isFrozen(whole)).toBe(true)
     expect(snapshot.map(entry => entry.key)).toEqual([s.keyA, s.keyB])
     expect(s.owners.lookup(s.keyA)?.handle === a).toBe(true)
     expect(s.owners.lookup(s.keyB)?.handle === b).toBe(true)
@@ -94,7 +97,7 @@ describe('workspace execution owners: the one live handle store', () => {
     const a = await create(s, 'session:owners-idem')
 
     s.owners.install(s.keyA, a)
-    s.owners.install(s.keyA, a)
+    expect(() => s.owners.install(s.keyA, a)).not.toThrow()
     expect(s.owners.entries(MEMBER)).toHaveLength(1)
     // The repeat install left the original entry readable, not merely uncounted.
     expect(s.owners.lookup(s.keyA)?.handle === a).toBe(true)
@@ -112,8 +115,12 @@ describe('workspace execution owners: the one live handle store', () => {
     const successor = shapedOn(a.agent)
 
     s.owners.install(s.keyA, a)
+    // A different Agent object on the very same Session is not the filed one. Asked
+    // before the successor is installed, because install's own cross-key conflict
+    // would otherwise answer first and hide a forAgent that matched by Session.
+    expect(s.owners.forAgent(shapedOn(a.agent).agent) === undefined).toBe(true)
     s.owners.install(s.keyB, successor)
-    expect(String(s.owners.lookup(s.keyB)!.handle.agent.session.id)).toBe(String(a.agent.session.id))
+    expect(String(s.owners.lookup(s.keyB)?.handle.agent.session.id)).toBe(String(a.agent.session.id))
     expect(s.owners.lookup(s.keyB)?.handle === successor).toBe(true)
     expect(s.owners.lookup(s.keyA)?.handle === a).toBe(true)
     expect(s.owners.forAgent(successor.agent)?.key).toEqual(s.keyB)
