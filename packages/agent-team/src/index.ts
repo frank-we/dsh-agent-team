@@ -2196,7 +2196,8 @@ export default class AgentTeam extends TypertRemoteService {
       // bookkeeping, so every later plan reads it, and the read is spent, so no
       // second application repeats it.
       if (!this.liveRecoveryOwnerHeld(owner)) return
-      this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.requireLedger().notificationSnapshot(request.memberId)), owner.agent)
+      const ownerKey = Object.freeze({ memberId: owner.binding.memberId, workspaceId: owner.binding.workspaceId })
+      this.applyRecoveredCoverage(request.memberId, confirmed, splitInboxLanes(this.notificationMaterialFor(ownerKey)), owner.agent)
       resume()
     })
     if (!steered) {
@@ -5560,16 +5561,47 @@ export default class AgentTeam extends TypertRemoteService {
     const affectedMembers = ledger.affectedMembersOf(operation)
     const deferNotifications = affectedMembers.length >= NOTIFICATION_QUEUE_THRESHOLD
     for (const memberId of affectedMembers) {
-      const handle = this.executionHandleOfMember(memberId)
-      if (handle !== undefined) {
+      for (const key of this.notificationSourceKeys(operation, memberId)) {
         this.afterCommit(`notification for '${this.memberLabel(memberId)}'`,
-          () => this.notifyMember(handle.agent, { kind: 'commit', receipt, operationKind: operation.kind }), deferNotifications, memberId)
-        continue
+          () => this.notifyExecution(key, { kind: 'commit', receipt, operationKind: operation.kind }), deferNotifications, memberId)
       }
-      this.afterCommit(`transition repair for '${this.memberLabel(memberId)}'`, () => {
-        void this.finishRecordedTransitionThenNotify(memberId, { kind: 'commit', receipt, operationKind: operation.kind })
-      })
     }
+  }
+
+  /** The addresses one committed operation's facts belong to for one affected Member: its own Workspace when it names one, a control receipt's own source address, else the address that Member executes in. */
+  private notificationSourceKeys(operation: AgentTeamOperation, memberId: AgentTeamMemberId): readonly WorkspaceExecutionKey[] {
+    const data = operation.data as { readonly workspaceId?: WorkspaceId; readonly binding?: AgentTeamWorkspaceExecutionBinding }
+    const workspaceId = data.workspaceId ?? data.binding?.workspaceId
+    if (workspaceId !== undefined) return [Object.freeze({ memberId, workspaceId })]
+    if (operation.kind === 'team/control-read') {
+      const facts = [...(operation.data.inbox.control?.added ?? []), ...(operation.data.inbox.control?.removed ?? [])]
+      const keys = new Map<WorkspaceId, WorkspaceExecutionKey>()
+      for (const fact of facts) {
+        if (fact.memberId !== memberId) continue
+        keys.set(fact.workspaceId, Object.freeze({ memberId, workspaceId: fact.workspaceId }))
+      }
+      return Object.freeze([...keys.values()])
+    }
+    const origin = this.originExecutionKeyFor(memberId)
+    return origin === undefined ? [] : [origin]
+  }
+
+  private notificationMaterialFor(key: WorkspaceExecutionKey): ReturnType<AgentTeamLedger['notificationSnapshot']> {
+    const ledger = this.requireLedger()
+    if (!ledger.participatesIn(key.memberId, key.workspaceId)) return Object.freeze({ threads: Object.freeze([]), main: Object.freeze([]) })
+    return ledger.notificationSnapshot(key.memberId, { workspaceId: key.workspaceId })
+  }
+
+  /** One address's post-commit notification; the handle is resolved here, and an address without one keeps its debt instead of borrowing another. */
+  private notifyExecution(key: WorkspaceExecutionKey, cause: NotificationCause): void {
+    const handle = this.executionHandleFor(key)
+    if (handle !== undefined) {
+      this.notifyMember(handle.agent, cause)
+      return
+    }
+    const origin = this.originExecutionKeyFor(key.memberId)
+    if (origin === undefined || origin.workspaceId !== key.workspaceId) return
+    void this.finishRecordedTransitionThenNotify(key.memberId, cause)
   }
 
   private repairRecycledBindingTransition(binding: AgentTeamWorkspaceExecutionBinding): void {
@@ -5736,7 +5768,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   private async notifyMemberAtWake(memberId: AgentTeamMemberId, agent: Agent, cause: NotificationCause, sequenced: boolean): Promise<void> {
     this.scheduleTaskReminderEvaluation()
-    const memberKey = this.originExecutionKeyFor(memberId)
+    const memberKey = this.executionOwners.forAgent(agent)?.key ?? this.originExecutionKeyFor(memberId)
     let gate: Error | undefined
     try {
       gate = await this.wakeGateFor(agent)
@@ -5770,7 +5802,10 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.debug(`agent-team: Team Inbox notice not delivered for ${this.memberScope(member.memberId, agent.id)} cause ${this.notificationCauseText(cause)}: the delivery gate found the Member superseded (unload, suspension, a newer generation, or a retirement in flight); the durable facts stay owed and the successor rederives`)
       return
     }
-    const material = this.requireLedger().notificationSnapshot(member.memberId)
+    const key = this.executionOwners.forAgent(agent)?.key ?? this.originExecutionKeyFor(member.memberId)
+    const material = key === undefined
+      ? Object.freeze({ threads: Object.freeze([]), main: Object.freeze([]) })
+      : this.notificationMaterialFor(key)
     const notifications = material.threads
     const mainNotifications = material.main
     const scope = this.memberScope(member.memberId, agent.id)

@@ -3741,12 +3741,18 @@ export class AgentTeamLedger {
     })
   }
 
-  /** Thread and Main notification material share one bounded read set for one delivery attempt. */
-  notificationSnapshot(memberId: AgentTeamMemberId): {
+  /** Thread and Main notification material share one bounded read set for one delivery attempt; a request narrows the same read to one Workspace. */
+  notificationSnapshot(memberId: AgentTeamMemberId, request?: AgentTeamInboxRequest): {
     readonly threads: ReturnType<AgentTeamLedger['notificationFacts']>
     readonly main: ReturnType<AgentTeamLedger['mainNotificationFacts']>
   } {
-    return this.withNotificationReadSet(memberId, () => ({ threads: this.notificationFacts(memberId), main: this.mainNotificationFacts(memberId) }))
+    return this.withNotificationReadSet(memberId, () => ({ threads: this.notificationFacts(memberId, request), main: this.scopedMainNotificationFacts(memberId, request) }))
+  }
+
+  private scopedMainNotificationFacts(memberId: AgentTeamMemberId, request?: AgentTeamInboxRequest): ReturnType<AgentTeamLedger['mainNotificationFacts']> {
+    const main = this.mainNotificationFacts(memberId)
+    if (request === undefined) return main
+    return Object.freeze(main.filter(entry => entry.project.workspaceId === request.workspaceId))
   }
 
   private withNotificationReadSet<T>(memberId: AgentTeamMemberId, read: () => T): T {
