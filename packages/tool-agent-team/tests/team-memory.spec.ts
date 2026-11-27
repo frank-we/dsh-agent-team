@@ -48,8 +48,19 @@ describe('team_memory: four actions, honest results, strict entry', () => {
     expect(checkout.copyRef).toBeDefined()
     expect(checkout.copyPath).toBeDefined()
 
+    // Nothing wrote between checkout and publish, so a conflict here would be a defect, not a race.
     const publish = await call({ action: 'publish', copyRef: checkout.copyRef }, world.agentA) as { kind: string }
-    expect(['committed', 'conflict'], 'T1: publish reports a real file outcome').toContain(publish.kind)
+    expect(publish.kind, 'T1: an untouched copy publishes as committed').toBe('committed')
+    expect(await world.canonicalBytes('memory.md'), 'T1: publish moved the copy content into canonical').toBe('from the tool')
+
+    // The other half, kept separate so neither path can hide behind the other: a real advance between
+    // checkout and publish must conflict and must leave canonical alone.
+    const stale = await call({ action: 'checkout', filePath: 'memory.md' }, world.agentA) as { copyRef?: string }
+    const advanced = await call({ action: 'commit', filePath: 'memory.md', baseVersion: (await call({ action: 'read', filePath: 'memory.md' }, world.agentA) as { revision?: string }).revision, content: 'advanced elsewhere' }, world.agentA) as { kind: string }
+    expect(advanced.kind).toBe('committed')
+    const conflicted = await call({ action: 'publish', copyRef: stale.copyRef }, world.agentA) as { kind: string }
+    expect(conflicted.kind, 'T1: a copy overtaken by another commit conflicts').toBe('conflict')
+    expect(await world.canonicalBytes('memory.md'), 'T1: a conflict leaves canonical alone').toBe('advanced elsewhere')
   }, 60_000)
 
   it('T2: each of the four result classes renders its own truth and none impersonates another', () => {

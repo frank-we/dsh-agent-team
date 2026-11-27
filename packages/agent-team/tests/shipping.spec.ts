@@ -288,7 +288,7 @@ describe('Agent Team shipping contract', () => {
     expect(preset).toContain('past 16 KiB it is not injected at all')
     expect(preset).toContain('the bundled `member-memory-manager` skill')
     expect([...teamTools().keys()].sort()).toEqual([
-      'team_inbox', 'team_attention', 'team_thread', 'team_dm', 'team_message', 'team_task', 'team_view', 'team_member_manage',
+      'team_inbox', 'team_attention', 'team_thread', 'team_dm', 'team_message', 'team_task', 'team_view', 'team_member_manage', 'team_memory',
     ].sort())
 
     const manifest = JSON.parse(manifestText) as {
