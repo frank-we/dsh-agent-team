@@ -29,12 +29,19 @@ export function originExecutionFixture(team: AgentTeam, memberId: AgentTeamMembe
     read: () => team['executionOwners'].lookup(key)?.handle,
     inject: handle => {
       // Replace, never overwrite: the store refuses a second occupant, so the
-      // slot's current entry leaves by its own exact handle first.
+      // slot's current entry leaves by its own exact handle first. `:current`
+      // is the slot's, not the caller's — the two differ whenever a successor
+      // replaces a live generation.
       const current = team['executionOwners'].lookup(key)?.handle
       if (current !== undefined) team['executionOwners'].removeExact(key, current)
       team['executionOwners'].install(key, handle)
     },
     remove: () => {
+      // The exact handle, never the key alone: a successor may already hold this
+      // address. Note the inverse of the replace above — a Member that leaves
+      // `enabled` has its origin entry drained by `disposeMemberSession`, so an
+      // inject after a suspension lands on an empty slot and must not be read as
+      // "a second key survived".
       const current = team['executionOwners'].lookup(key)?.handle
       if (current !== undefined) team['executionOwners'].removeExact(key, current)
     },
