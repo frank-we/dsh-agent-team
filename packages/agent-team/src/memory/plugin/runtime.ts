@@ -1,4 +1,5 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Context } from '@deepseek-ai/cordis'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
 import { installPrivateMemoryWriteProtection } from '../../private-memory-write-protection.ts'
 import { MemberMemoryFiles } from '../member-memory-files.ts'
@@ -63,23 +64,34 @@ class Installation implements TeamMemoryInstallation {
 }
 
 export class TeamMemoryRuntimeImplementation implements TeamMemoryRuntime {
-  readonly #fs: FileSystem | undefined
+  readonly #ctx: Context | undefined
   readonly #port: TeamMemoryQualificationPort | undefined
   readonly #members = new Map<string, MemberState>()
   readonly #installations = new Map<Agent, Installation>()
+  readonly #released = new WeakSet<Agent>()
   #closed = false
 
-  constructor(fs: FileSystem | undefined, port: TeamMemoryQualificationPort | undefined) {
-    this.#fs = fs
+  constructor(ctx: Context | undefined, port: TeamMemoryQualificationPort | undefined) {
+    this.#ctx = ctx
     this.#port = port
+  }
+
+  #fsNow(): FileSystem {
+    const fs = this.#ctx?.get('fs') as FileSystem | undefined
+    if (fs === undefined) throw new Error('this memory plugin has no FileSystem in its context')
+    return fs
   }
 
   async install(agent: Agent): Promise<TeamMemoryInstallation> {
     if (this.#closed) throw new Error('this memory plugin is closed')
+    if (this.#released.has(agent)) throw new Error('this Agent was released from the memory plugin')
     const target = this.#capture(agent)
     const existing = this.#installations.get(agent)
     if (existing !== undefined) {
       existing.target.assertCurrent()
+      if (!sameCapture(existing.target, target)) {
+        throw new Error('the captured origin of this installation is no longer current')
+      }
       return existing
     }
     this.#stateFor(target)
@@ -171,13 +183,14 @@ export class TeamMemoryRuntimeImplementation implements TeamMemoryRuntime {
   }
 
   async #stopAgent(agent: Agent): Promise<void> {
+    this.#released.add(agent)
     this.#installations.delete(agent)
     const states = [...this.#members.values()]
     await Promise.all(states.map(state => state.files.release(agent)))
   }
 
   #capture(agent: Agent): TeamMemoryTarget {
-    if (this.#fs === undefined) throw new Error('this memory plugin has no FileSystem in its context')
+    this.#fsNow()
     if (this.#port === undefined) throw new Error('this memory plugin has no qualification port')
     const target = this.#port.qualify(agent)
     if (target === undefined) throw new Error('this Agent is not qualified for private memory')
@@ -185,8 +198,7 @@ export class TeamMemoryRuntimeImplementation implements TeamMemoryRuntime {
   }
 
   #stateFor(target: TeamMemoryTarget): MemberState {
-    const fs = this.#fs
-    if (fs === undefined) throw new Error('this memory plugin has no FileSystem in its context')
+    const fs = this.#fsNow()
     const key = String(target.memberId)
     const existing = this.#members.get(key)
     if (existing !== undefined) {
