@@ -444,11 +444,22 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // at 4216. No one-to-one restatement of code was found in any of these files.
 // Counting, traversal, exclusions and citation rules are unchanged; each ceiling is raised
 // to its measured count because the row that records a raise is itself a comment in this file.
+// 2026-11-27 (origin caller key preparation): the caller migration states three
+// constraints its code cannot show — an address is derived from the durable Member row
+// rather than guessed from a request's Workspace or an Agent's Session, the address is
+// fixed before an await so a later read answers for the same generation, and a cleanup
+// removes the exact captured handle rather than whatever the Member holds now. In the
+// same change the retired-handle cleanup moved behind removeExecutionHandleExact, whose
+// guard is that same comparison. `packages/agent-team/src` re-measures at 6176; no
+// one-to-one restatement of code was found. The ceiling is deliberately raised to 6176;
+// counting, traversal, exclusions and citation rules are unchanged. This entry also
+// re-measures `scripts` at 4227 for the same reason: the row that records a raise is
+// itself a comment in this file. Other scopes are untouched.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6144,
+  'packages/agent-team/src': 6176,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4216,
+  'scripts': 4227,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
