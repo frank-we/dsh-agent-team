@@ -2232,7 +2232,7 @@ export default class AgentTeam extends TypertRemoteService {
     // The check itself runs here, BEFORE the flush is issued: nothing above
     // substitutes for it. A failure returns without calling the capability, so
     // there is no effect to drain, and the caller sees `superseded`.
-    const boundOnFlush = this.currentOriginBindingFor(member.memberId, agent.session.id)
+    const boundOnFlush = memberKey === undefined ? undefined : this.currentWorkspaceBindingFor(memberKey.memberId, memberKey.workspaceId, agent.session.id)
     if (boundOnFlush === undefined || !ownerQualified(boundOnFlush) || this.currentPersistenceIdentity() === undefined) return 'superseded'
     const persistedOnFlush = this.currentPersistenceIdentity()
     const sessions = this.ctx.get('sessions') as { flush: (session: Agent['session']) => Promise<boolean> } | undefined
@@ -4044,7 +4044,7 @@ export default class AgentTeam extends TypertRemoteService {
       const liveMember = this.memberForAgent(agent)
       if (liveMember === undefined || !this.accepting || this.retiringAgents.has(agent)) return undefined
       if (this.currentPersistenceIdentity() === undefined) return undefined
-      return this.currentOriginBindingFor(liveMember.memberId, agent.session.id)
+      return memberKey === undefined ? undefined : this.currentWorkspaceBindingFor(memberKey.memberId, memberKey.workspaceId, agent.session.id)
     }
     // The check itself runs here, before the reader is called: nothing above
     // substitutes for this call, and a failure returns without touching the
@@ -4068,7 +4068,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (read.persistedOn !== persistedOnRead) return true
       const liveMember = this.memberForAgent(agent)
       if (liveMember === undefined || !this.accepting || this.retiringAgents.has(agent)) return true
-      if (this.currentOriginBindingFor(liveMember.memberId, agent.session.id, boundOnRead) === undefined) return true
+      if (memberKey === undefined || this.currentWorkspaceBindingFor(memberKey.memberId, memberKey.workspaceId, agent.session.id, boundOnRead) === undefined) return true
       return false
     }
     // The reader's own evidence about which backend it went through, taken as
