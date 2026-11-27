@@ -2200,8 +2200,9 @@ export default class AgentTeam extends TypertRemoteService {
     // live handle, its scope still runs, the Member is enabled with its durable
     // binding still on this Session, the Host still accepts, nothing is
     // retiring, and the persistence capability still resolves to an identity.
+    const memberKey = this.originExecutionKeyFor(member.memberId) // captured once, here: no review below derives one
     const scopeOwns = (): boolean => {
-      const live = this.executionHandleOfMember(member.memberId)?.agent
+      const live = memberKey === undefined ? undefined : this.executionHandleFor(memberKey)?.agent
       if (live !== agent) return false
       // A disposed fiber has its uid cleared and rejects every effect: reading
       // it is the liveness question, so a throw means the scope is gone.
@@ -2216,7 +2217,8 @@ export default class AgentTeam extends TypertRemoteService {
       if (!scopeOwns()) return false
       const liveMember = this.memberForAgent(agent)
       if (liveMember === undefined || !this.accepting || this.retiringAgents.has(agent)) return false
-      return this.currentOriginBindingFor(liveMember.memberId, agent.session.id, expectedBinding) !== undefined
+      return memberKey !== undefined
+        && this.currentWorkspaceBindingFor(memberKey.memberId, memberKey.workspaceId, agent.session.id, expectedBinding) !== undefined
     }
     const superseded = (): boolean => {
       if (this.currentRecoveryVerificationToken(member.memberId, lane) !== token) return true
@@ -2300,7 +2302,7 @@ export default class AgentTeam extends TypertRemoteService {
       await this.retireMemberGeneration(key, live, live.agent.id)
     }
     await this.archiveRetiredSession(transition.previousSessionId)
-    if (this.executionHandleFor(key) === undefined) {
+    if (this.handles.get(key.memberId) === undefined) {
       await this.activateMember(member, undefined, options?.knownSessions, options?.forkedFrom)
     }
   }
@@ -3647,13 +3649,13 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private async runAcceptanceCompaction(agent: Agent, memberId: AgentTeamMemberId, engine: CompactionEngine): Promise<void> {
+    const memberKey = this.originExecutionKeyFor(memberId)
     await Promise.race([agent.whenIdle(), this.shutdown.promise])
     if (this.shutdownController.signal.aborted || !this.accepting) return
     // Re-read after every wait: a swap or a dispose may have replaced the Agent,
     // and compacting a retiring Session would append a `compaction/start` to a
     // log whose writer is being released.
-    const memberKey = { memberId, workspaceId: this.originExecutionKeyFor(memberId)!.workspaceId }
-    if (this.retiringAgents.has(agent) || this.executionHandleFor(memberKey)?.agent !== agent) return
+    if (this.retiringAgents.has(agent) || (memberKey !== undefined && this.executionHandleFor(memberKey)?.agent !== agent)) return
     const result = await engine.compactNow(agent, this.shutdownController.signal)
     if (result === null) {
       this.ctx.logger.info(`agent-team: ${this.memberScope(memberId, agent.id)} had no compactable range at its acceptance boundary`)
@@ -3914,7 +3916,7 @@ export default class AgentTeam extends TypertRemoteService {
     } catch {
       return false
     }
-    return this.currentOriginBindingFor(memberId, agent.session.id, binding) !== undefined
+    return this.currentWorkspaceBindingFor(memberId, binding.workspaceId, agent.session.id, binding) !== undefined
   }
 
   private liveRecoveryOwner(memberId: AgentTeamMemberId): LiveRecoveryOwner | undefined {
@@ -3940,7 +3942,7 @@ export default class AgentTeam extends TypertRemoteService {
     } catch {
       return false
     }
-    return this.currentOriginBindingFor(owner.binding.memberId, owner.agent.session.id, owner.binding) !== undefined
+    return this.currentWorkspaceBindingFor(owner.binding.memberId, owner.binding.workspaceId, owner.agent.session.id, owner.binding) !== undefined
   }
 
   private resolveActivationSource(memberId: AgentTeamMemberId): MemberActivationResolution {
@@ -4017,8 +4019,9 @@ export default class AgentTeam extends TypertRemoteService {
     // identity as a VALUE. The read's own controller is re-resolved after it,
     // because a capability that moved on — or a scope that no longer runs —
     // makes this read's result someone else's fact.
+    const memberKey = this.originExecutionKeyFor(member.memberId) // captured once, here
     const scopeOwns = (): boolean => {
-      const live = this.executionHandleOfMember(member.memberId)?.agent
+      const live = memberKey === undefined ? undefined : this.executionHandleFor(memberKey)?.agent
       if (live !== agent) return false
       // A disposed fiber has its uid cleared and rejects every effect: reading
       // it is the liveness question, so a throw means the scope is gone.
@@ -5623,14 +5626,14 @@ export default class AgentTeam extends TypertRemoteService {
 
   private async notifyMemberAtWake(memberId: AgentTeamMemberId, agent: Agent, cause: NotificationCause, sequenced: boolean): Promise<void> {
     this.scheduleTaskReminderEvaluation()
+    const memberKey = this.originExecutionKeyFor(memberId)
     let gate: Error | undefined
     try {
       gate = await this.wakeGateFor(agent)
     } catch (error) {
       gate = new Error(failureDetail(error))
     }
-    const memberKey = { memberId, workspaceId: this.originExecutionKeyFor(memberId)!.workspaceId }
-    const live = this.executionHandleFor(memberKey)?.agent
+    const live = memberKey === undefined ? undefined : this.executionHandleFor(memberKey)?.agent // by the address fixed before the gate
     const member = live === undefined ? undefined : this.memberForAgent(live)
     // Absent or a different live Agent means this wake swapped the generation:
     // the swap rederives the Inbox for its successor, so delivering here would

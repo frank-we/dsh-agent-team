@@ -182,8 +182,8 @@ it('K1: the explicit origin address finds the captured handle and refuses anothe
     'the origin address resolves to the captured handle').toBe(true)
   // Another Workspace of the same Member must not fall back to the Member's entry: that
   // fallback is exactly what makes the address decorative instead of an address.
-  expect(s.host.executionHandleFor({ ...s.fixture.key, workspaceId: WorkspaceId('workspace:key-other') }),
-    'an entry under this Member is not an entry under this key').toBeUndefined()
+  expect(s.host.executionHandleFor({ ...s.fixture.key, workspaceId: WorkspaceId('workspace:key-other') }) === undefined,
+    'an entry under this Member is not an entry under this key').toBe(true)
   // Still exactly the captured handle after the refused lookup changed nothing.
   expect(s.fixture.read() === s.captured, 'the refused lookup left the origin entry in place').toBe(true)
 }, 60_000)

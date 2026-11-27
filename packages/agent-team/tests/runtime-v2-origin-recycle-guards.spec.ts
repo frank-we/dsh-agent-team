@@ -25,6 +25,7 @@ import type { AgentTeamLedger } from '../src/ledger.ts'
 import type {
   AgentTeamMemberId, AgentTeamProjectRef, AgentTeamRequestId, AgentTeamWorkspaceExecutionBinding,
 } from '../src/types.ts'
+import type { WorkspaceExecutionKey } from '../src/workspace-execution-owners.ts'
 import { bootMemberHarness, requestId, textResponse, waitFor, waitForIdle, ScriptedAdapter } from './helpers/member-boot.ts'
 import type { MemberBootResult } from './helpers/member-boot.ts'
 import { hasUserMessage, readSession } from './helpers/durable-reader.ts'
@@ -51,7 +52,7 @@ interface Notice {
 /** The Host's own succession entry and the two seams this regression holds. */
 interface HostInternals {
   executeMemberTransition: (memberId: AgentTeamMemberId, plan: Plan) => Promise<void>
-  retireMemberGeneration: (memberId: AgentTeamMemberId, active: unknown, previousSessionId: SessionIdBrand) => Promise<void>
+  retireMemberGeneration: (key: WorkspaceExecutionKey, active: unknown, previousSessionId: SessionIdBrand) => Promise<void>
   activateMember: (member: unknown, ...rest: readonly unknown[]) => Promise<void>
   notifyMember: (agent: unknown, notice: Notice) => void
   drainRouteWriters: () => Promise<void>
