@@ -68,6 +68,12 @@ type Change = 'none' | 'other-session' | 'same-session-generation'
 
 /** The body every in-flight attempt carries, so the Human read names it. */
 const DELIVERED = 'held body'
+/**
+ * The body of the call made *after* the window. It shares no substring with
+ * {@link DELIVERED}, so "the held attempt never landed" stays checkable by
+ * reading the facts rather than by trusting the refusal.
+ */
+const FRESH = 'fresh attempt body'
 
 /** The three ledger writers one Agent message commit can reach. */
 const MESSAGE_KINDS = new Set(['team/main-message-posted', 'team/thread-started', 'team/thread-replied'])
@@ -385,13 +391,27 @@ describe('Team message preparation → commit qualification', () => {
         expect(EXECUTION_REFUSAL.test(outcome.text), `and the refusal names the execution it lost: ${reading}`).toBe(true)
         expect(after, `no new Message, Thread or reply reaches the Human read: ${reading}`).toEqual(before)
 
-        // The same state asked once more, now outside the window: the entrance
-        // itself refuses. Without this the cell would not tell a window apart
-        // from an entrance that never guarded anything.
-        const fresh = await outcomeOf(w.invoke(w.id('fresh'), `${DELIVERED} fresh`))
-        expect(`${fresh.kind}|${EXECUTION_REFUSAL.test(fresh.text)}`,
-          `a fresh ${entry} on the same state is refused by the entrance: ${describeOutcome(fresh)}`).toBe('threw|true')
-        expect(w.humanFacts(), 'and it writes nothing either').toEqual(before)
+        // The same state asked once more, now outside the window. This is where the
+        // two inputs part company, and the cell must not flatten them:
+        //
+        //   another Session     the entrance's own read refuses a *new* call too,
+        //                       so the window is not the only thing guarding here;
+        //   same Session +1     the entrance captures the successor generation
+        //                       afresh, so a new call must still commit. Asserting
+        //                       `threw` here would demand a permanently revoked
+        //                       Agent and would contradict the fresh-generation
+        //                       control at the end of this file.
+        const fresh = await outcomeOf(w.invoke(w.id('fresh'), FRESH))
+        if (change === 'other-session') {
+          expect(`${fresh.kind}|${EXECUTION_REFUSAL.test(fresh.text)}`,
+            `a fresh ${entry} on the same state is refused by the entrance: ${describeOutcome(fresh)}`).toBe('threw|true')
+          expect(w.humanFacts(), 'and it writes nothing either').toEqual(before)
+        } else {
+          expect(fresh.kind, `a new generation of the same Session is captured afresh, not revoked: ${describeOutcome(fresh)}`).toBe('committed')
+          const now = w.humanFacts()
+          expect(carries(now, FRESH), `and the new call really writes: ${JSON.stringify(now)}`).toBe(true)
+          expect(carries(now, DELIVERED), `while the held attempt still never landed: ${JSON.stringify(now)}`).toBe(false)
+        }
       })
     }
   }
@@ -417,6 +437,9 @@ describe('Team message preparation → commit qualification', () => {
     } finally {
       hold.release()
       try { await settled } finally {
+        // Give the captured handle back: the cell removed this world's own entry,
+        // and the world still owns it for teardown.
+        w.fixture.inject(w.prior)
         hold.restore()
         writer.restore()
       }
@@ -599,22 +622,54 @@ describe('Team message preparation → commit qualification', () => {
     expect(carries(w.humanFacts(), DELIVERED), 'and the Message the writer committed is really there').toBe(true)
   })
 
-  it('a generation advance settled before the call leaves a fresh call able to capture the new expected', async () => {
-    const w = await messageWorld('fresh', 'post')
-    const expected = w.captureBindingBeforeCall()
-    const moved = await w.ledger.replaceExecutionBinding({
-      requestId: requestId('fresh-move'), actor: agentTeamHostActor(),
-      memberId: expected.memberId, workspaceId: expected.workspaceId,
-      expectedSessionId: expected.currentSessionId, expectedGeneration: expected.generation,
-      sessionId: expected.currentSessionId as SessionIdBrand,
-    })
-    expect(moved.committed, 'the same Session really advanced its generation').toBe(true)
-    const current = w.captureBindingBeforeCall()
-    expect(current.generation, 'and the current Binding is the successor generation').not.toBe(expected.generation)
-    expect(w.p1(current), 'a fresh call captures the new current expected').not.toBeUndefined()
+  // The time-point control every window cell rests on: the *same* transition taken
+  // one step earlier never reaches the commit. Without this pair, "the in-flight
+  // call must be refused" could be satisfied by an entrance that refuses nothing
+  // and a window that refuses everything.
+  // Only the Session change has a before-call control: a same-Session generation
+  // advance taken before the call is *legal* (the fresh call captures the
+  // successor expected), so the same input is measured by the fresh-generation
+  // control below instead. Asserting a refusal here would demand exactly the
+  // permanent revocation #61 rules out.
+  for (const entry of ['post', 'start', 'reply'] as const) {
+    {
+      const change = 'other-session' as const
+      it(`${entry}/${change}: the same transition taken before the call is refused by the entrance`, async () => {
+        const w = await messageWorld(`before-${entry}-${change}`, entry)
+        const expected = w.captureBindingBeforeCall()
+        await moveBinding(w, `before-${entry}-${change}`, expected, change)
+        const before = [...w.humanFacts()]
+        const outcome = await outcomeOf(w.invoke(w.id('held'), DELIVERED))
+        expect(outcome.kind, `the entrance refuses this state before the call: ${describeOutcome(outcome)}`).toBe('threw')
+        expect(EXECUTION_REFUSAL.test(outcome.text), `and it is an execution refusal: ${describeOutcome(outcome)}`).toBe(true)
+        expect(w.humanFacts(), 'and nothing is written').toEqual(before)
+      })
+    }
+  }
 
-    const outcome = await outcomeOf(w.invoke(w.id('fresh'), 'fresh generation'))
-    expect(outcome.kind, `a new generation of the same Session is not a revoked Agent: ${describeOutcome(outcome)}`).toBe('committed')
-    expect(carries(w.humanFacts(), 'fresh generation'), 'and it really writes').toBe(true)
-  })
+  // One control per entry, because the same-Session branch of every window cell
+  // above depends on this being true for that entry: a generation advance that has
+  // already settled must leave a *new* call able to capture the successor
+  // expected. Without it, "the fresh call commits" would be an assertion nobody
+  // ever measured on start and reply.
+  for (const entry of ['post', 'start', 'reply'] as const) {
+    it(`${entry}: a generation advance settled before the call leaves a fresh call able to capture the new expected`, async () => {
+      const w = await messageWorld(`fresh-${entry}`, entry)
+      const expected = w.captureBindingBeforeCall()
+      const moved = await w.ledger.replaceExecutionBinding({
+        requestId: requestId(`fresh-${entry}-move`), actor: agentTeamHostActor(),
+        memberId: expected.memberId, workspaceId: expected.workspaceId,
+        expectedSessionId: expected.currentSessionId, expectedGeneration: expected.generation,
+        sessionId: expected.currentSessionId as SessionIdBrand,
+      })
+      expect(moved.committed, 'the same Session really advanced its generation').toBe(true)
+      const current = w.captureBindingBeforeCall()
+      expect(current.generation, 'and the current Binding is the successor generation').not.toBe(expected.generation)
+      expect(w.p1(current), 'a fresh call captures the new current expected').not.toBeUndefined()
+
+      const outcome = await outcomeOf(w.invoke(w.id('fresh'), FRESH))
+      expect(outcome.kind, `a new generation of the same Session is not a revoked Agent: ${describeOutcome(outcome)}`).toBe('committed')
+      expect(carries(w.humanFacts(), FRESH), 'and it really writes').toBe(true)
+    })
+  }
 })
