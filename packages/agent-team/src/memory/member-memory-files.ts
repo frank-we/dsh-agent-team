@@ -167,6 +167,9 @@ export class MemberMemoryFiles {
         if (error instanceof MemoryOperationRevoked) {
           return { kind: 'rejected' as const, reason: error.message }
         }
+        if (error instanceof FsError && error.code === 'FS_ABORTED') {
+          return { kind: 'rejected' as const, reason: error.message }
+        }
         return { kind: 'failed' as const, code: error instanceof FsError ? error.code : 'UNKNOWN',
           effect: 'unknown' as const, reason: describe(error) }
       }
