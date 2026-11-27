@@ -26,8 +26,17 @@ export function originExecutionFixture(team: AgentTeam, memberId: AgentTeamMembe
   const key = Object.freeze({ memberId, workspaceId: member.workspaceId })
   return {
     key,
-    read: () => team['handles'].get(key.memberId),
-    inject: handle => { team['handles'].set(key.memberId, handle) },
-    remove: () => { team['handles'].delete(key.memberId) },
+    read: () => team['executionOwners'].lookup(key)?.handle,
+    inject: handle => {
+      // Replace, never overwrite: the store refuses a second occupant, so the
+      // slot's current entry leaves by its own exact handle first.
+      const current = team['executionOwners'].lookup(key)?.handle
+      if (current !== undefined) team['executionOwners'].removeExact(key, current)
+      team['executionOwners'].install(key, handle)
+    },
+    remove: () => {
+      const current = team['executionOwners'].lookup(key)?.handle
+      if (current !== undefined) team['executionOwners'].removeExact(key, current)
+    },
   }
 }
