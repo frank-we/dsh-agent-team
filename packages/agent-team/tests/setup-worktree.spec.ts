@@ -18,7 +18,8 @@ import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync, statS
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { sweepStaleWorktreeFixtures } from './helpers/worktree-fixture-sweep.ts'
 
 const run = promisify(execFile)
 
@@ -97,6 +98,11 @@ const setup = async (clone: string, env?: NodeJS.ProcessEnv): Promise<Run> =>
   shell(clone, 'bash', ['scripts/setup-worktree.sh'], env === undefined ? process.env : { ...process.env, ...env })
 
 describe('checkout preparation completes a real clone', () => {
+  // A run that is killed never reaches `afterAll`, so its clone stays beside the checkout. Sweeping
+  // here is what keeps that from accumulating; the sweep's own guards keep it off a live run.
+  beforeAll(() => {
+    sweepStaleWorktreeFixtures(fixtureParent)
+  })
   afterAll(() => {
     for (const root of ownedRoots) rmSync(root, { recursive: true, force: true })
   })
