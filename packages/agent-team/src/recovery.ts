@@ -115,6 +115,8 @@ export interface RecoveryCoordinatorOptions {
 }
 
 interface EpisodeState {
+  /** The address this episode owns: a copy the coordinator froze at entry, so a caller that mutates its own object afterwards moves neither the episode nor its wake. */
+  readonly key: WorkspaceExecutionKey
   consecutiveFailures: number
   timers: Set<ReturnType<typeof setTimeout>>
   stoodDown?: boolean | undefined
@@ -147,12 +149,13 @@ export class RecoveryCoordinator {
       return
     }
 
-    const byWorkspace = this.episodes.get(key.memberId) ?? new Map<WorkspaceId, EpisodeState>()
-    let episode = byWorkspace.get(key.workspaceId)
+    const owned: WorkspaceExecutionKey = Object.freeze({ memberId: key.memberId, workspaceId: key.workspaceId })
+    const byWorkspace = this.episodes.get(owned.memberId) ?? new Map<WorkspaceId, EpisodeState>()
+    let episode = byWorkspace.get(owned.workspaceId)
     if (episode === undefined) {
-      episode = { consecutiveFailures: 0, timers: new Set() }
-      byWorkspace.set(key.workspaceId, episode)
-      this.episodes.set(key.memberId, byWorkspace)
+      episode = { key: owned, consecutiveFailures: 0, timers: new Set() }
+      byWorkspace.set(owned.workspaceId, episode)
+      this.episodes.set(owned.memberId, byWorkspace)
     }
     if (episode.stoodDown === true) return
 
@@ -161,7 +164,7 @@ export class RecoveryCoordinator {
       this.cancelTimers(episode)
       episode.stoodDown = true
       this.emit({
-        kind: 'stood-down', key, errorKind,
+        kind: 'stood-down', key: episode.key, errorKind,
         consecutiveFailures: episode.consecutiveFailures, maxConsecutiveErrors: this.maxConsecutiveErrors,
       })
       return
@@ -169,18 +172,18 @@ export class RecoveryCoordinator {
 
     const timer = setTimeout(() => {
       episode!.timers.delete(timer)
-      this.emit({ kind: 'woke', key, consecutiveFailures: episode!.consecutiveFailures })
+      this.emit({ kind: 'woke', key: episode!.key, consecutiveFailures: episode!.consecutiveFailures })
       try {
-        this.wake(key)
+        this.wake(episode!.key)
       } catch (error) {
         // The target is gone: the operator gets the reason instead of a silent
         // end, and the message is the only part of the failure worth keeping.
-        this.stopTracking(key, 'wake-failed', failureDetail(error))
+        this.stopTracking(episode!.key, 'wake-failed', failureDetail(error))
       }
     }, this.delayMs)
     episode.timers.add(timer)
     this.emit({
-      kind: 'scheduled', key, errorKind,
+      kind: 'scheduled', key: episode.key, errorKind,
       consecutiveFailures: episode.consecutiveFailures, maxConsecutiveErrors: this.maxConsecutiveErrors, delayMs: this.delayMs,
     })
   }
@@ -200,7 +203,7 @@ export class RecoveryCoordinator {
     byWorkspace.delete(key.workspaceId)
     if (byWorkspace.size === 0) this.episodes.delete(key.memberId)
     this.emit({
-      kind: 'cleared', key, reason,
+      kind: 'cleared', key: episode.key, reason,
       consecutiveFailures: episode.consecutiveFailures,
       pendingWakes,
       stoodDown: episode.stoodDown === true,
@@ -208,13 +211,13 @@ export class RecoveryCoordinator {
     })
   }
 
-  /** End every address one Member owns; the Member-level stops (leave, suspend, archive, remove) name the Member, not an address. */
+  /** End every address one Member owns; the Member-level stops (suspend, archive, remove) name the Member, not an address. */
   stopMember(memberId: AgentTeamMemberId, reason: RecoveryClearReason): void {
     const byWorkspace = this.episodes.get(memberId)
     if (byWorkspace === undefined) return
-    // Snapshot first: `stopTracking` deletes the entry it clears, and each
-    // address's clear must be reported before the next one is visited.
-    for (const workspaceId of Array.from(byWorkspace.keys())) this.stopTracking({ memberId, workspaceId }, reason)
+    // Snapshot the addresses first: `stopTracking` deletes the entry it clears, and
+    // each address's clear must be reported before the next one is visited.
+    for (const episode of Array.from(byWorkspace.values())) this.stopTracking(episode.key, reason)
   }
 
   dispose(): void {

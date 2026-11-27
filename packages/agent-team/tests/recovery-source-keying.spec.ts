@@ -69,10 +69,15 @@ async function sourceWorld(tag: string) {
     const row = team.members().find(entry => entry.member.memberId === memberId)
     return `${String(row?.presence)}|${String(row?.diagnostic?.detail ?? '')}`
   }
+  /** The stored runtime failure value itself, which the rollover diagnostic can mask. */
+  const storedRuntimeFailure = (): string => {
+    const failures = (team as unknown as { memberFailures: Map<AgentTeamMemberId, { runtime?: string }> }).memberFailures
+    return String(failures.get(memberId)?.runtime ?? '')
+  }
   /** Every real recovery instruction, by the Session that holds it. */
   const resumes = (): string[] => [origin.agent as LiveAgent]
     .flatMap(agent => userTexts(agent).filter(text => text.includes(RESUME)).map(() => String(agent.session.id)))
-  return { adapter, harness, team, memberId, fixture, origin, owners, ledger, originKey, diagnostic, resumes }
+  return { adapter, harness, team, memberId, fixture, origin, owners, ledger, originKey, diagnostic, storedRuntimeFailure, resumes }
 }
 
 it('S1 GUARD: a legal origin error still recovers that Member in its own Session', async () => {
@@ -104,13 +109,15 @@ it('S2: a structural address with no participation or Binding cannot touch the l
     s.owners.install(betaKey, beta)
     try {
       expect(String(s.owners.forAgent(beta.agent)?.key.workspaceId), 'the B Agent really is filed under B').toBe(String(betaKey.workspaceId))
-      const before = { diagnostic: s.diagnostic(), requests: s.adapter.requestSessions.length, resumes: s.resumes() }
+      const before = { diagnostic: s.diagnostic(), failure: s.storedRuntimeFailure(), requests: s.adapter.requestSessions.length, resumes: s.resumes() }
+      expect(before.failure, 'the origin carries no runtime failure before the B error').toBe('')
 
       s.harness.ctx.emit('agent/error', { agent: beta.agent, turn: 1, step: 1, error: new Error('fetch failed') })
-      expect(s.diagnostic(), 'an unqualified source does not write this Member runtime failure').toBe(before.diagnostic)
+      expect(s.storedRuntimeFailure(), 'an unqualified source writes no runtime failure for this Member').toBe(before.failure)
 
       await vi.advanceTimersByTimeAsync(RECOVERY_DELAY_MS)
-      expect(s.diagnostic(), 'and the origin diagnostic stays untouched after the delay').toBe(before.diagnostic)
+      expect(s.storedRuntimeFailure(), 'and still none after the delay').toBe(before.failure)
+      expect(s.diagnostic(), 'the Human surface is unchanged too').toBe(before.diagnostic)
       expect(s.resumes(), 'no recovery instruction reaches the legal origin').toEqual(before.resumes)
       expect(userTexts(beta.agent as LiveAgent).filter(text => text.includes(RESUME)), 'nor the failing address').toEqual([])
       expect(s.adapter.requestSessions.length, 'and no model request is caused').toBe(before.requests)
@@ -128,12 +135,14 @@ it('S3: even an active Binding in another Workspace does not let that source rea
   try {
     const s = await sourceWorld('s3-active-binding')
     const betaWorkspace = WorkspaceId('workspace:beta-binding')
-    // The participation grant reissues the origin's Inbox: feed those turns so
-    // the baseline below is a clean Member rather than an empty response queue.
-    for (let index = 0; index < 4; index += 1) s.adapter.enqueue(textResponse('noted'))
     s.harness.workspaces.set(betaWorkspace, { id: betaWorkspace, path: s.harness.checkout, attachSession: async () => {} })
     await s.team.joinWorkspace({ requestId: requestId('s3-join'), workspaceId: betaWorkspace, memberId: s.memberId })
+    // The participation grant reissues the origin Inbox: drain that turn and the
+    // routes it arms, so the baseline below cannot absorb a `working` drift and
+    // report it later as this cell's result.
+    for (let index = 0; index < 4; index += 1) s.adapter.enqueue(textResponse('noted'))
     await s.origin.agent.whenIdle()
+    expect(s.diagnostic().startsWith('available|'), 'the origin is settled before the B error').toBe(true)
 
     const beta = await s.harness.ctx.agents.create({ sessionId: SessionId('session:beta-binding') })
     const betaKey: WorkspaceExecutionKey = { memberId: s.memberId, workspaceId: betaWorkspace }
@@ -148,11 +157,18 @@ it('S3: even an active Binding in another Workspace does not let that source rea
         'B qualifies in its own Workspace').toBeDefined()
       expect(s.team['executionHandleFor'](betaKey), 'yet the Host execution read still refuses B').toBeUndefined()
 
-      const before = { diagnostic: s.diagnostic(), requests: s.adapter.requestSessions.length }
+      const before = { diagnostic: s.diagnostic(), failure: s.storedRuntimeFailure(), requests: s.adapter.requestSessions.length }
+      expect(before.failure, 'the origin carries no runtime failure before the B error').toBe('')
       s.harness.ctx.emit('agent/error', { agent: beta.agent, turn: 1, step: 1, error: new Error('fetch failed') })
+      // Read before any wake runs: a later turn can clear the failure again, and
+      // reading only afterwards would call a written-then-cleared value clean.
+      expect(s.storedRuntimeFailure(), 'B failure is not stored for this Member at the error edge').toBe(before.failure)
       await vi.advanceTimersByTimeAsync(RECOVERY_DELAY_MS)
 
-      expect(s.diagnostic(), 'B failure does not become the origin Member diagnostic').toBe(before.diagnostic)
+      // The stored failure is the claim; presence can flap through the ordinary
+      // notification path, which this card does not own.
+      expect(s.storedRuntimeFailure(), 'B failure does not become the origin runtime failure').toBe(before.failure)
+      expect(s.diagnostic().split('|')[1], 'nor the detail the Human reads').toBe(before.diagnostic.split('|')[1])
       expect(s.resumes(), 'and does not wake the legal origin').toEqual([])
       expect(userTexts(beta.agent as LiveAgent).filter(text => text.includes(RESUME)), 'B is not recovered either').toEqual([])
       expect(s.adapter.requestSessions.length, 'no request runs').toBe(before.requests)
@@ -174,12 +190,14 @@ it('S4: another address\'s status cannot clear the legal origin failure or its a
     s.owners.install(betaKey, beta)
     try {
       s.harness.ctx.emit('agent/error', { agent: s.origin.agent, turn: 1, step: 1, error: new Error('fetch failed') })
-      expect(s.diagnostic(), 'the legal origin failure is recorded').toBe('error|fetch failed')
+      expect(s.storedRuntimeFailure(), 'the legal origin failure is stored').toBe('fetch failed')
+      expect(s.diagnostic(), 'and shown against its own Member').toBe('error|fetch failed')
 
       // The structural address reports life-cycle edges of its own.
       s.harness.ctx.emit('agent/status', { agent: beta.agent, status: 'running' })
       s.harness.ctx.emit('agent/status', { agent: beta.agent, status: 'idle' })
-      expect(s.diagnostic(), 'the origin failure survives another address\'s edges').toBe('error|fetch failed')
+      expect(s.storedRuntimeFailure(), 'the origin failure survives another address\'s edges').toBe('fetch failed')
+      expect(s.diagnostic(), 'and is still what the Human reads').toBe('error|fetch failed')
 
       s.adapter.enqueue(textResponse('I will continue the interrupted work.'))
       await vi.advanceTimersByTimeAsync(RECOVERY_DELAY_MS)
@@ -208,11 +226,16 @@ it('S5 GUARD: an event from a superseded generation of the same address is not a
     })
     expect(replaced.committed, 'the origin Binding really moved').toBe(true)
 
-    const before = { diagnostic: s.diagnostic(), requests: s.adapter.requestSessions.length }
+    // The rollover branch outranks the runtime failure in `memberStatus`, so the
+    // Human surface cannot answer "was a failure written". Read the stored value
+    // itself through a local readonly view, and keep the surface reading too.
+    const before = { diagnostic: s.diagnostic(), failure: s.storedRuntimeFailure(), requests: s.adapter.requestSessions.length }
+    expect(before.failure, 'the origin carries no runtime failure before the stale event').toBe('')
     s.harness.ctx.emit('agent/error', { agent: s.origin.agent, turn: 1, step: 1, error: new Error('fetch failed') })
     await vi.advanceTimersByTimeAsync(RECOVERY_DELAY_MS)
 
-    expect(s.diagnostic(), 'a superseded generation does not write this Member failure').toBe(before.diagnostic)
+    expect(s.storedRuntimeFailure(), 'no runtime failure is written for a superseded generation').toBe(before.failure)
+    expect(s.diagnostic(), 'and the Human surface is unchanged').toBe(before.diagnostic)
     expect(s.resumes(), 'and does not arm or steer a recovery').toEqual([])
     expect(s.adapter.requestSessions.length, 'no request is caused').toBe(before.requests)
   } finally {
@@ -228,13 +251,13 @@ it('S6: the keyed wake does not fall back to another Workspace when its own addr
     const before = { requests: s.adapter.requestSessions.length }
     // The keyed seam is part of the Interface this card fixes: assert it exists
     // first, so a missing method is a named red rather than a crash.
-    const keyed = (s.team as unknown as { injectRecoveryForKey?: (key: WorkspaceExecutionKey) => void }).injectRecoveryForKey
-    expect(typeof keyed, 'the Host exposes a keyed recovery wake').toBe('function')
+    const host = s.team as unknown as { injectRecoveryForKey?: (key: WorkspaceExecutionKey) => void }
+    expect(typeof host.injectRecoveryForKey, 'the Host exposes a keyed recovery wake').toBe('function')
     let thrown: unknown
     try {
-      // The private target seam, read through a local typed view: production
-      // never reaches it with an address that has no live owner.
-      keyed!(betaKey)
+      // Called on the Host itself: an extracted method would lose `this` and
+      // throw for a reason that has nothing to do with the address it was given.
+      host.injectRecoveryForKey!(betaKey)
     } catch (error) {
       thrown = error
     }
@@ -249,8 +272,10 @@ it('S6: the keyed wake does not fall back to another Workspace when its own addr
 
 it('S7 GUARD: a legal wake still resolves the owner current at wake time', async () => {
   vi.useFakeTimers()
+  let s: Awaited<ReturnType<typeof sourceWorld>> | undefined
+  let successor: { agent: { session: { id: string } }; dispose: () => Promise<void> } | undefined
   try {
-    const s = await sourceWorld('s7-wake-time')
+    s = await sourceWorld('s7-wake-time')
     s.harness.ctx.emit('agent/error', { agent: s.origin.agent, turn: 1, step: 1, error: new Error('fetch failed') })
     const staleSession = String(s.origin.agent.session.id)
 
@@ -261,23 +286,41 @@ it('S7 GUARD: a legal wake still resolves the owner current at wake time', async
       requestId: requestId('s7-replace'), actor: HOST, memberId: s.memberId, workspaceId: s.fixture.key.workspaceId,
       expectedSessionId: binding.currentSessionId, expectedGeneration: binding.generation, sessionId: successorSession,
     })
-    const successor = await s.harness.ctx.agents.create({ sessionId: successorSession })
+    // The Host passes the Member's model selection when it creates a generation;
+    // a bare create would run this Session on no model at all and no request
+    // would ever reach the adapter this file observes.
+    successor = await s.harness.ctx.agents.create({
+      sessionId: successorSession, agentOptions: { provider: 'mock', model: 'mock' },
+    })
     s.fixture.inject(successor)
 
     // The rule this card must not lose: the wake judges the owner it finds when
     // it runs, not the Agent that was live when the wait was armed.
     const owner = s.team['liveRecoveryOwner'](s.memberId)
     expect(owner === undefined ? 'none' : String(owner.agent.session.id), 'the wake resolves the successor')
-      .toBe(String(successor.agent.session.id))
-    expect(String(owner!.agent.session.id) === s.origin.agent.session.id, 'and not the superseded Agent').toBe(false)
+      .toBe(String(successorSession))
 
+    const before = s.adapter.requestSessions.length
     s.adapter.enqueue(textResponse('I will continue the interrupted work.'))
     await vi.advanceTimersByTimeAsync(RECOVERY_DELAY_MS)
     await successor.agent.whenIdle()
+
+    // The actual result, not the reader: the successor really holds the
+    // continuation and really runs the request, and the stale Session does not.
+    expect(userTexts(successor.agent as LiveAgent).filter(text => text.includes(RESUME)).length,
+      'the current owner holds the continuation').toBe(1)
+    expect(s.adapter.requestSessions.slice(before).map(String), 'and only it runs the request')
+      .toEqual([String(successorSession)])
     expect(userTexts(s.origin.agent as LiveAgent).filter(text => text.includes(RESUME)),
-      'the superseded Session receives no continuation').toEqual([])
-    expect(staleSession === String(successor.agent.session.id)).toBe(false)
+      'the superseded Session holds none').toEqual([])
+    expect(String(s.origin.agent.session.id), 'the two generations really differ').toBe(staleSession)
   } finally {
+    // Put the captured origin entry back and let this cell's own Agent go: the
+    // harness disposes what it owns, not a handle this cell installed.
+    if (s !== undefined && successor !== undefined) {
+      s.fixture.inject(s.origin)
+      if (s.harness.ctx.agents.get(successor.agent.session.id) !== undefined) await successor.dispose()
+    }
     vi.useRealTimers()
   }
 })
