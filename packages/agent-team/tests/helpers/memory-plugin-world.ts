@@ -2,8 +2,9 @@
  * Card ③ test world for the memory sub-plugin (`memory-subplugin/interface@v1.0`).
  *
  * Real `FsLocal`, a Member created through the public `addMember`, and a test-owned qualification
- * port stub: the plugin is mounted through the real boot `Context` with `ctx.plugin(...)` and reads
- * its FileSystem from `ctx.get('fs')`, exactly as the shipped assembly will.
+ * port stub. The stub runtime is constructed directly and published under the test-only service
+ * name `agentTeamMemoryTestWorld`: the product name belongs to the Host's own assembly (card ⑦),
+ * so a second provider of it is a registration collision rather than a second assembly.
  *
  * The plugin-side types below mirror §2 of the frozen interface because
  * `src/memory/plugin/interface.ts` belongs to card ① and does not exist yet. When card ① lands,
@@ -22,15 +23,13 @@ import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import { bootMemberHarness, requestId, ScriptedAdapter } from './member-boot.ts'
 import type { MemberBootResult } from './member-boot.ts'
 import { installPrivateMemoryWriteProtection } from '../../src/private-memory-write-protection.ts'
+import { TeamMemoryRuntimeImplementation } from '../../src/memory/plugin/runtime.ts'
 import type { AgentTeamWorkspaceExecutionBinding } from '../../src/types.ts'
 import type { AgentTeamMemberId } from '../../src/types/entities.ts'
 import type {
   AgentTeamMemoryCommitResult as MemoryFileOutcome,
   AgentTeamMemoryFileRevision as MemoryFileRevision,
 } from '../../src/types/memory.ts'
-
-/** Where card ① lands the plugin. A string variable so this module compiles before it exists. */
-const PLUGIN_ENTRY: string = new URL('../../src/memory/plugin/index.ts', import.meta.url).href
 
 export type { MemoryFileOutcome, MemoryFileRevision }
 
@@ -114,8 +113,10 @@ export interface MemoryPluginWorld {
   readonly agentB: Agent
   /** An ordinary Agent the port refuses: same boot, never qualified. */
   readonly agentOut: Agent
-  /** Mount the plugin through the real Context; rejects with a named precondition before card ① lands. */
+  /** Construct the stub runtime and publish it under `stubServiceName`; never the product name. */
   runtime(): Promise<TeamMemoryRuntime>
+  /** The test-only service name the stub runtime is published under. */
+  readonly stubServiceName: string
   caller(agent: Agent, signal?: AbortSignal): TeamMemoryCaller
   readonly signalOf: (agent: Agent) => AbortSignal
   canonicalBytes(filePath: string): Promise<string | undefined>
@@ -147,18 +148,16 @@ export interface MemoryPluginWorld {
 }
 
 
+/**
+ * The one service name this world owns. Never the product name: the Host provides
+ * `agentTeamMemory` in its own scope, so a second provider of that name is a
+ * registration collision, not a second assembly.
+ */
+export const TEST_WORLD_SERVICE = 'agentTeamMemoryTestWorld'
+
 async function mountPlugin(ctx: Context, port: TeamMemoryQualificationPort): Promise<TeamMemoryRuntime> {
-  let module: { readonly default?: unknown; readonly apply?: unknown }
-  try {
-    module = await import(PLUGIN_ENTRY) as typeof module
-  } catch (error) {
-    // A named precondition, never a stand-in red: the cell's assertion is about plugin behavior.
-    throw new Error(`card ① has not landed: ${PLUGIN_ENTRY} cannot be loaded (${(error as Error).message})`)
-  }
-  const plugin = (module.default ?? module) as Parameters<Context['plugin']>[0]
-  await ctx.plugin(plugin, { port })
-  const runtime = ctx.get('agentTeamMemory') as TeamMemoryRuntime | undefined
-  if (runtime === undefined) throw new Error(`${PLUGIN_ENTRY} mounted without providing 'agentTeamMemory'`)
+  const runtime = new TeamMemoryRuntimeImplementation(ctx, port)
+  ;(ctx as unknown as { provide(name: string, value: unknown): void }).provide(TEST_WORLD_SERVICE, runtime)
   return runtime
 }
 
@@ -252,6 +251,7 @@ export async function memoryPluginWorld(options: {
         mounted ??= mountPlugin(boot.ctx, port)
         return mounted
       },
+      stubServiceName: TEST_WORLD_SERVICE,
       caller: (agent, signal) => ({ agent, signal: signal ?? signals.get(agent) ?? new AbortController().signal }),
       signalOf: agent => signals.get(agent) ?? new AbortController().signal,
       canonicalBytes: async filePath => {

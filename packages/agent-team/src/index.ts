@@ -38,7 +38,8 @@ import { ToolSourcePool } from './tool-source-pool.ts'
 import { WorkspaceExecutionOwners, type WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import { TEAM_TOOL_SOURCE_ROWS } from './tool-source-rows.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
-import { HostMemoryDelegation } from './memory-host/delegation.ts'
+import { HostMemoryDelegation, createHostMemoryQualification } from './memory-host/delegation.ts'
+import TeamMemoryPlugin from './memory/plugin/index.ts'
 import type { TeamMemoryRequest, TeamMemoryResult } from './memory/plugin/interface.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import { DomainFacility, type Domain } from '@deepseek-ai/dsh-storage-domain'
@@ -925,6 +926,7 @@ export default class AgentTeam extends TypertRemoteService {
   constructor(ctx: Context, public config: Config) {
     super(ctx, 'agentTeam')
     this.memoryHost = new HostMemoryDelegation(ctx)
+    void this.mountMemoryPlugin()
     this.ctx.inject(['settings'], settingsCtx => {
       settingsCtx.effect(() => settingsCtx.settings.configure({ auto: false }, this.ctx.fiber))
       this.migrateLegacyHostRow()
@@ -1730,6 +1732,17 @@ export default class AgentTeam extends TypertRemoteService {
   /** Resolve one exact live Agent to its durable Team Member; forks do not inherit identity. */
   memoryForAgent(agent: Agent, request: TeamMemoryRequest, signal: AbortSignal): Promise<TeamMemoryResult> {
     return this.memoryHost.execute(agent, request, signal)
+  }
+
+  private memoryPluginMount: Promise<void> | undefined
+
+  private mountMemoryPlugin(): Promise<void> {
+    this.memoryPluginMount ??= Promise.resolve(this.ctx.plugin(TeamMemoryPlugin, {
+      port: createHostMemoryQualification(this.ctx, 'team_memory'),
+    })).then(() => undefined, error => {
+      this.ctx.logger.warn(`agent-team: the private memory sub-plugin did not mount: ${(error as Error).message}`)
+    })
+    return this.memoryPluginMount
   }
 
   memberForAgent(agent: Agent): AgentTeamAgentMember | undefined {
@@ -5078,6 +5091,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
       const step = this.originTransitionOf(member.memberId, member.workspaceId, source)
       this.executionOwners.install(key, created)
+      await this.mountMemoryPlugin()
       if (this.memoryHost.runtime() !== undefined) {
         const activated = created.agent
         await this.memoryHost.install(activated).catch(error => {
@@ -6074,6 +6088,7 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private async disposeWithWakeGuard(handle: AgentHandle): Promise<void> {
     this.expectPendingTeamWakes(handle.agent)
+    await this.mountMemoryPlugin()
     if (this.memoryHost.runtime() !== undefined) {
       const retiring = handle.agent
       await this.memoryHost.release(retiring).catch(error => {
