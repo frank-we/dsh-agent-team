@@ -147,4 +147,25 @@ describe('memory-host qualification: exact Agent to Team memory target', () => {
       await world.dispose()
     }
   }, 60_000)
+
+  it('Q2c: an active Binding does not qualify an Agent whose Member has left', async () => {
+    const world = await memoryPluginWorld()
+    try {
+      const host = world.boot.ctx.agentTeam
+      const port = new HostMemoryQualification(world.boot.ctx, { submissionTool: 'team_memory' })
+      const member = host.memberForAgent(world.agentA)!
+      const binding = host.executionBinding(member.memberId, member.workspaceId)!
+      expect(port.qualify(world.agentA), 'Q2c: the Agent qualifies while the Member is present').toBeDefined()
+
+      await host.removeMember({ requestId: requestId('memory-qualification-remove'), memberId: member.memberId })
+
+      // The Binding survives the removal, so nothing here may be read as "the Binding expired".
+      expect(host.executionBinding(member.memberId, member.workspaceId)?.state,
+        'Q2c: the Binding is still active after the Member leaves').toBe('active')
+      expect(host.memberForAgent(world.agentA), 'Q2c: the exact Agent no longer resolves to a Member').toBeUndefined()
+      expect(port.qualify(world.agentA), 'Q2c: a live Binding alone never qualifies an Agent').toBeUndefined()
+    } finally {
+      await world.dispose()
+    }
+  }, 60_000)
 })
