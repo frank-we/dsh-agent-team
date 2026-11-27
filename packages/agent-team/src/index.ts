@@ -4591,13 +4591,31 @@ export default class AgentTeam extends TypertRemoteService {
     return agentTeamHumanActor()
   }
 
-  /** Fence one Member call: accepting Host, live Member binding, matching Workspace participation. */
+  /** Fence one Member call: accepting Host, the current execution Binding of the entry holding this Agent, matching Workspace participation. */
   private memberCall(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId']): AgentTeamMemberActor {
     this.requireAccepting()
     this.requireWorkspace(workspaceId)
     const actor = this.memberActor(agent)
+    this.requireCurrentExecution(agent)
     this.requireAgentWorkspace(actor, workspaceId)
     return actor
+  }
+
+  /** Refuse a call whose origin execution entry no longer holds a current Binding for this Session: the entry holding this Agent names the key, never the request's Workspace, and a second execution site is refused even with an active Binding of its own. */
+  private requireCurrentExecution(agent: Agent): void {
+    const entry = this.executionOwners.forAgent(agent)
+    if (entry === undefined) throw new Error('Agent is not an active Team Member')
+    const unqualified = 'Agent no longer holds the current execution Binding of its Member'
+    // Origin-only: this entry must be the very handle the Host files under the Member's origin key.
+    if (this.executionHandleFor(entry.key) !== entry.handle) throw new Error(unqualified)
+    if (entry.handle.agent !== agent || this.retiringAgents.has(agent)) throw new Error(unqualified)
+    try {
+      agent.ctx.fiber.assertActive()
+    } catch {
+      throw new Error(unqualified)
+    }
+    if (!this.requireLedger().participatesIn(entry.key.memberId, entry.key.workspaceId)) throw new Error(unqualified)
+    if (this.currentWorkspaceBindingFor(entry.key.memberId, entry.key.workspaceId, agent.session.id) === undefined) throw new Error(unqualified)
   }
 
   private memberActor(agent: Agent): AgentTeamMemberActor {
@@ -4611,9 +4629,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Reject a model route the Host cannot serve: an unregistered provider has no
-   * adapter at all, so the Member would be created and fail its first turn with
-   * an unrelated message. Checked here so the caller sees the real reason.
+   * Reject a model route the Host cannot serve: an unregistered provider has no adapter, so the Member would be created and fail its first turn with an unrelated message. Checked here so the caller sees the real reason.
    */
   /** Resolve one route against the original LLM service: a registered provider is not a resolvable model. */
   private async probeModelRoute(route: AgentTeamModelSelection): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }> {
