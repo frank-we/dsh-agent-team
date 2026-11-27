@@ -117,7 +117,7 @@ const teamMemory = markAgentTeamPreset(defineTool({
       const filePath = args.filePath
       if (typeof filePath !== 'string' || filePath === '') throw new Error(`team_memory ${action} needs the private-memory path in filePath, such as memory.md.`)
       const result = await host.memoryForAgent(agent, { action, filePath }, signal)
-      return memoryResultView(result)
+      return memoryResultView(result, filePath)
     }
     if (action === 'commit') {
       const filePath = args.filePath
@@ -125,7 +125,7 @@ const teamMemory = markAgentTeamPreset(defineTool({
       if (typeof filePath !== 'string' || filePath === '') throw new Error('team_memory commit needs the private-memory path in filePath, such as memory.md.')
       if (typeof content !== 'string') throw new Error('team_memory commit needs the full new file content in content; an empty file is the empty string.')
       const result = await host.memoryForAgent(agent, { action, filePath, baseRevision: baseRevisionOf(args.baseVersion), content }, signal)
-      return memoryResultView(result)
+      return memoryResultView(result, filePath)
     }
     const copyRef = args.copyRef
     if (typeof copyRef !== 'string' || copyRef === '') throw new Error('team_memory publish needs the copyRef that checkout returned.')
@@ -149,7 +149,7 @@ interface MemoryToolResult {
 }
 
 /** One place turns the Host's result union into the tool's flat view, so no branch can quietly drop a field. */
-function memoryResultView(result: { readonly kind: string } & Record<string, unknown>): MemoryToolResult {
+function memoryResultView(result: { readonly kind: string } & Record<string, unknown>, requestedPath?: string): MemoryToolResult {
   const optional = <K extends string, V>(key: K, value: V | undefined): Record<K, V> | Record<string, never> =>
     value === undefined ? {} : { [key]: value } as Record<K, V>
   if (result.kind === 'read') {
@@ -161,8 +161,11 @@ function memoryResultView(result: { readonly kind: string } & Record<string, unk
     return { kind: 'checked-out', filePath: result.filePath as string, copyRef: result.copyRef as string,
       copyPath: result.copyPath as string, ...optional('baseVersion', presentVersion(result.baseRevision)) }
   }
-  if (result.kind === 'committed') return { kind: 'committed', ...optional('newRevision', result.newRevision as string | undefined) }
-  if (result.kind === 'conflict') return { kind: 'conflict', ...optional('code', result.code as string | undefined) }
+  // A commit outcome names no file: the Host answers `committed`/`conflict` with the version alone, so
+  // the path the caller asked for is the only one the rendered sentence can carry.
+  const written = (result.filePath as string | undefined) ?? requestedPath
+  if (result.kind === 'committed') return { kind: 'committed', ...optional('filePath', written), ...optional('newRevision', result.newRevision as string | undefined) }
+  if (result.kind === 'conflict') return { kind: 'conflict', ...optional('filePath', written), ...optional('code', result.code as string | undefined) }
   if (result.kind === 'failed') {
     return { kind: 'failed', ...optional('code', result.code as string | undefined),
       ...optional('effect', result.effect as string | undefined),

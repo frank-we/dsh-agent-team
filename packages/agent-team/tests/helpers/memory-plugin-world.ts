@@ -118,7 +118,10 @@ export interface MemoryPluginWorld {
   /** The test-only service name the stub runtime is published under. */
   readonly stubServiceName: string
   caller(agent: Agent, signal?: AbortSignal): TeamMemoryCaller
+  /** The caller's own signal — never the revocation one: `withdraw` aborts only `target.revoked`. */
   readonly signalOf: (agent: Agent) => AbortSignal
+  /** Form A: the caller cancels itself, which the provider refuses without any plugin forwarding. */
+  cancelCaller(agent: Agent): void
   canonicalBytes(filePath: string): Promise<string | undefined>
   canonicalVersion(filePath: string): Promise<string>
   info(filePath: string): Promise<FsInfo | undefined>
@@ -170,6 +173,7 @@ export async function memoryPluginWorld(options: {
   const extra: Array<() => Promise<void> | void> = []
   const qualifiers = new Map<Agent, Qualifier>()
   const signals = new Map<Agent, AbortSignal>()
+  const callerControllers = new Map<Agent, AbortController>()
   const generations = new Map<Agent, number>()
   let currentDirectory = boot.root
   let restored = false
@@ -206,10 +210,15 @@ export async function memoryPluginWorld(options: {
     extra.push(() => handleOut.dispose())
 
     const stagingRoot = join(boot.root, 'memory-copies')
+    // Two independent signals per Agent, because they answer two different questions: `signals` is what
+    // the caller brings (its own cancellation), `qualifiers`' controller is the port revoking the captured
+    // origin. A world that hands the caller the revocation signal cannot tell "the plugin forwarded the
+    // withdrawal" from "the caller's own signal was aborted", so the plugin's wiring is invisible to it.
     for (const agent of [agentA, handleB.agent]) {
-      const controller = new AbortController()
-      qualifiers.set(agent, { valid: true, controller })
-      signals.set(agent, controller.signal)
+      qualifiers.set(agent, { valid: true, controller: new AbortController() })
+      const callerController = new AbortController()
+      callerControllers.set(agent, callerController)
+      signals.set(agent, callerController.signal)
     }
     await mkdir(stagingRoot, { recursive: true })
 
@@ -254,6 +263,7 @@ export async function memoryPluginWorld(options: {
       stubServiceName: TEST_WORLD_SERVICE,
       caller: (agent, signal) => ({ agent, signal: signal ?? signals.get(agent) ?? new AbortController().signal }),
       signalOf: agent => signals.get(agent) ?? new AbortController().signal,
+      cancelCaller: agent => { callerControllers.get(agent)?.abort(new Error('the caller cancelled')) },
       canonicalBytes: async filePath => {
         const fileTarget = await canonicalTarget(filePath)
         return (await fs.stat(fileTarget)) === undefined ? undefined : fs.readText(fileTarget)

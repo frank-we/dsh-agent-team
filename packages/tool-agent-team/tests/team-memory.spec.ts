@@ -83,6 +83,46 @@ describe('team_memory: four actions, honest results, strict entry', () => {
     expect(conflict).not.toContain('may already have landed')
   })
 
+  /**
+   * The two cells above build their value by hand, so they cannot see a field the tool's own view drops:
+   * they agree with the implementation. These two drive the real Host, take the value `execute` returned —
+   * already through `memoryResultView` — and render that.
+   */
+  it('M13-1: a committed outcome renders the file it wrote, from the value the tool really returned', async () => {
+    const world = await memoryPluginWorld()
+    cleanups.push(() => world.dispose())
+    const runtime = await world.runtime()
+    await runtime.install(world.agentA)
+    const definition = tool()
+    const read = await call({ action: 'read', filePath: 'memory.md' }, world.agentA) as { revision?: string }
+    const args = { action: 'commit', filePath: 'memory.md', baseVersion: read.revision, content: 'm13 committed' }
+    const value = await call(args, world.agentA) as { kind: string; filePath?: string }
+    const text = renderText(definition, args, value)
+    expect(value.kind, 'M13-1: the real Host committed').toBe('committed')
+    expect(value.filePath, 'M13-1: the view carries the file it wrote').toBe('memory.md')
+    expect(text, 'M13-1: the sentence names the file, not a hole').toContain('Committed memory.md at revision')
+    expect(text, 'M13-1: no missing field reaches the model').not.toContain('undefined')
+  }, 60_000)
+
+  it('M13-2: a conflict renders the file it refused to write and still claims no effect', async () => {
+    const world = await memoryPluginWorld()
+    cleanups.push(() => world.dispose())
+    const runtime = await world.runtime()
+    await runtime.install(world.agentA)
+    const definition = tool()
+    const read = await call({ action: 'read', filePath: 'memory.md' }, world.agentA) as { revision?: string }
+    await call({ action: 'commit', filePath: 'memory.md', baseVersion: read.revision, content: 'm13 advance' }, world.agentA)
+    const args = { action: 'commit', filePath: 'memory.md', baseVersion: read.revision, content: 'm13 stale' }
+    const value = await call(args, world.agentA) as { kind: string; filePath?: string }
+    const text = renderText(definition, args, value)
+    expect(value.kind, 'M13-2: the real Host reports the stale base').toBe('conflict')
+    expect(value.filePath, 'M13-2: the view carries the file it refused').toBe('memory.md')
+    expect(text, 'M13-2: the sentence names the file, not a hole').toContain('Conflict — memory.md changed since the base revision you read.')
+    expect(text, 'M13-2: no missing field reaches the model').not.toContain('undefined')
+    expect(text, 'M13-2: the refusal still claims no effect').toContain('Nothing was written')
+    expect(await world.canonicalBytes('memory.md'), 'M13-2: the conflict wrote nothing').toBe('m13 advance')
+  }, 60_000)
+
   it('T3a: an undeclared key is refused by the hand-written guard', async () => {
     const world = await memoryPluginWorld()
     cleanups.push(() => world.dispose())

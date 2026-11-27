@@ -25,6 +25,6 @@ The complete implemented protocol is documented in [`../../docs/team-collaborati
 
 ## Composition
 
-`src/index.ts` registers the seven tools and keeps every Host call; `src/fact-presentation.ts` owns one Module — how a Host fact becomes model-visible text, and which complete facts that text therefore binds — with no Host, Context, or state of its own.
+`src/index.ts` registers the nine tools and keeps every Host call — `team_memory` alone is defined in `memory.ts` beside it; `src/fact-presentation.ts` owns one Module — how a Host fact becomes model-visible text, and which complete facts that text therefore binds — with no Host, Context, or state of its own.
 
 Mount this plugin inside a team-enabled Agent preset after `dsh-tools`. It statically injects only `tools`; execution resolves `agentTeam` from the live Agent context. This avoids a dependency cycle while the Host restores member sessions.

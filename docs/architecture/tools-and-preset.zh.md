@@ -22,7 +22,7 @@ Team mode 不过滤其他官方或自定义插件注入的提示。当前 Harnes
 
 每一行 `name:` 都是 Loader 按 profile 解析的裸标识符，不按本 bundle 解析。profile 只链接本 bundle 与宿主闭包，所以一行只能点名宿主包或本 bundle 自己的子路径。绝不能点名嵌在本 bundle 依赖树里的包。工作树里能解析的名字，在真实安装里仍可能让该行 `never started`：依赖里的模块只能经由本 bundle 自己名下的再导出到达一行。
 
-七个 model-facing tools 都注册在 `packages/tool-agent-team/src/index.ts`，Host 调用也留在那里；它们的事实渲染、有界拒绝与完整事实绑定在 `packages/tool-agent-team/src/fact-presentation.ts`——一个不持有 Host、Context 或任何自身状态的纯 Module。collaboration contract 记录在 [`tools.zh.md`](../team-collaboration/tools.zh.md)。它们挂载在隔离的 `team-member` preset 下（`cordis.patch.yml` 里的一条 declarative row）。不要为了测试可用，就把 tool package 作为 global row 添加；普通 Sessions 必须保持 Team-free。
+九个 model-facing tools 都注册在 `packages/tool-agent-team/src/index.ts`——只有 `team_memory` 定义在旁边的 `memory.ts`——Host 调用也留在那里；它们的事实渲染、有界拒绝与完整事实绑定在 `packages/tool-agent-team/src/fact-presentation.ts`——一个不持有 Host、Context 或任何自身状态的纯 Module。collaboration contract 记录在 [`tools.zh.md`](../team-collaboration/tools.zh.md)。它们挂载在隔离的 `team-member` preset 下（`cordis.patch.yml` 里的一条 declarative row）。不要为了测试可用，就把 tool package 作为 global row 添加；普通 Sessions 必须保持 Team-free。
 
 Member 没有 context 工具。preset 的 `compaction-basic` 行挂载 Team 的薄适配层 `member-compaction-engine`：Team 负责主动请求准入，Harness 的 `BasicCompactionEngine` 提供摘要模板、压缩事务与 overflow 恢复。预算定义归 [`memory-and-context.zh.md`](../team-collaboration/memory-and-context.zh.md)。换代仍是 Host 的决定，不是模型的。
 
