@@ -75,10 +75,19 @@ async function sourceWorld(tag: string) {
     const row = team.members().find(entry => entry.member.memberId === memberId)
     return `${String(row?.presence)}|${String(row?.diagnostic?.detail ?? '')}`
   }
-  /** The stored runtime failure value itself, which the rollover diagnostic can mask. */
+  /**
+   * The stored runtime failure value itself, which the rollover diagnostic can mask.
+   * #68 moved this slot into the keyed Module; the pre-migration Member-level map
+   * stays reachable only as this Adapter's fallback, so the read point is the new
+   * address without rewriting what each cell asserts.
+   */
   const storedRuntimeFailure = (): string => {
-    const failures = (team as unknown as { memberFailures: Map<AgentTeamMemberId, { runtime?: string }> }).memberFailures
-    return String(failures.get(memberId)?.runtime ?? '')
+    const host = team as unknown as {
+      diagnostics?: { read(key: WorkspaceExecutionKey): { runtime?: string } | undefined }
+      memberFailures?: Map<AgentTeamMemberId, { runtime?: string }>
+    }
+    const slots = host.diagnostics?.read(originKey) ?? host.memberFailures?.get(memberId)
+    return String(slots?.runtime ?? '')
   }
   /** Every real recovery instruction, by the Session that holds it. */
   const resumes = (): string[] => [origin.agent as LiveAgent]
