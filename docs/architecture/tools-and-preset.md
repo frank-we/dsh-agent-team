@@ -6,7 +6,7 @@ The explicit `team-member` preset is the only Team Member composition. It adds c
 
 A pre-unified Member starts restricted to its preset tools plus `working_directory`; its legacy `capabilities.tools.allow` only narrows that baseline. Creation and startup adoption resolve manageable preset rows from exact retained scopes, observed Loader entries, and declaration digests into the unified selection.
 
-After that commit, only unified grants authorize revocable preset and optional rows. Changing or clearing the selection converges the actual wrapper surface at a turn boundary. The seven Team tools and `working_directory` remain fixed policy, and the legacy allow-list is no longer a parallel authority. Optional global tools require a separate explicit Human grant.
+After that commit, only unified grants authorize revocable preset and optional rows. Changing or clearing the selection converges the actual wrapper surface at a turn boundary. The nine Team tools and `working_directory` remain fixed policy, and the legacy allow-list is no longer a parallel authority. Optional global tools require a separate explicit Human grant.
 
 The Host also publishes one approved source row of its own: the built-in `todo_write`, composed by the Team-owned source pool from an explicit Loader row rather than from a preset. It is a plugin input, not a grant.
 
@@ -22,7 +22,7 @@ This uses public Harness hooks rather than an enforced final request policy. Oth
 
 Every row `name:` is a bare specifier the Loader resolves against the profile, not against this bundle. A profile links this bundle and the host closure, so a row may name a host package or one of this bundle's own subpaths, and never a package nested inside this bundle's dependency tree. A name that resolves in a working tree can still leave the row `never started` in a real install, so a dependency's module reaches a row only through a re-export under this bundle's own name.
 
-The eight tools are defined in `packages/tool-agent-team/src/index.ts`, which keeps their registration and Host calls; their fact rendering, bounded rejections, and complete-fact bindings live in `packages/tool-agent-team/src/fact-presentation.ts`, a pure Module that holds no Host, Context, or state of its own. Their contract is in [`tools.md`](../team-collaboration/tools.md). They mount under the isolated `team-member` preset. The Web Client is the only Human control surface and delegates every mutation through `ctx.agentTeam` typed Remote; do not restore a slash-command adapter.
+The nine tools are registered in `packages/tool-agent-team/src/index.ts` — all but `team_memory`, defined in `memory.ts` beside it — which keeps their registration and Host calls; their fact rendering, bounded rejections, and complete-fact bindings live in `fact-presentation.ts`, a pure Module holding no Host, Context, or state. Their contract is in [`tools.md`](../team-collaboration/tools.md). They mount under the isolated `team-member` preset. The Web Client is the only Human control surface and delegates every mutation through `ctx.agentTeam` typed Remote; do not restore a slash-command adapter.
 
 A Member has no context tool. The preset's `compaction-basic` row mounts Team's thin `member-compaction-engine` adapter: Team owns proactive admission, while the Harness's `BasicCompactionEngine` supplies the summary template, compaction transaction, and overflow recovery. [`memory-and-context.md`](../team-collaboration/memory-and-context.md) defines the budgets. Generation swaps remain Host decisions, never model ones.
 

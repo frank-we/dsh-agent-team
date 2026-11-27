@@ -7,6 +7,10 @@ English | [中文](memory-and-context.zh.md)
 
 Upkeep craft (what earns a line, the three tiers, compaction and demotion) is owned by the bundled `member-memory-manager` core skill, on the same pattern as skill craft in `member-skill-manager`. The persona carries only the resident rule that the index stays bounded and that detail lives in the note it names, and a Member's first-run `memory.md` scaffold states the same sections.
 
+`memory.md` and `notes/` are canonical: a `write` or `edit` whose path lands on them, and a shell redirect, `tee` argument, or write call aimed at them, are refused before they run. Writes go through `team_memory`, whose target is always the calling Agent's own Member — it takes no Member parameter. `action: read` with `filePath` returns the current `revision` and the content; `action: commit` writes new `content` against that `revision` as `baseVersion`, and omitting `baseVersion` creates a file that does not exist yet.
+
+A batch of edits uses `action: checkout`, which stages a private copy and returns `copyRef` and `copyPath`; edit the copy with ordinary tools, then `action: publish` with that `copyRef`. A `conflict` means the file moved since the read: re-read, merge, commit again. A `failed` result means the effect is unknown, so re-read before retrying instead of assuming nothing landed. Reading with ordinary tools is unaffected, and `skills/` is outside this rule.
+
 ## Member context injection
 A Member's per-step context is assembled as four classified blocks: identity, Project ownership, Workspace participation, and private memory. Each block is a separate surface message; a later block of the same class supersedes the earlier one semantically — the earlier message stays in the Session log and surface until compaction — and an unchanged class appends nothing. Ownership and participation are always stated in full, including an empty ownership list and a participation list that shrank from several Workspaces to one.
 
