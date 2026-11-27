@@ -428,21 +428,21 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // at 4133 comment lines. Its header states why a capped grid squashed its rows and why that geometry lane is
 // kept apart from the jsdom structure spec; no one-to-one restatement of code was found. The ceiling is deliberately
 // raised to 4133; counting, traversal, exclusions and citation rules are unchanged. Other scopes are untouched.
-// 2026-11-27 (workspace execution owners): the new live-handle store states four
-// constraints its code cannot show — an address is navigation while identity is
-// the stored key, an entry is never permission to run, install refuses an
-// occupant instead of overwriting it, and removeExact compares the handle so a
-// successor survives. Re-measuring `packages/agent-team/src` at 6137 comment
-// lines; no one-to-one restatement of code was found. The ceiling is deliberately
-// raised to 6137; counting, traversal, exclusions and citation rules are
-// unchanged. This entry also re-measures `scripts` at 4143 comment lines, raised
-// from 4133 for the same reason: the row that records a raise is itself a comment
-// in this file. Other scopes are untouched.
+// 2026-11-27 (workspace execution owners): the live-handle store states four constraints
+// its code cannot show — an address is navigation while identity is the stored key, an
+// entry is never permission to run, install refuses an occupant instead of overwriting it,
+// and removeExact compares the handle so a successor survives; `packages/agent-team/src`
+// re-measures at 6137. Same day, the memory-files import verifier states why its copied
+// generation must live outside this repository, why each control opens a fresh child and
+// why the negative control removes only the link it planted; `scripts` re-measures at 4156.
+// No one-to-one restatement of code was found in either file. Counting, traversal,
+// exclusions and citation rules are unchanged; each ceiling is raised to its measured
+// count because the row that records a raise is itself a comment in this file.
 const COMMENT_BUDGETS = {
   'packages/agent-team/src': 6137,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4143,
+  'scripts': 4156,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
