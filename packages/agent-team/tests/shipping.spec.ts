@@ -540,6 +540,39 @@ describe('Agent Team Member persona', () => {
     }
   })
 
+  // Private memory is written through the team_memory tool, not a file tool, so
+  // the persona must say so. Both halves are needed: the negative half fails if
+  // someone restores the old claim, and the positive half fails if the paragraph
+  // is dropped altogether — a negative assertion alone anchors a sentence that no
+  // longer exists and stays green through any rewrite.
+  it('M6-1: routes private memory writes through the tool, not a file tool', async () => {
+    const preset = await readFile(resolve(root, 'cordis.patch.yml'), 'utf8').then(teamMemberPresetText)
+    const persona = personaInstructionText(preset)
+    // The retired claim: 37 refuses a direct write into memory.md or notes/.
+    expect(persona).not.toContain('no special channel')
+    expect(persona).not.toContain('normal filesystem tools')
+    // The replacement, naming the operations and the fields they carry.
+    for (const token of ['team_memory', 'revision', 'baseVersion', 'copyRef', 'copyPath']) {
+      expect(persona, `the private-space paragraph no longer names "${token}"`).toContain(token)
+    }
+  })
+
+  // M6-1 proves the vocabulary exists; this proves the sentence order a Member
+  // has to act on. A paragraph that names every field but never says which one
+  // commit takes still leaves the model guessing, so the path is asserted whole.
+  it('M6-2: states the memory path in the same words the tool schema uses', async () => {
+    const preset = await readFile(resolve(root, 'cordis.patch.yml'), 'utf8').then(teamMemberPresetText)
+    const persona = personaInstructionText(preset)
+    expect(persona).toContain('`read` with `filePath` returns `revision`')
+    expect(persona).toContain('`commit` writes `content` against that `revision` as `baseVersion`')
+    expect(persona).toContain('`checkout` returns `copyRef` and `copyPath`')
+    expect(persona).toContain('`publish` takes the `copyRef`')
+    // Reading stays ordinary and skills/ is outside the rule: claiming the whole
+    // private space is locked would be the same error facing the other way.
+    expect(persona).toContain('reading with ordinary tools stays fine')
+    expect(persona).toContain('`skills/` is exempt')
+  })
+
   // The persona is a prompt TEMPLATE: `{{name}}` groups resolve strictly against
   // the variables the running loop registers, and an unregistered name throws at
   // render time — after the turn has started, so the failure surfaces as a Member
