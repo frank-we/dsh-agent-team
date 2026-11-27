@@ -102,6 +102,7 @@ export class TeamMemoryRuntimeImplementation implements TeamMemoryRuntime {
       submissionTool: target.submissionTool,
     }
     agent.ctx.effect(() => installPrivateMemoryWriteProtection(agent, rules))
+    agent.ctx.effect(() => () => this.release(agent))
     const installation = new Installation(target, () => this.#stopAgent(agent))
     this.#installations.set(agent, installation)
     return installation

@@ -213,4 +213,32 @@ describe('memory sub-plugin: withdrawal, release and close', () => {
       await world.dispose()
     }
   }, 60_000)
+
+  it('S12: an Agent whose own scope exits without a release drains its copies before dispose returns', async () => {
+    const world = await memoryPluginWorld()
+    try {
+      const plugin: TeamMemoryRuntime = await world.runtime()
+      await plugin.install(world.agentA)
+      await plugin.install(world.agentB)
+      expect((await plugin.execute(world.caller(world.agentA), { action: 'checkout', filePath: 'memory.md' })).kind)
+        .toBe('checked-out')
+      expect((await plugin.execute(world.caller(world.agentB), { action: 'checkout', filePath: 'memory.md' })).kind)
+        .toBe('checked-out')
+      expect((await world.copyDirectories()).length, 'S12: both Agents staged one copy to begin with').toBe(2)
+
+      // The exact Agent's own scope exits and nobody calls `release` for it.
+      await (world.agentA as unknown as { ctx: { fiber: { dispose(): Promise<void> } } }).ctx.fiber.dispose()
+      // Read with no sleep in between: a fire-and-forget drain would still show A's copy right here.
+      expect((await world.copyDirectories()).length, 'S12: the exit drained its own copy before dispose returned').toBe(1)
+      // The same Member's other Agent keeps its own resource (no over-draining).
+      expect((await plugin.execute(world.caller(world.agentB), { action: 'read', filePath: 'memory.md' })).kind)
+        .toBe('read')
+      // The safety side is unchanged: the exited Agent cannot take a new step.
+      expect((await plugin.execute(world.caller(world.agentA), { action: 'read', filePath: 'memory.md' })).kind)
+        .toBe('rejected')
+      expect(await world.canonicalBytes('memory.md')).toBe('before')
+    } finally {
+      await world.dispose()
+    }
+  }, 60_000)
 })
