@@ -21,6 +21,7 @@
 
 | 月 | 工作项 | 一句话结论 | 链接 |
 | --- | --- | --- | --- |
+| 2026-11 | memory-host-integration | **已收口**：记忆子插件接入 Host 的 12 张卡（M1–M14）全部接受并落地 `6f0f0533`；M8 在同一 build 产物上六格全过，模型真能调 `team_memory`。I1–I6 仍归主团队。 | [README](archive/2026-11/memory-host-integration/README.md) |
 | 2026-11 | member-optional-tools-01 | **已落地**：编辑 Agent 面板分配已运行全局工具已在 master（CHANGELOG `[Unreleased]` 第 17 行）；不再派工。 | [README](archive/2026-11/member-optional-tools-01/README.md) |
 | 2026-11 | project-event-notifications | **已打回**：Member 提醒与 Project 订阅可由第三方插件实现，不进 Team 主线；spec 保留作历史。 | [README](archive/2026-11/project-event-notifications/README.md) |
 | 2026-11 | test-ablation | 通过 30 种故障实验验证测试精简，减少 24 项测试并修正三类漏检。 | [README](archive/2026-11/test-ablation/README.md) |
