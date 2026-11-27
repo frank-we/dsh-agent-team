@@ -839,9 +839,9 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly ordinaryScheduler = new OrdinaryScheduler({
     config: () => this.config.ordinaryDelivery.get(),
     now: () => Date.now(),
-    isRunning: memberId => this.executionHandleOfMember(memberId)?.agent.status !== 'idle',
-    isStopped: memberId => this.notificationStops.has(memberId),
-    release: (memberId, via) => this.attemptOrdinaryRelease(memberId, via),
+    isRunning: key => this.executionHandleFor(key)?.agent.status !== 'idle',
+    isStopped: key => this.notificationStops.has(key.memberId),
+    release: (key, via) => this.attemptOrdinaryRelease(key, via),
     debug: message => { this.ctx.logger.debug(message) },
   })
   private attachmentGcTimer?: ReturnType<typeof setInterval> | undefined
@@ -1363,7 +1363,6 @@ export default class AgentTeam extends TypertRemoteService {
       }
       if (event.type !== 'turn/end') return
       for (const entry of this.executionOwners.entries()) {
-        const memberId = entry.key.memberId
         if (entry.handle.agent.session !== session) continue
         // A turn that ends without admitting its claimed Team notices is the
         // claimed-never-admitted window: the notices left the durable queue,
@@ -1374,7 +1373,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (claimed !== undefined && claimed.length > 0 && event.data.reason.kind !== 'completed') {
           this.ctx.logger.warn(`agent-team: ${claimed.length} claimed Team notice(s) (${claimed.join(', ')}) never reached request input: the turn ended '${event.data.reason.kind}' after the claim, so the notices are not admitted; the durable facts stay owed and unread, and the next rederivation presents them at most once per recovery`)
         }
-        if (event.data.reason.kind === 'completed') this.ordinaryScheduler.onCompletedTurn(memberId)
+        if (event.data.reason.kind === 'completed') this.ordinaryScheduler.onCompletedTurn(entry.key)
         return
       }
     })
@@ -2418,7 +2417,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.dropInboxCoverage(memberId)
     // The successor rederives the same durable facts through its own explicit
     // recovery delivery; nothing armed is inherited across the generation.
-    this.ordinaryScheduler.forget(memberId)
+    this.ordinaryScheduler.forget(key)
     // The previous log survives on disk; archiving hides it from every
     // grouping surface so one Member keeps exactly one visible Session.
     await this.waitLogged('wait-external', { label: this.memberLabel(memberId), sessionId: previousSessionId },
@@ -2603,7 +2602,7 @@ export default class AgentTeam extends TypertRemoteService {
     // An armed ordinary batch is presented by the per-lane rederivation this
     // reissue triggers: consume the batch, and leave the cooldown alone —
     // another's wake is not an ordinary automatic wake.
-    this.ordinaryScheduler.consume(memberId)
+    this.ordinaryScheduler.consume(owner.binding)
     // The continuation's own reissue is bounded to one notice but is not a
     // recovery re-arm: it passes the ordinary stop gate like any other edge,
     // so a flush the same recovery just failed cannot be ridden around for a
@@ -4187,7 +4186,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.recoveredNotificationBatches.set(member.memberId, batches)
       this.recoveredNotificationSources.set(member.memberId, sources)
     }
-    if (fold.ordinary.lastWakeMs !== undefined) this.ordinaryScheduler.noteWake(member.memberId, fold.ordinary.lastWakeMs)
+    if (fold.ordinary.lastWakeMs !== undefined && memberKey !== undefined) this.ordinaryScheduler.noteWake(memberKey, fold.ordinary.lastWakeMs)
     const lost = fold.timely.claimed.length + fold.ordinary.claimed.length
     if (lost > 0) {
       this.ctx.logger.warn(`agent-team: notification recovery found ${lost} claimed-never-admitted Team notice(s) in the trusted Session prefix for member '${this.memberLabel(member.memberId)}' (timely ${fold.timely.claimed.length}, ordinary ${fold.ordinary.claimed.length}); their facts stay owed in the ledger — queue evidence is not presentation, and this activation rederives them at most once`)
@@ -5794,7 +5793,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (notifications.length === 0 && mainNotifications.length === 0) {
       this.dropInboxCoverage(member.memberId)
       // Nothing unread anywhere: an armed batch would have nothing to release.
-      this.ordinaryScheduler.forget(member.memberId)
+      if (key !== undefined) this.ordinaryScheduler.forget(key)
       this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: the Member has no unread Team facts`)
       return
     }
@@ -5844,7 +5843,7 @@ export default class AgentTeam extends TypertRemoteService {
     // re-presents it.
     if (boundedRecoveryReissue && plans.timely.trigger !== undefined) {
       this.ctx.logger.debug(`agent-team: Team Inbox ordinary notice not delivered for ${scope} cause ${causeText}: lane 'ordinary' keeps its debt for the next window — one bounded notice per recovery activation`)
-      this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
+      this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, key, sequenced)
       return
     }
     // The reader's own summons goes first, alone: the timely notice carries no
@@ -5852,7 +5851,7 @@ export default class AgentTeam extends TypertRemoteService {
     // while the ordinary facts keep their debt.
     let ordinaryPlan = plans.ordinary
     if (plans.timely.trigger !== undefined) {
-      this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, sequenced)
+      this.deliverLaneNotice(agent, member, cause, 'timely', lanes.timely, plans.timely, key, sequenced)
       // The timely delivery may have withdrawn the stale ordinary notice and
       // dropped that lane's coverage, so the ordinary plan rederives against
       // the post-delivery state instead of the snapshot taken above — over that
@@ -5870,7 +5869,7 @@ export default class AgentTeam extends TypertRemoteService {
       // batch would have nothing new to release: the window is dropped with
       // the coverage it can no longer answer. The wake anchor survives — the
       // cooldown the trusted recovery restored is still the Member's own.
-      this.ordinaryScheduler.consume(member.memberId)
+      if (key !== undefined) this.ordinaryScheduler.consume(key)
       if (plans.timely.trigger === undefined) {
         const facts = this.notificationIdentity(notifications, mainNotifications)
         this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${scope} cause ${causeText}: ${plans.timely.signature === '' && plans.ordinary.signature === ''
@@ -5890,7 +5889,7 @@ export default class AgentTeam extends TypertRemoteService {
     // delivers the armed batch.
     if (cause.kind === 'release' || cause.kind === 'activation' || cause.kind === 'transition'
       || boundedRecoveryReissue) {
-      this.deliverLaneNotice(agent, member, cause, 'ordinary', lanes.ordinary, ordinaryPlan, sequenced)
+      this.deliverLaneNotice(agent, member, cause, 'ordinary', lanes.ordinary, ordinaryPlan, key, sequenced)
       return
     }
     // A commit only arms the batch — the first un-presented external ordinary
@@ -5899,7 +5898,7 @@ export default class AgentTeam extends TypertRemoteService {
     // neither deliver nor arm, so a presented cutoff keeps its self-read
     // route and an executing Member is never interrupted by ordinary work.
     if (cause.kind === 'commit' && !ORDINARY_READ_OPERATION_KINDS.has(cause.operationKind)) {
-      this.ordinaryScheduler.arm(member.memberId)
+      if (key !== undefined) this.ordinaryScheduler.arm(key)
     }
   }
 
@@ -5910,12 +5909,13 @@ export default class AgentTeam extends TypertRemoteService {
    * qualified attempt consumes the batch — facts present or stay owed behind
    * the stop — while an unqualified one waits for the next completed turn.
    */
-  private attemptOrdinaryRelease(memberId: AgentTeamMemberId, via: OrdinaryReleaseVia): void {
-    const handle = this.executionHandleOfMember(memberId)
+  private attemptOrdinaryRelease(key: WorkspaceExecutionKey, via: OrdinaryReleaseVia): void {
+    const memberId = key.memberId
+    const handle = this.executionHandleFor(key)
     const agent = handle?.agent
     const member = agent === undefined ? undefined : this.memberForAgent(agent)
     if (agent === undefined || member === undefined) {
-      this.ctx.logger.debug(`agent-team: ordinary release skipped for member '${memberId}' via ${via}: the Member has no live Agent`)
+      this.ctx.logger.debug(`agent-team: ordinary release skipped for member '${memberId}' via ${via}: this execution address has no live Agent`)
       return
     }
     const scope = this.memberScope(memberId, agent.id)
@@ -5930,7 +5930,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (this.notificationStops.has(memberId)) {
       // The stopped Member's automatic retry never returns on its own: the
       // debt and the diagnostic stand, and explicit recovery is the way back.
-      this.ordinaryScheduler.consume(memberId)
+      this.ordinaryScheduler.consume(key)
       this.ctx.logger.debug(`agent-team: ordinary release skipped for ${scope} via ${via}: the automatic notification retry is stopped by an earlier failed delivery; the durable unread facts stay owed for explicit recovery`)
       return
     }
@@ -5939,7 +5939,7 @@ export default class AgentTeam extends TypertRemoteService {
       return
     }
     this.deliverInboxNotice(agent, member, { kind: 'release', via }, false)
-    this.ordinaryScheduler.consume(memberId)
+    this.ordinaryScheduler.consume(key)
   }
 
   /**
@@ -5950,7 +5950,7 @@ export default class AgentTeam extends TypertRemoteService {
    * pending timely one — the reader's summons keeps its place in the queue.
    */
   private deliverLaneNotice(agent: Agent, member: AgentTeamAgentMember, cause: NotificationCause, lane: NotificationLane,
-    material: LaneMaterial, plan: InboxDeliveryPlan, sequenced = false): void {
+    material: LaneMaterial, plan: InboxDeliveryPlan, key: WorkspaceExecutionKey | undefined, sequenced = false): void {
     const scope = this.memberScope(member.memberId, agent.id)
     const causeText = this.notificationCauseText(cause)
     const facts = this.notificationIdentity(material.threads, material.main)
@@ -6001,12 +6001,12 @@ export default class AgentTeam extends TypertRemoteService {
       return
     }
     this.ctx.logger.info(`agent-team: Team Inbox notice queued for ${scope} cause ${causeText} attempt ${attempt} delivery ${plan.trigger} lane '${lane}' queue '${sequenced ? 'follow-up turn' : 'next step'}' (${facts}): queued for the Member's next step, not yet read by the model`)
-    if (lane === 'ordinary') {
+    if (lane === 'ordinary' && key !== undefined) {
       // This wake is the ordinary lane's own: the 60-second cooldown restarts
       // from it, and the armed batch it presented is consumed — the next
       // batch arms from the next first fact.
-      this.ordinaryScheduler.noteWake(member.memberId, Date.now())
-      this.ordinaryScheduler.consume(member.memberId)
+      this.ordinaryScheduler.noteWake(key, Date.now())
+      this.ordinaryScheduler.consume(key)
     }
     // A queued notice is delivery intent, not durability: confirm the Session
     // medium took it on activation and session-transition rederivations. Any
@@ -6606,7 +6606,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (key.startsWith(`${memberId}:`)) this.notificationSpentVerifications.delete(key)
     }
     this.recoveryVerificationTokens.delete(memberId)
-    this.ordinaryScheduler.forget(memberId)
+    this.ordinaryScheduler.forgetMember(memberId)
   }
 
   /** Record that the queued lane notice now answers these facts, keeping the lane's attempt count. */

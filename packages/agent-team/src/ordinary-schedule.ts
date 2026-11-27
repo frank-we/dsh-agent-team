@@ -4,15 +4,18 @@
  * only arms the batch — and an idle Member's batch releases through one owned
  * deadline timer or one actual completed turn, never by polling.
  *
- * The schedule is delivery-period state like `covered`: it is never written
- * into an operation, and a restart re-derives conservatively (an unknown last
- * wake cools down from the first arm) instead of trusting a wall clock as
- * event order. `planInboxDelivery` stays the only coverage authority: arming
- * records an intent to present, never an answered batch.
+ * One clock per execution address (Member × Workspace): a second Workspace's
+ * batch cannot overwrite, consume or release the first one's, and a queued
+ * callback keeps the address it was armed under instead of re-deriving an origin
+ * when it fires. Delivery-period state like `covered`, never written into an
+ * operation, and a restart re-derives conservatively rather than trusting a wall
+ * clock as event order. `planInboxDelivery` stays the only coverage authority.
  * @module @contexera/dsh-agent-team/ordinary-schedule
  */
 
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamMemberId } from './types/entities.ts'
+import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 
 export interface OrdinaryDeliveryConfig {
   /** Fixed window from an armed batch's first fact to its earliest release; later facts never extend it. */
@@ -24,7 +27,7 @@ export interface OrdinaryDeliveryConfig {
 /** Shipped defaults: a 5-second first-fact window and a 60-second per-Member cooldown. */
 export const DEFAULT_ORDINARY_DELIVERY: OrdinaryDeliveryConfig = Object.freeze({ windowMs: 5_000, cooldownMs: 60_000 })
 
-/** One Member's ordinary scheduling state. Process memory, never ledger state. */
+/** One address's ordinary scheduling state. Process memory, never ledger state. */
 export interface OrdinaryScheduleState {
   /** Epoch ms of the first not-yet-presented new external ordinary fact; `undefined` while unarmed. */
   readonly armedSinceMs?: number | undefined
@@ -67,168 +70,208 @@ export interface OrdinarySchedulerOptions {
   /** Live Config values; re-read on every decision so an edit applies without a restart. */
   readonly config: () => OrdinaryDeliveryConfig
   readonly now: () => number
-  /** Whether the Member's Agent still has a turn in flight. */
-  readonly isRunning: (memberId: AgentTeamMemberId) => boolean
+  /** Whether the address's Agent still has a turn in flight. */
+  readonly isRunning: (key: WorkspaceExecutionKey) => boolean
   /** Whether the Member's automatic notification retry is stopped (the N07 flush-failure stop). */
-  readonly isStopped: (memberId: AgentTeamMemberId) => boolean
+  readonly isStopped: (key: WorkspaceExecutionKey) => boolean
   /**
-   * Attempt one ordinary release. Always invoked from a fresh stack, never
-   * re-entrantly inside an arm; the caller re-verifies identity, queues and
-   * boundaries before anything is delivered, and consumes the armed batch.
+   * Attempt one ordinary release for this address. Always invoked from a fresh
+   * stack, never re-entrantly inside an arm; the caller re-verifies identity,
+   * queues and boundaries before anything is delivered, and consumes the armed
+   * batch.
    */
-  readonly release: (memberId: AgentTeamMemberId, via: OrdinaryReleaseVia) => void
+  readonly release: (key: WorkspaceExecutionKey, via: OrdinaryReleaseVia) => void
   readonly debug: (message: string) => void
 }
 
+interface AddressClock {
+  state: OrdinaryScheduleState
+  timer?: ReturnType<typeof setTimeout> | undefined
+}
+
+const UNARMED: OrdinaryScheduleState = Object.freeze({})
+
 /**
- * Per-Member ordinary scheduling state and the one owned deadline timer per
- * armed batch. Timer discipline: a re-arm clears the old timer before it
- * schedules a new one, a batch has at most one deadline recheck, and every
- * timer is released when the Member's generation is dropped or the Host
- * disposes. The state itself carries no delivery authority — the release
- * callback rederives from the ledger through `planInboxDelivery`.
+ * Per-address state and the one owned deadline timer per armed batch, addressed
+ * by Member × Workspace values rather than identity: a copied key hits the same
+ * clock, and a caller mutating its own key object cannot redirect a callback that
+ * is already queued. A re-arm clears the old timer first, a batch has at most one
+ * deadline recheck, and every timer is released when its address is forgotten or
+ * the Host disposes. The state carries no delivery authority of its own.
  */
 export class OrdinaryScheduler {
-  private readonly states = new Map<AgentTeamMemberId, OrdinaryScheduleState>()
-  private readonly timers = new Map<AgentTeamMemberId, ReturnType<typeof setTimeout>>()
+  private readonly clocks = new Map<AgentTeamMemberId, Map<WorkspaceId, AddressClock>>()
 
   constructor(private readonly options: OrdinarySchedulerOptions) {}
 
-  /** Whether the Member holds an armed batch. */
-  isArmed(memberId: AgentTeamMemberId): boolean {
-    return this.states.get(memberId)?.armedSinceMs !== undefined
+  /** Whether the address holds an armed batch. */
+  isArmed(key: WorkspaceExecutionKey): boolean {
+    return this.clockFor(key)?.state.armedSinceMs !== undefined
   }
 
-  /** The Member's schedule state, for diagnostics and tests; do not mutate through it. */
-  stateOf(memberId: AgentTeamMemberId): OrdinaryScheduleState {
-    return this.states.get(memberId) ?? {}
-  }
-
-  /**
-   * Merge newly committed un-presented external ordinary facts into the armed
-   * batch. The first fact starts the window; later arrivals only join it and
-   * never extend the deadline. A stopped Member keeps the state but gets no
-   * deadline: its automatic retry is stopped until explicit recovery.
-   */
-  arm(memberId: AgentTeamMemberId): void {
-    const now = this.options.now()
-    const state = this.states.get(memberId)
-    if (state?.armedSinceMs !== undefined) {
-      this.debugState(memberId, state, 'already armed; the first-fact window and deadline stand')
-      return
-    }
-    const armed: OrdinaryScheduleState = { ...state, armedSinceMs: now, rechecked: false }
-    this.states.set(memberId, armed)
-    if (this.options.isStopped(memberId)) {
-      this.debugState(memberId, armed, 'armed while the automatic notification retry is stopped; no deadline is scheduled until explicit recovery')
-      return
-    }
-    // Even a window that already elapsed releases from a fresh stack, never
-    // re-entrantly inside the commit wake that armed the batch; the attempt
-    // re-decides from the current state, so a stale tick stays harmless.
-    const handle = setTimeout(() => this.evaluate(memberId, 'arm'), 0)
-    void handle.unref?.()
+  /** The address's state as an owned frozen snapshot; reading never creates a clock. */
+  stateOf(key: WorkspaceExecutionKey): OrdinaryScheduleState {
+    const state = this.clockFor(key)?.state
+    return state === undefined ? UNARMED : Object.freeze({ ...state })
   }
 
   /**
-   * One actual completed turn: the release candidate. The attempt runs from a
-   * fresh stack so the observer never blocks the loop; a batch that is still
-   * inside its window or cooldown keeps one deadline, and one that finds the
-   * Agent running again waits for the next completion without re-checking.
+   * Merge newly committed un-presented external ordinary facts into this
+   * address's armed batch. The first fact starts the window; later arrivals only
+   * join it and never extend the deadline. A stopped Member keeps the state but
+   * gets no deadline until explicit recovery.
    */
-  onCompletedTurn(memberId: AgentTeamMemberId): void {
-    if (!this.isArmed(memberId) || this.options.isStopped(memberId)) return
-    const handle = setTimeout(() => this.evaluate(memberId, 'completion'), 0)
-    void handle.unref?.()
+  arm(key: WorkspaceExecutionKey): void {
+    const clock = this.ownClock(key)
+    if (clock.state.armedSinceMs !== undefined) {
+      this.debugState(key, clock.state, 'already armed; the first-fact window and deadline stand')
+      return
+    }
+    clock.state = { ...clock.state, armedSinceMs: this.options.now(), rechecked: false }
+    if (this.options.isStopped(key)) {
+      this.debugState(key, clock.state, 'armed while the automatic notification retry is stopped; no deadline is scheduled until explicit recovery')
+      return
+    }
+    // Even an already-elapsed window releases from a fresh stack, never re-entrantly
+    // inside the commit wake; the attempt re-decides from state, so a stale tick is harmless.
+    this.defer(key, clock, 'arm')
+  }
+
+  /**
+   * One actual completed turn of this address: the release candidate. The attempt
+   * runs from a fresh stack so the observer never blocks the loop; a batch still
+   * inside its window or cooldown keeps one deadline, and one that finds the Agent
+   * running again waits for the next completion without re-checking.
+   */
+  onCompletedTurn(key: WorkspaceExecutionKey): void {
+    const clock = this.clockFor(key)
+    if (clock?.state.armedSinceMs === undefined || this.options.isStopped(key)) return
+    this.defer(key, clock, 'completion')
   }
 
   /** Record an ordinary automatic wake: the 60-second cooldown restarts from it. */
-  noteWake(memberId: AgentTeamMemberId, nowMs: number): void {
-    const state = this.states.get(memberId) ?? {}
-    this.states.set(memberId, { ...state, lastWakeMs: nowMs })
+  noteWake(key: WorkspaceExecutionKey, nowMs: number): void {
+    const clock = this.ownClock(key)
+    clock.state = { ...clock.state, lastWakeMs: nowMs }
   }
 
   /**
-   * Consume the armed batch after a qualified release attempt, whatever the
-   * attempt delivered: the facts are either presented or blocked by the stop,
-   * and both leave the batch answered from the schedule's point of view.
+   * Consume this address's armed batch after a qualified release attempt: the facts
+   * are presented or blocked by the stop, and either way the batch is answered.
    */
-  consume(memberId: AgentTeamMemberId): void {
-    const state = this.states.get(memberId)
-    if (state === undefined) return
-    this.states.set(memberId, { lastWakeMs: state.lastWakeMs })
-    this.clearTimer(memberId)
+  consume(key: WorkspaceExecutionKey): void {
+    const clock = this.clockFor(key)
+    if (clock === undefined) return
+    clock.state = { lastWakeMs: clock.state.lastWakeMs }
+    this.clearTimer(clock)
   }
 
-  /**
-   * Drop one Member's schedule and timer: a generation swap, an emptied unread
-   * set, or an explicit read that answered the whole batch. The successor
-   * rederives from durable facts; nothing armed is inherited.
-   */
-  forget(memberId: AgentTeamMemberId): void {
-    this.states.delete(memberId)
-    this.clearTimer(memberId)
+  /** Drop one address's schedule and timer: a generation swap, an emptied unread set, or a full read. */
+
+  forget(key: WorkspaceExecutionKey): void {
+    const clocks = this.clocks.get(key.memberId)
+    const clock = clocks?.get(key.workspaceId)
+    if (clocks === undefined || clock === undefined) return
+    this.clearTimer(clock)
+    clocks.delete(key.workspaceId)
+    if (clocks.size === 0) this.clocks.delete(key.memberId)
+  }
+
+  forgetMember(memberId: AgentTeamMemberId): void {
+    const clocks = this.clocks.get(memberId)
+    if (clocks === undefined) return
+    for (const clock of clocks.values()) this.clearTimer(clock)
+    this.clocks.delete(memberId)
   }
 
   /** Drop every timer and state; the Host dispose path owns this call. */
   disposeAll(): void {
-    for (const memberId of [...this.timers.keys()]) this.clearTimer(memberId)
-    this.states.clear()
+    for (const clocks of this.clocks.values()) for (const clock of clocks.values()) this.clearTimer(clock)
+    this.clocks.clear()
   }
 
-  private evaluate(memberId: AgentTeamMemberId, via: 'arm' | 'completion' | 'deadline'): void {
-    const state = this.states.get(memberId)
-    if (state?.armedSinceMs === undefined) return
+  private clockFor(key: WorkspaceExecutionKey): AddressClock | undefined {
+    return this.clocks.get(key.memberId)?.get(key.workspaceId)
+  }
+
+  private ownClock(key: WorkspaceExecutionKey): AddressClock {
+    const known = this.clocks.get(key.memberId)
+    const clocks = known ?? new Map<WorkspaceId, AddressClock>()
+    if (known === undefined) this.clocks.set(key.memberId, clocks)
+    const existing = clocks.get(key.workspaceId)
+    if (existing !== undefined) return existing
+    const clock: AddressClock = { state: {} }
+    clocks.set(key.workspaceId, clock)
+    return clock
+  }
+
+  /** Copied by value: mutating the caller's object later cannot move an armed callback. */
+  private captured(key: WorkspaceExecutionKey): WorkspaceExecutionKey {
+    return Object.freeze({ memberId: key.memberId, workspaceId: key.workspaceId })
+  }
+
+  /** Fresh stack, but only while this address still owns the clock lifetime it was armed under. */
+  private defer(key: WorkspaceExecutionKey, clock: AddressClock, via: 'arm' | 'completion'): void {
+    const address = this.captured(key)
+    const handle = setTimeout(() => {
+      if (this.clockFor(address) !== clock) return
+      this.evaluate(address, via)
+    }, 0)
+    void handle.unref?.()
+  }
+
+  private evaluate(key: WorkspaceExecutionKey, via: 'arm' | 'completion' | 'deadline'): void {
+    const clock = this.clockFor(key)
+    if (clock === undefined || clock.state.armedSinceMs === undefined) return
     const decision = decideOrdinaryRelease({
-      state, config: this.options.config(), nowMs: this.options.now(),
-      running: this.options.isRunning(memberId),
+      state: clock.state, config: this.options.config(), nowMs: this.options.now(),
+      running: this.options.isRunning(key),
     })
     if (decision.action === 'idle') {
-      this.forget(memberId)
+      this.forget(key)
       return
     }
     if (decision.action === 'release') {
-      this.debugState(memberId, state, `armed batch is due (${via}); the release attempt re-verifies identity, queues and boundaries`)
-      this.options.release(memberId, via === 'arm' ? 'window' : via)
+      this.debugState(key, clock.state, `armed batch is due (${via}); the release attempt re-verifies identity, queues and boundaries`)
+      this.options.release(key, via === 'arm' ? 'window' : via)
       return
     }
     if (decision.action === 'wait-boundary') {
       if (via === 'deadline') {
         // The one deadline recheck is spent: no further timer, the batch waits
         // for the next actual completion instead of polling.
-        this.states.set(memberId, { ...state, rechecked: true })
-        this.clearTimer(memberId)
+        clock.state = { ...clock.state, rechecked: true }
+        this.clearTimer(clock)
       }
-      this.debugState(memberId, this.states.get(memberId)!, `deadline found the boundary unqualified (${via}); the batch waits for the next actual completion`)
+      this.debugState(key, clock.state, `deadline found the boundary unqualified (${via}); the batch waits for the next actual completion`)
       return
     }
-    if (via === 'deadline' || this.states.get(memberId)?.rechecked === true) {
-      // A drifted deadline reschedules once; a rechecked batch never polls.
-      if (this.states.get(memberId)?.rechecked === true) return
-    }
-    this.scheduleTimer(memberId, decision.delayMs)
+    // A drifted deadline reschedules once; a rechecked batch never polls.
+    if (clock.state.rechecked === true) return
+    this.scheduleTimer(key, clock, decision.delayMs)
   }
 
-  private scheduleTimer(memberId: AgentTeamMemberId, delayMs: number): void {
-    this.clearTimer(memberId)
+  private scheduleTimer(key: WorkspaceExecutionKey, clock: AddressClock, delayMs: number): void {
+    this.clearTimer(clock)
+    const address = this.captured(key)
     const timer = setTimeout(() => {
-      this.timers.delete(memberId)
-      this.evaluate(memberId, 'deadline')
+      clock.timer = undefined
+      if (this.clockFor(address) !== clock) return
+      this.evaluate(address, 'deadline')
     }, delayMs)
     void timer.unref?.()
-    this.timers.set(memberId, timer)
+    clock.timer = timer
   }
 
-  private clearTimer(memberId: AgentTeamMemberId): void {
-    const timer = this.timers.get(memberId)
-    if (timer === undefined) return
-    clearTimeout(timer)
-    this.timers.delete(memberId)
+  private clearTimer(clock: AddressClock): void {
+    if (clock.timer === undefined) return
+    clearTimeout(clock.timer)
+    clock.timer = undefined
   }
 
-  private debugState(memberId: AgentTeamMemberId, state: OrdinaryScheduleState, message: string): void {
+  private debugState(key: WorkspaceExecutionKey, state: OrdinaryScheduleState, message: string): void {
     const armed = state.armedSinceMs === undefined ? 'unarmed' : `armed since ${new Date(state.armedSinceMs).toISOString()}`
     const wake = state.lastWakeMs === undefined ? 'no ordinary wake observed' : `last ordinary wake ${new Date(state.lastWakeMs).toISOString()}`
-    this.options.debug(`agent-team: ordinary schedule for '${memberId}' (${armed}, ${wake}${state.rechecked === true ? ', deadline recheck spent' : ''}): ${message}`)
+    this.options.debug(`agent-team: ordinary schedule for '${key.memberId}' in workspace '${key.workspaceId}' (${armed}, ${wake}${state.rechecked === true ? ', deadline recheck spent' : ''}): ${message}`)
   }
 }

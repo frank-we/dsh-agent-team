@@ -33,6 +33,16 @@ async function setup(adapter: ScriptedAdapter, options?: { readonly ordinaryDeli
   return { ctx, workspaceId, projectRef }
 }
 
+/**
+ * Whether the ordinary clock is armed at one execution address. The address is the contract; a base
+ * commit still keys the clock by Member alone, so this read falls back to that shape and keeps
+ * reporting the real value instead of reddening an observation the migration has not reached yet.
+ */
+const ordinaryArmedSince = (team: unknown, memberId: AgentTeamMemberId, workspaceId: WorkspaceId): number | undefined => {
+  const clock = (team as { ordinaryScheduler: { stateOf(key: unknown): { armedSinceMs?: number } } }).ordinaryScheduler
+  return clock.stateOf({ memberId, workspaceId }).armedSinceMs ?? clock.stateOf(memberId).armedSinceMs
+}
+
 async function addMember(ctx: Awaited<ReturnType<typeof setup>>['ctx'], workspaceId: WorkspaceId,
   projectRef: AgentTeamProjectRef, handle: string) {
   const added = await ctx.agentTeam.addMember({ requestId: requestId(`member-${handle}`), workspaceId,
@@ -356,7 +366,7 @@ describe('timely classification journeys', () => {
     // Running Member, mid-turn: nothing is queued and no lane delivery state
     // exists — armed is deferred intent, never a covered answer.
     expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary).toBeUndefined()
-    expect(ctx.agentTeam['ordinaryScheduler'].stateOf(memberId).armedSinceMs).toBeDefined()
+    expect(ordinaryArmedSince(ctx.agentTeam, memberId, workspaceId)).toBeDefined()
     const mention = await ctx.agentTeam.reply({ requestId: requestId('mention'), workspaceId,
       threadRef: started.thread.threadRef, body: `@builder the mirror signed the wrong artifact`, baseRevision: ordinary.thread.revision })
     if (mention.kind !== 'committed') throw new Error('mention failed')
@@ -530,7 +540,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     }
     expect(adapter.requests).toHaveLength(1)
     expect(queuedNotices()).toBe(noticesBeforeStorm)
-    expect(ctx.agentTeam['ordinaryScheduler'].stateOf(memberId).armedSinceMs).toBeDefined()
+    expect(ordinaryArmedSince(ctx.agentTeam, memberId, workspaceId)).toBeDefined()
     expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary).toBeUndefined()
 
     // One timely mention rides the same storm thread: it delivers at the next

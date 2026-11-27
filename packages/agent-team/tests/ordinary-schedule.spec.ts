@@ -6,10 +6,30 @@
  * wall clock is read anywhere in this spec.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { decideOrdinaryRelease, DEFAULT_ORDINARY_DELIVERY, OrdinaryScheduler, type OrdinaryDeliveryConfig } from '../src/ordinary-schedule.ts'
 import type { AgentTeamMemberId } from '../src/types/entities.ts'
+import type { WorkspaceExecutionKey } from '../src/workspace-execution-owners.ts'
 
 const memberId = 'member:agent-clock' as AgentTeamMemberId
+/** The one origin address this driver drives; the clock is addressed by value, never by Member alone. */
+const key: WorkspaceExecutionKey = { memberId, workspaceId: WorkspaceId('workspace:agent-clock') }
+
+/**
+ * The scheduler as this spec drives it. Declared against the address-keyed Interface the Host is
+ * expected to hand it, so the driver answers a reading on a base commit whose signature still takes
+ * one Member id, and keeps its assertions instead of weakening them.
+ */
+interface ClockUnderTest {
+  isArmed(key: WorkspaceExecutionKey): boolean
+  stateOf(key: WorkspaceExecutionKey): { armedSinceMs?: number, lastWakeMs?: number, rechecked?: boolean }
+  arm(key: WorkspaceExecutionKey): void
+  onCompletedTurn(key: WorkspaceExecutionKey): void
+  noteWake(key: WorkspaceExecutionKey, nowMs: number): void
+  consume(key: WorkspaceExecutionKey): void
+  forget(key: WorkspaceExecutionKey): void
+  disposeAll(): void
+}
 
 function config(overrides: Partial<OrdinaryDeliveryConfig> = {}): OrdinaryDeliveryConfig {
   return { ...DEFAULT_ORDINARY_DELIVERY, ...overrides }
@@ -95,7 +115,7 @@ describe('the per-Member scheduler over a fake clock', () => {
   let releases: Array<{ via: 'deadline' | 'completion' | 'window' }> = []
   let running = false
   let stopped = false
-  let scheduler: OrdinaryScheduler
+  let scheduler: ClockUnderTest
 
   beforeEach(() => {
     vi.useFakeTimers()
@@ -103,22 +123,27 @@ describe('the per-Member scheduler over a fake clock', () => {
     running = false
     stopped = false
     now = 1_000_000
-    scheduler = new OrdinaryScheduler({
+    const options = {
       config: () => config(),
       now: () => now,
       isRunning: () => running,
       isStopped: () => stopped,
-      release: (id, via) => {
-        if (id !== memberId) return
-        releases.push({ via })
+      release: (released: WorkspaceExecutionKey, via: string) => {
+        // Compared by value: the clock may hand back a copy of the address, and this driver must not
+        // depend on object identity to recognise its own release.
+        if (released.memberId !== key.memberId || released.workspaceId !== key.workspaceId) return
+        releases.push({ via: via as 'deadline' | 'completion' | 'window' })
         // A qualified attempt always consumes, exactly as the Host's does.
-        scheduler.consume(id)
+        scheduler.consume(released)
       },
       debug: () => {},
-    })
+    }
+    scheduler = new OrdinaryScheduler(
+      options as unknown as ConstructorParameters<typeof OrdinaryScheduler>[0],
+    ) as unknown as ClockUnderTest
     // An ordinary wake observed two minutes ago: the cooldown never bites
     // unless a test re-anchors it, so the window alone drives the first release.
-    scheduler.noteWake(memberId, now - 120_000)
+    scheduler.noteWake(key, now - 120_000)
   })
 
   afterEach(() => {
@@ -132,56 +157,56 @@ describe('the per-Member scheduler over a fake clock', () => {
   }
 
   it('releases from a fresh stack, never re-entrantly inside the arm', async () => {
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     expect(releases).toEqual([])
     await flush(5_000)
     expect(releases).toEqual([{ via: 'window' }])
-    expect(scheduler.stateOf(memberId).armedSinceMs).toBeUndefined()
+    expect(scheduler.stateOf(key).armedSinceMs).toBeUndefined()
   })
 
   it('consumes the batch after the release, so a second completion is a no-op', async () => {
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     await flush(5_000)
     expect(releases).toEqual([{ via: 'window' }])
-    scheduler.onCompletedTurn(memberId)
+    scheduler.onCompletedTurn(key)
     await flush()
     expect(releases).toEqual([{ via: 'window' }])
-    expect(scheduler.stateOf(memberId).armedSinceMs).toBeUndefined()
+    expect(scheduler.stateOf(key).armedSinceMs).toBeUndefined()
   })
 
   it('keeps one deadline across many arrivals: later facts never re-arm or extend it', async () => {
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     await flush(1_000)
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     await flush(4_000)
     // The first arm scheduled the batch's one deadline; the later arrival only
     // joined the batch, so the same deadline releases it — not a second window.
     expect(releases).toEqual([{ via: 'deadline' }])
-    expect(scheduler.stateOf(memberId).armedSinceMs).toBeUndefined()
+    expect(scheduler.stateOf(key).armedSinceMs).toBeUndefined()
   })
 
   it('releases on the first completed turn once the window has elapsed, at most one batch per turn', async () => {
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     running = true
     await flush(5_000)
     expect(releases).toEqual([])
     // The arm's own attempt found the running boundary and stood down.
-    scheduler.onCompletedTurn(memberId)
+    scheduler.onCompletedTurn(key)
     running = false
     await flush()
     expect(releases).toEqual([{ via: 'completion' }])
-    expect(scheduler.stateOf(memberId).armedSinceMs).toBeUndefined()
+    expect(scheduler.stateOf(key).armedSinceMs).toBeUndefined()
   })
 
   it('waits for the cooldown before releasing a second batch, anchored on the last ordinary wake', async () => {
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     await flush(5_000)
     expect(releases).toEqual([{ via: 'window' }])
-    scheduler.noteWake(memberId, now)
+    scheduler.noteWake(key, now)
 
     // A new batch inside the cooldown keeps one deadline at the cooldown's end.
     await flush(1_000)
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     await flush(5_000)
     expect(releases).toEqual([{ via: 'window' }])
     await flush(55_000)
@@ -189,18 +214,18 @@ describe('the per-Member scheduler over a fake clock', () => {
   })
 
   it('spends at most one deadline recheck on an unqualified boundary, then waits for a completion without polling', async () => {
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     await flush()
     // The idle arm scheduled the batch's one deadline at the window's end.
     running = true
     await flush(5_000)
     expect(releases).toEqual([])
-    expect(scheduler.stateOf(memberId).rechecked).toBe(true)
+    expect(scheduler.stateOf(key).rechecked).toBe(true)
     // No further timer exists: time passing never releases the batch by itself.
     await flush(120_000)
     expect(releases).toEqual([])
     // The next actual completion is the way out.
-    scheduler.onCompletedTurn(memberId)
+    scheduler.onCompletedTurn(key)
     running = false
     await flush()
     expect(releases).toEqual([{ via: 'completion' }])
@@ -208,31 +233,31 @@ describe('the per-Member scheduler over a fake clock', () => {
 
   it('never schedules a deadline for a stopped Member, and a completion never releases while stopped', async () => {
     stopped = true
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     await flush(120_000)
     expect(releases).toEqual([])
-    scheduler.onCompletedTurn(memberId)
+    scheduler.onCompletedTurn(key)
     await flush()
     expect(releases).toEqual([])
     // Explicit recovery unblocks the path; the armed batch stays armed for the
     // Host's own explicit delivery, which consumes it.
     stopped = false
-    expect(scheduler.stateOf(memberId).armedSinceMs).toBe(1_000_000)
-    scheduler.forget(memberId)
+    expect(scheduler.stateOf(key).armedSinceMs).toBe(1_000_000)
+    scheduler.forget(key)
   })
 
   it('clears the old timer before it schedules a new one, and forget and dispose release every timer', async () => {
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     await flush()
-    scheduler.arm(memberId)
-    scheduler.forget(memberId)
+    scheduler.arm(key)
+    scheduler.forget(key)
     await flush(120_000)
     expect(releases).toEqual([])
 
-    scheduler.arm(memberId)
+    scheduler.arm(key)
     scheduler.disposeAll()
     await flush(120_000)
     expect(releases).toEqual([])
-    expect(scheduler.stateOf(memberId).armedSinceMs).toBeUndefined()
+    expect(scheduler.stateOf(key).armedSinceMs).toBeUndefined()
   })
 })
