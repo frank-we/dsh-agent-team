@@ -36,7 +36,7 @@
 
 **一条命令准备一棵树。** `bash scripts/setup-worktree.sh` 为工作树链接 `node_modules`，然后跑上面两个生产者，并打印依赖模式、链接条数与生成路径。它从不装依赖、也从不构建：没有 `node_modules` 的树直接失败而不是得到一个空目录，缺 `lib/` 只如实报出。克隆必须与 Harness 检出同级，否则 `harness-dir` 按上面的命名契约直接中止。
 
-**已知缺口：lockfile 让 frozen 安装当前不可用。** `@deepseek-ai/dsh-attachment-local` 为 `m05-image-path.spec.ts` 声明，但不在 `pnpm-lock.yaml` 里，所以 `corepack pnpm install --frozen-lockfile` 现在报 `ERR_PNPM_OUTDATED_LOCKFILE` 失败。可重放的 frozen 安装仍是默认；仅作本机绕行时用 `--no-frozen-lockfile`，它会在该树内改写 lockfile——那是脚手架，不是要交付的改动。
+**frozen 安装可用，且是默认。** `@deepseek-ai/dsh-attachment-local`（`m05-image-path.spec.ts` 的依赖）已进入 `pnpm-lock.yaml`，`corepack pnpm install --frozen-lockfile` 在干净克隆上 rc=0 且不改写 lockfile。不要改用 `--no-frozen-lockfile` 作常态——它会在该树内改写 lockfile，只在诊断时用。
 
 **checkout 指针集中化且 fail-fast。** `scripts/harness-dir.mjs` 是所有消费方（Vitest、`sync-paths`、`build-client`、`generate-typert`、浏览器/预览 runner）共同解析的单一事实源。`DSH_HARNESS_DIR` 设定时优先。其次读 `sync-paths` 写下的 `.generated-harness` 标记。测试自动跟随 facade 生成时的同一 checkout。认证轮生成后忘了带 env，两者也不会劈叉。最后落到默认相邻名。解析出的目录不存在时立即中止。中止时列出相邻真实存在的 Harness checkout 与修复指引，而不是等到跑测才炸出上面那些远端症状。
 
