@@ -4,6 +4,10 @@
 // preset-booting spec failing with `never started`, while tsc and the structural gates stay green.
 // These cells run the real script in trees this fixture owns and judge the products, not the code.
 //
+// E2a guards the normal shape and has no proven teeth of its own: with a complete shared source the
+// producer would link nothing, so a write-through leaves no trace. The cell that can go red for that
+// mistake is the last one (an incomplete shared source), proven with a knife that moves the shared/owned
+// judgement ahead of the link.
 // Fixture preconditions (declared, because they are not what the script is judged on):
 //   - dependencies come from `corepack pnpm install --offline --no-frozen-lockfile` inside the clone.
 //     The committed lockfile does not match package.json for @deepseek-ai/dsh-attachment-local, so
@@ -11,7 +15,7 @@
 //   - `packages/*/lib` is copied from the checkout under test. Missing build outputs turn a preset
 //     boot red for reasons unrelated to linking, and 53 §4 puts that failure in the fixture bucket.
 import { execFile } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -69,7 +73,10 @@ const prepareClone = async (): Promise<string> => {
   seedScript(clone)
   for (const name of builtPackages) {
     const from = join(repoRoot, 'packages', name, 'lib')
-    if (existsSync(from)) cpSync(from, join(clone, 'packages', name, 'lib'), { recursive: true, dereference: true })
+    // A checkout without build output makes the preset boot red with the same `never started` text a
+    // missing link produces. 53 §4 buckets that under the fixture, so it has to fail here and say so.
+    expect(existsSync(join(from, 'index.js')), `fixture: ${from}/index.js is missing — run npm run build in the checkout under test (declared precondition, not a script verdict)`).toBe(true)
+    cpSync(from, join(clone, 'packages', name, 'lib'), { recursive: true, dereference: true })
   }
   return clone
 }
@@ -146,6 +153,7 @@ describe('checkout preparation completes a real clone', () => {
     const sourceModules = join(clone, 'node_modules')
     const sourceLinks = runtimeLinkCount(sourceModules)
     const sourceStamp = readdirSync(sourceModules).sort().join(',')
+    const scopeStamp = statSync(join(sourceModules, '@deepseek-ai')).mtimeMs
 
     // No post-checkout hook here: the worktree starts without node_modules, which is the only shape
     // where the script itself creates the shared link. Judging "shared or owned" before that link
@@ -162,6 +170,7 @@ describe('checkout preparation completes a real clone', () => {
 
     expect(runtimeLinkCount(sourceModules), 'the shared source must not gain harness links from a worktree run').toBe(sourceLinks)
     expect(readdirSync(sourceModules).sort().join(','), 'the shared source must keep its own entries').toBe(sourceStamp)
+    expect(statSync(join(sourceModules, '@deepseek-ai')).mtimeMs, 'the shared scope directory must not be touched').toBe(scopeStamp)
   }, 600_000)
 
   it('refuses to prepare a worktree from an incomplete shared source, and never repairs it in place', async () => {
