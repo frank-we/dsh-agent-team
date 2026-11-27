@@ -143,3 +143,27 @@ it('W6: the policy constants stay at their accepted values', () => {
   expect(RECOVERY_DELAY_MS).toBe(120_000)
   expect(RECOVERY_MAX_CONSECUTIVE_ERRORS).toBe(3)
 })
+
+it('W7: the episode owns the address it was opened for, whatever the caller does to its object', () => {
+  const { coordinator, facts, wakeups } = harness()
+  const callerOwned = { memberId: member, workspaceId: WorkspaceId('workspace:alpha') }
+  coordinator.onError(callerOwned, 'fetch failed')
+  // The object belongs to the caller, not to the Module: TypeScript's `readonly`
+  // is not a runtime freeze, and a later write must not move the episode.
+  callerOwned.workspaceId = WorkspaceId('workspace:beta')
+
+  expect(facts.filter(fact => fact.kind === 'scheduled').map(identityOf),
+    'the scheduled fact still names the address the error arrived on').toEqual([keyString(alpha)])
+  vi.advanceTimersByTime(RECOVERY_DELAY_MS)
+  expect(wakeups.map(keyString), 'and the wake still goes there').toEqual([keyString(alpha)])
+
+  // The same ownership decides what a stop addresses: the original one clears
+  // this episode, the address the caller moved its object to owns nothing.
+  const second = { memberId: member, workspaceId: WorkspaceId('workspace:alpha') }
+  coordinator.onError(second, 'HTTP 429')
+  second.workspaceId = WorkspaceId('workspace:beta')
+  coordinator.stopTracking(beta, 'manual')
+  expect(vi.getTimerCount(), 'stopping the other address leaves the original episode armed').toBe(1)
+  coordinator.stopTracking(alpha, 'manual')
+  expect(vi.getTimerCount(), 'and the original address still clears it').toBe(0)
+})

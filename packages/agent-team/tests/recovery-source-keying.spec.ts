@@ -22,6 +22,7 @@ import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 import type { WorkspaceExecutionKey, WorkspaceExecutionOwners } from '../src/workspace-execution-owners.ts'
 import { RECOVERY_DELAY_MS } from '../src/recovery.ts'
 import type { AgentTeamMemberId } from '../src/types.ts'
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 
 const boots: MemberBootResult[] = []
 const HOST = { kind: 'host', handle: 'agent-team' } as const
@@ -40,6 +41,11 @@ function userTexts(agent: LiveAgent): string[] {
     ? []
     : (event.data as { content: readonly { type: string; text?: string }[] }).content
       .flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []))
+}
+
+/** The Host's own report lines for one Logger level, as flat strings. */
+function logLines(spy: { mock: { calls: readonly unknown[][] } }): string[] {
+  return spy.mock.calls.map(args => String(args[0]))
 }
 
 /** One real Member on its real origin, plus every read this card needs, flattened. */
@@ -273,7 +279,7 @@ it('S6: the keyed wake does not fall back to another Workspace when its own addr
 it('S7 GUARD: a legal wake still resolves the owner current at wake time', async () => {
   vi.useFakeTimers()
   let s: Awaited<ReturnType<typeof sourceWorld>> | undefined
-  let successor: { agent: { session: { id: string } }; dispose: () => Promise<void> } | undefined
+  let successor: AgentHandle | undefined
   try {
     s = await sourceWorld('s7-wake-time')
     s.harness.ctx.emit('agent/error', { agent: s.origin.agent, turn: 1, step: 1, error: new Error('fetch failed') })
@@ -321,6 +327,23 @@ it('S7 GUARD: a legal wake still resolves the owner current at wake time', async
       s.fixture.inject(s.origin)
       if (s.harness.ctx.agents.get(successor.agent.session.id) !== undefined) await successor.dispose()
     }
+    vi.useRealTimers()
+  }
+})
+
+it('S8: the recovery report names the Workspace of the address, not a Member-derived guess', async () => {
+  vi.useFakeTimers()
+  try {
+    const s = await sourceWorld('s8-report-scope')
+    const originWorkspace = String(s.fixture.key.workspaceId)
+    const info = vi.spyOn(s.harness.ctx.logger, 'info')
+    s.harness.ctx.emit('agent/error', { agent: s.origin.agent, turn: 1, step: 1, error: new Error('fetch failed') })
+    const scheduled = logLines(info).filter(line => line.includes('automatic recovery scheduled'))
+    expect(scheduled.length, 'the legal origin failure opens one episode').toBe(1)
+    // A report scoped by Member alone cannot name a Workspace: it has to take
+    // the one its key carries, or say nothing.
+    expect(scheduled[0], 'the report carries the address Workspace').toContain(`workspace '${originWorkspace}'`)
+  } finally {
     vi.useRealTimers()
   }
 })
