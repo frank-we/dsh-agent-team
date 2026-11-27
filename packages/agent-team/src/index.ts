@@ -926,9 +926,7 @@ export default class AgentTeam extends TypertRemoteService {
   constructor(ctx: Context, public config: Config) {
     super(ctx, 'agentTeam')
     this.memoryHost = new HostMemoryDelegation(ctx)
-    void this.mountMemoryPlugin().catch(error => {
-      this.ctx.logger.warn(`agent-team: the private memory sub-plugin did not mount: ${(error as Error).message}`)
-    })
+    void this.mountMemoryPlugin()
     this.ctx.inject(['settings'], settingsCtx => {
       settingsCtx.effect(() => settingsCtx.settings.configure({ auto: false }, this.ctx.fiber))
       this.migrateLegacyHostRow()
@@ -1741,7 +1739,9 @@ export default class AgentTeam extends TypertRemoteService {
   private mountMemoryPlugin(): Promise<void> {
     this.memoryPluginMount ??= Promise.resolve(this.ctx.plugin(TeamMemoryPlugin, {
       port: createHostMemoryQualification(this.ctx, 'team_memory'),
-    })).then(() => undefined)
+    })).then(() => undefined, error => {
+      this.ctx.logger.warn(`agent-team: the private memory sub-plugin did not mount: ${(error as Error).message}`)
+    })
     return this.memoryPluginMount
   }
 
@@ -5091,6 +5091,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
       const step = this.originTransitionOf(member.memberId, member.workspaceId, source)
       this.executionOwners.install(key, created)
+      await this.mountMemoryPlugin()
       if (this.memoryHost.runtime() !== undefined) {
         const activated = created.agent
         await this.memoryHost.install(activated).catch(error => {
@@ -6087,6 +6088,7 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private async disposeWithWakeGuard(handle: AgentHandle): Promise<void> {
     this.expectPendingTeamWakes(handle.agent)
+    await this.mountMemoryPlugin()
     if (this.memoryHost.runtime() !== undefined) {
       const retiring = handle.agent
       await this.memoryHost.release(retiring).catch(error => {
