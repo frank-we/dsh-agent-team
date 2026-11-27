@@ -434,15 +434,21 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // and removeExact compares the handle so a successor survives; `packages/agent-team/src`
 // re-measures at 6137. Same day, the memory-files import verifier states why its copied
 // generation must live outside this repository, why each control opens a fresh child and
-// why the negative control removes only the link it planted; `scripts` re-measures at 4156.
-// No one-to-one restatement of code was found in either file. Counting, traversal,
-// exclusions and citation rules are unchanged; each ceiling is raised to its measured
-// count because the row that records a raise is itself a comment in this file.
+// why the negative control removes only the link it planted.
+// 2026-11-27 (checked operation steps): the memory files module states one constraint its
+// code cannot show — an owner-sensitive effect starts only inside the `#step` thunk, so the
+// permission read is synchronous, and the recovered effect is re-checked before the caller
+// acts; `packages/agent-team/src` re-measures at 6144. The new step checker states why the
+// rule exists, why it reads the syntax tree, which per-method exceptions are deliberate, and
+// why the verdict follows the effect rather than the import spelling; `scripts` re-measures
+// at 4216. No one-to-one restatement of code was found in any of these files.
+// Counting, traversal, exclusions and citation rules are unchanged; each ceiling is raised
+// to its measured count because the row that records a raise is itself a comment in this file.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6137,
+  'packages/agent-team/src': 6144,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4156,
+  'scripts': 4216,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
