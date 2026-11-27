@@ -53,6 +53,45 @@ describe('memory sub-plugin: withdrawal, release and close', () => {
     }
   }, 60_000)
 
+  /**
+   * The two revocation paths the plugin forwards are different signals, and each needs its own cell:
+   * P4 above aborts the port's `revoked`, this one aborts the installation's own signal. With the world handing the
+   * caller a signal of its own, neither cell can be satisfied by the caller cancelling itself.
+   */
+  it('M14-1: the installation\'s own cancellation aborts an in-flight write, so the plugin forwards it', async () => {
+    const world = await memoryPluginWorld()
+    const hold = await world.holdPublication()
+    try {
+      const plugin = await world.runtime()
+      const installation = await plugin.install(world.agentA)
+      const read = await plugin.execute(world.caller(world.agentA), { action: 'read', filePath: 'memory.md' })
+      const revision = read.kind === 'read' ? read.revision : undefined
+      const version = await world.canonicalVersion('memory.md')
+
+      const writing = plugin.execute(world.caller(world.agentA), {
+        action: 'commit', filePath: 'memory.md', baseRevision: revision!, content: 'installation staged',
+      })
+      await bounded(hold.entered, 'M14-1: the commit never reached the provider pre-publication await')
+      expect(hold.staged()).toBe('installation staged')
+
+      // Only the installation is released: the caller's signal and the port's revocation stay clean, so
+      // nothing but the plugin's own forwarding can abort this write. `release()` aborts that signal
+      // synchronously, then drains — so it is started, never awaited, until the held write has settled.
+      expect(world.signalOf(world.agentA).aborted, 'M14-1: the caller never cancelled').toBe(false)
+      const releasing = installation.release()
+      hold.release()
+      const result = await writing
+      await releasing
+      expect(result.kind, 'M14-1: the released installation refuses the write').toBe('rejected')
+      expect(await world.canonicalBytes('memory.md'), 'M14-1: nothing was published').toBe('before')
+      expect(await world.canonicalVersion('memory.md'), 'M14-1: the file did not move').toBe(version)
+    } finally {
+      hold.release()
+      await hold.restore()
+      await world.dispose()
+    }
+  }, 60_000)
+
   it('P5: a withdrawal after the provider really published still reports committed', async () => {
     const world = await memoryPluginWorld()
     const hold = await world.holdAfterPublication()
