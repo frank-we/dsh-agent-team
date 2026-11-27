@@ -163,3 +163,77 @@ it('S3-U1: a Host unload releases every owned address and waits for each disposa
     await unload?.catch(() => undefined)
   }
 }, 60_000)
+
+it('S3-U2: a Host unload removes exactly the entries it disposed, not what the address holds when it finishes', async () => {
+  const s = await scene('unload-replacement')
+  const real = s.origin.dispose.bind(s.origin)
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let disposedTimes = 0
+  // Held AFTER the real disposal returned: the entry is still filed while the
+  // unload waits, which is exactly the window a successor can land in.
+  const heldOrigin = vi.spyOn(s.origin, 'dispose').mockImplementation(async () => {
+    disposedTimes += 1
+    await real()
+    entered.resolve()
+    await release.promise
+  })
+  const replacement = await s.harness.ctx.agents.create({ sessionId: SessionId('session:unload-replacement') })
+  const replacementDisposed = vi.spyOn(replacement, 'dispose')
+  let unload: Promise<unknown> | undefined
+  try {
+    unload = s.harness.teamFiber.dispose()
+    await entered.promise
+    // The successor lands at the same address while the unload waits: the entry
+    // that is still filed leaves by its own exact handle, then this one installs.
+    s.fixture.inject(replacement)
+    expect(s.owners.lookup(s.originKey)?.handle === replacement, 'the successor really is the entry under this address').toBe(true)
+    release.resolve()
+    await unload
+
+    expect(disposedTimes, 'the unload disposed exactly the entry it captured').toBe(1)
+    // The contract: removal must be the capture that was disposed, never a fresh
+    // read of the address — a successor nobody disposed is not a released resource.
+    expect(s.owners.lookup(s.originKey)?.handle === replacement,
+      'the unload does not remove an entry it never disposed').toBe(true)
+    expect(replacementDisposed, 'and it does not dispose it either').not.toHaveBeenCalled()
+    expect(s.harness.ctx.agents.get(replacement.agent.session.id) === replacement.agent,
+      'the successor Agent is still live and still filed').toBe(true)
+  } finally {
+    release.resolve()
+    await unload?.catch(() => undefined)
+    if (s.owners.lookup(s.originKey) !== undefined) s.owners.removeExact(s.originKey, replacement)
+    if (s.harness.ctx.agents.get(replacement.agent.session.id) !== undefined) await replacement.dispose()
+    heldOrigin.mockRestore()
+  }
+}, 60_000)
+
+it('S3-U2 control: the same held window with no successor leaves the store empty', async () => {
+  const s = await scene('unload-replacement-control')
+  const real = s.origin.dispose.bind(s.origin)
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let disposedTimes = 0
+  const heldOrigin = vi.spyOn(s.origin, 'dispose').mockImplementation(async () => {
+    disposedTimes += 1
+    await real()
+    entered.resolve()
+    await release.promise
+  })
+  let unload: Promise<unknown> | undefined
+  try {
+    unload = s.harness.teamFiber.dispose()
+    await entered.promise
+    expect(s.owners.lookup(s.originKey)?.handle === s.origin, 'with no successor the address still holds the captured entry').toBe(true)
+    release.resolve()
+    await unload
+
+    expect(disposedTimes, 'the same window disposes the captured entry once').toBe(1)
+    expect(s.owners.entries().length, 'with no successor the unload leaves nothing behind').toBe(0)
+    expect(s.harness.ctx.agents.get(s.origin.agent.session.id) === undefined, 'and releases its Agent').toBe(true)
+  } finally {
+    release.resolve()
+    await unload?.catch(() => undefined)
+    heldOrigin.mockRestore()
+  }
+}, 60_000)
