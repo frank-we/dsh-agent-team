@@ -139,8 +139,11 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - Pending/error bookkeeping 只在进程内维护。只有进入 transaction 的 compactions 才会写入 durable Session history，绝不写入 Team ledger。
 - 终止回合的恢复先读 Harness 的结构化失败，再看措辞。稳定的 code 单独决定结果。`RATE_LIMIT` 是 rate limiting，`TRANSPORT`/`TIMEOUT` 是 transient network，显式 429/503 响应是 rate limiting。其他任何 code（quota、auth、context、请求状态）无论 message 写什么都保持 manual。只有无 code 可用的错误才回落到窄 message 签名。
 - `agent/error` 负责终止回合恢复及其连续错误上限。无论走哪条路，失败都保留已记录的 Member diagnostic。
+- 一个 Module 只拥有五个槽——activation、runtime、turn 前取消、capability apply、route pause——按执行地址（Member × Workspace）为键，不按 Member 单键，所以两个地址互不覆盖、每个槽各自清理。roster 与 Human 行读取由 durable Member 行派生的 origin 地址，因此投影、优先级顺序与文案不变；该行其它 diagnostic 仍由各自来源持有。Member 全局退出清该 Member 的全部地址，Host dispose 清整份存储。
+- 生产 caller 与 Human 投影仍只有 origin：第二个地址是 test-owned 的诊断状态输入，绝不代表第二条生产执行；该存储不授予执行，也不缓存 Binding。
 - 只有来自当前执行地址的 error 或 status 边沿才进入该 Member 的恢复 episode：精确的 live handle、已启用且在该处参与的 Member、其 Binding 在该 Agent 的 Session 上处于 active。被取代的一代或另一个 Workspace 发来的边沿不写失败，也不清失败。episode 以该地址为键，所以同一个 Member 的两个地址各自计数、各自武装、各自停止，而 Member 级 stop 清全部；延迟唤醒在真正执行时解析自己那个地址的当时 owner，绝不回退到别的 Workspace。
 - 在任何 `turn/start` 之前被丢弃的 Team 唤醒，是唯一一类背后没有 `agent/error` 的 error diagnostic。当一条 Team 自己的 Inbox 或 recovery 通知在 Agent 开启回合前离开队列、且不是 Host 自己做的替换或 dispose 时，Host 记一条 `runtime` 类 diagnostic，带上 `source: 'agent/inbox/discarded'`、该 Member 的 `sessionId` 和 `occurredAt`。Host 有意替换或拆除的通知不触发任何东西，所以普通的通知替换从不显示 error。被取消的 splice 不带 durable 原因，因此它和所有 runtime diagnostic 一样只在进程内维护。重启后，在下一次唤醒真正运行或再次取消之前什么都不显示。
+- 上述丢弃只有在 Agent 仍持有该 Member 当前执行地址时才记诊断：来自已被取代的一代、其 Binding 已指向后继 Session 的丢弃，什么也不写。
 
 ### 从 Team Session 提交模型选择
 - Team Session 的模型选择只有一个持久目标：Team ledger 里的 Member 记录。Session 自己的 `model/selection` 日志只是派生的回显，绝不构成第二个权威。
