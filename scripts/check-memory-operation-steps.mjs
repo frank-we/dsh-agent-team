@@ -1,0 +1,298 @@
+/**
+ * Operation-step check for the private memory files module.
+ *
+ * WHY A CHECK AND NOT MORE GUARD LINES. An owner-sensitive effect used to be protected by a fence
+ * statement beside it, and a statement can be left out: the earlier fixes added the missing fences,
+ * but nothing stopped the next editor from writing another `await this.#fs.readText(...)` with no
+ * permission read in front of it. The guarantee this module can make is narrower and mechanical:
+ * every owner-sensitive FileSystem call starts inside the one `#step` thunk, whose permission read
+ * is synchronous, and the recovered effect is re-checked before the caller acts on it.
+ *
+ * WHY THE SYNTAX TREE. A text pattern cannot tell a real call from prose that quotes one, and it
+ * cannot tell where an effect starts — an unawaited call starts just as well as an awaited one.
+ *
+ * SCOPE LIMITS, so the rule does not overreach:
+ * - Only this one module is inspected. It is a local engineering constraint on owner-sensitive
+ *   effects in this file, not a whole-repository, OS-level or arbitrary-JavaScript proof.
+ * - Synchronous helpers (`contains`, `processPathFromHostPath`) start no effect and are not inspected.
+ * - The exceptions below are named per method, never "any IO in this method": the canonical writer,
+ *   the roots initialisation, the queue drain and the cleanup each have a real owner of their own and
+ *   cannot be expressed as a step that is rejected after the effect committed.
+ *
+ * Runs standalone: `npm run check:memory-steps` (also part of `npm test`); `--root <dir>` checks
+ * another tree, which is how the fixture tests drive it.
+ */
+import { readFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+
+const args = process.argv.slice(2)
+const rootFlag = args.indexOf('--root')
+const root = rootFlag === -1
+  ? resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  : resolve(args[rootFlag + 1] ?? '.')
+const MODULE = join(root, 'packages', 'agent-team', 'src', 'memory', 'member-memory-files.ts')
+
+/** FileSystem methods that start an effect, and so may only start inside a step. */
+const IO_METHODS = new Set(['resolve', 'stat', 'readText', 'writeText'])
+/** `node:fs/promises` imports that start an effect in this module. */
+const IO_IMPORTS = new Set(['mkdir', 'rm'])
+/** Awaits that are already classified aggregates; each is inspected in its own right. */
+const AGGREGATE_AWAITS = new Set(['#step', '#serial', '#consistentRead', '#fileTarget', '#write'])
+/** Methods whose own effects are classified by ownership rather than by a step. */
+const IO_ALLOWANCE = new Map([
+  ['#rootsFor', new Set(['resolve', 'stat', 'mkdir'])],
+  ['#discard', new Set(['rm'])],
+  ['#write', new Set(['writeText'])],
+])
+
+/** A private identifier's own name: `#fs` and `#step` are compared without the marker. */
+const privateText = name => name.text.replace(/^#/, '')
+
+const nameOf = (member) => {
+  const name = member.name
+  if (name === undefined) return undefined
+  if (ts.isPrivateIdentifier(name)) return `#${privateText(name)}`
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text
+  return undefined
+}
+
+const isThis = node => node !== undefined && node.kind === ts.SyntaxKind.ThisKeyword
+
+/** `this.#fs` — the FileSystem instance this module owns. */
+const isThisFs = (node) => {
+  if (node === undefined || !ts.isPropertyAccessExpression(node)) return false
+  return isThis(node.expression) && ts.isPrivateIdentifier(node.name) && privateText(node.name) === 'fs'
+}
+
+const importedEffects = (source) => {
+  const bindings = new Map()
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement)) continue
+    if (!ts.isStringLiteralLike(statement.moduleSpecifier)) continue
+    if (statement.moduleSpecifier.text !== 'node:fs/promises') continue
+    for (const element of statement.importClause?.namedBindings?.elements ?? []) {
+      const imported = element.propertyName?.text ?? element.name.text
+      if (IO_IMPORTS.has(imported)) bindings.set(element.name.text, imported)
+    }
+  }
+  return bindings
+}
+
+let text
+try {
+  text = await readFile(MODULE, 'utf8')
+} catch (error) {
+  console.error(`Memory operation step check FAILED — cannot read ${relative(root, MODULE)}: ${error.message}`)
+  process.exit(1)
+}
+
+const source = ts.createSourceFile(MODULE, text, ts.ScriptTarget.Latest, /* setParentNodes */ true)
+const lineOf = node => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
+const effects = importedEffects(source)
+
+const violations = []
+const report = (node, message) => violations.push(`${relative(root, MODULE)}:${lineOf(node)} ${message}`)
+
+/** The effect one call starts, or `undefined` when the call starts none. */
+const effectOf = (node) => {
+  if (!ts.isCallExpression(node)) return undefined
+  const callee = node.expression
+  if (ts.isPropertyAccessExpression(callee) && isThisFs(callee.expression) && IO_METHODS.has(callee.name.text)) {
+    return callee.name.text
+  }
+  if (ts.isIdentifier(callee) && effects.has(callee.text)) return effects.get(callee.text)
+  return undefined
+}
+
+const within = (outer, inner) => {
+  if (outer === undefined) return false
+  let found = false
+  const visit = (node) => {
+    if (found || node === undefined) return
+    if (node === inner) {
+      found = true
+      return
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(outer)
+  return found
+}
+
+/** The expression a step thunk hands back, which is where its one effect must start. */
+const returnedExpression = (thunk) => {
+  if (!ts.isBlock(thunk.body)) return thunk.body
+  const last = thunk.body.statements.at(-1)
+  return last !== undefined && ts.isReturnStatement(last) ? last.expression : undefined
+}
+
+/** The aggregate a step may wrap instead of starting an effect of its own. */
+const aggregateCall = (expression) => {
+  if (expression === undefined || !ts.isCallExpression(expression)) return undefined
+  const callee = expression.expression
+  if (!ts.isPropertyAccessExpression(callee) || !isThis(callee.expression)) return undefined
+  if (!ts.isPrivateIdentifier(callee.name)) return undefined
+  const name = `#${privateText(callee.name)}`
+  return AGGREGATE_AWAITS.has(name) || name === '#rootsFor' ? name : undefined
+}
+
+const isAsyncArrow = thunk =>
+  (ts.canHaveModifiers(thunk) ? ts.getModifiers(thunk) ?? [] : [])
+    .some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)
+
+/**
+ * A step's thunk must be a non-async arrow that starts exactly one effect, and
+ * that effect must be the expression it returns. `start()` is a call, not an
+ * effect: the permission read already happened before the thunk ran.
+ */
+const checkStepThunk = (call) => {
+  if (call.arguments.length !== 2) {
+    report(call, 'a step takes the owner and one thunk')
+    return
+  }
+  const thunk = call.arguments[1]
+  if (!ts.isArrowFunction(thunk)) {
+    report(thunk, 'a step takes a thunk so the effect starts after the permission read')
+    return
+  }
+  if (isAsyncArrow(thunk)) {
+    report(thunk, 'the step thunk must not be async: an async thunk can start its effect after the caller recovered')
+  }
+  const started = []
+  const awaited = []
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && effectOf(node) !== undefined) started.push(node)
+    if (ts.isAwaitExpression(node)) awaited.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(thunk.body)
+  for (const node of awaited) report(node, 'the step thunk must not await: it starts one effect and returns it')
+  if (started.length === 0) {
+    if (aggregateCall(returnedExpression(thunk)) === undefined) {
+      report(thunk, 'a step thunk returns one effect or one aggregate call, this one returns neither')
+    }
+    return
+  }
+  if (started.length !== 1) {
+    report(thunk, `a step thunk starts exactly one effect, this one starts ${started.length}`)
+    return
+  }
+  if (!within(returnedExpression(thunk), started[0])) {
+    report(started[0], 'the step thunk must return the effect it starts, not start it beside a return')
+  }
+}
+
+/** `#step` must read permission before the effect and again after it recovered. */
+const checkStepShape = (body) => {
+  const awaits = []
+  const fences = []
+  const visit = (node) => {
+    if (ts.isAwaitExpression(node)) awaits.push(node)
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && isThis(node.expression.expression) && ts.isPrivateIdentifier(node.expression.name)
+      && privateText(node.expression.name) === 'fence') fences.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(body)
+  const start = awaits.find(node => ts.isCallExpression(node.expression)
+    && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'start')
+  if (start === undefined || awaits.length !== 1) {
+    report(body, 'a step awaits its thunk exactly once, as `await start()`')
+    return
+  }
+  if (!fences.some(node => node.getStart(source) < start.getStart(source))) {
+    report(start, 'a step reads permission before it starts the effect')
+  }
+  if (!fences.some(node => node.getStart(source) > start.getEnd())) {
+    report(start, 'a step re-reads permission after the effect recovered')
+  }
+}
+
+const classes = source.statements.filter(ts.isClassDeclaration)
+const owner = classes.find(node => node.name?.text === 'MemberMemoryFiles')
+if (owner === undefined) {
+  console.error(`Memory operation step check FAILED — ${relative(root, MODULE)} declares no MemberMemoryFiles class`)
+  process.exit(1)
+}
+
+for (const member of owner.members) {
+  if (!ts.isMethodDeclaration(member) || member.body === undefined) continue
+  const method = nameOf(member) ?? '<computed>'
+  if (method === '#step') checkStepShape(member.body)
+  const allowance = IO_ALLOWANCE.get(method)
+  let methodEffects = 0
+
+  const visit = (node, inThunk) => {
+    if (ts.isPropertyAccessExpression(node) && isThisFs(node.expression) && IO_METHODS.has(node.name.text)) {
+      const parent = node.parent
+      const isCallee = parent !== undefined && ts.isCallExpression(parent) && parent.expression === node
+      if (!isCallee) report(node, `'${node.name.text}' is taken out of the FileSystem instead of called inside a step`)
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && isThis(node.expression.expression) && ts.isPrivateIdentifier(node.expression.name)
+      && privateText(node.expression.name) === 'step') {
+      checkStepThunk(node)
+    }
+    const effect = effectOf(node)
+    if (effect !== undefined) {
+      methodEffects += 1
+      const allowedByOwner = allowance?.has(effect) === true
+      if (!inThunk && !allowedByOwner) {
+        report(node, `'${effect}' starts outside a step: an owner-sensitive effect starts inside the #step thunk`)
+      }
+      if (allowance !== undefined && !allowedByOwner) {
+        report(node, `'${effect}' is not a classified effect of ${method}`)
+      }
+      if (method === '#rootsFor' && effect === 'readText') {
+        report(node, `'readText' is a private-content read and cannot live in the shared roots initialisation`)
+      }
+      if (method === '#write' && methodEffects > 1) {
+        report(node, 'the canonical writer starts exactly one provider write')
+      }
+    }
+    if (ts.isAwaitExpression(node)) {
+      const awaited = node.expression
+      let target
+      if (ts.isCallExpression(awaited)) {
+        const callee = awaited.expression
+        if (ts.isPropertyAccessExpression(callee)) {
+          if (isThis(callee.expression)) target = `#${privateText(callee.name)}`
+          else if (isThisFs(callee.expression)) target = callee.name.text
+        } else if (ts.isIdentifier(callee)) {
+          target = callee.text
+        }
+      } else if (ts.isPropertyAccessExpression(awaited) && isThis(awaited.expression)) {
+        target = `#${privateText(awaited.name)}`
+      } else if (ts.isIdentifier(awaited)) {
+        target = awaited.text
+      }
+      const classified = AGGREGATE_AWAITS.has(target)
+        || allowance?.has(target) === true
+        || (method === '#rootsFor' && target === '#roots')
+        || (method === '#step' && target === 'start')
+        || (method === '#serial' && target === 'run')
+        || ((method === 'release' || method === 'dispose') && (target === '#queue' || target === '#discard'))
+        || (method === '#write' && target === 'writeText')
+      if (!classified) {
+        report(node, `'await ${target ?? '…'}' is unclassified: await a step, an aggregate, or a named exception`)
+      }
+    }
+    const thunkCall = ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && isThis(node.expression.expression) && ts.isPrivateIdentifier(node.expression.name)
+      && privateText(node.expression.name) === 'step'
+    ts.forEachChild(node, child => visit(child, inThunk || (thunkCall && child === node.arguments[1])))
+  }
+  visit(member.body, false)
+}
+
+if (violations.length > 0) {
+  console.error('Memory operation step check FAILED — every owner-sensitive effect starts inside the #step thunk:\n')
+  for (const violation of violations) console.error(`  ${violation}`)
+  console.error(`\n${violations.length} violation(s) in ${relative(root, MODULE)}.`)
+  console.error('A classified exception is named per method; everything else must run inside a step.')
+  process.exit(1)
+}
+
+console.log(`Memory operation step check OK: ${relative(root, MODULE)} starts every owner-sensitive effect inside #step.`)

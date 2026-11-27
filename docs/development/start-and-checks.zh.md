@@ -31,6 +31,7 @@ npm run typecheck
 npm run check:docs
 npm run check:core-skills
 npm run check:boundaries
+npm run check:memory-steps
 npm run check:versions
 npm run check:facades
 npm test
@@ -50,10 +51,11 @@ git diff --check HEAD
 - `npm run check:docs`：把 [`AGENTS.md`](../AGENTS.md) 的规则变成机械检查。检查六件事。第一，每份维护文档都有双语配对，切换器双向指对。第二，每对文档共享同一标题大纲：标题数量与层级一致。第三，所有相对链接可解析。第四，每个 `#fragment` 都指向目标文档真实存在的标题。第五，没有渲染块超出脚本中记录的单文件上限。第六，两个索引与现存文档集完全一致。同时覆盖四组 README 配对与仓库根的贡献指南配对。仓库根与每个 package 各一份 README，各自使用自己的切换器写法。只改文档时单独跑它即可。`node scripts/check-docs.mjs --budgets` 只打印单文件最长块表，不做判定。
 - `npm run check:core-skills`：把随包 skill 的出厂契约变成机械检查。检查五件事。front matter 的 `name` 与目录同名。`description` 说明真实触发场景。整个 skill 不超过 `scripts/check-core-skills.mjs` 中的审定字符预算。所有相对链接都不越出 skill 目录，安装器只复制该目录。`references/` 下的每个文件都被 `SKILL.md` 链接。
 - `npm run check:boundaries`：把下文的 package 接缝变成机械检查。`packages/*/src/` 下的文件不得用相对 specifier 跨越自己所在的 package 目录，去引用另一个 package。`import type` 豁免。运行时已被擦除。测试文件不在范围内：它们本就要把目录接起来。跨接缝的正确方式是用声明的 subpath，例如 `@contexera/dsh-agent-team/remote`。
+- `npm run check:memory-steps`：把私人记忆文件模块的一条本地规则变成机械检查。owner 敏感的 FileSystem 调用与 `mkdir`／`rm` 只能在唯一的 `#step` thunk 内启动：thunk 之前同步读一次许可，效果恢复之后再读一次。它读语法树而不是文本，注释里引用不安全写法仍合法，未 await 的调用照样被抓；例外按方法点名。这是该模块的约束，不是全仓或 OS 级保证。
 - `npm run check:versions`：把已认证版本一致性变成机械检查。CI tag、setup tag、开发指南、README、架构文档、兼容性基线、bug 报告占位符必须声明同一个 DSH 基线，双语都要。该基线必须是每个 `@deepseek-ai/dsh-*` peer 区间的下界。它只断言互相一致，从不写死版本号。在任何 release lane 上都不用改门。动过任何版本字符串后单独跑它。
 - `npm run check:comments`：把两条注释规则变成机械检查，范围是 `packages/*/src` 与 `scripts/`，排除 `vendor/`。第一，每个 scope 的注释行预算，记录在脚本头部。第二，注释不得引用 `.scratch/`、工作项编号或验收标准：发布包的读者打不开它们，且工作历史不是权威。裸的 `issue #<n>` 可以保留，它指向真实的 GitHub issue；`Task #<n>` 也一样，它是已文档化的 Team 实体。
 - `npm run check:facades`：只比不写。按相邻 Harness checkout 重算 path facades。已提交的 `tsconfig*.json` 或 `.generated-harness` 标记只要与生成结果不同就报错。给 `scripts/sync-paths.mjs` 加了 subpath，就不可能不带上重新生成的 facades。它由 `npm test` 捆绑执行。全新 clone 必须先重新生成 facades，见 [`environments-and-install.zh.md`](./environments-and-install.zh.md)。
-- `npm test`：先生成 Typert、跑 `check:facades`、`check:docs`、`check:core-skills`、`check:boundaries`、`check:versions` 与 `check:comments`。再运行 Vitest。
+- `npm test`：先生成 Typert、跑 `check:facades`、`check:docs`、`check:core-skills`、`check:boundaries`、`check:memory-steps`、`check:versions` 与 `check:comments`。再运行 Vitest。
 - Client 测试台（`packages/client-agent-team/tests/harness.tsx`）会让「渲染中的 shipped slot entry 崩过」的 spec 直接失败。shipped error boundary 会把异常吞掉、只经 `console.error` 报告，没有这道护栏时页面已经消失而套件仍然全绿。该测试台同时补齐 jsdom 缺的浏览器 API（`ResizeObserver`、`document.fonts`）与完整的 `conversation` service 面。缺一个 observable 成员不是「少一个方法」，而是 renderer hook cache 里的 `WeakMap.set(undefined)` 抛错。
 - Vitest 通过 `scripts/isolate-dsh-home.setup.ts` 给每个测试文件一次性 `DSH_HOME`。隔离的是各 Member activation 的 `$DSH_HOME/agent-team/members/member:*` 私有 memory。需要特定 home 的测试自行保存/恢复该变量（见 `member-lifecycle.spec.ts`）。启动不会自动清理账本不认识的 Member 目录。显式 Member remove 才删除该 Member 的私有 memory。介质重置后的旧目录须由操作者手动删除 `member:` 目录。
 - 陈旧的编译产物本身就是一种失败。`npm test` 只刷新 Typert artifacts；各 package 的 `lib/` 下的编译产物——cold-read 或 preset-row 的 spec 经声明 subpath 读到的 schema 与实现——只由 `npm run build` 重建。改动过存储记录形状后，先跑 `npm run build` 再相信 cold-read 或 preset-row 的 spec——读 `lib/` 的是进程外冷读器与 preset row，不是在 Vitest 进程内运行的 spec；跳过它的症状是存储形态的 `DomainError`，那是要靠重建消除的环境状态，不是要追的产品缺陷。

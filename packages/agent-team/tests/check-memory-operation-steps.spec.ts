@@ -1,0 +1,149 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+/**
+ * The step gate reads a real source tree, so it is driven through its own CLI against a fixture
+ * repository. The positive control is the delivered module verbatim, and every negative control
+ * inserts or removes exactly one syntax node in it — a checker that only ever passes would look
+ * identical to one that works, so each refusal also asserts the file and line it names.
+ */
+const run = promisify(execFile)
+const script = fileURLToPath(new URL('../../../scripts/check-memory-operation-steps.mjs', import.meta.url))
+const modulePath = 'packages/agent-team/src/memory/member-memory-files.ts'
+const moduleRelative = modulePath.split('/').join(sep)
+
+let root: string
+let delivered: string
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'memory-operation-steps-'))
+  await mkdir(join(root, 'packages', 'agent-team', 'src', 'memory'), { recursive: true })
+  delivered = await readFile(new URL('../src/memory/member-memory-files.ts', import.meta.url), 'utf8')
+  await source(delivered)
+})
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true })
+})
+
+const source = (text: string): Promise<void> => writeFile(join(root, modulePath), text)
+
+const check = async (at = root): Promise<{ code: number; output: string }> => {
+  try {
+    const { stdout } = await run(process.execPath, [script, '--root', at])
+    return { code: 0, output: stdout }
+  } catch (error) {
+    const failure = error as { code?: number; stderr?: string; stdout?: string }
+    return { code: failure.code ?? -1, output: failure.stderr ?? failure.stdout ?? '' }
+  }
+}
+
+/** Rewrite one anchor of the delivered module and report where a marker inside it landed. */
+const replace = async (anchor: string, replacement: string): Promise<string> => {
+  expect(delivered.split(anchor)).toHaveLength(2)
+  const mutated = delivered.replace(anchor, replacement)
+  await source(mutated)
+  return mutated
+}
+
+const lineOf = (text: string, marker: string): number => {
+  const at = text.indexOf(marker)
+  expect(at).toBeGreaterThanOrEqual(0)
+  return text.slice(0, at).split('\n').length
+}
+
+const STEP_READ = '        : await this.#step(owner, () => this.#fs.readText(target, owner.signal))'
+const STEP_OPEN = `  async #step<T>(owner: MemoryFileOwner, start: () => Promise<T>): Promise<T> {
+    this.#fence(owner)
+    const value = await start()`
+const STEP_CLOSE = `    const value = await start()
+    this.#fence(owner)
+    return value`
+
+describe('memory operation step check', () => {
+  it('accepts the delivered module', async () => {
+    const result = await check()
+    expect(result.code).toBe(0)
+    expect(result.output).toContain(`${moduleRelative} starts every owner-sensitive effect inside #step`)
+  })
+
+  it('accepts a module whose comment quotes an unsafe call', async () => {
+    await source(`${delivered}\n// a note may write \`await this.#fs.readText(target)\` without starting anything\n`)
+    expect(await check()).toMatchObject({ code: 0 })
+  })
+
+  it('refuses a raw await of the same effect', async () => {
+    const mutated = await replace(STEP_READ, '        : await this.#fs.readText(target, owner.signal)')
+    const line = lineOf(mutated, 'await this.#fs.readText(target, owner.signal)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${line}`)
+    expect(result.output).toContain("'readText' starts outside a step")
+  })
+
+  it('refuses the same effect started without await', async () => {
+    const mutated = await replace(STEP_READ, `        : await this.#step(owner, () => {
+          void this.#fs.readText(target, owner.signal)
+          return Promise.resolve(undefined)
+        })`)
+    const line = lineOf(mutated, 'void this.#fs.readText')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${line}`)
+    expect(result.output).toContain('the step thunk must return the effect it starts')
+  })
+
+  it('refuses a step that reads permission only before the effect', async () => {
+    const mutated = await replace(STEP_OPEN, `  async #step<T>(owner: MemoryFileOwner, start: () => Promise<T>): Promise<T> {
+    const value = await start()`)
+    const line = lineOf(mutated, 'const value = await start()')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${line}`)
+    expect(result.output).toContain('reads permission before it starts the effect')
+  })
+
+  it('refuses a step that reads permission only after the effect', async () => {
+    const mutated = await replace(STEP_CLOSE, `    const value = await start()
+    return value`)
+    const line = lineOf(mutated, 'const value = await start()')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${line}`)
+    expect(result.output).toContain('re-reads permission after the effect recovered')
+  })
+
+  it('refuses a private content read added to the shared roots initialisation', async () => {
+    const anchor = '      await mkdir(this.#copiesRoot, { recursive: true })'
+    const mutated = await replace(anchor, `${anchor}
+      await this.#fs.readText(this.#fs as never, undefined)`)
+    const line = lineOf(mutated, 'await this.#fs.readText(this.#fs as never')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${line}`)
+    expect(result.output).toContain("'readText' starts outside a step")
+  })
+
+  it('refuses an alias taken out of the FileSystem', async () => {
+    const anchor = '    const roots = await this.#step(owner, () => this.#rootsFor())'
+    const mutated = await replace(anchor, `    const stolen = this.#fs.readText
+    void stolen
+    const roots = await this.#step(owner, () => this.#rootsFor())`)
+    const line = lineOf(mutated, 'const stolen = this.#fs.readText')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${line}`)
+    expect(result.output).toContain('is taken out of the FileSystem')
+  })
+
+  it('fails on a root that cannot be read', async () => {
+    const result = await check(join(root, 'missing'))
+    expect(result.code).not.toBe(0)
+    expect(result.output).toContain('cannot read')
+  })
+})

@@ -49,6 +49,13 @@ interface Roots {
   readonly copies: FsTarget
 }
 
+class MemoryOperationRevoked extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'MemoryOperationRevoked'
+  }
+}
+
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -90,8 +97,7 @@ export class MemberMemoryFiles {
   async read(filePath: string, owner: MemoryFileOwner): Promise<MemoryFileRead> {
     return await this.#serial(async () => {
       this.#fence(owner)
-      const target = await this.#fileTarget(filePath)
-      this.#fence(owner)
+      const target = await this.#fileTarget(filePath, owner)
       const read = await this.#consistentRead(filePath, target, owner)
       this.#fence(owner)
       return { filePath, revision: read.revision, content: read.content }
@@ -107,7 +113,7 @@ export class MemberMemoryFiles {
       if (!this.#live(owner)) return { kind: 'rejected' as const, reason: 'the caller is no longer current' }
       let target: FsTarget
       try {
-        target = await this.#fileTarget(request.filePath)
+        target = await this.#fileTarget(request.filePath, owner)
       } catch (error) {
         return { kind: 'rejected' as const, reason: describe(error) }
       }
@@ -118,18 +124,16 @@ export class MemberMemoryFiles {
   async checkout(filePath: string, owner: MemoryFileOwner): Promise<MemoryWorkingCopy> {
     return await this.#serial(async () => {
       this.#fence(owner)
-      const target = await this.#fileTarget(filePath)
-      this.#fence(owner)
+      const target = await this.#fileTarget(filePath, owner)
       const read = await this.#consistentRead(filePath, target, owner)
-      this.#fence(owner)
       const directory = join(this.#copiesRoot, `copy-${randomUUID()}`)
       const copyPath = join(directory, 'content')
-      await mkdir(directory, { recursive: true })
-      this.#owned.set(directory, owner.agent)
-      this.#fence(owner)
-      const copyTarget = await this.#fs.resolve(copyPath)
-      this.#fence(owner)
-      await this.#fs.writeText(copyTarget, read.content ?? '')
+      await this.#step(owner, () => {
+        this.#owned.set(directory, owner.agent)
+        return mkdir(directory, { recursive: true })
+      })
+      const copyTarget = await this.#step(owner, () => this.#fs.resolve(copyPath))
+      await this.#step(owner, () => this.#fs.writeText(copyTarget, read.content ?? ''))
       this.#fence(owner)
       const copyRef = `copy:${randomUUID()}`
       this.#copies.set(copyRef, { copyRef, agent: owner.agent, binding: owner.binding,
@@ -149,7 +153,7 @@ export class MemberMemoryFiles {
       if (!this.#live(owner)) return { kind: 'rejected' as const, reason: 'the caller is no longer current' }
       let target: FsTarget
       try {
-        target = await this.#fileTarget(record.filePath)
+        target = await this.#fileTarget(record.filePath, owner)
       } catch (error) {
         return { kind: 'rejected' as const, reason: describe(error) }
       }
@@ -158,8 +162,11 @@ export class MemberMemoryFiles {
       }
       let content: string
       try {
-        content = await this.#fs.readText(record.copyTarget, owner.signal)
+        content = await this.#step(owner, () => this.#fs.readText(record.copyTarget, owner.signal))
       } catch (error) {
+        if (error instanceof MemoryOperationRevoked) {
+          return { kind: 'rejected' as const, reason: error.message }
+        }
         return { kind: 'failed' as const, code: error instanceof FsError ? error.code : 'UNKNOWN',
           effect: 'unknown' as const, reason: describe(error) }
       }
@@ -195,10 +202,28 @@ export class MemberMemoryFiles {
   }
 
   #fence(owner: MemoryFileOwner): void {
-    if (this.#closed) throw new Error('this memory files module is closed')
-    if (this.#released.has(owner.agent)) throw new Error('this Agent was released from the memory files module')
-    if (owner.signal.aborted) throw new Error('the caller was aborted')
-    owner.assertCurrent()
+    if (this.#closed) throw new MemoryOperationRevoked('this memory files module is closed')
+    if (this.#released.has(owner.agent)) throw new MemoryOperationRevoked('this Agent was released from the memory files module')
+    if (owner.signal.aborted) throw new MemoryOperationRevoked('the caller was aborted')
+    try {
+      owner.assertCurrent()
+    } catch (error) {
+      throw new MemoryOperationRevoked('the caller is no longer current', { cause: error })
+    }
+  }
+
+  /**
+   * The one way an owner-sensitive effect may start: the permission is read
+   * synchronously, the thunk then starts exactly that effect, and a recovered
+   * effect is re-checked before the caller may act on it. A step that awaited
+   * outside this shape would let a withdrawn owner start the next effect, so
+   * `scripts/check-memory-operation-steps.mjs` rejects any other spelling.
+   */
+  async #step<T>(owner: MemoryFileOwner, start: () => Promise<T>): Promise<T> {
+    this.#fence(owner)
+    const value = await start()
+    this.#fence(owner)
+    return value
   }
 
   #live(owner: MemoryFileOwner): boolean {
@@ -241,15 +266,15 @@ export class MemberMemoryFiles {
     return await this.#roots
   }
 
-  async #fileTarget(filePath: string): Promise<FsTarget> {
+  async #fileTarget(filePath: string, owner: MemoryFileOwner): Promise<FsTarget> {
     const normalized = normalizeFilePath(filePath)
-    const roots = await this.#rootsFor()
+    const roots = await this.#step(owner, () => this.#rootsFor())
     const absolute = join(this.#canonicalRoot, normalized)
     const mapped = this.#fs.processPathFromHostPath(absolute)
     if (mapped === undefined) {
       throw new Error(`this FileSystem cannot map '${absolute}' into its execution world`)
     }
-    const target = await this.#fs.resolve(mapped)
+    const target = await this.#step(owner, () => this.#fs.resolve(mapped))
     if (!this.#fs.contains(roots.canonical, target)) {
       throw new Error(`memory file path '${filePath}' resolves outside the canonical root`)
     }
@@ -262,12 +287,11 @@ export class MemberMemoryFiles {
     owner: MemoryFileOwner,
   ): Promise<{ readonly revision: MemoryFileRevision; readonly content: string | undefined }> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const before = await this.#fs.stat(target, owner.signal)
-      this.#fence(owner)
-      const content = before === undefined ? undefined : await this.#fs.readText(target, owner.signal)
-      this.#fence(owner)
-      const after = await this.#fs.stat(target, owner.signal)
-      this.#fence(owner)
+      const before = await this.#step(owner, () => this.#fs.stat(target, owner.signal))
+      const content = before === undefined
+        ? undefined
+        : await this.#step(owner, () => this.#fs.readText(target, owner.signal))
+      const after = await this.#step(owner, () => this.#fs.stat(target, owner.signal))
       const revision = revisionOf(before)
       if (isDeepStrictEqual(revision, revisionOf(after))) return { revision, content }
     }

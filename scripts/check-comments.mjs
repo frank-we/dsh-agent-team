@@ -438,11 +438,21 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // unchanged. This entry also re-measures `scripts` at 4143 comment lines, raised
 // from 4133 for the same reason: the row that records a raise is itself a comment
 // in this file. Other scopes are untouched.
+// 2026-11-27 (checked operation steps): the memory files module states one
+// constraint its code cannot show — an owner-sensitive effect starts only inside
+// the `#step` thunk, so the permission read is synchronous, and the recovered
+// effect is re-checked before the caller acts. Re-measuring
+// `packages/agent-team/src` at 6144 comment lines; no one-to-one restatement of
+// code was found. The ceiling is deliberately raised to 6144; counting,
+// traversal, exclusions and citation rules are unchanged. This entry also
+// re-measures `scripts` at 4192 comment lines for the new step checker: its
+// header carries why the rule exists, why it reads the syntax tree, and which
+// per-method exceptions are deliberate. Other scopes are untouched.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6137,
+  'packages/agent-team/src': 6144,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4143,
+  'scripts': 4192,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
