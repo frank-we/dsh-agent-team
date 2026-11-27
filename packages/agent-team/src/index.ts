@@ -38,6 +38,8 @@ import { ToolSourcePool } from './tool-source-pool.ts'
 import { WorkspaceExecutionOwners, type WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import { TEAM_TOOL_SOURCE_ROWS } from './tool-source-rows.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
+import { HostMemoryDelegation } from './memory-host/delegation.ts'
+import type { TeamMemoryRequest, TeamMemoryResult } from './memory/plugin/interface.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
 import { DomainFacility, type Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -688,6 +690,7 @@ export default class AgentTeam extends TypertRemoteService {
   private domain?: Domain<typeof agentTeamDomainSpec>
   private ledger?: AgentTeamLedger
   private readonly executionOwners = new WorkspaceExecutionOwners()
+  private readonly memoryHost: HostMemoryDelegation
   /** Live selection refs let model edits take effect without disposing the Session. */
   private readonly modelSelections = new Map<AgentTeamMemberId, ModelSelectionRef>()
   /** Per-Member route admission state: frozen turn routes, pause diagnostics, and route proofs (M05). */
@@ -921,6 +924,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   constructor(ctx: Context, public config: Config) {
     super(ctx, 'agentTeam')
+    this.memoryHost = new HostMemoryDelegation(ctx)
     this.ctx.inject(['settings'], settingsCtx => {
       settingsCtx.effect(() => settingsCtx.settings.configure({ auto: false }, this.ctx.fiber))
       this.migrateLegacyHostRow()
@@ -1714,6 +1718,10 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** Resolve one exact live Agent to its durable Team Member; forks do not inherit identity. */
+  memoryForAgent(agent: Agent, request: TeamMemoryRequest, signal: AbortSignal): Promise<TeamMemoryResult> {
+    return this.memoryHost.execute(agent, request, signal)
+  }
+
   memberForAgent(agent: Agent): AgentTeamAgentMember | undefined {
     const entry = this.executionOwners.forAgent(agent)
     return entry === undefined ? undefined : this.requireLedger().getMember(entry.key.memberId)
@@ -5042,6 +5050,12 @@ export default class AgentTeam extends TypertRemoteService {
       }
       const step = this.originTransitionOf(member.memberId, member.workspaceId, source)
       this.executionOwners.install(key, created)
+      if (this.memoryHost.runtime() !== undefined) {
+        const activated = created.agent
+        await this.memoryHost.install(activated).catch(error => {
+          this.ctx.logger.warn(`agent-team: private memory did not install for ${this.memberScope(member.memberId, activated.id)}: ${(error as Error).message}`)
+        })
+      }
       this.optionalTools.schedule(member.memberId)
       this.memberIdle.status(member.memberId, created.agent.status, Date.now())
       this.modelSelections.set(member.memberId, selectionRef)
@@ -6024,8 +6038,9 @@ export default class AgentTeam extends TypertRemoteService {
    * a Session down discards whatever it had queued, which must not be read as a
    * pre-turn cancellation of work the Member never refused.
    */
-  private disposeWithWakeGuard(handle: AgentHandle): Promise<void> {
+  private async disposeWithWakeGuard(handle: AgentHandle): Promise<void> {
     this.expectPendingTeamWakes(handle.agent)
+    if (this.memoryHost.runtime() !== undefined) await this.memoryHost.release(handle.agent).catch(() => {})
     return handle.dispose()
   }
 
