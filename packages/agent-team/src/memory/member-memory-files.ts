@@ -126,6 +126,7 @@ export class MemberMemoryFiles {
       const copyPath = join(directory, 'content')
       await mkdir(directory, { recursive: true })
       this.#owned.set(directory, owner.agent)
+      this.#fence(owner)
       const copyTarget = await this.#fs.resolve(copyPath)
       this.#fence(owner)
       await this.#fs.writeText(copyTarget, read.content ?? '')
@@ -151,6 +152,9 @@ export class MemberMemoryFiles {
         target = await this.#fileTarget(record.filePath)
       } catch (error) {
         return { kind: 'rejected' as const, reason: describe(error) }
+      }
+      if (!this.#usable(copyRef, record, owner)) {
+        return { kind: 'rejected' as const, reason: 'the caller is no longer current' }
       }
       let content: string
       try {
