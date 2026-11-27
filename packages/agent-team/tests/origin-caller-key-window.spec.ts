@@ -345,3 +345,39 @@ it('W4: the Held review qualifies with its caller coordinates instead of re-deri
   expect(explicitReads.every(read => read.workspaceId === String(s.fixture.key.workspaceId)),
     'the explicit reader is asked for the Member captured Workspace, not for whatever the row says now').toBe(true)
 }, 60_000)
+
+it('W5: the recovery read and flush qualify through the explicit reader with the captured address', async () => {
+  const s = await subject('recovery-explicit')
+  const originReads: string[][] = []
+  const explicitReads: Array<{ workspaceId: string }> = []
+  const realOrigin = s.host.currentOriginBindingFor.bind(s.host)
+  const realExplicit = s.host.currentWorkspaceBindingFor.bind(s.host)
+  const closureNames = ['recoverNotificationBookkeeping', 'verifyRecoveryDurability', 'eligibleToRead', 'superseded', 'ownerQualified']
+  s.host.currentOriginBindingFor = (memberId: AgentTeamMemberId, session: unknown, expected?: unknown) => {
+    const frames = framesOf()
+    if (frames.some(name => closureNames.includes(name))) originReads.push(frames)
+    return realOrigin(memberId, session, expected)
+  }
+  s.host.currentWorkspaceBindingFor = (memberId: AgentTeamMemberId, workspaceId: WorkspaceId, session: unknown, expected?: unknown) => {
+    explicitReads.push({ workspaceId: String(workspaceId) })
+    return realExplicit(memberId, workspaceId, session, expected)
+  }
+  let state: string | undefined
+  let availability: string | undefined
+  try {
+    const recovery = await s.team.recoverMember({
+      requestId: requestId('recovery-explicit-recover'), workspaceId: s.fixture.key.workspaceId, memberId: s.memberId,
+    })
+    state = recovery.status.member.state
+    availability = recovery.status.availability
+  } finally {
+    s.host.currentOriginBindingFor = realOrigin
+    s.host.currentWorkspaceBindingFor = realExplicit
+  }
+  expect(state === 'enabled' && availability === 'active', 'the legal recovery completes').toBe(true)
+  expect(explicitReads.length, 'the explicit reader really answers inside these windows').toBeGreaterThan(0)
+  expect(explicitReads.every(read => read.workspaceId === String(s.fixture.key.workspaceId)),
+    'the explicit reader is asked for the Member captured Workspace').toBe(true)
+  expect(originReads.length,
+    'no recovery qualification re-derives the origin address through the origin reader').toBe(0)
+}, 60_000)
