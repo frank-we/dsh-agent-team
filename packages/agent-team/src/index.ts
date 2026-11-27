@@ -2302,7 +2302,7 @@ export default class AgentTeam extends TypertRemoteService {
       await this.retireMemberGeneration(key, live, live.agent.id)
     }
     await this.archiveRetiredSession(transition.previousSessionId)
-    if (this.handles.get(key.memberId) === undefined) {
+    if (this.executionHandleFor(key) === undefined) {
       await this.activateMember(member, undefined, options?.knownSessions, options?.forkedFrom)
     }
   }
@@ -3655,7 +3655,7 @@ export default class AgentTeam extends TypertRemoteService {
     // Re-read after every wait: a swap or a dispose may have replaced the Agent,
     // and compacting a retiring Session would append a `compaction/start` to a
     // log whose writer is being released.
-    if (this.retiringAgents.has(agent) || (memberKey !== undefined && this.executionHandleFor(memberKey)?.agent !== agent)) return
+    if (this.retiringAgents.has(agent) || memberKey === undefined || this.executionHandleFor(memberKey)?.agent !== agent) return
     const result = await engine.compactNow(agent, this.shutdownController.signal)
     if (result === null) {
       this.ctx.logger.info(`agent-team: ${this.memberScope(memberId, agent.id)} had no compactable range at its acceptance boundary`)
