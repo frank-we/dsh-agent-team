@@ -148,6 +148,17 @@ describe('Agent Team member-private skills', () => {
     // The craft states the boundary the persona only points at.
     expect(loaded?.content).toContain('past 16 KiB the index is not injected at all')
     expect(loaded?.content).toContain('Demote, do not delete')
+    // The craft routes the write the same way the persona does. Without this the
+    // skill still reads as "the file is the truth", which 37 now refuses.
+    expect(loaded?.content).toContain('## Reading and writing')
+    expect(loaded?.content).not.toContain('normal filesystem tools')
+    for (const token of ['team_memory', 'revision', 'baseVersion', 'copyRef', 'copyPath']) {
+      expect(loaded?.content, `the skill no longer names "${token}"`).toContain(token)
+    }
+    expect(loaded?.content).toContain('`action: read` with `filePath`')
+    expect(loaded?.content).toContain('`action: commit` writes new `content` against the `baseVersion`')
+    expect(loaded?.content).toContain('`action: checkout` stages a private working copy')
+    expect(loaded?.content).toContain('`action: publish` with that `copyRef`')
   })
 
   it('ships the bundled team-domain-model as stable rules without current state', async () => {
