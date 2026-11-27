@@ -662,6 +662,13 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+const unqualifiedExecution = 'Agent no longer holds the current execution Binding of its Member'
+
+interface TeamMessageCall {
+  readonly actor: AgentTeamMemberActor
+  readonly assertCurrent: () => void
+}
+
 export default class AgentTeam extends TypertRemoteService {
   static Config = TEAM_HOST_ROW_SETTINGS_SCHEMA
   static inject = [
@@ -3389,12 +3396,14 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Agent-only start of a discussion or Task Thread; Project owners only. */
   async startThreadForAgent(agent: Agent, request: AgentTeamStartThreadRequest): Promise<AgentTeamStartThreadResult> {
-    return this.startThreadAs(this.memberCall(agent, request.workspaceId), request)
+    const call = this.messageCall(agent, request.workspaceId)
+    return this.startThreadAs(call.actor, request, call.assertCurrent)
   }
 
   /** Agent-only Main stream Message. */
   async postMainMessageForAgent(agent: Agent, request: AgentTeamPostMainMessageRequest): Promise<AgentTeamPostMainMessageResult> {
-    return this.postMainMessageAs(this.memberCall(agent, request.workspaceId), request)
+    const call = this.messageCall(agent, request.workspaceId)
+    return this.postMainMessageAs(call.actor, request, call.assertCurrent)
   }
 
   /** Agent-only Main stream read; a read with nothing to acknowledge commits nothing. */
@@ -3439,7 +3448,8 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Agent-only existing-Thread reply. */
   async replyForAgent(agent: Agent, request: AgentTeamReplyRequest): Promise<AgentTeamReplyResult> {
-    return this.replyAs(this.memberCall(agent, request.workspaceId), request)
+    const call = this.messageCall(agent, request.workspaceId)
+    return this.replyAs(call.actor, request, call.assertCurrent)
   }
 
   /** Read one Message back verbatim, for the reader that has to answer it. */
@@ -4510,8 +4520,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Shared append envelope for both message commits: resolve uploads, append through the chosen ledger method, emit the committed receipt,
-   * and on failure drop the cache entries this attempt prepared. Keeping the order here once stops send and reply from drifting.
+   * Shared append envelope for both message commits: resolve uploads, re-check the Member call's own captured execution, append through the chosen ledger method, emit the committed receipt, and on failure drop the cache entries this attempt prepared. Keeping the order here once stops send and reply from drifting.
    */
   private async commitMessageAs<
     Req extends { readonly requestId: AgentTeamRequestId; readonly body: string; readonly attachmentPaths?: readonly string[] | undefined },
@@ -4520,9 +4529,11 @@ export default class AgentTeam extends TypertRemoteService {
     actor: AgentTeamHumanActor | AgentTeamMemberActor,
     request: Req,
     commit: (authorized: Req & { readonly actor: AgentTeamHumanActor | AgentTeamMemberActor; readonly body: string; readonly resolvedAttachments?: readonly AgentTeamMessageAttachment[] }) => Promise<{ readonly committed: boolean; readonly value: Res }>,
+    assertCurrent?: () => void,
   ): Promise<Res> {
     try {
       const metadata = await this.resolveMessageAttachments(request)
+      assertCurrent?.()
       const result = await commit({
         ...request, body: this.appendAttachmentLines(request.body, metadata),
         ...(metadata.length === 0 ? {} : { resolvedAttachments: metadata }),
@@ -4536,12 +4547,12 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  private startThreadAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamStartThreadRequest): Promise<AgentTeamStartThreadResult> {
-    return this.commitMessageAs(actor, request, authorized => this.requireLedger().startThread(authorized))
+  private startThreadAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamStartThreadRequest, assertCurrent?: () => void): Promise<AgentTeamStartThreadResult> {
+    return this.commitMessageAs(actor, request, authorized => this.requireLedger().startThread(authorized), assertCurrent)
   }
 
-  private postMainMessageAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamPostMainMessageRequest): Promise<AgentTeamPostMainMessageResult> {
-    return this.commitMessageAs(actor, request, authorized => this.requireLedger().postMainMessage(authorized))
+  private postMainMessageAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamPostMainMessageRequest, assertCurrent?: () => void): Promise<AgentTeamPostMainMessageResult> {
+    return this.commitMessageAs(actor, request, authorized => this.requireLedger().postMainMessage(authorized), assertCurrent)
   }
 
   private async readMainStreamAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamMainStreamReadRequest): Promise<AgentTeamMainStreamReadResult> {
@@ -4556,13 +4567,13 @@ export default class AgentTeam extends TypertRemoteService {
     return this.requireLedger().readMessage(actor, request)
   }
 
-  private replyAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamReplyRequest): Promise<AgentTeamReplyResult> {
-    return this.commitMessageAs(actor, request, authorized => this.requireLedger().reply(authorized))
+  private replyAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamReplyRequest, assertCurrent?: () => void): Promise<AgentTeamReplyResult> {
+    return this.commitMessageAs(actor, request, authorized => this.requireLedger().reply(authorized), assertCurrent)
   }
 
   /**
-   * After a failed message or reply attempt, remove the request-stable cache copies it could have prepared unless a committed Message references them.
-   * The ledger's reference set is the guard; uploads are untouched (the GC owns unreferenced ones). Cleanup failures are logged and never mask the original error.
+   * After a failed message or reply attempt, remove the request-stable cache copies it could have prepared unless a committed Message references them. The ledger's
+   * reference set is the guard; uploads are untouched (the GC owns unreferenced ones). Cleanup failures are logged and never mask the original error.
    */
   private async dropUnreferencedPrepared(request: { readonly requestId: AgentTeamRequestId; readonly attachmentPaths?: readonly string[] | undefined }, cause: unknown): Promise<void> {
     const prepared = (request.attachmentPaths ?? []).map((_, index) => pathAttachmentId(request.requestId, index))
@@ -4591,6 +4602,33 @@ export default class AgentTeam extends TypertRemoteService {
     return agentTeamHumanActor()
   }
 
+  /** One Member message call: the entrance below, plus the exact entry and full Binding it saw, so a commit that starts after preparation is still this call's. */
+  private messageCall(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId']): TeamMessageCall {
+    const actor = this.memberCall(agent, workspaceId)
+    const entry = this.executionOwners.forAgent(agent)
+    if (entry === undefined) throw new Error('Agent is not an active Team Member')
+    const expected = this.currentWorkspaceBindingFor(entry.key.memberId, entry.key.workspaceId, agent.session.id)
+    if (expected === undefined) throw new Error(unqualifiedExecution)
+    const { key, handle } = entry
+    return {
+      actor,
+      assertCurrent: () => {
+        this.requireAccepting()
+        this.requireWorkspace(workspaceId)
+        const current = this.executionOwners.forAgent(agent)
+        if (current === undefined) throw new Error('Agent is not an active Team Member')
+        if (current.key.memberId !== key.memberId || current.key.workspaceId !== key.workspaceId || current.handle !== handle) {
+          throw new Error(unqualifiedExecution)
+        }
+        this.requireCurrentExecution(agent)
+        if (this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, expected) === undefined) {
+          throw new Error(unqualifiedExecution)
+        }
+        this.requireAgentWorkspace(actor, workspaceId)
+      },
+    }
+  }
+
   /** Fence one Member call: accepting Host, the current execution Binding of the entry holding this Agent, matching Workspace participation. */
   private memberCall(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId']): AgentTeamMemberActor {
     this.requireAccepting()
@@ -4605,7 +4643,7 @@ export default class AgentTeam extends TypertRemoteService {
   private requireCurrentExecution(agent: Agent): void {
     const entry = this.executionOwners.forAgent(agent)
     if (entry === undefined) throw new Error('Agent is not an active Team Member')
-    const unqualified = 'Agent no longer holds the current execution Binding of its Member'
+    const unqualified = unqualifiedExecution
     // Origin-only: this entry must be the very handle the Host files under the Member's origin key.
     if (this.executionHandleFor(entry.key) !== entry.handle) throw new Error(unqualified)
     if (entry.handle.agent !== agent || this.retiringAgents.has(agent)) throw new Error(unqualified)
