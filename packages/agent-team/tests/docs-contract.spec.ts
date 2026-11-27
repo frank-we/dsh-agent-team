@@ -97,14 +97,22 @@ describe('maintained documents match the shipped memory contract', () => {
   })
 
   it('M12-3: both documentation indexes and the Chinese preset page agree on nine', async () => {
-    for (const name of ['README.md', 'architecture/README.md', 'team-collaboration/README.md']) {
+    // Every place that states the count, counted rather than searched: the index page states it twice, so a
+    // `toContain` would still pass after one of the two lost its number. "Not wrong" includes "not said",
+    // and "said somewhere" includes "said once where it used to say it twice".
+    const stated = { 'README.md': 2, 'architecture/README.md': 1, 'team-collaboration/README.md': 1 } as const
+    for (const [name, expected] of Object.entries(stated)) {
       const text = await doc(name)
       expect(text, `M12-3: ${name} still says eight`).not.toMatch(/\b(seven|eight) model-facing tools\b/)
+      expect(text.match(/nine model-facing tools/g)?.length, `M12-3: ${name} states nine in every sentence that carries the count`)
+        .toBe(expected)
     }
-    for (const name of ['README.zh.md', 'architecture/README.zh.md', 'team-collaboration/README.zh.md']) {
+    const statedZh = { 'README.zh.md': 2, 'architecture/README.zh.md': 1, 'team-collaboration/README.zh.md': 1 } as const
+    for (const [name, expected] of Object.entries(statedZh)) {
       const text = await doc(name)
       expect(text, `M12-3: ${name} still says seven`).not.toContain('七个 model-facing')
-      expect(text, `M12-3: ${name} states nine`).toContain('九个 model-facing')
+      expect(text.match(/九个 model-facing/g)?.length, `M12-3: ${name} states nine in every sentence that carries the count`)
+        .toBe(expected)
     }
     // The Chinese preset page drifted on its own once already; it carries the count and the position.
     const presetZh = await doc('architecture/tools-and-preset.zh.md')
