@@ -5568,11 +5568,20 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  /** The addresses one committed operation's facts belong to for one affected Member: its own Workspace when it names one, else the address that Member executes in. */
+  /** The addresses one committed operation's facts belong to for one affected Member: its own Workspace when it names one, a control receipt's own source address, else the address that Member executes in. */
   private notificationSourceKeys(operation: AgentTeamOperation, memberId: AgentTeamMemberId): readonly WorkspaceExecutionKey[] {
     const data = operation.data as { readonly workspaceId?: WorkspaceId; readonly binding?: AgentTeamWorkspaceExecutionBinding }
     const workspaceId = data.workspaceId ?? data.binding?.workspaceId
     if (workspaceId !== undefined) return [Object.freeze({ memberId, workspaceId })]
+    if (operation.kind === 'team/control-read') {
+      const facts = [...(operation.data.inbox.control?.added ?? []), ...(operation.data.inbox.control?.removed ?? [])]
+      const keys = new Map<WorkspaceId, WorkspaceExecutionKey>()
+      for (const fact of facts) {
+        if (fact.memberId !== memberId) continue
+        keys.set(fact.workspaceId, Object.freeze({ memberId, workspaceId: fact.workspaceId }))
+      }
+      return Object.freeze([...keys.values()])
+    }
     const origin = this.originExecutionKeyFor(memberId)
     return origin === undefined ? [] : [origin]
   }

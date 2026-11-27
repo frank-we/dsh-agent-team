@@ -271,3 +271,24 @@ for (const cross of [false, true] as const) {
     expect(w.binding(), 'the recovery did not move the A Binding').toEqual(binding)
   })
 }
+
+it('a B fact cannot touch the delivery bookkeeping A already holds', async () => {
+  const w = await world()
+  // A first earns real bookkeeping of its own: one legal notice, with whatever
+  // coverage/attempt state that leaves behind.
+  await w.post(false, 'main', 'A_WARMUP_TOKEN')
+  await w.settle()
+  const warm = w.counters()
+  const warmNotices = w.notices().length
+  const before = w.adapter.requests.length
+
+  // Now a B fact arrives while B has no execution at all.
+  const sent = await w.post(true, 'main', 'B_TOUCH_TOKEN')
+  await w.settle()
+
+  expect(w.counters(), 'the B fact does not consume or add A bookkeeping').toEqual(warm)
+  expect(w.notices().slice(warmNotices), 'and presents no notice to A').toEqual([])
+  expect(w.adapter.requests.slice(before).map(request => String(request.sessionId)),
+    'and wakes no A request').toEqual([])
+  expect(w.debt(sent), 'the B fact stays owed').toBe(1)
+})
