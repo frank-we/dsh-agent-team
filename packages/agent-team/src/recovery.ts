@@ -1,4 +1,6 @@
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamMemberId } from './types.ts'
+import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 
 /** Error families automatic recovery may act on. Classification uses the Harness's structured data first (stable code, then HTTP status); only an error with no usable code falls back to conservative string signatures. Any other structured code without a 429/503 status (provider, credential, quota, context, or request state) stays manual, as does unstructured wording matching neither signature. */
 export type RecoverableErrorKind = 'transient network' | 'rate limiting'
@@ -67,11 +69,11 @@ export type RecoveryClearReason =
   | 'manual'
   | 'host-disposed'
 
-/** One observable step of a Member's automatic recovery. Every decision is reported because none is reconstructible from `agent/error` events alone: terminal errors cancel pending wakeups, stood-down episodes suppress later ones, and a wake with a missing target ends tracking silently. */
+/** One observable step of one execution address's automatic recovery. Every decision is reported because none is reconstructible from `agent/error` events alone: terminal errors cancel pending wakeups, stood-down episodes suppress later ones, and a wake with a missing target ends tracking silently. */
 export type RecoveryFact =
   | {
       readonly kind: 'scheduled'
-      readonly memberId: AgentTeamMemberId
+      readonly key: WorkspaceExecutionKey
       readonly errorKind: RecoverableErrorKind
       readonly consecutiveFailures: number
       readonly maxConsecutiveErrors: number
@@ -79,19 +81,19 @@ export type RecoveryFact =
     }
   | {
       readonly kind: 'woke'
-      readonly memberId: AgentTeamMemberId
+      readonly key: WorkspaceExecutionKey
       readonly consecutiveFailures: number
     }
   | {
       readonly kind: 'stood-down'
-      readonly memberId: AgentTeamMemberId
+      readonly key: WorkspaceExecutionKey
       readonly errorKind: RecoverableErrorKind
       readonly consecutiveFailures: number
       readonly maxConsecutiveErrors: number
     }
   | {
       readonly kind: 'cleared'
-      readonly memberId: AgentTeamMemberId
+      readonly key: WorkspaceExecutionKey
       readonly reason: RecoveryClearReason
       readonly consecutiveFailures: number
       /** Wakeups the clear cancelled; with `stoodDown` this is what a silent stop would have hidden. */
@@ -102,8 +104,8 @@ export type RecoveryFact =
     }
 
 export interface RecoveryCoordinatorOptions {
-  /** Performs a delayed recovery wakeup; throwing means the Member is gone and tracking stops. */
-  readonly wake: (memberId: AgentTeamMemberId) => void
+  /** Performs a delayed wakeup for the address the episode was opened for; throwing means that address cannot run and tracking stops. */
+  readonly wake: (key: WorkspaceExecutionKey) => void
   /** Every recovery state change, once per change: the only way a decision here leaves the coordinator. */
   readonly report?: (fact: RecoveryFact) => void
   /** Delay between a recoverable error and its automatic recovery wakeup. */
@@ -121,9 +123,9 @@ interface EpisodeState {
 export const RECOVERY_DELAY_MS = 120_000
 export const RECOVERY_MAX_CONSECUTIVE_ERRORS = 3
 
-/** Per-member automatic recovery episodes. An episode is every recoverable `agent/error` until a clean turn end, regardless of text or family; each of the first two occurrences schedules its own wakeup. */
+/** Per-address automatic recovery episodes. An episode is every recoverable `agent/error` from one execution address until a clean turn end, regardless of text or family; each of the first two occurrences schedules its own wakeup. */
 export class RecoveryCoordinator {
-  private readonly episodes = new Map<AgentTeamMemberId, EpisodeState>()
+  private readonly episodes = new Map<AgentTeamMemberId, Map<WorkspaceId, EpisodeState>>()
   private readonly wake: RecoveryCoordinatorOptions['wake']
   private readonly report: RecoveryCoordinatorOptions['report']
   private readonly delayMs: number
@@ -136,19 +138,21 @@ export class RecoveryCoordinator {
     this.maxConsecutiveErrors = options.maxConsecutiveErrors ?? RECOVERY_MAX_CONSECUTIVE_ERRORS
   }
 
-  /** Observe one `agent/error` occurrence for a Member; `error` is the raw event payload. */
-  onError(memberId: AgentTeamMemberId, error: unknown): void {
+  /** Observe one `agent/error` occurrence for one execution address; `error` is the raw event payload. */
+  onError(key: WorkspaceExecutionKey, error: unknown): void {
     const errorKind = classifyRecoverableError(error)
     if (errorKind === undefined) {
       // A non-recoverable failure cancels anything pending: retrying cannot help.
-      this.stopTracking(memberId, 'non-recoverable')
+      this.stopTracking(key, 'non-recoverable')
       return
     }
 
-    let episode = this.episodes.get(memberId)
+    const byWorkspace = this.episodes.get(key.memberId) ?? new Map<WorkspaceId, EpisodeState>()
+    let episode = byWorkspace.get(key.workspaceId)
     if (episode === undefined) {
       episode = { consecutiveFailures: 0, timers: new Set() }
-      this.episodes.set(memberId, episode)
+      byWorkspace.set(key.workspaceId, episode)
+      this.episodes.set(key.memberId, byWorkspace)
     }
     if (episode.stoodDown === true) return
 
@@ -157,7 +161,7 @@ export class RecoveryCoordinator {
       this.cancelTimers(episode)
       episode.stoodDown = true
       this.emit({
-        kind: 'stood-down', memberId, errorKind,
+        kind: 'stood-down', key, errorKind,
         consecutiveFailures: episode.consecutiveFailures, maxConsecutiveErrors: this.maxConsecutiveErrors,
       })
       return
@@ -165,36 +169,38 @@ export class RecoveryCoordinator {
 
     const timer = setTimeout(() => {
       episode!.timers.delete(timer)
-      this.emit({ kind: 'woke', memberId, consecutiveFailures: episode!.consecutiveFailures })
+      this.emit({ kind: 'woke', key, consecutiveFailures: episode!.consecutiveFailures })
       try {
-        this.wake(memberId)
+        this.wake(key)
       } catch (error) {
         // The target is gone: the operator gets the reason instead of a silent
         // end, and the message is the only part of the failure worth keeping.
-        this.stopTracking(memberId, 'wake-failed', failureDetail(error))
+        this.stopTracking(key, 'wake-failed', failureDetail(error))
       }
     }, this.delayMs)
     episode.timers.add(timer)
     this.emit({
-      kind: 'scheduled', memberId, errorKind,
+      kind: 'scheduled', key, errorKind,
       consecutiveFailures: episode.consecutiveFailures, maxConsecutiveErrors: this.maxConsecutiveErrors, delayMs: this.delayMs,
     })
   }
 
-  /** A turn ended cleanly (running→idle without an error): the episode is over. */
-  onCleanTurnEnd(memberId: AgentTeamMemberId): void {
-    this.stopTracking(memberId, 'clean-turn')
+  /** A turn ended cleanly (running→idle without an error): the address's episode is over. */
+  onCleanTurnEnd(key: WorkspaceExecutionKey): void {
+    this.stopTracking(key, 'clean-turn')
   }
 
-  /** End one Member's episode; `reason` says who ended it, and only a live episode reports. */
-  stopTracking(memberId: AgentTeamMemberId, reason: RecoveryClearReason, detail?: string): void {
-    const episode = this.episodes.get(memberId)
-    if (episode === undefined) return
+  /** End one address's episode; `reason` says who ended it, and only a live episode reports. */
+  stopTracking(key: WorkspaceExecutionKey, reason: RecoveryClearReason, detail?: string): void {
+    const byWorkspace = this.episodes.get(key.memberId)
+    const episode = byWorkspace?.get(key.workspaceId)
+    if (byWorkspace === undefined || episode === undefined) return
     const pendingWakes = episode.timers.size
     this.cancelTimers(episode)
-    this.episodes.delete(memberId)
+    byWorkspace.delete(key.workspaceId)
+    if (byWorkspace.size === 0) this.episodes.delete(key.memberId)
     this.emit({
-      kind: 'cleared', memberId, reason,
+      kind: 'cleared', key, reason,
       consecutiveFailures: episode.consecutiveFailures,
       pendingWakes,
       stoodDown: episode.stoodDown === true,
@@ -202,10 +208,19 @@ export class RecoveryCoordinator {
     })
   }
 
-  dispose(): void {
+  /** End every address one Member owns; the Member-level stops (leave, suspend, archive, remove) name the Member, not an address. */
+  stopMember(memberId: AgentTeamMemberId, reason: RecoveryClearReason): void {
+    const byWorkspace = this.episodes.get(memberId)
+    if (byWorkspace === undefined) return
     // Snapshot first: `stopTracking` deletes the entry it clears, and each
-    // Member's clear must be reported before the next one is visited.
-    for (const memberId of Array.from(this.episodes.keys())) this.stopTracking(memberId, 'host-disposed')
+    // address's clear must be reported before the next one is visited.
+    for (const workspaceId of Array.from(byWorkspace.keys())) this.stopTracking({ memberId, workspaceId }, reason)
+  }
+
+  dispose(): void {
+    // Snapshot first, for the same reason `stopMember` does: every address is
+    // reported before the map it lives in is emptied.
+    for (const memberId of Array.from(this.episodes.keys())) this.stopMember(memberId, 'host-disposed')
   }
 
   private emit(fact: RecoveryFact): void {
