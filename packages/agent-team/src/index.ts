@@ -1387,8 +1387,9 @@ export default class AgentTeam extends TypertRemoteService {
         // in-flight confirmation so no result is left unowned at unload. Their
         // own guards decide what a settled result may still write.
         await Promise.all([...this.recoveryEffects].map(promise => promise.catch(() => {})))
-        await Promise.all([...this.executionOwners.entries()].map(entry => this.disposeWithWakeGuard(entry.handle)))
-        for (const entry of this.executionOwners.entries()) this.executionOwners.removeExact(entry.key, entry.handle)
+        const owned = this.executionOwners.entries()
+        await Promise.all(owned.map(entry => this.disposeWithWakeGuard(entry.handle)))
+        for (const entry of owned) this.executionOwners.removeExact(entry.key, entry.handle)
         await this.optionalTools.dispose()
         await this.toolSourceInitialization?.catch(() => {})
         await this.toolSourcePool.dispose()
