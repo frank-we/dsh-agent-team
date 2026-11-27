@@ -106,4 +106,45 @@ describe('memory-host qualification: exact Agent to Team memory target', () => {
       await world.dispose()
     }
   }, 60_000)
+
+  it('Q1b: shellHome is the value injected at construction, not a constant', async () => {
+    const world = await memoryPluginWorld()
+    try {
+      const port = new HostMemoryQualification(world.boot.ctx, {
+        submissionTool: 'team_memory',
+        shellHome: () => '/tmp/probe-home',
+      })
+      const target = port.qualify(world.agentA)
+      expect(target, 'Q1b: the Agent still qualifies with an injected home').toBeDefined()
+      // A value, not a shape: 37's target recognition resolves `~/…` against exactly this string.
+      expect(target!.shellHome).toBe('/tmp/probe-home')
+    } finally {
+      await world.dispose()
+    }
+  }, 60_000)
+
+  it('Q2b: a retired Binding qualifies as undefined and never throws', async () => {
+    const world = await memoryPluginWorld()
+    try {
+      const host = world.boot.ctx.agentTeam
+      const port = new HostMemoryQualification(world.boot.ctx, { submissionTool: 'team_memory' })
+      const member = host.memberForAgent(world.agentA)!
+      const binding = host.executionBinding(member.memberId, member.workspaceId)!
+      expect(port.qualify(world.agentA), 'Q2b: the Agent qualifies before retirement').toBeDefined()
+
+      await host['ledger']!.retireExecutionBinding({
+        requestId: requestId('memory-qualification-retire'),
+        actor: agentTeamHostActor(),
+        memberId: member.memberId,
+        workspaceId: member.workspaceId,
+        expectedSessionId: binding.currentSessionId,
+        expectedGeneration: binding.generation,
+      })
+      expect(host.executionBinding(member.memberId, member.workspaceId)!.state).toBe('retired')
+      // A retired Binding is a refusal by value, on its own branch of #capture.
+      expect(port.qualify(world.agentA)).toBeUndefined()
+    } finally {
+      await world.dispose()
+    }
+  }, 60_000)
 })
