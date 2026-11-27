@@ -6270,18 +6270,16 @@ export default class AgentTeam extends TypertRemoteService {
 
   private async disposeMemberSession(memberId: AgentTeamMemberId, member: Pick<AgentTeamAgentMember, 'memberId' | 'sessionId'>): Promise<void> {
     this.clearMemberRecoveryState(member)
-    const key = this.originExecutionKeyFor(memberId)
-    const handle = key === undefined ? undefined : this.executionHandleFor(key)
-    if (key !== undefined && handle !== undefined) {
+    // Every address this Member owns leaves here, not only the origin one: an exit
+    // that released a single address would strand the other entry with its Agent live.
+    for (const entry of this.executionOwners.entries(memberId)) {
       // Disposal cancels the Member's turn and then waits for the Agent to
       // quiesce, session write path included: that is external execution, not
       // the Member's own turn, so it logs under its own stage.
       await this.waitLogged('wait-external', { label: this.memberLabel(memberId), sessionId: member.sessionId },
         'for the Agent to release its Session write path',
-        () => this.disposeWithWakeGuard(handle))
-      // Only the handle this call actually disposed leaves; the enumerating sweep that
-      // releases every owned key is the storage switch's job, not this one's.
-      this.removeExecutionHandleExact(key, handle)
+        () => this.disposeWithWakeGuard(entry.handle))
+      this.executionOwners.removeExact(entry.key, entry.handle)
     }
     this.modelSelections.delete(memberId)
     this.routeAdmissions.delete(memberId)
