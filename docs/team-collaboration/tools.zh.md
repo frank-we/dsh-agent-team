@@ -150,3 +150,13 @@ DM 只用于快速澄清与状态同步。任务工作、决策和任何需要�
 回答是 `accepted`、`unchanged`（目标已是该值、版本未动）、`conflict`（版本围栏为 `stale-target`，同一 `requestId` 换了意图为 `request-collision`），或带封闭原因的 `rejected`。授权先于结果分类判定：授权不覆盖同值 patch 所消耗字段的管理者得到拒绝，而不是被告知 `unchanged`，且拒绝不携带当前值。actor 从不进入请求——Host 从调用 Member 的 live handle 解析。
 
 保存只写目标就结束：不发起模型请求，不唤醒目标 Member，它的下一次普通请求沿既有 route admission 使用新目标。
+
+## `team_memory`
+
+`team_memory` 是写入 Member 自己私有记忆的唯一途径。路径落在 `memory.md` 或 `notes/` 上的 `write`／`edit`，以及指向它们的 shell 重定向、`tee` 参数或写入调用，Host 都在执行前拒绝；拒绝会点名这个工具与应当用来提交的版本。读取仍可用普通工具，`skills/` 不在此规则内。没有 Member 参数：目标始终是调用它的那个 Agent 自己的 Member。
+
+`read` 取 `filePath`，返回该文件当前的 `revision` 与内容；没有 `revision` 表示文件还不存在。`commit` 取 `filePath`、要写的 `content`，以及它所基于的 `revision`（作为 `baseVersion`）——省略 `baseVersion` 表示新建一个还不存在的文件。
+
+多处改动取 `checkout` 与 `filePath`：它暂存一份私有工作副本并返回 `copyRef` 与 `copyPath`；副本用普通工具改，改完用 `publish` 带那个 `copyRef` 发布回去。
+
+`conflict` 表示文件在读之后被改过：什么都没写，所以重新读、合并，再用新版本提交。`failed` 表示效果未知而非没发生——写入可能已经落地，重试前先重读，不要假设它没写进去。

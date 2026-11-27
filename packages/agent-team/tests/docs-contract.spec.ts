@@ -51,9 +51,17 @@ describe('maintained documents match the shipped memory contract', () => {
     const toolsZh = await doc('architecture/tools-and-preset.zh.md')
     expect(toolsZh).toContain('九个 Team 工具')
     expect(toolsZh).not.toContain('七个 Team')
-    // tools.md carries the protocol per tool and states the count in its title.
-    expect(await doc('team-collaboration/tools.md')).toContain('# Nine-tool protocol')
-    expect(await doc('team-collaboration/tools.zh.md')).toContain('# 九工具协议')
+    // tools.md carries the protocol per tool and states the count in its title. The
+    // section half is asserted with the title: a title that says nine over a body that
+    // documents eight is exactly the mismatch a count check cannot see.
+    const protocol = await doc('team-collaboration/tools.md')
+    expect(protocol).toContain('# Nine-tool protocol')
+    expect(protocol).toContain('## `team_memory`')
+    expect(protocol).toContain('`checkout`')
+    expect(protocol).toContain('`copyRef`')
+    const protocolZh = await doc('team-collaboration/tools.zh.md')
+    expect(protocolZh).toContain('# 九工具协议')
+    expect(protocolZh).toContain('## `team_memory`')
   })
 
   it('D3: host-authority splits the ownership and does not claim the unshipped scene', async () => {
