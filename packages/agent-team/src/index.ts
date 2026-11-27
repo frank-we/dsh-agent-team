@@ -868,7 +868,7 @@ export default class AgentTeam extends TypertRemoteService {
   private reminderEvaluationRequested = false
 
   private readonly recovery = new RecoveryCoordinator({
-    wake: memberId => { this.injectRecovery(memberId) },
+    wake: key => { this.injectRecoveryForKey(key) },
     report: fact => { this.reportRecovery(fact) },
   })
   private readonly contextManagement = new TeamContextManagement({
@@ -1268,21 +1268,31 @@ export default class AgentTeam extends TypertRemoteService {
         this.ctx.logger.info(`agent-team: route admission stopped for ${this.memberScope(member.memberId, agent.id)} (${error.stop.kind}); the input stays ${error.stop.kind === 'migration-unsafe' ? 'paused with its diagnostic' : 'pending for the next preparation'}`)
         return
       }
+      // An error from an execution that no longer holds this Member's current address is not its
+      // runtime failure: recording it would let a stale generation report on a healthy origin.
+      const source = this.recoveryExecutionForAgent(agent)
+      if (source === undefined) return
       const message = error instanceof Error ? error.message : String(error)
-      this.setMemberFailure(member.memberId, 'runtime', message)
+      this.setMemberFailure(source.memberId, 'runtime', message)
       // Every occurrence is classified here, including verdicts the coordinator reports no state change for;
       // those are logged at diagnostic level to explain why no automatic recovery was scheduled.
       const kind = classifyRecoverableError(error)
-      this.ctx.logger.debug(`agent-team: ${this.memberScope(member.memberId, agent.id)} reported an error classified as ${kind === undefined ? 'not automatically recoverable' : `recoverable ${kind}`}: ${message}`)
-      this.recovery.onError(member.memberId, error)
+      this.ctx.logger.debug(`agent-team: ${this.memberScope(source.memberId, agent.id)} reported an error classified as ${kind === undefined ? 'not automatically recoverable' : `recoverable ${kind}`}: ${message}`)
+      this.recovery.onError(source, error)
       this.emitMemberPresenceChanged(member)
     })
     this.ctx.on('agent/status', ({ agent, status }) => {
-      const member = this.memberForAgent(agent)
+      // The Harness-wide running set covers every Agent, Team or not, so it is maintained before any Team read.
       if (status === 'running') this.runningAgents.add(agent.id)
       else this.runningAgents.delete(agent.id)
-      if (member !== undefined) this.memberIdle.status(member.memberId, status, Date.now())
-      if (status === 'running' && member !== undefined) {
+      // Only a current address may change this Member's failures, idle record, or episode; another
+      // address's edges would otherwise clear a failure it never proved.
+      const source = this.recoveryExecutionForAgent(agent)
+      if (source === undefined) return
+      const member = this.memberForAgent(agent)
+      if (member === undefined) return
+      this.memberIdle.status(member.memberId, status, Date.now())
+      if (status === 'running') {
         const recovered = this.clearMemberFailure(member.memberId, 'runtime')
         const preTurnRecovered = this.clearMemberFailure(member.memberId, 'preTurnCancellation')
         if (recovered || preTurnRecovered) this.dropInboxCoverage(member.memberId)
@@ -1298,10 +1308,10 @@ export default class AgentTeam extends TypertRemoteService {
       }
       // A turn that ends without an error closes any automatic recovery episode.
       // The idle transition is presence-affecting (working → available), so it wakes presence watchers like the running transition; otherwise cached Client rows keep showing the Member as working.
-      if (status === 'idle' && member !== undefined) {
+      if (status === 'idle') {
         this.acceptanceBoundaries.delete(agent)
         if (this.memberFailures.get(member.memberId)?.runtime === undefined) {
-          this.recovery.onCleanTurnEnd(member.memberId)
+          this.recovery.onCleanTurnEnd(source)
         }
         this.emitMemberPresenceChanged(member)
       }
@@ -1998,7 +2008,8 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireAccepting()
     const member = this.requireLedger().getMember(request.memberId)
     if (member === undefined || !this.requireLedger().participatesIn(request.memberId, request.workspaceId)) throw new Error(`unknown Member '${request.memberId}' in workspace '${request.workspaceId}'`)
-    this.recovery.stopTracking(request.memberId, 'manual')
+    // The manual stop ends the address this request resolves to; `member` is the durable row read above.
+    this.recovery.stopTracking({ memberId: request.memberId, workspaceId: member.workspaceId }, 'manual')
     const handle = this.executionHandleOfMember(request.memberId)
     // A committed renewal or rollover whose retire or activation never finished leaves no live generation (or the retired one still live):
     // recovery finishes that recorded transition rather than restarting a Session the ledger has moved off.
@@ -2349,26 +2360,13 @@ export default class AgentTeam extends TypertRemoteService {
    * onto a new Session id: drop the old handle's transient state, dispose the
    * Agent, and archive the old Session log.
    */
-  /**
-   * The explicit address of one Member's origin execution entry.
-   *
-   * It is derived from the durable row alone and never guessed from whatever entry
-   * happens to be at hand: a Member executes in the Workspace its row names, so a
-   * request's Workspace or an Agent's Session says nothing about this.
-   */
+  /** The explicit address of one Member's origin execution entry, derived from the durable row alone: a request's Workspace or an Agent's Session says nothing about it. */
   private originExecutionKeyFor(memberId: AgentTeamMemberId): WorkspaceExecutionKey | undefined {
     const workspaceId = this.ledger?.getMember(memberId)?.workspaceId
     return workspaceId === undefined ? undefined : { memberId, workspaceId }
   }
 
-  /**
-   * The handle filed under this exact address, through the origin store.
-   *
-   * A named stand-in for the one live store, not a second one: it delegates to the same
-   * store, grants nothing (no enabled check, no Binding, no scope), and answers nothing for
-   * another Workspace even when this Member does hold an entry.
-   */
-  /** The origin handle of a Member, through the address its durable row names. */
+  /** The origin handle of a Member through the address its durable row names: a read of the one live store that grants nothing (no enabled check, no Binding, no scope) and answers nothing for another Workspace. */
   private executionHandleOfMember(memberId: AgentTeamMemberId): AgentHandle | undefined {
     const key = this.originExecutionKeyFor(memberId)
     return key === undefined ? undefined : this.executionHandleFor(key)
@@ -2392,7 +2390,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   private async retireMemberGeneration(key: WorkspaceExecutionKey, active: AgentHandle, previousSessionId: SessionId): Promise<void> {
     const memberId = key.memberId
-    this.recovery.stopTracking(memberId, 'session-disposed')
+    this.recovery.stopTracking(key, 'session-disposed')
     await this.waitLogged('wait-external', { label: this.memberLabel(memberId), sessionId: previousSessionId },
       'for the retired Agent to release its Session write path',
       () => this.disposeWithWakeGuard(active))
@@ -2604,13 +2602,19 @@ export default class AgentTeam extends TypertRemoteService {
     return true
   }
 
-  /** Automatic-recovery wakeup; throwing tells the coordinator the target is gone. */
-  private injectRecovery(memberId: AgentTeamMemberId): void {
+  /** Automatic-recovery wakeup by the exact address the episode was opened for; throwing tells the coordinator that address cannot run. */
+  private injectRecoveryForKey(key: WorkspaceExecutionKey): void {
     // Resolved when the wake really runs: a legal fork target is this wake's owner, while a retired, missing, out-of-scope or stale generation throws the wake-failed outcome the coordinator ends on.
-    const owner = this.liveRecoveryOwner(memberId)
+    const owner = this.liveRecoveryOwnerForKey(key)
     if (owner === undefined || !this.steerResume(owner, this.automaticResumeText(), 'automatic recovery')) {
-      throw new Error(`member '${memberId}' cannot be recovered automatically`)
+      throw new Error(`member '${key.memberId}' cannot be recovered automatically`)
     }
+  }
+
+  private injectRecovery(memberId: AgentTeamMemberId): void {
+    const origin = this.originExecutionKeyFor(memberId)
+    if (origin === undefined) throw new Error(`member '${memberId}' cannot be recovered automatically`)
+    this.injectRecoveryForKey(origin)
   }
 
   /**
@@ -3903,6 +3907,25 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
+  /** The address one Agent's events belong to, or nothing when it is no longer this Member's current execution: exact entry, origin-only handle, live accepting scope, enabled participating Member, and an active Binding on its own Session. Missing facts answer `undefined`; a passive event must not throw. */
+  private recoveryExecutionForAgent(agent: Agent): WorkspaceExecutionKey | undefined {
+    const entry = this.executionOwners.forAgent(agent)
+    if (entry === undefined || this.executionHandleFor(entry.key) !== entry.handle) return undefined
+    if (!this.accepting || this.retiringAgents.has(agent)) return undefined
+    try {
+      agent.ctx.fiber.assertActive()
+    } catch {
+      return undefined
+    }
+    const ledger = this.ledger
+    const member = ledger?.getMember(entry.key.memberId)
+    if (ledger === undefined || member === undefined || member.state !== 'enabled') return undefined
+    if (!ledger.participatesIn(entry.key.memberId, entry.key.workspaceId)) return undefined
+    return this.currentWorkspaceBindingFor(entry.key.memberId, entry.key.workspaceId, agent.session.id) === undefined
+      ? undefined
+      : entry.key
+  }
+
   private currentOriginBindingFor(memberId: AgentTeamMemberId, actualSessionId: SessionId, expectedBinding?: AgentTeamWorkspaceExecutionBinding): AgentTeamWorkspaceExecutionBinding | undefined {
     const workspaceId = this.requireLedger().getMember(memberId)?.workspaceId
     return workspaceId === undefined
@@ -3938,9 +3961,14 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private liveRecoveryOwner(memberId: AgentTeamMemberId): LiveRecoveryOwner | undefined {
-    const handle = this.executionHandleOfMember(memberId)
+    const origin = this.originExecutionKeyFor(memberId)
+    return origin === undefined ? undefined : this.liveRecoveryOwnerForKey(origin)
+  }
+
+  private liveRecoveryOwnerForKey(key: WorkspaceExecutionKey): LiveRecoveryOwner | undefined {
+    const handle = this.executionHandleFor(key)
     if (handle === undefined) return undefined
-    const binding = this.currentOriginBindingFor(memberId, handle.agent.id)
+    const binding = this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, handle.agent.session.id)
     if (binding === undefined) return undefined
     if (!this.accepting || this.retiringAgents.has(handle.agent)) return undefined
     try {
@@ -5982,8 +6010,14 @@ export default class AgentTeam extends TypertRemoteService {
    * One line per automatic-recovery state change (classified family, counted occurrence, armed wait, fired wakeup, stand-down, end of tracking),
    * so no stop is silent and the automatic path is explainable without debug output.
    */
+  private recoveryScope(key: WorkspaceExecutionKey): string {
+    const handle = this.ledger?.getMember(key.memberId)?.handle
+    const session = this.executionHandleFor(key)?.agent.session.id
+    return `member '${handle ?? key.memberId}' memberId '${key.memberId}' workspace '${key.workspaceId}'${session === undefined ? '' : ` session '${session}'`}`
+  }
+
   private reportRecovery(fact: RecoveryFact): void {
-    const scope = this.memberScope(fact.memberId)
+    const scope = this.recoveryScope(fact.key)
     if (fact.kind === 'scheduled') {
       this.ctx.logger.info(`agent-team: automatic recovery scheduled for ${scope} errorKind '${fact.errorKind}' occurrence ${fact.consecutiveFailures}/${fact.maxConsecutiveErrors} wait ${fact.delayMs}ms`)
       return
@@ -6367,7 +6401,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private clearMemberRecoveryState(member: Pick<AgentTeamAgentMember, 'memberId' | 'sessionId'>): void {
-    this.recovery.stopTracking(member.memberId, 'session-disposed')
+    this.recovery.stopMember(member.memberId, 'session-disposed')
     this.clearMemberFailure(member.memberId, 'runtime')
     this.clearMemberFailure(member.memberId, 'preTurnCancellation')
     this.clearMemberNotificationState(member.memberId)
