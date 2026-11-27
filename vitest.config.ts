@@ -43,13 +43,21 @@ export default defineConfig({
     // file-shared boot in `member-tool-policy.spec.ts` needs headroom — its
     // windows-lane boot has crossed vitest's 5s test and 10s hook defaults — and
     // it needs both, because the shared `beforeAll` carries a budget of its own.
+    // The checkout fixture in `setup-worktree.spec.ts` needs hook headroom for the
+    // opposite reason: its `afterAll` deletes nine real clones, measured at 3.9s
+    // idle, so the 10s default is only a 2.5x margin and two concurrent runs cross
+    // it. That hook's rejection is a post-hoc check on a synchronous `rmSync`, so a
+    // timeout there never leaves a half-deleted tree — it only turns an otherwise
+    // green file red. A per-file timeout would be the same quiet widening this
+    // policy forbids, hence a project; every file named in a project must also
+    // leave `suite`, or it runs twice and doubles the clones it is meant to bound.
     projects: [
       {
         extends: true,
         test: {
           name: 'suite',
           include: ['packages/*/tests/**/*.spec.ts', 'packages/*/tests/**/*.client.spec.tsx'],
-          exclude: ['**/member-tool-policy.spec.ts'],
+          exclude: ['**/member-tool-policy.spec.ts', '**/setup-worktree.spec.ts'],
         },
       },
       {
@@ -59,6 +67,14 @@ export default defineConfig({
           include: ['packages/agent-team/tests/member-tool-policy.spec.ts'],
           testTimeout: 30_000,
           hookTimeout: 30_000,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'checkout-fixture',
+          include: ['packages/agent-team/tests/setup-worktree.spec.ts'],
+          hookTimeout: 60_000,
         },
       },
     ],
