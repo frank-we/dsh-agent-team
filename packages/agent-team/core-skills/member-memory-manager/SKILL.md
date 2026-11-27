@@ -15,6 +15,16 @@ description: Maintain this Member's private memory — what earns a line in the 
 
 Screenshots, logs, and generated artifacts belong under `notes/assets/` and earn no index line anywhere.
 
+## Reading and writing
+
+`memory.md` and `notes/` are canonical, and a direct `write`, `edit`, or shell redirect into either is refused. Go through `team_memory` instead:
+
+- `action: read` with `filePath` (`memory.md`, or `notes/<name>.md`) returns the current `revision` and the content. No `revision` means the file does not exist yet.
+- `action: commit` writes new `content` against the `baseVersion` you read. Omit `baseVersion` only when creating a file that does not exist yet. A `conflict` means the file moved since your read: re-read, merge, and commit again. A `failed` result means the effect is unknown, so re-read before retrying — the write may already have landed.
+- `action: checkout` stages a private working copy and returns `copyRef` and `copyPath`. Edit the copy with ordinary tools, then `action: publish` with that `copyRef`.
+
+There is no Member parameter: the target is always your own Member's memory. Reading with ordinary tools is unaffected, and `skills/` is outside this rule.
+
 ## What earns a line
 
 Apply one test before writing: would my future self make a wrong decision without this line? If not, it does not belong in T0. Team facts the ledger already owns, event logs, one-off task detail, credentials, and copies of a note's body never qualify.
