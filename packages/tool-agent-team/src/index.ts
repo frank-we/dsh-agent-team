@@ -23,6 +23,7 @@ import type {
 } from '@contexera/dsh-agent-team/types'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { teamMemory } from './memory.ts'
 import { MAIN_ENTRY_SCHEMA, MAIN_STANDING_SCHEMA, mainEntryLine, mainEntryView, standingView } from './main-stream.ts'
 import { budgetReading, fitsReadingBudget, readingCapacity, messagePartText, MESSAGE_PART_SCHEMA, type MessagePart } from './reading-budget.ts'
 import type { MainEntryView } from './main-stream.ts'
@@ -1622,4 +1623,5 @@ export function apply(ctx: Context): void {
   ctx.tools.register(teamTask)
   ctx.tools.register(teamMemberManage)
   ctx.tools.register(teamView)
+  ctx.tools.register(teamMemory)
 }
