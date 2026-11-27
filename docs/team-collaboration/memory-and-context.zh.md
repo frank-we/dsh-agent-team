@@ -5,6 +5,10 @@
 ## Member memory 维护
 `memory.md` 是有界路由索引，不是仓库。索引只装四样东西：身份与职责、必须每步生效的长期规则、当前在手，以及每个主题簇一行。`notes/` 按需读取，从不注入。Member 把索引常态保持在 8 KiB 以内，硬顶 16 KiB。超过硬顶，索引整块不再注入。注入块始终自带用量说明。维护手艺（什么配得上一行、三层结构、压实与降级）归内置 `member-memory-manager` core skill。skill 写作归 `member-skill-manager`，两套手艺同源。persona 只常驻一条：索引必须有界，细节留在索引点名的那篇笔记里。Member 首次生成的 `memory.md` 脚手架陈述同样的小节。
 
+`memory.md` 与 `notes/` 是 canonical：路径落在它们上面的 `write`／`edit`，以及指向它们的 shell 重定向、`tee` 参数或写入调用，都在执行前被拒。写入走 `team_memory`，目标始终是调用它的那个 Agent 自己的 Member——它不接受 Member 参数。`action: read` 配 `filePath` 返回当前 `revision` 与内容；`action: commit` 拿那个 `revision` 当 `baseVersion` 写新 `content`，省略 `baseVersion` 表示新建一个还不存在的文件。
+
+多处改动用 `action: checkout`：它暂存一份私有副本并返回 `copyRef` 与 `copyPath`，副本用普通工具改，改完用 `action: publish` 带那个 `copyRef` 发布回去。`conflict` 表示文件在读之后被改过：重新读、合并、再提交。`failed` 表示效果未知，重试前必须重读，不能假设没写进去。读取仍可用普通工具，`skills/` 不在此规则内。
+
 ## Member 上下文注入
 Member 每一步的上下文由四个分类块组成：身份、Project ownership、Workspace 参与和私有记忆。每个块都是独立的 surface message；同类的新块在语义上覆盖旧块——旧消息仍留在 Session 日志和 surface 中，直到压缩——没有变化的类别不追加内容。ownership 和参与始终给出完整列表，包括 ownership 撤销为空，以及参与从多个 Workspace 缩为一个。
 

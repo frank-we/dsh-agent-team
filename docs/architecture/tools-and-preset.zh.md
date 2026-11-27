@@ -6,7 +6,7 @@
 
 pre-unified Member 初始只获准使用 preset 工具与 `working_directory`；旧 `capabilities.tools.allow` 只缩减这份基线。创建与启动 adoption 会从 exact retained preset scope、已观察 Loader entry 与 declaration digest 解析可管理 preset rows，并写入 unified selection。
 
-提交后，只有 unified grants 能授权可撤的 preset／optional rows。选择变更或清空会在 turn boundary 收敛真实 wrapper 面。七个 Team 工具与 `working_directory` 仍属固定 policy，旧 allow-list 不再构成平行权威。新增全局工具须由 Human 单独明确授权。
+提交后，只有 unified grants 能授权可撤的 preset／optional rows。选择变更或清空会在 turn boundary 收敛真实 wrapper 面。九个 Team 工具与 `working_directory` 仍属固定 policy，旧 allow-list 不再构成平行权威。新增全局工具须由 Human 单独明确授权。
 
 Host 另发布一条自己的 approved source row：内置 `todo_write`，由 Team 自有 source pool 按显式 Loader row 组装，而不是来自 preset。它是插件输入，不是授权。
 
