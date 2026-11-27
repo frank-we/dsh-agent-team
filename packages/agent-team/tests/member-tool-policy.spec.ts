@@ -477,14 +477,14 @@ describe('Agent Team member tool policy', () => {
   it('restricts each Member to its own allow-list without affecting siblings', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId } = shared
-    // Baseline: an unrestricted Member sees the five Team tools and both fixtures.
+    // Baseline: an unrestricted Member sees the nine Team tools and both fixtures.
     const base = await addMember(ctx, workspaceId, 't1-baseline')
     const baseAgent = liveAgent(ctx, base)
     expect(toolNames(ctx, baseAgent)).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool', 'spare_tool'].sort())
 
     const narrow = await addMember(ctx, workspaceId, 't1-narrow', { tools: { allow: ['ordinary_tool'] } })
     const narrowAgent = liveAgent(ctx, narrow)
-    // The five Team tools are force-unioned; spare_tool disappears.
+    // The nine Team tools are force-unioned; spare_tool disappears.
     expect(toolNames(ctx, narrowAgent)).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool'].sort())
     // The sibling surface is unchanged by the restriction, and the hidden
     // tool resolves as absent rather than callable.
@@ -594,6 +594,39 @@ describe('Agent Team member tool policy', () => {
     expect(cleared.kind).toBe('accepted')
     await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
     expect(toolNames(ctx, agent)).toEqual(MEMBER_TOOL_NAMES)
+  })
+
+  // The fixed list is a literal contract, so this cell reads the constant itself.
+  // Every other assertion in this file compares the live surface against
+  // MEMBER_TOOL_NAMES, which is derived from the constant: shrinking the list
+  // empties both sides at once and those comparisons stay green.
+  it('M5-1: names team_memory among the nine fixed Team tools', () => {
+    expect(AGENT_TEAM_TOOL_NAMES).toHaveLength(9)
+    expect(AGENT_TEAM_TOOL_NAMES).toContain('team_memory')
+  })
+
+  it('M5-2: team_memory stays fixed through a cap edit that clears every revocable row', async () => {
+    useAdapter(new EmptyAdapter())
+    const { ctx, workspaceId } = shared
+    const member = await addMember(ctx, workspaceId, 'm5-fixed', { tools: { allow: ['ordinary_tool'] } })
+    const agent = liveAgent(ctx, member)
+    const first = await submitNames(member.memberId, 'm5-fixed-wide', ['ordinary_tool', 'spare_tool'])
+    await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
+    expect(toolNames(ctx, agent)).toContain('team_memory')
+
+    // Clearing every revocable row is the cap edit. The fixed Team tools and
+    // working_directory must survive it, and team_memory is now one of them.
+    const cleared = await ownerTools.submit({ requestId: requestId('m5-fixed-clear'), memberId: member.memberId,
+      expectedSelectionVersion: first.selectionVersion, intent: { kind: 'replace', selected: [] } })
+    expect(cleared.kind).toBe('accepted')
+    await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
+    // Asserted as a literal name, not through MEMBER_TOOL_NAMES: moving
+    // team_memory out of the fixed list empties a derived comparison's both
+    // sides and would read as green.
+    const names = toolNames(ctx, agent)
+    expect(names).toContain('team_memory')
+    expect(names).toEqual(MEMBER_TOOL_NAMES)
+    expect(ctx.tools.get('team_memory', agent as never)).toBeDefined()
   })
 
   it('commits during a running turn but applies only at its idle boundary', async () => {
