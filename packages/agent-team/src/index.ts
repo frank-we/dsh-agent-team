@@ -36,6 +36,7 @@ import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adopti
 import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
 import { ToolSourcePool } from './tool-source-pool.ts'
 import { WorkspaceExecutionOwners, type WorkspaceExecutionKey } from './workspace-execution-owners.ts'
+import { ExecutionDiagnostics, type ExecutionDiagnosticSlots } from './execution-diagnostics.ts'
 import { TEAM_TOOL_SOURCE_ROWS } from './tool-source-rows.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
 import { HostMemoryDelegation, createHostMemoryQualification } from './memory-host/delegation.ts'
@@ -753,21 +754,8 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly sessionReader = new StoredSessionReader(this.ctx)
   /** The Latest Threads query protocol: signed snapshots and pages over the ledger's read-only material. */
   private readonly latestThreads = new ProjectLatestThreads({ ledger: () => this.requireLedger() })
-  /**
-   * Why one Member shows error presence, per failure source. Reads prefer activation, then runtime, then compaction;
-   * slots clear independently, so a recovered runtime error re-reveals an outstanding compaction failure.
-   * Keyed by Member rather than Session so a restarted Session cannot leak stale keys.
-   */
-  private readonly memberFailures = new Map<AgentTeamMemberId, {
-    activation?: AgentTeamMemberDiagnostic
-    runtime?: string
-    /** A Team wake was discarded before the Agent opened its turn boundary. */
-    preTurnCancellation?: AgentTeamMemberDiagnostic
-    /** The post-commit configuration apply failed; the stored row is ahead of the live surface. */
-    capabilityApply?: AgentTeamMemberDiagnostic
-    /** Route admission paused this Session's new normal (M05); explicit recovery or a generation swap clears it. */
-    routePause?: AgentTeamMemberDiagnostic
-  }>()
+  /** Why one Member shows error presence: the one keyed slot store every producer writes and the roster reads. */
+  private readonly diagnostics = new ExecutionDiagnostics()
   /** Team notice ids waiting for a turn boundary, keyed by the live Agent message id. `lane` names the Inbox notice's lane; recovery and acceptance notices carry none. */
   private readonly pendingTeamWakes = new Map<string, { readonly memberId: AgentTeamMemberId; readonly sessionId: SessionId; readonly lane?: NotificationLane }>()
   /** Agents that already spent their one acceptance boundary; cleared when the Agent settles. */
@@ -1275,7 +1263,7 @@ export default class AgentTeam extends TypertRemoteService {
       const source = this.recoveryExecutionForAgent(agent)
       if (source === undefined) return
       const message = error instanceof Error ? error.message : String(error)
-      this.setMemberFailure(source.memberId, 'runtime', message)
+      this.diagnostics.set(source, 'runtime', message)
       // Every occurrence is classified here, including verdicts the coordinator reports no state change for;
       // those are logged at diagnostic level to explain why no automatic recovery was scheduled.
       const kind = classifyRecoverableError(error)
@@ -1295,8 +1283,8 @@ export default class AgentTeam extends TypertRemoteService {
       if (member === undefined) return
       this.memberIdle.status(member.memberId, status, Date.now())
       if (status === 'running') {
-        const recovered = this.clearMemberFailure(member.memberId, 'runtime')
-        const preTurnRecovered = this.clearMemberFailure(member.memberId, 'preTurnCancellation')
+        const recovered = this.diagnostics.clear(source, 'runtime')
+        const preTurnRecovered = this.diagnostics.clear(source, 'preTurnCancellation')
         if (recovered || preTurnRecovered) this.dropInboxCoverage(member.memberId)
         this.emitMemberPresenceChanged(member)
         // A transition in flight delivers its own sequenced rederived Inbox
@@ -1312,7 +1300,7 @@ export default class AgentTeam extends TypertRemoteService {
       // The idle transition is presence-affecting (working → available), so it wakes presence watchers like the running transition; otherwise cached Client rows keep showing the Member as working.
       if (status === 'idle') {
         this.acceptanceBoundaries.delete(agent)
-        if (this.memberFailures.get(member.memberId)?.runtime === undefined) {
+        if (this.diagnostics.read(source)?.runtime === undefined) {
           this.recovery.onCleanTurnEnd(source)
         }
         this.emitMemberPresenceChanged(member)
@@ -1344,7 +1332,19 @@ export default class AgentTeam extends TypertRemoteService {
       this.pendingTeamWakes.delete(message.id)
       const member = this.memberForAgent(agent)
       if (member === undefined || member.state !== 'enabled' || agent.id !== pending.sessionId) return
-      this.setPreTurnCancellation(member.memberId, pending.sessionId)
+      // The wake's address must still be this Member's current execution: a
+      // superseded generation stays in the index while its Session is already
+      // refused, and filing its cancellation would report a dead source on the
+      // healthy origin. Nothing else about the discard changes.
+      const source = this.recoveryExecutionForAgent(agent)
+      if (source === undefined || source.memberId !== pending.memberId) return
+      this.diagnostics.set(source, 'preTurnCancellation', {
+        class: 'runtime' as const,
+        detail: 'Team wake was canceled before the Member started a turn; the Harness did not report a cancellation reason.',
+        sessionId: pending.sessionId,
+        source: 'agent/inbox/discarded',
+        occurredAt: new Date().toISOString(),
+      })
       this.emitMemberPresenceChanged(member)
     })
     // One actual completed turn is the only ordinary release candidate. Every
@@ -1420,6 +1420,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.modelSelections.clear()
         this.routeAdmissions.clear()
         this.memberRuntime.disposeAll()
+        this.diagnostics.clearAll()
         this.runningAgents.clear()
         await this.drainRouteWriters()
         this.claimedTeamNotices.clear()
@@ -2416,7 +2417,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.routeAdmissions.delete(memberId)
     await this.optionalTools.release(memberId)
     this.memberRuntime.forgetMember(memberId)
-    this.clearMemberFailure(memberId, 'activation')
+    this.diagnostics.clear(key, 'activation')
     this.dropInboxCoverage(memberId)
     // The successor rederives the same durable facts through its own explicit
     // recovery delivery; nothing armed is inherited across the generation.
@@ -2440,7 +2441,9 @@ export default class AgentTeam extends TypertRemoteService {
     const resolved = this.resolveActivationSource(memberId)
     if (resolved.kind !== 'ready') {
       this.ctx.logger.warn(`agent-team: ${this.memberScope(memberId)} cannot activate: ${resolved.detail}`)
-      this.setActivationDiagnostic(memberId, { class: 'activation', detail: `activation is unavailable: ${resolved.detail}` })
+      // Unavailability is recorded before any activation published an entry, so this address comes from the durable row alone.
+      const unavailable = this.originExecutionKeyFor(memberId)
+      if (unavailable !== undefined) this.diagnostics.set(unavailable, 'activation', { class: 'activation', detail: `activation is unavailable: ${resolved.detail}` })
       return
     }
     const member = this.requireLedger().getMember(memberId)
@@ -2526,7 +2529,7 @@ export default class AgentTeam extends TypertRemoteService {
       await this.activateMember(successor, undefined, undefined, plan.previousSessionId, { deferNotify: true })
       const reactivated = this.executionHandleFor(key)
       if (reactivated === undefined) {
-        throw new Error(`Agent Member '${stored.handle}' failed to activate its next context: ${this.memberFailures.get(memberId)?.activation ?? 'unknown error'}`)
+        throw new Error(`Agent Member '${stored.handle}' failed to activate its next context: ${this.diagnostics.read(key)?.activation ?? 'unknown error'}`)
       }
       const notifications = this.requireLedger().notificationFacts(memberId)
       if (notifications.length > 0 || this.requireLedger().mainNotificationFacts(memberId).length > 0) {
@@ -2664,11 +2667,11 @@ export default class AgentTeam extends TypertRemoteService {
           } catch (error) {
             // The rejection stays loud for the caller; the failure is also kept as a routable, member-visible diagnostic and logged before it escapes.
             const message = error instanceof Error ? error.message : String(error)
-            this.setCapabilityApplyDiagnostic(current.memberId, Object.freeze({
+            this.diagnostics.set(requestKey, 'capabilityApply', {
               class: 'capability-apply' as const,
               sessionId: active.agent.session.id,
               detail: `requestId=${request.requestId} operationId=${result.value.receipt.operationId} stage=apply error=${message}`,
-            }))
+            })
             this.ctx.logger.warn(`agent-team: capability apply failed for member '${this.memberLabel(current.memberId)}' session '${active.agent.session.id}' requestId '${request.requestId}' operationId '${result.value.receipt.operationId}' stage 'apply': ${message}`)
             throw error
           }
@@ -2676,7 +2679,7 @@ export default class AgentTeam extends TypertRemoteService {
         // The failure slot exists to bridge the gap until the stored intent is
         // actually in force; an already-applied row retires a stale one too.
         if (this.memberRuntime.appliedCapabilitiesMatch(current.memberId, current.capabilities)) {
-          this.clearMemberFailure(current.memberId, 'capabilityApply')
+          this.diagnostics.clear(requestKey, 'capabilityApply')
         }
       }
       return Object.freeze({ receipt: result.value.receipt, status: this.memberStatus(current), effect })
@@ -2854,9 +2857,11 @@ export default class AgentTeam extends TypertRemoteService {
         const admission = this.routeAdmissions.get(request.memberId)
         if (admission !== undefined) {
           await admission.refreshPause()
+          const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
           // A released pause must leave the mirror too, and the client hears it once.
           if (admission.paused() === undefined
-            && this.clearMemberFailure(request.memberId, 'routePause')
+            && key !== undefined
+            && this.diagnostics.clear(key, 'routePause')
             && current !== undefined) {
             this.emitMemberPresenceChanged(current)
           }
@@ -2939,8 +2944,10 @@ export default class AgentTeam extends TypertRemoteService {
         const admission = this.routeAdmissions.get(request.targetMemberId)
         if (admission !== undefined) {
           await admission.refreshPause()
+          const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
           if (admission.paused() === undefined
-            && this.clearMemberFailure(request.targetMemberId, 'routePause')
+            && key !== undefined
+            && this.diagnostics.clear(key, 'routePause')
             && current !== undefined) {
             this.emitMemberPresenceChanged(current)
           }
@@ -4792,7 +4799,7 @@ export default class AgentTeam extends TypertRemoteService {
       const resolution = this.resolveActivationSource(member.memberId)
       if (resolution.kind === 'unavailable') {
         this.ctx.logger.warn(`agent-team: ${this.memberScope(member.memberId)} cannot activate: ${resolution.detail}`)
-        this.setActivationDiagnostic(member.memberId, { class: 'activation', detail: `activation is unavailable: ${resolution.detail}` })
+        this.diagnostics.set(key, 'activation', { class: 'activation', detail: `activation is unavailable: ${resolution.detail}` })
         return
       }
       let source = resolution.source
@@ -4976,19 +4983,12 @@ export default class AgentTeam extends TypertRemoteService {
             // it. A restart or generation swap re-derives it from the fold
             // instead of resuming, and only explicit recovery (M06's surface)
             // clears it.
-            this.memberFailures.set(member.memberId, {
-              ...this.memberFailures.get(member.memberId),
-              routePause: Object.freeze({ class: 'route-admission-paused', detail }),
-            })
+            this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail })
             const live = this.executionHandleFor(key)
             if (live !== undefined) this.emitMemberPresenceChanged({ ...member, sessionId: live.agent.session.id })
           },
           onResume: () => {
-            const failures = this.memberFailures.get(member.memberId)
-            if (failures === undefined || failures.routePause === undefined) return
-            const { routePause: _paused, ...rest } = failures
-            if (Object.keys(rest).length === 0) this.memberFailures.delete(member.memberId)
-            else this.memberFailures.set(member.memberId, rest)
+            if (!this.diagnostics.clear(key, 'routePause')) return
             this.emitMemberPresenceChanged(member)
           },
           retired: () => this.retiringAgents.has(agent) || this.executionHandleFor(key)?.agent !== agent,
@@ -5013,12 +5013,9 @@ export default class AgentTeam extends TypertRemoteService {
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its cold claims reconciled')
         const durablePause = derivePausedFact(this.routeAttemptViews(member.memberId))?.detail
         if (durablePause !== undefined) {
-          this.memberFailures.set(member.memberId, {
-            ...this.memberFailures.get(member.memberId),
-            routePause: Object.freeze({ class: 'route-admission-paused', detail: durablePause }),
-          })
+          this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail: durablePause })
         } else {
-          this.clearMemberFailure(member.memberId, 'routePause')
+          this.diagnostics.clear(key, 'routePause')
         }
         agentCtx.on('agent/pre-step', async ({ agent }, next) => {
           // The original inbox insertion is the durable replay source even if
@@ -5102,9 +5099,9 @@ export default class AgentTeam extends TypertRemoteService {
       this.optionalTools.schedule(member.memberId)
       this.memberIdle.status(member.memberId, created.agent.status, Date.now())
       this.modelSelections.set(member.memberId, selectionRef)
-      this.clearMemberFailure(member.memberId, 'activation')
-      this.clearMemberFailure(member.memberId, 'preTurnCancellation')
-      this.clearMemberFailure(member.memberId, 'capabilityApply')
+      this.diagnostics.clear(key, 'activation')
+      this.diagnostics.clear(key, 'preTurnCancellation')
+      this.diagnostics.clear(key, 'capabilityApply')
       this.nameMemberSession(member, created.agent)
       const generationStarted = created.agent.session.ownEvents().some(event => event.type === 'turn/start')
       // A restart between a durable rollover intent and its swap replays the
@@ -5179,7 +5176,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (!revoked && stillOwned) {
         const message = error instanceof Error ? error.message : String(error)
         this.ctx.logger.warn(`agent-team: activation failed for member '${this.memberLabel(member.memberId)}': ${message}`)
-        this.setActivationDiagnostic(member.memberId, this.activationDiagnosticOf(error, activationTarget ?? member.sessionId))
+        this.diagnostics.set(key, 'activation', this.activationDiagnosticOf(error, activationTarget ?? member.sessionId))
       }
     } finally {
       this.emitMemberPresenceChanged(member)
@@ -5277,7 +5274,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (member.state !== 'enabled') {
       return Object.freeze({ member, availability: member.state, presence: 'unavailable', capabilityState: 'pending' })
     }
-    const failures = this.memberFailures.get(member.memberId)
+    const failures = this.diagnostics.read({ memberId: member.memberId, workspaceId: member.workspaceId })
     if (failures?.activation !== undefined) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState: 'pending', diagnostic: failures.activation })
     const handle = this.executionHandleOfMember(member.memberId)
     if (handle === undefined) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState: 'pending' })
@@ -5345,23 +5342,10 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  private setMemberFailure(memberId: AgentTeamMemberId, slot: 'runtime', message: string): void {
-    const failures = this.memberFailures.get(memberId) ?? {}
-    failures[slot] = message
-    this.memberFailures.set(memberId, failures)
-  }
-
-  private setActivationDiagnostic(memberId: AgentTeamMemberId, diagnostic: AgentTeamMemberDiagnostic): void {
-    const failures = this.memberFailures.get(memberId) ?? {}
-    failures.activation = Object.freeze(diagnostic)
-    this.memberFailures.set(memberId, failures)
-  }
-
-  /** Store the post-commit configuration apply failure; cleared when the effect lands or a later activation succeeds. */
-  private setCapabilityApplyDiagnostic(memberId: AgentTeamMemberId, diagnostic: AgentTeamMemberDiagnostic): void {
-    const failures = this.memberFailures.get(memberId) ?? {}
-    failures.capabilityApply = Object.freeze(diagnostic)
-    this.memberFailures.set(memberId, failures)
+  /** The origin address alone, for readers that hold only a Member id: a request's Workspace or an Agent's Session says nothing about it. */
+  private originDiagnostics(memberId: AgentTeamMemberId): ExecutionDiagnosticSlots | undefined {
+    const key = this.originExecutionKeyFor(memberId)
+    return key === undefined ? undefined : this.diagnostics.read(key)
   }
 
   /**
@@ -5376,14 +5360,6 @@ export default class AgentTeam extends TypertRemoteService {
       return failure.kind === 'refused' ? { class: 'session-refused' as const, ...shared } : { class: 'session-unreadable' as const, ...shared }
     }
     return { class: 'activation' as const, detail: error instanceof Error ? error.message : String(error) }
-  }
-
-  private clearMemberFailure(memberId: AgentTeamMemberId, slot: 'activation' | 'runtime' | 'preTurnCancellation' | 'capabilityApply' | 'routePause'): boolean {
-    const failures = this.memberFailures.get(memberId)
-    if (failures === undefined || failures[slot] === undefined) return false
-    if (Object.keys(failures).length === 1) this.memberFailures.delete(memberId)
-    else delete failures[slot]
-    return true
   }
 
   private requireWorkspace(workspaceId: AgentTeamViewRequest['workspaceId']) {
@@ -5635,7 +5611,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (!finished) return
     const live = this.executionHandleOfMember(memberId)
     if (live === undefined) {
-      this.ctx.logger.warn(`agent-team: ${this.memberScope(memberId)} is still without a live session after finishing its recorded Session transition: ${this.memberFailures.get(memberId)?.activation?.detail ?? 'activation did not report a reason'}; it stays unavailable until Member recovery or the next startup retries the activation`)
+      this.ctx.logger.warn(`agent-team: ${this.memberScope(memberId)} is still without a live session after finishing its recorded Session transition: ${this.originDiagnostics(memberId)?.activation?.detail ?? 'activation did not report a reason'}; it stays unavailable until Member recovery or the next startup retries the activation`)
       return
     }
     if (cause !== undefined) this.notifyMember(live.agent, cause)
@@ -6133,18 +6109,6 @@ export default class AgentTeam extends TypertRemoteService {
     return handle.dispose()
   }
 
-  private setPreTurnCancellation(memberId: AgentTeamMemberId, sessionId: SessionId): void {
-    const failures = this.memberFailures.get(memberId) ?? {}
-    failures.preTurnCancellation = Object.freeze({
-      class: 'runtime' as const,
-      detail: 'Team wake was canceled before the Member started a turn; the Harness did not report a cancellation reason.',
-      sessionId,
-      source: 'agent/inbox/discarded',
-      occurredAt: new Date().toISOString(),
-    })
-    this.memberFailures.set(memberId, failures)
-  }
-
   private isRecoveryNotice(message: UserMessage): boolean {
     const source = message.source
     return isAgentTeamSource(source)
@@ -6445,15 +6409,11 @@ export default class AgentTeam extends TypertRemoteService {
     await this.optionalTools.release(memberId)
     this.memberRuntime.forgetMember(memberId)
     this.memberIdle.forget(memberId)
-    this.clearMemberFailure(memberId, 'activation')
-    this.clearMemberFailure(memberId, 'preTurnCancellation')
-    this.clearMemberFailure(memberId, 'routePause')
   }
 
   private clearMemberRecoveryState(member: Pick<AgentTeamAgentMember, 'memberId' | 'sessionId'>): void {
     this.recovery.stopMember(member.memberId, 'session-disposed')
-    this.clearMemberFailure(member.memberId, 'runtime')
-    this.clearMemberFailure(member.memberId, 'preTurnCancellation')
+    this.diagnostics.clearMember(member.memberId)
     this.clearMemberNotificationState(member.memberId)
   }
 
