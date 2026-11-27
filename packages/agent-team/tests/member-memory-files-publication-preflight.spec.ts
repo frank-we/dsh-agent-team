@@ -390,8 +390,10 @@ it('P2 control: the same lock window publishes when the owner stays current', as
   try {
     const controlledEntered = Promise.withResolvers<void>()
     const realWriteText = fs.writeText.bind(fs)
+    let controlledCalls = 0
     vi.spyOn(fs, 'writeText').mockImplementation(async (...args: Parameters<typeof realWriteText>) => {
-      controlledEntered.resolve()
+      // Same rule as the reject cell: only the controlled write's own call counts.
+      if (args[1] === 'legal staging') { controlledCalls += 1; controlledEntered.resolve() }
       return await realWriteText(...args)
     })
     const holder = fs.writeText(w.target, 'holder content', undefined, holderController.signal)
@@ -400,6 +402,7 @@ it('P2 control: the same lock window publishes when the owner stays current', as
     const writing = w.files.commit({ filePath: 'memory.md', baseRevision: base.revision,
       content: 'legal staging' }, lease.owner)
     await controlledEntered.promise
+    expect(controlledCalls, 'the call that entered the provider is the controlled one, not the holder').toBe(1)
     holderController.abort('the test-owned holder ends')
     holderRelease.resolve()
     const result = await writing
@@ -414,18 +417,33 @@ it('P2 control: the same lock window publishes when the owner stays current', as
   }
 }, 60_000)
 
-it('P4: the lease answers from the captured Agent and Binding, not from a flag', async () => {
+it('P4: another Member withdrawal leaves this lease and its reads intact', async () => {
   const w = await world()
   const lease = operationLease(w)
   try {
     const team = w.boot.ctx.agentTeam
     const before = await w.files.read('memory.md', lease.owner)
-    console.log('P4', JSON.stringify({ readBefore: before.revision.kind }))
-    expect(before.revision.kind).toBe('present')
-    // Another Member's withdrawal must not abort this operation's lease.
-    await team.suspendMember({ requestId: requestId('i4-other'), memberId: 'member:someone-else' as never })
-      .then(() => 'committed', () => 'refused')
-    expect(w.valid.a, 'the fixture flag is not what the lease reads').toBe(true)
+    expect(before.revision.kind, 'the captured owner reads before anything moves').toBe('present')
+
+    // A real second Member, suspended for real: its withdrawal must not reach this lease.
+    await team.addMember({ requestId: requestId('i4-second'), workspaceId: w.boot.workspaceId,
+      handle: 'second-owner', description: '', presetId: 'team-member', projectRefs: [] })
+    const second = team.members().find(member => member.member.handle === 'second-owner')
+    expect(second, 'the second Member exists').toBeDefined()
+    await team.suspendMember({ requestId: requestId('i4-second-suspend'), memberId: second!.member.memberId })
+
+    const ledger = team['ledger'] as { getMember(id: string): { state: string } | undefined }
+    console.log('P4', JSON.stringify({ secondState: ledger.getMember(second!.member.memberId)?.state,
+      thisLeaseAborted: lease.owner.signal.aborted }))
+    expect(ledger.getMember(second!.member.memberId)?.state, 'the second Member really was suspended')
+      .toBe('suspended')
+    expect(lease.owner.signal.aborted, "another Member's withdrawal does not abort this lease").toBe(false)
+
+    // The captured owner still executes: a real read comes back with the same version.
+    const after = await w.files.read('memory.md', lease.owner)
+    expect(after.revision.kind, 'the captured owner still reads after the other withdrawal').toBe('present')
+    expect(String(after.revision.kind === 'present' ? after.revision.version : ''))
+      .toBe(String(before.revision.kind === 'present' ? before.revision.version : ''))
   } finally {
     lease.dispose()
   }
