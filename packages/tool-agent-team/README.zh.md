@@ -24,6 +24,6 @@ Canonical result 以结构化字段暴露稳定 refs、可选 Task status、Thre
 
 ## Composition
 
-`src/index.ts` 注册七个工具并保留全部 Host 调用；`src/fact-presentation.ts` 拥有一个 Module——Host 事实如何变成模型可见文本，以及因此绑定哪些完整事实——它不持有 Host、Context 或自身状态。
+`src/index.ts` 注册九个工具并保留全部 Host 调用——只有 `team_memory` 定义在旁边的 `memory.ts`；`src/fact-presentation.ts` 拥有一个 Module——Host 事实如何变成模型可见文本，以及因此绑定哪些完整事实——它不持有 Host、Context 或自身状态。
 
 在 team-enabled Agent preset 内、`dsh-tools` 之后挂载本插件。插件只静态 inject `tools`；执行时从 live Agent context 读取 `agentTeam`，避免 Host 恢复 Member session 时形成依赖环。
