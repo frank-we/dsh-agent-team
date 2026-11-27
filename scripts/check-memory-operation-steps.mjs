@@ -102,6 +102,14 @@ try {
 }
 
 const source = ts.createSourceFile(MODULE, text, ts.ScriptTarget.Latest, /* setParentNodes */ true)
+if (source.parseDiagnostics.length > 0) {
+  console.error(`Memory operation step check FAILED — ${relative(root, MODULE)} does not parse:`)
+  for (const diagnostic of source.parseDiagnostics) {
+    const line = source.getLineAndCharacterOfPosition(diagnostic.start).line + 1
+    console.error(`  ${relative(root, MODULE)}:${line} ${ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')}`)
+  }
+  process.exit(1)
+}
 const lineOf = node => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
 const effects = effectBindings(source)
 
@@ -147,6 +155,11 @@ const returnedExpression = (thunk) => {
   const last = thunk.body.statements.at(-1)
   return last !== undefined && ts.isReturnStatement(last) ? last.expression : undefined
 }
+
+/** `this.#step(...)` — the controlled entry itself. */
+const isStepCall = node => ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+  && isThis(node.expression.expression) && ts.isPrivateIdentifier(node.expression.name)
+  && privateText(node.expression.name) === 'step'
 
 /** The aggregate a step may wrap instead of starting an effect of its own. */
 const aggregateCall = (expression) => {
@@ -204,32 +217,70 @@ const checkStepThunk = (call) => {
   }
 }
 
-/** `#step` must read permission before the effect and again after it recovered. */
+/**
+ * `#step` must be a straight line — permission, effect, permission, return — so both permission
+ * reads are on every path. Two occurrences are not the same as two required ones: a fence inside a
+ * branch, or a `return` above it, leaves a path that starts the effect unguarded.
+ */
 const checkStepShape = (body) => {
-  const awaits = []
-  const visit = (node) => {
-    if (ts.isAwaitExpression(node)) awaits.push(node)
-    ts.forEachChild(node, visit)
+  const isFenceStatement = statement => ts.isExpressionStatement(statement)
+    && ts.isCallExpression(statement.expression)
+    && ts.isPropertyAccessExpression(statement.expression.expression)
+    && isThis(statement.expression.expression.expression)
+    && ts.isPrivateIdentifier(statement.expression.expression.name)
+    && privateText(statement.expression.expression.name) === 'fence'
+  const awaitsStart = (statement) => {
+    const awaited = []
+    const visit = (node) => {
+      if (ts.isAwaitExpression(node)) awaited.push(node)
+      ts.forEachChild(node, visit)
+    }
+    visit(statement)
+    return awaited.length === 1 && ts.isCallExpression(awaited[0].expression)
+      && ts.isIdentifier(awaited[0].expression.expression)
+      && awaited[0].expression.expression.text === 'start'
   }
-  visit(body)
-  // A fence nested inside try/if can be swallowed; only a statement of the step body counts.
-  const fences = body.statements
-    .filter(statement => ts.isExpressionStatement(statement))
-    .map(statement => statement.expression)
-    .filter(call => ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression)
-      && isThis(call.expression.expression) && ts.isPrivateIdentifier(call.expression.name)
-      && privateText(call.expression.name) === 'fence')
-  const start = awaits.find(node => ts.isCallExpression(node.expression)
-    && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'start')
-  if (start === undefined || awaits.length !== 1) {
-    report(body, 'a step awaits its thunk exactly once, as `await start()`')
+  const branchy = (statement) => ts.isIfStatement(statement) || ts.isTryStatement(statement)
+    || ts.isSwitchStatement(statement) || ts.isForStatement(statement) || ts.isForOfStatement(statement)
+    || ts.isForInStatement(statement) || ts.isWhileStatement(statement) || ts.isDoStatement(statement)
+    || ts.isConditionalExpression(statement)
+
+  const statements = [...body.statements]
+  for (const statement of statements) {
+    if (branchy(statement)) report(statement, 'a step body has no branch: no path may skip a permission read')
+  }
+  const returnBeforeEnd = statements.slice(0, -1).find(statement => ts.isReturnStatement(statement))
+  if (returnBeforeEnd !== undefined) {
+    report(returnBeforeEnd, 'a step returns once, after it re-read permission')
+  }
+  // Name the missing permission read first: that is the defect a reader has to fix, and the count
+  // below is only its shape.
+  const effectAt = statements.findIndex(awaitsStart)
+  const fences = statements.filter(isFenceStatement)
+  if (effectAt !== -1) {
+    const effect = statements[effectAt]
+    if (!fences.some(fence => fence.getStart(source) < effect.getStart(source))) {
+      report(effect, 'a step reads permission before it starts the effect')
+    }
+    if (!fences.some(fence => fence.getStart(source) > effect.getEnd())) {
+      report(effect, 'a step re-reads permission after the effect recovered')
+    }
+  }
+  if (statements.length !== 4) {
+    report(body, `a step body is exactly four statements, this one has ${statements.length}`)
     return
   }
-  if (!fences.some(node => node.getStart(source) < start.getStart(source))) {
-    report(start, 'a step reads permission before it starts the effect')
+  if (!isFenceStatement(statements[0])) {
+    report(statements[0], 'a step reads permission as its first statement')
   }
-  if (!fences.some(node => node.getStart(source) > start.getEnd())) {
-    report(start, 'a step re-reads permission after the effect recovered')
+  if (!awaitsStart(statements[1])) {
+    report(statements[1], 'a step awaits its thunk exactly once, as `await start()`')
+  }
+  if (!isFenceStatement(statements[2])) {
+    report(statements[2], 'a step re-reads permission after the effect recovered')
+  }
+  if (!ts.isReturnStatement(statements[3])) {
+    report(statements[3], 'a step returns the value it recovered')
   }
 }
 
@@ -237,6 +288,12 @@ const classes = source.statements.filter(ts.isClassDeclaration)
 const owner = classes.find(node => node.name?.text === 'MemberMemoryFiles')
 if (owner === undefined) {
   console.error(`Memory operation step check FAILED — ${relative(root, MODULE)} declares no MemberMemoryFiles class`)
+  process.exit(1)
+}
+
+const declaresStep = owner.members.some(member => ts.isMethodDeclaration(member) && nameOf(member) === '#step')
+if (!declaresStep) {
+  console.error(`Memory operation step check FAILED — ${relative(root, MODULE)} declares no #step, so it has no controlled entry`)
   process.exit(1)
 }
 
@@ -257,10 +314,14 @@ for (const member of owner.members) {
         report(node, `'${privateText(node.name)}' is taken out of its module instead of called inside a step`)
       }
     }
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
-      && isThis(node.expression.expression) && ts.isPrivateIdentifier(node.expression.name)
-      && privateText(node.expression.name) === 'step') {
-      checkStepThunk(node)
+    if (isStepCall(node)) checkStepThunk(node)
+    if (isStepCall(node)) {
+      const parent = node.parent
+      const awaited = parent !== undefined && ts.isAwaitExpression(parent)
+      const returned = parent !== undefined && ts.isReturnStatement(parent)
+      if (!awaited && !returned) {
+        report(node, 'a step is awaited or returned: a step nobody waits for leaves its effect in flight')
+      }
     }
     const effect = effectOf(node)
     if (effect !== undefined) {
@@ -306,10 +367,7 @@ for (const member of owner.members) {
         report(node, `'await ${target ?? '…'}' is unclassified: await a step, an aggregate, or a named exception`)
       }
     }
-    const thunkCall = ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
-      && isThis(node.expression.expression) && ts.isPrivateIdentifier(node.expression.name)
-      && privateText(node.expression.name) === 'step'
-    ts.forEachChild(node, child => visit(child, inThunk || (thunkCall && child === node.arguments[1])))
+    ts.forEachChild(node, child => visit(child, inThunk || (isStepCall(node) && child === node.arguments[1])))
   }
   visit(member.body, false)
 }

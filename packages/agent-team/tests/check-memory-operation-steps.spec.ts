@@ -79,6 +79,13 @@ const STEP_OPEN = `  async #step<T>(owner: MemoryFileOwner, start: () => Promise
 const STEP_CLOSE = `    const value = await start()
     this.#fence(owner)
     return value`
+const STEP_BODY = `  async #step<T>(owner: MemoryFileOwner, start: () => Promise<T>): Promise<T> {
+    this.#fence(owner)
+    const value = await start()
+    this.#fence(owner)
+    return value
+  }`
+const STEP_WRITE = '      await this.#step(owner, () => this.#fs.writeText(copyTarget, read.content ?? \'\'))'
 
 describe('memory operation step check', () => {
   it('accepts the delivered module', async () => {
@@ -197,6 +204,70 @@ describe('memory operation step check', () => {
     expect(result.code).toBe(1)
     expect(result.output).toContain(`${moduleRelative}:${lineOf(mutated, 'const value = await start()')}`)
     expect(result.output).toContain('reads permission before it starts the effect')
+  })
+
+  it('refuses a step nobody waits for', async () => {
+    const mutated = await replace(STEP_WRITE, STEP_WRITE.replace('await', 'void'))
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${lineOf(mutated, 'void this.#step')}`)
+    expect(result.output).toContain('a step is awaited or returned')
+  })
+
+  it('refuses a step result held in a variable instead of awaited', async () => {
+    const mutated = await replace(
+      '      const copyTarget = await this.#step(owner, () => this.#fs.resolve(copyPath))',
+      `      const pending = this.#step(owner, () => this.#fs.resolve(copyPath))
+      const copyTarget = await pending`)
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${lineOf(mutated, 'const pending = this.#step')}`)
+    expect(result.output).toContain('a step is awaited or returned')
+  })
+
+  it('refuses a return above the first permission read', async () => {
+    const mutated = await replace(STEP_BODY, STEP_BODY.replace('    this.#fence(owner)\n    const value',
+      '    if (start === undefined) return undefined as T\n    this.#fence(owner)\n    const value'))
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${lineOf(mutated, 'if (start === undefined)')}`)
+    expect(result.output).toContain('no path may skip a permission read')
+  })
+
+  it('refuses a step body that is not the four straight statements', async () => {
+    const mutated = await replace(STEP_CLOSE, `    const value = await start()
+    this.#fence(owner)
+    const copy = value
+    return copy`)
+    const result = await check()
+    expect(result.code).toBe(1)
+    // The count is reported on the body, so pin the file and line through the pattern rather than a marker.
+    expect(result.output).toMatch(new RegExp(`${moduleRelative}:\\d+ a step body is exactly four statements`))
+    expect(mutated).toContain('const copy = value')
+  })
+
+  it('refuses a module that declares no step at all', async () => {
+    await replace(STEP_BODY, STEP_BODY.replace('#step', '#noStep'))
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain('declares no #step')
+  })
+
+  it('refuses a module that does not parse', async () => {
+    await source(`${delivered.replace('      return { copyRef, filePath, copyPath, baseRevision: read.revision }',
+      '      return { copyRef, filePath, copyPath, baseRevision: read.revision ')}`)
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain('does not parse')
+    expect(result.output).toContain(moduleRelative)
+  })
+
+  it('refuses a local syntax error that leaves the tree shape intact', async () => {
+    await replace("baseRevision.kind === 'present'", "baseRevision.kind ==== 'present'")
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain('does not parse')
+    expect(result.output).toMatch(new RegExp(`${moduleRelative}:\\d+`))
   })
 
   it('fails on a root that cannot be read', async () => {
