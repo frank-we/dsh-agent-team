@@ -14,20 +14,10 @@ export interface ExecutionDiagnosticSlots {
 
 type MutableSlots = { -readonly [K in keyof ExecutionDiagnosticSlots]: ExecutionDiagnosticSlots[K] }
 
-/**
- * The one store of a Member's five execution diagnostics, addressed by the
- * execution key its producer observed.
- *
- * It is not an authority on anything else: it grants no execution, checks no
- * enabled state or Binding, holds no Agent or Context, and an entry existing
- * never means the Member is runnable. Two Members, or one Member in two
- * Workspaces, never overwrite each other, and each slot clears on its own so a
- * recovered runtime error re-reveals an outstanding cancellation.
- */
+/** One Member's five execution diagnostics under the execution key its producer observed; it grants no execution and holds no Agent. */
 export class ExecutionDiagnostics {
   private readonly byMember = new Map<AgentTeamMemberId, Map<WorkspaceId, MutableSlots>>()
 
-  /** The slots filed under this exact address, or nothing: a read never creates an entry. */
   read(key: WorkspaceExecutionKey): ExecutionDiagnosticSlots | undefined {
     const slots = this.byMember.get(key.memberId)?.get(key.workspaceId)
     return slots === undefined ? undefined : Object.freeze({ ...slots })
@@ -37,8 +27,7 @@ export class ExecutionDiagnostics {
   set(key: WorkspaceExecutionKey, slot: Exclude<ExecutionDiagnosticSlot, 'runtime'>, value: AgentTeamMemberDiagnostic): void
   set(key: WorkspaceExecutionKey, slot: ExecutionDiagnosticSlot, value: string | AgentTeamMemberDiagnostic): void {
     const slots = this.byMember.get(key.memberId)?.get(key.workspaceId) ?? {}
-    // The stored value is this Module's own frozen copy: a caller that mutates
-    // the object it handed over cannot change what a later read reports.
+    // The stored value is this Module's own frozen copy, so a caller mutating what it handed over changes nothing here.
     if (slot === 'runtime') slots.runtime = value as string
     else slots[slot] = copyDiagnostic(value as AgentTeamMemberDiagnostic)
     const bucket = this.byMember.get(key.memberId)
@@ -46,7 +35,7 @@ export class ExecutionDiagnostics {
     else bucket.set(key.workspaceId, slots)
   }
 
-  /** Drop one slot, reporting whether this address still held it; the last one releases the address. */
+  /** Drop one slot, reporting whether this address held it; the last one releases the address. */
   clear(key: WorkspaceExecutionKey, slot: ExecutionDiagnosticSlot): boolean {
     const bucket = this.byMember.get(key.memberId)
     const slots = bucket?.get(key.workspaceId)
@@ -59,19 +48,16 @@ export class ExecutionDiagnostics {
     return true
   }
 
-  /** Drop every slot of one address. Idempotent. */
   clearAddress(key: WorkspaceExecutionKey): void {
     const bucket = this.byMember.get(key.memberId)
     if (bucket === undefined || !bucket.delete(key.workspaceId)) return
     if (bucket.size === 0) this.byMember.delete(key.memberId)
   }
 
-  /** Drop every address of one Member: a Member-global exit owes no per-slot decision. Idempotent. */
   clearMember(memberId: AgentTeamMemberId): void {
     this.byMember.delete(memberId)
   }
 
-  /** Drop every Member's state. Idempotent. */
   clearAll(): void {
     this.byMember.clear()
   }

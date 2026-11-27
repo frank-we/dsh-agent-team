@@ -754,7 +754,6 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly sessionReader = new StoredSessionReader(this.ctx)
   /** The Latest Threads query protocol: signed snapshots and pages over the ledger's read-only material. */
   private readonly latestThreads = new ProjectLatestThreads({ ledger: () => this.requireLedger() })
-  /** Why one Member shows error presence: the one keyed slot store every producer writes and the roster reads. */
   private readonly diagnostics = new ExecutionDiagnostics()
   /** Team notice ids waiting for a turn boundary, keyed by the live Agent message id. `lane` names the Inbox notice's lane; recovery and acceptance notices carry none. */
   private readonly pendingTeamWakes = new Map<string, { readonly memberId: AgentTeamMemberId; readonly sessionId: SessionId; readonly lane?: NotificationLane }>()
@@ -1332,10 +1331,8 @@ export default class AgentTeam extends TypertRemoteService {
       this.pendingTeamWakes.delete(message.id)
       const member = this.memberForAgent(agent)
       if (member === undefined || member.state !== 'enabled' || agent.id !== pending.sessionId) return
-      // The wake's address must still be this Member's current execution: a
-      // superseded generation stays in the index while its Session is already
-      // refused, and filing its cancellation would report a dead source on the
-      // healthy origin. Nothing else about the discard changes.
+      // A superseded generation stays in the index while its Session is already refused,
+      // and filing its cancellation would report a dead source on the healthy origin.
       const source = this.recoveryExecutionForAgent(agent)
       if (source === undefined || source.memberId !== pending.memberId) return
       this.diagnostics.set(source, 'preTurnCancellation', {
@@ -5342,7 +5339,6 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  /** The origin address alone, for readers that hold only a Member id: a request's Workspace or an Agent's Session says nothing about it. */
   private originDiagnostics(memberId: AgentTeamMemberId): ExecutionDiagnosticSlots | undefined {
     const key = this.originExecutionKeyFor(memberId)
     return key === undefined ? undefined : this.diagnostics.read(key)
