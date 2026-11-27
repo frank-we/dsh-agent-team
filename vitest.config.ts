@@ -43,14 +43,17 @@ export default defineConfig({
     // file-shared boot in `member-tool-policy.spec.ts` needs headroom — its
     // windows-lane boot has crossed vitest's 5s test and 10s hook defaults — and
     // it needs both, because the shared `beforeAll` carries a budget of its own.
-    // The checkout fixture in `setup-worktree.spec.ts` needs hook headroom for the
-    // opposite reason: its `afterAll` deletes nine real clones, measured at 3.9s
-    // idle, so the 10s default is only a 2.5x margin and two concurrent runs cross
-    // it. That hook's rejection is a post-hoc check on a synchronous `rmSync`, so a
-    // timeout there never leaves a half-deleted tree — it only turns an otherwise
-    // green file red. A per-file timeout would be the same quiet widening this
-    // policy forbids, hence a project; every file named in a project must also
-    // leave `suite`, or it runs twice and doubles the clones it is meant to bound.
+    // The checkout fixture in `setup-worktree.spec.ts` needs both for the same
+    // reason: the cost of one real clone is paid once by a cell and once by the
+    // cleanup. The `afterAll` deletes nine clones, measured at 3.9s idle, so the
+    // 10s hook default is only a 2.5x margin; the first cell builds one, measured
+    // at 3.9s, so the 5s test default is only 1.27x — and two concurrent runs
+    // cross the tighter of the two first. That hook's rejection is a post-hoc
+    // check on a synchronous `rmSync`, so a timeout there never leaves a
+    // half-deleted tree — it only turns an otherwise green file red. A per-file
+    // timeout would be the same quiet widening this policy forbids, hence a
+    // project; every file named in a project must also leave `suite`, or it runs
+    // twice and doubles the clones it is meant to bound.
     projects: [
       {
         extends: true,
@@ -74,6 +77,7 @@ export default defineConfig({
         test: {
           name: 'checkout-fixture',
           include: ['packages/agent-team/tests/setup-worktree.spec.ts'],
+          testTimeout: 60_000,
           hookTimeout: 60_000,
         },
       },
