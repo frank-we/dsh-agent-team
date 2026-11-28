@@ -388,11 +388,10 @@ describe('post-commit delivery', () => {
     // The durable row, not `members()`: the row projection asks the preset stub for
     // `composedPreset`, which this light fixture does not provide, and that question
     // is not what this cell is about.
-    const durableRow = ctx.agentTeam['ledger'].getMember(member.memberId)!
+    const durableRow = ctx.agentTeam['ledger'].getMember(member.memberId)
+    if (durableRow === undefined) throw new Error('the Member row is durable')
     seamCalls.length = 0
     await ctx.agentTeam['recoverNotificationBookkeeping'](durableRow, seamAgent, 'startup')
-      ' staged=' + JSON.stringify((ctx.agentTeam as unknown as { notifications: { snapshot: (k: unknown, a: unknown) => { staged?: unknown } | undefined } })
-        .notifications.snapshot({ memberId: member.memberId, workspaceId: alpha }, seamAgent)?.staged ?? null))
     seamCalls.length = 0
     ctx.agentTeam['notifyMember'](seamAgent, { kind: 'activation', previousSessionId: seamAgent.id })
     expect(seamCalls).toHaveLength(1)
