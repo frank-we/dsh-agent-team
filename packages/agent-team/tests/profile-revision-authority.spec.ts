@@ -129,4 +129,26 @@ describe('profile revision read authority', () => {
     expect(ctx.agentTeam.profileRevisionOf(memberId)?.config.model).toMatchObject({ model: 'two' })
   })
 
+  it('answers for an archived Member from the row that is still there', async () => {
+    const ctx = await harness()
+    await ctx.agentTeam.addMember({
+      requestId: 'member-archived' as never, workspaceId: alpha,
+      handle: 'archived', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    const row = await rowOf(ctx, 'archived')
+    const memberId = row.member.memberId
+
+    // Archival keeps the row and only moves its state; the durable fold re-sets the same member
+    // record, so a reader that answers from the row must keep answering for it. The call itself
+    // can reject on an unrelated effect convergence in this harness, so the state below is read
+    // back rather than assumed from the call's outcome.
+    await ctx.agentTeam.archiveMember({ requestId: 'member-archived-2' as never, memberId })
+      .catch(() => undefined)
+    const archived = await rowOf(ctx, 'archived')
+    expect(archived.member.state).toBe('archived')
+
+    const revision = ctx.agentTeam.profileRevisionOf(memberId)
+    expect(revision, 'an archived Member keeps its row, so the read still answers for it').toBeDefined()
+    expect(revision?.profileId).toBe(`profile:${memberId}`)
+  })
 })
