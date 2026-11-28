@@ -81,21 +81,24 @@ const validateLayer = (layer: AgentTeamProfileNarrowing): 'invalid-config' | und
   return undefined
 }
 
+const ALLOW_LIST_KINDS = new Set(['unrestricted', 'limited'])
 const PERMISSION_KINDS = new Set(['unset', 'set'])
 
 const validateConfig = (config: Record<string, unknown>): 'invalid-config' | undefined => {
   for (const field of ['tools', 'skills'] as const) {
     const list = config[field]
-    if (!isRecord(list)) return 'invalid-config'
-    if (list['kind'] === 'limited' && !Array.isArray(list['allow'])) return 'invalid-config'
+    if (!isRecord(list) || !ALLOW_LIST_KINDS.has(list['kind'] as string)) return 'invalid-config'
+    if (list['kind'] !== 'limited') continue
+    const allow = list['allow']
+    if (!Array.isArray(allow) || allow.some(name => typeof name !== 'string')) return 'invalid-config'
   }
   const permissions = config['permissions']
   if (!isRecord(permissions)) return 'invalid-config'
   for (const axis of PERMISSION_AXES) {
     const value = permissions[axis]
-    if (!isRecord(value) || typeof value['kind'] !== 'string' || !PERMISSION_KINDS.has(value['kind'])) {
-      return 'invalid-config'
-    }
+    if (!isRecord(value) || !PERMISSION_KINDS.has(value['kind'] as string)) return 'invalid-config'
+    if (value['kind'] === 'set' && value['value'] === undefined) return 'invalid-config'
+    if (value['kind'] === 'unset' && 'value' in value) return 'invalid-config'
   }
   return undefined
 }

@@ -231,6 +231,37 @@ describe('effective profile resolver', () => {
     })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
   })
 
+  it('rejects a permission value whose kind is set but carries no value', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf({ ...base, permissions: { ...base.permissions, shell: { kind: 'set' } } as never }),
+      policies: { host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
+  it('rejects a permission value whose kind is unset but still carries a value', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf({
+        ...base,
+        permissions: { ...base.permissions, shell: { kind: 'unset', value: 'revoked' } } as never,
+      }),
+      policies: { host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
+  it('rejects an allow-list whose kind is not one the resolver can read', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'bogus', allow: ['t1'] } as never }),
+      policies: { host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
+  it('rejects an allow-list carrying a member that is not a name', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'limited', allow: ['t1', 5] } as never }),
+      policies: { host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
   it('does not let a later edit change an earlier snapshot', () => {
     const r1 = revisionOf(base)
     const first = resolveEffectiveProfile({ revision: r1, policies: { host: {} } })
