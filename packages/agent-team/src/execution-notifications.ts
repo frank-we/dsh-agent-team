@@ -479,10 +479,10 @@ export class ExecutionNotifications {
   }
 
   /**
-   * The two-lane verdicts one trusted read produces over live material. The
-   * material must be the very record this address's read ticket issued;
-   * anything else — another Agent, another epoch, a rewritten digest — answers
-   * `unproved` instead of grading a dry run.
+   * The two-lane verdicts a read's material earns. With a record present the
+   * material must be that record's own issued digest, so anything else answers
+   * `unproved`; with no record there is nothing to compare and the verdict
+   * reflects only the caller's material — it proves nothing about any record.
    */
   verify(key: WorkspaceExecutionKey | undefined, agent: Agent | undefined, batches: { readonly timely?: string; readonly ordinary?: string },
     sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } | undefined,
