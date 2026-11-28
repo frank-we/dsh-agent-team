@@ -1717,7 +1717,6 @@ export default class AgentTeam extends TypertRemoteService {
         const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
         const actualAgent = key === undefined ? undefined : this.executionHandleFor(key)?.agent
         if (key !== undefined) this.writeModelEcho(key, actualAgent, selection)
-        if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
       }
       if (result.committed && result.value.kind === 'accepted') this.emitCommitted(result.value.operationReceipt)
       return result.value
@@ -2678,7 +2677,6 @@ export default class AgentTeam extends TypertRemoteService {
       // Apply and report the currently accepted member instead (lifecycle calls serialize).
       const current = this.requireLedger().getMember(request.memberId)
       if (current === undefined) throw new Error(`Agent Member '${request.memberId}' no longer exists`)
-      this.memberRuntime.refreshProfileRevision(current)
       const requestKey = { memberId: request.memberId, workspaceId: current.workspaceId }
       const active = this.executionHandleFor(requestKey)
       let effect: AgentTeamMemberEffect = 'deferred:no-live-handle'
@@ -2971,7 +2969,6 @@ export default class AgentTeam extends TypertRemoteService {
         const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
         const actualAgent = key === undefined ? undefined : this.executionHandleFor(key)?.agent
         if (key !== undefined) this.writeModelEcho(key, actualAgent, request.model)
-        if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
         // The accepted target can supersede a pause: the gate re-decides from the medium.
         const admission = key === undefined ? undefined : this.executionModels.read(key, actualAgent)?.admission
         if (admission !== undefined) {
@@ -3060,7 +3057,6 @@ export default class AgentTeam extends TypertRemoteService {
         const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
         const actualAgent = key === undefined ? undefined : this.executionHandleFor(key)?.agent
         if (key !== undefined) this.writeModelEcho(key, actualAgent, result.value.target)
-        if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
         const admission = key === undefined ? undefined : this.executionModels.read(key, actualAgent)?.admission
         if (admission !== undefined) {
           await admission.refreshPause()
