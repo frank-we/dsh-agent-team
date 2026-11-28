@@ -39,7 +39,9 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - 通知投递、恢复读取／flush 确认与每次通知的暂停状态都归 **Agent 自己所占的执行地址**（Member × Workspace 的 key 加该 exact Agent），既不读 Member 兼容的 Session 字段，也不替另一个地址读 origin：exact Agent 必须是该 key 下的 live handle、Member 在该址 enabled 且参与、其完整 Binding 在真实 Session 上 active；两个 await helper 都在等待前捕获该 Binding，并在等待后要求同一值。
 - 该资格由一次读取决定：`src/workspace-execution-qualification.ts` 的 `currentWorkspaceBindingFor` 是只接收 readonly 事实的纯函数，Host 按调用者显式指名的 Workspace key 从 ledger 填入这些事实。
 - 只有 Member 为 enabled、该 Workspace 的 Binding 在真实 Session 上 active、且调用者捕获了预期时存下的整条 Binding 仍与之相等，才返回该 Binding。其余情形（含旧一代 generation）一律 `undefined`，不抛新的产品错误。
-- Host 保留同名的 private 读口，`currentOriginBindingFor` 作为具名 origin Adapter 存活：先解析 `Member.workspaceId` 再委托，因此激活、普通输入、恢复与已存工具仍只对 origin Workspace 取得资格——这是一次读取，不是第二个执行现场。它**不是**通知读口：通知、暂停与可信读取一律按各自 Agent 所占的地址经 `notificationOwnerFor` 取资格，因此一个 Member 的两个 Workspace 各按自己的条件作答，没有执行的地址保留自己的债务，不借另一个地址。
+- Host 保留同名的 private 读口，`currentOriginBindingFor` 作为具名 origin Adapter 存活：先解析 `Member.workspaceId` 再委托，因此激活、普通输入、恢复与已存工具仍只对 origin Workspace 取得资格——这是一次读取，不是第二个执行现场。它**不是**通知读口：通知、暂停与可信读取一律按各自 Agent 所占的地址经 `notificationOwnerFor` 取资格。
+- 一个 Member 的两个 Workspace 各按自己的条件作答；没有执行的地址保留自己的债务，不借另一个地址。
+- **凡按 Member id 解析执行地址的 helper（含上文这个 origin Adapter）只回答 origin 地址**；它们都不为通知、暂停或可信读取取资格——要问 `notificationOwnerFor` 里该 Agent 所占的那个地址。
 - 经 `memberCall` 入场的 Member 调用在开始前同步取得资格：exact Agent 必须是登记在其 origin key 下的那个 handle，且该 origin Binding 在该 Session 上 active。在已加入的 Workspace 里协作的 Member 仍能写入；第二个执行现场、origin Binding 已不再指名的 Session、retiring 残留与已退出的 scope 一律不开始新的调用；该拒绝是与「身份未知」不同的错误。不经 `memberCall` 解析 actor 的入口各按自己的规则，同一 Session 上推进的 generation 与任何跨 await 的窗口都在本 fence 之外。
 - 三个 Member 消息入口各自多一道检查：它们在附件准备之前捕获 exact entry 与其完整 Binding，准备返回后再要求两者仍然成立，因此窗口内任一者被换掉都不会开始新的 Message、Thread 或 reply。捕获到新 generation 的新调用仍会提交，Human 消息路径不携 Member 资格。
 - 操作员恢复与自动 wake 各自只解析一个 owner——真实 Agent 加它在所占地址上完整的 active Binding——并让它贯穿 stored-prefix 读取、flush、flush 后的新读取、coverage 应用与最终 continuation。操作员路径在 Member 的 lifecycle callback 内按**请求点名的 Workspace** 解析，因此排队过的这一轮从 callback 运行时的当前 owner 开始；自动路径在原 wake 执行时解析。
