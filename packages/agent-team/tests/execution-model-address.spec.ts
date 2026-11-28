@@ -194,6 +194,35 @@ it('origin edits keep their live effect, a missed echo stays readable, and retry
   expect(w.team.memberModelTarget(w.b).lastActual, 'B still proves nothing').toBeNull()
 })
 
+it('stops reporting the retired Agent actual once the Binding moves to another Session', async () => {
+  const w = await scene(true)
+  // A's request really ran and applied: this is the state the projection proves.
+  expect(w.team.memberModelTarget(w.a).application.kind).toBe('applied')
+  const binding = w.ledger.executionBindingOf(w.a.memberId, w.a.workspaceId)!
+  await w.ledger.replaceExecutionBinding({
+    requestId: requestId('model-address-rebound'), actor: agentTeamHostActor(),
+    memberId: w.a.memberId, workspaceId: w.a.workspaceId,
+    expectedSessionId: binding.currentSessionId, expectedGeneration: binding.generation,
+    sessionId: SessionId('session:model-address-rebound'),
+  })
+  // The precondition that makes this a real input: the old exact Agent is still
+  // indexed at the address, so a projection that only asks "is there a record at
+  // this key" would happily answer with it.
+  expect(w.host.executionOwners.lookup(w.a), 'the retired Agent is still in the index').toBeDefined()
+  const after = w.team.memberModelTarget(w.a)
+  // eslint-disable-next-line no-console
+  console.log(JSON.stringify({ afterRebind: after, binding: w.ledger.executionBindingOf(w.a.memberId, w.a.workspaceId) }, null, 2))
+
+  // The durable intent is Member-wide and survives the generation change.
+  expect(after.target, 'the shared target stays').toEqual(w.wanted)
+  // The actuals belong to the Session that ran them, not to whatever holds the key.
+  expect.soft(after.echo.kind, 'the retired Agent echo is not this address actual').toBe('pending')
+  expect.soft(after.application.kind, 'the retired Agent application is not this address actual').toBe('pending')
+  expect.soft(after.lastActual, 'the retired request is not this address lastActual').toBeNull()
+  // And B, which never executed at all, is still told nothing.
+  expect(w.team.memberModelTarget(w.b).application.kind).toBe('pending')
+})
+
 it('route history stays on the Workspace its prepared operation recorded, through cold replay', async () => {
   const w = await scene(true)
   const accepted = w.ledger.modelTargetOf(w.a.memberId) as {
