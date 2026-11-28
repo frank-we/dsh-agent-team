@@ -3420,6 +3420,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   mainStreamHistoryForAgent(agent: Agent, request: AgentTeamMainStreamHistoryRequest): AgentTeamMainStreamHistory {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().mainStreamHistory(actor, request)
@@ -3445,6 +3446,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   attentionStatusForAgent(agent: Agent, request: { workspaceId: AgentTeamViewRequest['workspaceId']; threadRef?: AgentTeamThreadAttentionRequest['threadRef'] | undefined; taskRef?: AgentTeamTask['taskRef'] | undefined }): AgentTeamThreadAttentionStatus {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().attentionStatus(actor, request)
@@ -3452,6 +3454,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** The Agent's own Main stream Attention on one Project, answered without writing. */
   mainAttentionStatusForAgent(agent: Agent, request: { workspaceId: AgentTeamViewRequest['workspaceId']; projectRef: AgentTeamProjectRef }): AgentTeamMainAttentionStatus {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().mainAttentionStatus(actor, request)
@@ -3466,6 +3469,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   listClaimsForAgent(agent: Agent, request: { workspaceId: AgentTeamViewRequest['workspaceId']; taskRef: AgentTeamTask['taskRef'] }): AgentTeamClaimList {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().listClaims(actor, request)
@@ -3495,6 +3499,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   taskBoardForAgent(agent: Agent, request: Omit<AgentTeamTaskBoardRequest, 'workspaceId'> & { readonly workspaceId?: WorkspaceId }): AgentTeamTaskBoard {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     if (request.workspaceId === undefined) return this.requireLedger().memberTaskBoard(actor, request)
     this.requireAgentWorkspace(actor, request.workspaceId)
@@ -3515,6 +3520,7 @@ export default class AgentTeam extends TypertRemoteService {
    * never by looking at this listing.
    */
   controlInboxForAgent(agent: Agent, request: AgentTeamControlInboxRequest = {}): AgentTeamControlInbox {
+    this.requireCurrentExecution(agent)
     return this.requireLedger().memberControlInbox(this.memberActor(agent), request)
   }
 
@@ -3700,6 +3706,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   threadHistoryForAgent(agent: Agent, request: AgentTeamThreadHistoryRequest): AgentTeamThreadHistory {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     const history = this.requireLedger().threadHistory(actor, request)
@@ -3752,6 +3759,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Agent-only bounded discovery projection; participation list carries registry titles when known. */
   viewForAgent(agent: Agent, request: AgentTeamViewRequest): AgentTeamView {
+    this.requireCurrentExecution(agent)
     const member = this.memberForAgent(agent)
     if (member === undefined) throw new Error('Agent is not an active Team Member')
     if (!this.requireLedger().participatesIn(member.memberId, request.workspaceId)) throw new Error('Member cannot view another Workspace')
