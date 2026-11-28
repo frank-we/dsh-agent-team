@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { synthesizeProfile } from '../src/profile/profile-synthesis.ts'
 import type { AgentTeamLegacyProfileFacts } from '../src/profile/profile-synthesis.ts'
 import type { AgentTeamMemberId } from '../src/types/entities.ts'
-import type { AgentTeamProfileConfig } from '../src/types/profile.ts'
+import type { AgentTeamAgentProfileConfigInput } from '../src/types/profile.ts'
 
 const memberId = 'member:c0-3' as AgentTeamMemberId
 
@@ -14,15 +14,22 @@ const member: AgentTeamLegacyProfileFacts = {
 }
 
 describe('profile config contract', () => {
-  it('keeps model optional so a config may omit it', () => {
-    const config: AgentTeamProfileConfig = {
-      persona: '', preset: 'team-member', skills: [], tools: [],
-      permissions: { shell: false, fileWrite: false, network: false },
-      concurrency: { maxParallelAttempts: 1 },
-      budget: { maxTokensPerAttempt: 0, maxAttemptsPerTask: 1 },
-      memoryPolicy: { autoPublish: false, requireConfirmation: true },
+  // 76 §3 voids the old claim that the STORED config may omit `model`: the stored shape is fully
+  // determined. Omission belongs to the Input side, which is what a Human submits.
+  it('keeps model optional on the submitted Input, not on the stored config', () => {
+    const input: AgentTeamAgentProfileConfigInput = {
+      persona: '', preset: 'team-member',
+      permissions: {
+        shell: { kind: 'unset' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' },
+      },
+      delegation: { kind: 'unset' },
+      concurrency: { maxParallelAttempts: { kind: 'unset' } },
+      budget: { maxTokensPerAttempt: { kind: 'unset' }, maxAttemptsPerTask: { kind: 'unset' } },
+      memoryPolicy: { autoPublish: { kind: 'unset' }, requireConfirmation: { kind: 'unset' } },
     }
-    expect(config.model).toBeUndefined()
+    expect(input.model).toBeUndefined()
+    expect(input.skills).toBeUndefined()
+    expect(input.tools).toBeUndefined()
   })
 })
 
@@ -33,8 +40,9 @@ describe('profile synthesis', () => {
       createdBy: 'human', version: 1,
       config: {
         preset: 'preset-from-legacy-member',
-        model: { provider: 'mock', model: 'pinned', reasoningEffort: 'high' },
-        skills: ['code-review'], tools: ['bash', 'read'],
+        model: { kind: 'pinned', provider: 'mock', model: 'pinned', reasoningEffort: 'high' },
+        skills: { kind: 'limited', allow: ['code-review'] },
+        tools: { kind: 'limited', allow: ['bash', 'read'] },
       },
     })
   })
@@ -47,9 +55,9 @@ describe('profile synthesis', () => {
   it('preserves preset and copies source values', () => {
     const revision = synthesizeProfile(member)
     expect(revision.config.preset).toBe(member.presetId)
-    expect(revision.config.model).toEqual(member.model)
-    expect(revision.config.skills).toEqual(member.capabilities?.skills?.allow)
-    expect(revision.config.tools).toEqual(member.capabilities?.tools?.allow)
+    expect(revision.config.model).toEqual({ kind: 'pinned', ...member.model })
+    expect(revision.config.skills).toEqual({ kind: 'limited', allow: member.capabilities?.skills?.allow })
+    expect(revision.config.tools).toEqual({ kind: 'limited', allow: member.capabilities?.tools?.allow })
   })
 
   it('copies instead of aliasing the source arrays and model', () => {
@@ -57,8 +65,8 @@ describe('profile synthesis', () => {
     const tools = member.capabilities!.tools!.allow as string[]
     const model = member.model!
     const revision = synthesizeProfile(member)
-    expect(revision.config.skills).not.toBe(skills)
-    expect(revision.config.tools).not.toBe(tools)
+    expect(revision.config.skills.kind === 'limited' && revision.config.skills.allow).not.toBe(skills)
+    expect(revision.config.tools.kind === 'limited' && revision.config.tools.allow).not.toBe(tools)
     expect(revision.config.model).not.toBe(model)
     expect(Object.isFrozen(skills)).toBe(false)
     expect(Object.isFrozen(tools)).toBe(false)
@@ -79,10 +87,22 @@ describe('profile synthesis', () => {
     expect(first).toEqual(second)
   })
 
-  it('keeps absent fields absent instead of defaulting them', () => {
+  // 76 §3 voids "absent fields stay absent": the stored config is fully determined and has no
+  // absent form. What replaces it is the projection's own invariant — a legacy Member declared no
+  // policy at all, so every policy axis projects as `unset`, never as `false`/`0` ("forbade it").
+  it('projects every policy axis as unset, and an omitted model as inherit-host-default', () => {
     const rev3 = synthesizeProfile({ memberId, presetId: 'team-member' })
-    expect(rev3.config.model).toBeUndefined()
-    expect(rev3.config.skills).toEqual([])
-    expect(rev3.config.tools).toEqual([])
+    expect(rev3.config.model).toEqual({ kind: 'inherit-host-default' })
+    expect(rev3.config.skills).toEqual({ kind: 'limited', allow: [] })
+    expect(rev3.config.tools).toEqual({ kind: 'limited', allow: [] })
+    expect(rev3.config.permissions).toEqual({
+      shell: { kind: 'unset' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' },
+    })
+    expect(rev3.config.delegation).toEqual({ kind: 'unset' })
+    expect(rev3.config.memoryPolicy).toEqual({
+      autoPublish: { kind: 'unset' }, requireConfirmation: { kind: 'unset' },
+    })
+    // The legacy id is a derived read value and is recorded as the adoption's origin, not reused.
+    expect(rev3.origin.kind).toBe('adopted-legacy')
   })
 })

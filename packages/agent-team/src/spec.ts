@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { AgentTeamManagementGrantRef, AgentTeamMemberCapabilities, AgentTeamModelSelection } from './types.ts'
+import type { AgentTeamProfileId, AgentTeamProfileRevisionId } from './types/profile.ts'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -570,8 +571,136 @@ const recycledBindingDataSchema = z.object({
 }).strict().refine(data => data.binding.generation === data.previousGeneration + 1, 'recycling must advance the generation by exactly one')
   .refine(data => data.binding.currentSessionId !== data.previousSessionId, 'recycling must move the Binding onto a different Session')
 
+const profilePolicyValueSchema = <T extends z.ZodTypeAny>(value: T) => z.union([
+  z.object({ kind: z.literal('unset') }).strict(),
+  z.object({ kind: z.literal('set'), value }).strict(),
+])
+const profilePermissionValueSchema = profilePolicyValueSchema(z.enum(['granted', 'revoked']))
+const profileModelSchema = z.union([
+  z.object({ kind: z.literal('inherit-host-default') }).strict(),
+  z.object({ kind: z.literal('pinned'), provider: z.string(), model: z.string(), reasoningEffort: z.string().optional() }).strict(),
+])
+const profileAllowListSchema = z.union([
+  z.object({ kind: z.literal('unrestricted') }).strict(),
+  z.object({ kind: z.literal('limited'), allow: z.array(z.string()) }).strict(),
+])
+const agentProfileConfigSchema = z.object({
+  persona: z.string(),
+  preset: z.string(),
+  model: profileModelSchema,
+  skills: profileAllowListSchema,
+  tools: profileAllowListSchema,
+  permissions: z.object({
+    shell: profilePermissionValueSchema,
+    fileWrite: profilePermissionValueSchema,
+    network: profilePermissionValueSchema,
+  }).strict(),
+  delegation: profilePolicyValueSchema(z.string()),
+  concurrency: z.object({ maxParallelAttempts: profilePolicyValueSchema(z.number()) }).strict(),
+  budget: z.object({
+    maxTokensPerAttempt: profilePolicyValueSchema(z.number()),
+    maxAttemptsPerTask: profilePolicyValueSchema(z.number()),
+  }).strict(),
+  memoryPolicy: z.object({
+    autoPublish: profilePolicyValueSchema(z.boolean()),
+    requireConfirmation: profilePolicyValueSchema(z.boolean()),
+  }).strict(),
+}).strict()
+const agentProfileDiffSchema = z.object({
+  persona: z.string().optional(),
+  preset: z.string().optional(),
+  model: profileModelSchema.optional(),
+  skills: profileAllowListSchema.optional(),
+  tools: profileAllowListSchema.optional(),
+  permissions: z.object({
+    shell: profilePermissionValueSchema.optional(),
+    fileWrite: profilePermissionValueSchema.optional(),
+    network: profilePermissionValueSchema.optional(),
+  }).strict().optional(),
+  delegation: profilePolicyValueSchema(z.string()).optional(),
+  concurrency: z.object({ maxParallelAttempts: profilePolicyValueSchema(z.number()).optional() }).strict().optional(),
+  budget: z.object({
+    maxTokensPerAttempt: profilePolicyValueSchema(z.number()).optional(),
+    maxAttemptsPerTask: profilePolicyValueSchema(z.number()).optional(),
+  }).strict().optional(),
+  memoryPolicy: z.object({
+    autoPublish: profilePolicyValueSchema(z.boolean()).optional(),
+    requireConfirmation: profilePolicyValueSchema(z.boolean()).optional(),
+  }).strict().optional(),
+}).strict()
+const profileIdSchema = z.string().regex(/^profile:(member:)?[0-9a-f-]{36}$/).transform(value => value as AgentTeamProfileId)
+const profileRevisionIdSchema = z.string().regex(/^profile-revision:[^:]+$/).transform(value => value as AgentTeamProfileRevisionId)
+const profileOriginSchema = z.union([
+  z.object({ kind: z.literal('authored') }).strict(),
+  z.object({ kind: z.literal('adopted-legacy'), legacyRevisionId: z.string() }).strict(),
+  z.object({
+    kind: z.literal('member-local'),
+    memberId: memberIdSchema,
+    sourceRevisionId: profileRevisionIdSchema,
+    diff: agentProfileDiffSchema,
+  }).strict(),
+])
+const agentProfileSchema = z.object({
+  profileId: profileIdSchema,
+  name: z.string(),
+  headRevisionId: profileRevisionIdSchema,
+  headVersion: z.number().int().min(1),
+  createdAt: z.string(),
+  createdBy: z.literal('human'),
+}).strict()
+const profileRevisionSchema = z.object({
+  revisionId: profileRevisionIdSchema,
+  profileId: profileIdSchema,
+  version: z.number().int().min(1),
+  name: z.string(),
+  config: agentProfileConfigSchema,
+  origin: profileOriginSchema,
+  createdAt: z.string(),
+  createdBy: z.literal('human'),
+}).strict()
+const desiredProfileSchema = z.object({
+  memberId: memberIdSchema,
+  revisionId: profileRevisionIdSchema,
+  version: z.number().int().min(1),
+  updatedAt: z.string(),
+}).strict()
+const profileAdoptionSchema = z.object({
+  profile: agentProfileSchema,
+  revision: profileRevisionSchema,
+}).strict()
+
 /** Closed Agent Team operation union before occurrence stamping. */
 const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/agent-profile-created'),
+    data: z.object({ profile: agentProfileSchema, revision: profileRevisionSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/agent-profile-revised'),
+    data: z.object({ profile: agentProfileSchema, revision: profileRevisionSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-desired-profile-set'),
+    data: z.object({ desired: desiredProfileSchema, adoption: profileAdoptionSchema.optional() }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-profile-adopted'),
+    data: z.object({
+      profile: agentProfileSchema,
+      revision: profileRevisionSchema,
+      desired: desiredProfileSchema,
+      adoption: profileAdoptionSchema.optional(),
+    }).strict(),
+  }).strict(),
+
   z.object({
     ...operationBase,
     previousOperationId: z.null(),
