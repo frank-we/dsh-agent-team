@@ -8,6 +8,7 @@ import type { AgentTeamToolChoiceResolution } from './ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import type { AgentTeamLegacyGrantProof } from './tool-adoption-resolver.ts'
 import { ToolSourceRetirementError } from './tool-source-pool.ts'
+import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import type { AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
 import type { AgentTeamToolSourceGenerationId, PoolToolCandidate, PoolToolLease, ToolSourcePool } from './tool-source-pool.ts'
 import type {
@@ -102,12 +103,16 @@ interface CatalogSnapshotRecord extends AgentTeamToolCatalogSnapshot {
   /** The producer facts this read accepted, in token order; restore answers from exactly these. */
   readonly baseline: readonly BaselineFact[]
 }
+const addressOf = (key: WorkspaceExecutionKey): string => `${key.memberId}\u0000${key.workspaceId}`
+
 export interface MemberToolExecutionOwner {
+  readonly key: WorkspaceExecutionKey
   readonly agent: Agent
   current(): boolean
 }
 
 interface Mount {
+  readonly key: WorkspaceExecutionKey
   readonly agent: Agent
   readonly owner: MemberToolExecutionOwner
   scope: Scope
@@ -122,8 +127,8 @@ interface Mount {
 export interface MemberOptionalToolsDeps {
   readonly ctx: Context
   readonly member: (id: AgentTeamMemberId) => AgentTeamAgentMember | undefined
-  readonly agent: (id: AgentTeamMemberId) => Agent | undefined
-  readonly executionOwner: (id: AgentTeamMemberId) => MemberToolExecutionOwner | undefined
+  readonly agent: (key: WorkspaceExecutionKey) => Agent | undefined
+  readonly executionOwner: (key: WorkspaceExecutionKey) => MemberToolExecutionOwner | undefined
   readonly accepting: () => boolean
   readonly forbidden: (id: AgentTeamMemberId) => ReadonlySet<string>
   readonly changed: (id: AgentTeamMemberId) => void
@@ -189,12 +194,13 @@ export class MemberOptionalTools {
   private readonly snapshots = new Map<AgentTeamToolCatalogRevision, CatalogSnapshotRecord>()
   private readonly grants = new Map<AgentTeamToolGrantRef, SourceProof>()
   private readonly pendingGrants = new Map<symbol, readonly { readonly grant: AgentTeamToolGrant; readonly proof: SourceProof }[]>()
-  private readonly mounts = new Map<AgentTeamMemberId, Mount>()
-  private readonly failures = new Map<AgentTeamMemberId, string>()
-  private readonly unknown = new Set<AgentTeamMemberId>()
-  private readonly jobs = new Map<AgentTeamMemberId, Promise<void>>()
-  private readonly requested = new Set<AgentTeamMemberId>()
-  private readonly ownedScopes = new Map<AgentTeamMemberId, Set<Scope>>()
+  private readonly mounts = new Map<string, Mount>()
+  private readonly failures = new Map<string, { readonly key: WorkspaceExecutionKey; readonly detail: string }>()
+  private readonly unknown = new Set<string>()
+  private readonly jobs = new Map<string, Promise<void>>()
+  private readonly requested = new Map<string, MemberToolExecutionOwner>()
+  private readonly ownedScopes = new Map<string, Set<Scope>>()
+  private readonly addresses = new Map<string, WorkspaceExecutionKey>()
   private readonly stop = new AbortController()
   private readonly stopped = Promise.withResolvers<void>()
 
@@ -295,13 +301,15 @@ export class MemberOptionalTools {
       options.push({ name: grant.name, description: '', source: 'unknown', verification: 'unverified',
         availability: { kind: 'unavailable', reason: forbidden.has(grant.name) ? 'conflict' : 'definition-missing' } })
     }
-    const agent = this.deps.agent(member.memberId)
-    const mount = this.mounts.get(member.memberId)
+    const key = this.originKeyOf(member)
+    const address = this.track(key)
+    const agent = this.deps.agent(key)
+    const mount = this.mounts.get(address)
     const effective = agent === undefined ? { kind: 'no-live-session' as const }
-      : this.unknown.has(member.memberId) ? { kind: 'unknown' as const }
+      : this.unknown.has(address) ? { kind: 'unknown' as const }
         : { kind: 'known' as const, grants: [...(mount?.active && mount.agent === agent ? mount.bindings.values() : [])]
-          .filter(binding => this.bindingCurrent(member.memberId, mount!, binding)).map(binding => binding.grant) }
-    const failure = this.failures.get(member.memberId)
+          .filter(binding => this.bindingCurrent(key, mount!, binding)).map(binding => binding.grant) }
+    const failure = this.failureOf(member.memberId)
     const confirmation = saved.grants.some(grant => {
       const proof = this.grants.get(grant.grantRef)
       return proof === undefined || !this.sourceCurrent(proof)
@@ -311,7 +319,7 @@ export class MemberOptionalTools {
     const mounted = mount !== undefined && mount.active && mount.agent === agent && mount.version === saved.version
       && saved.grants.every(grant => {
         const binding = mount.bindings.get(grant.name)
-        return binding !== undefined && binding.grant.grantRef === grant.grantRef && this.bindingCurrent(member.memberId, mount, binding)
+        return binding !== undefined && binding.grant.grantRef === grant.grantRef && this.bindingCurrent(key, mount, binding)
       })
     const application = failure !== undefined ? { kind: 'failed' as const, detail: failure }
       : confirmation ? { kind: 'confirmation-required' as const }
@@ -476,13 +484,15 @@ export class MemberOptionalTools {
         ...(ref === undefined ? {} : { savedGrantRef: ref }) })
     }
     options.push(...unavailable, ...legacy, ...corrupt)
-    const agent = this.deps.agent(member.memberId)
-    const mount = this.mounts.get(member.memberId)
+    const originKey = this.originKeyOf(member)
+    const agent = this.deps.agent(originKey)
+    const address = this.track(originKey)
+    const mount = this.mounts.get(address)
     const effective: AgentTeamToolEffective = agent === undefined ? { kind: 'no-live-session' as const }
-      : this.unknown.has(member.memberId) ? { kind: 'unknown' as const }
+      : this.unknown.has(address) ? { kind: 'unknown' as const }
         : { kind: 'known' as const, grants: [...(mount?.active && mount.agent === agent ? mount.bindings.values() : [])]
-          .filter(binding => this.bindingCurrent(member.memberId, mount!, binding)).map(binding => binding.grant) }
-    const failure = this.failures.get(member.memberId)
+          .filter(binding => this.bindingCurrent(mount!.key, mount!, binding)).map(binding => binding.grant) }
+    const failure = this.failureOf(member.memberId)
     // Adopted legacy intent never reached the assembler, so it never asks for confirmation.
     const confirmation = saved.grants.some(grant => {
       const proof = this.grants.get(grant.grantRef)
@@ -491,7 +501,7 @@ export class MemberOptionalTools {
     const mounted = mount !== undefined && mount.active && mount.agent === agent && mount.version === saved.version
       && saved.grants.every(grant => {
         const binding = mount.bindings.get(grant.name)
-        return binding !== undefined && binding.grant.grantRef === grant.grantRef && this.bindingCurrent(member.memberId, mount, binding)
+        return binding !== undefined && binding.grant.grantRef === grant.grantRef && this.bindingCurrent(mount.key, mount, binding)
       })
     const application = failure !== undefined ? { kind: 'failed' as const, detail: failure }
       : confirmation ? { kind: 'confirmation-required' as const }
@@ -671,15 +681,31 @@ export class MemberOptionalTools {
       if (retained.has(entry.grant.grantRef)) this.grants.set(entry.grant.grantRef, entry.proof)
     }
     this.pendingGrants.delete(acceptance)
-    const active = new Set([...this.mounts.get(memberId)?.bindings.values() ?? []].map(binding => binding.grant.grantRef))
+    const active = new Set([...this.mounts.values()].filter(mount => mount.key.memberId === memberId)
+      .flatMap(mount => [...mount.bindings.values()]).map(binding => binding.grant.grantRef))
     for (const [ref, proof] of this.grants) if (proof.memberId === memberId && !retained.has(ref) && !active.has(ref)) this.grants.delete(ref)
   }
 
-  private bindingCurrent(memberId: AgentTeamMemberId, mount: Mount, binding: Binding): boolean {
-    return this.deps.accepting() && !this.stop.signal.aborted && !this.unknown.has(memberId) && mount.active
+  private bindingCurrent(key: WorkspaceExecutionKey, mount: Mount, binding: Binding): boolean {
+    return this.deps.accepting() && !this.stop.signal.aborted && !this.unknown.has(addressOf(key)) && mount.active
       && mount.owner.current()
-      && this.deps.agent(memberId) === mount.agent && this.sourceCurrent(binding.proof)
+      && this.deps.agent(key) === mount.agent && this.sourceCurrent(binding.proof)
       && this.deps.ctx.tools.get(binding.grant.name, mount.agent) === binding.wrapper
+  }
+
+  private originKeyOf(member: AgentTeamAgentMember): WorkspaceExecutionKey {
+    return { memberId: member.memberId, workspaceId: member.workspaceId }
+  }
+
+  private track(key: WorkspaceExecutionKey): string {
+    const address = addressOf(key)
+    this.addresses.set(address, key)
+    return address
+  }
+
+  private mountOf(memberId: AgentTeamMemberId, agent: ScopeKey): Mount | undefined {
+    for (const mount of this.mounts.values()) if (mount.key.memberId === memberId && mount.agent === agent) return mount
+    return undefined
   }
 
   private reportChanged(memberId: AgentTeamMemberId): void {
@@ -687,55 +713,65 @@ export class MemberOptionalTools {
     catch (error) { this.deps.ctx.logger.warn(`Optional tool state invalidation failed: ${error instanceof Error ? error.message : String(error)}`) }
   }
 
+  /** The Member row's one diagnostic: the most recent address failure; nothing authorizes through it. */
   failureOf(memberId: AgentTeamMemberId): string | undefined {
-    return this.failures.get(memberId)
+    let latest: string | undefined
+    for (const [address, failure] of this.failures) if (failure.key.memberId === memberId) latest = this.failures.get(address)!.detail
+    return latest
   }
 
   selectionInstalled(memberId: AgentTeamMemberId, agent: ScopeKey): boolean {
-    const mount = this.mounts.get(memberId)
+    const mount = this.mountOf(memberId, agent)
     const version = this.deps.member(memberId)?.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion
-    return mount !== undefined && mount.active && mount.agent === agent && mount.version === version
+    return mount !== undefined && mount.active && mount.version === version
   }
 
   /** Definitions the baseline policy explicitly admits as optional for this exact Agent. */
   definitions(memberId: AgentTeamMemberId, agent: ScopeKey): ReadonlyMap<string, ToolDefinition> {
-    const mount = this.mounts.get(memberId)
-    return new Map(mount === undefined || mount.agent !== agent ? [] : [...mount.bindings]
-      .filter(([, binding]) => this.bindingCurrent(memberId, mount, binding)).map(([name, binding]) => [name, binding.wrapper]))
+    const mount = this.mountOf(memberId, agent)
+    return new Map(mount === undefined ? [] : [...mount.bindings]
+      .filter(([, binding]) => this.bindingCurrent(mount.key, mount, binding)).map(([name, binding]) => [name, binding.wrapper]))
   }
 
-  /** Schedule latest-intent convergence without holding a ledger or lifecycle writer behind a running turn. */
-  schedule(memberId: AgentTeamMemberId): void {
+  /** Converge this address's latest intent; the captured owner decides which generation may install, never a re-read after an await. */
+  schedule(owner: MemberToolExecutionOwner): void {
     if (this.stop.signal.aborted) return
-    this.requested.add(memberId)
-    if (this.jobs.has(memberId)) return
+    const address = this.track(owner.key)
+    this.requested.set(address, owner)
+    if (this.jobs.has(address)) return
     const job = (async () => {
-      while (this.requested.delete(memberId) && !this.stop.signal.aborted) {
-        try { await this.converge(memberId) }
+      while (!this.stop.signal.aborted) {
+        const next = this.requested.get(address)
+        if (next === undefined) break
+        this.requested.delete(address)
+        try { await this.converge(next) }
         catch (error) {
-          this.failures.set(memberId, error instanceof ToolSourceRetirementError
+          this.failures.delete(address)
+          this.failures.set(address, { key: next.key, detail: error instanceof ToolSourceRetirementError
             ? `${error.code}: ${error.detail}`
-            : error instanceof Error ? error.message : String(error))
-          this.reportChanged(memberId)
+            : error instanceof Error ? error.message : String(error) })
+          this.reportChanged(next.key.memberId)
         }
       }
     })().finally(() => {
-      this.jobs.delete(memberId)
-      if (this.requested.has(memberId)) this.schedule(memberId)
+      this.jobs.delete(address)
+      const pending = this.requested.get(address)
+      if (pending !== undefined) this.schedule(pending)
     })
-    this.jobs.set(memberId, job)
+    this.jobs.set(address, job)
   }
 
-  private async converge(memberId: AgentTeamMemberId): Promise<void> {
+  private async converge(owner: MemberToolExecutionOwner): Promise<void> {
+    const key = owner.key
+    const address = addressOf(key)
     while (!this.stop.signal.aborted) {
-      const owner = this.deps.executionOwner(memberId)
-      const member = this.deps.member(memberId)
-      if (owner === undefined) return
-      const agent = owner.agent
+      const member = this.deps.member(key.memberId)
       if (member?.state !== 'enabled') return
+      if (!owner.current()) return
       // Empty intent with no owned effects must not take idle away from activation's compaction work.
-      if ((member.toolSelection?.grants.length ?? 0) === 0 && !this.mounts.has(memberId)
-        && !this.ownedScopes.has(memberId) && !this.unknown.has(memberId) && !this.failures.has(memberId)) return
+      if ((member.toolSelection?.grants.length ?? 0) === 0 && !this.mounts.has(address)
+        && !this.ownedScopes.has(address) && !this.unknown.has(address) && !this.failures.has(address)) return
+      const agent = owner.agent
       await Promise.race([agent.whenIdle(), this.stopped.promise])
       if (this.stop.signal.aborted || !owner.current()) return
       if (agent.status !== 'idle') continue
@@ -743,33 +779,34 @@ export class MemberOptionalTools {
       try {
         task = agent.runMaintenance(async signal => {
           if (signal.aborted || this.stop.signal.aborted || !owner.current()) return
-          const latest = this.deps.member(memberId)
+          const latest = this.deps.member(key.memberId)
           if (latest === undefined || latest.state !== 'enabled') return
-          await this.install(memberId, owner, latest)
+          await this.install(owner, latest)
         })
       } catch { continue }
       await task
       if (this.stop.signal.aborted || !owner.current()) return
-      const latest = this.deps.member(memberId)
-      const mount = this.mounts.get(memberId)
+      const latest = this.deps.member(key.memberId)
+      const mount = this.mounts.get(address)
       if (latest === undefined) return
       if (mount !== undefined && mount.version === (latest.toolSelection?.version ?? 0)) return
     }
   }
 
-  private createOwnedScope(memberId: AgentTeamMemberId, agent: Agent): Scope {
+  private createOwnedScope(key: WorkspaceExecutionKey, agent: Agent): Scope {
+    const address = this.track(key)
     const scope = createScope(agent.ctx, agent)
-    const scopes = this.ownedScopes.get(memberId) ?? new Set<Scope>()
+    const scopes = this.ownedScopes.get(address) ?? new Set<Scope>()
     scopes.add(scope)
-    this.ownedScopes.set(memberId, scopes)
+    this.ownedScopes.set(address, scopes)
     return scope
   }
 
-  private async disposeOwnedScope(memberId: AgentTeamMemberId, scope: Scope): Promise<void> {
+  private async disposeOwnedScope(address: string, scope: Scope): Promise<void> {
     await scope.dispose()
-    const scopes = this.ownedScopes.get(memberId)
+    const scopes = this.ownedScopes.get(address)
     scopes?.delete(scope)
-    if (scopes?.size === 0) this.ownedScopes.delete(memberId)
+    if (scopes?.size === 0) this.ownedScopes.delete(address)
   }
 
   private retain(proof: SourceProof): PoolToolLease | undefined {
@@ -784,9 +821,12 @@ export class MemberOptionalTools {
     leases.clear()
   }
 
-  private async install(memberId: AgentTeamMemberId, owner: MemberToolExecutionOwner, member: AgentTeamAgentMember): Promise<void> {
+  private async install(owner: MemberToolExecutionOwner, member: AgentTeamAgentMember): Promise<void> {
+    const key = owner.key
+    const memberId = key.memberId
+    const address = this.track(key)
     const agent = owner.agent
-    const previous = this.mounts.get(memberId)
+    const previous = this.mounts.get(address)
     const version = member.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion
     const prepared: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []
     for (const grant of member.toolSelection?.grants ?? []) {
@@ -811,11 +851,11 @@ export class MemberOptionalTools {
       previous.active = false
       try {
         await Promise.allSettled([...previous.flights])
-        await this.disposeOwnedScope(memberId, previous.scope)
+        await this.disposeOwnedScope(address, previous.scope)
         await this.releaseLeases(previous.leases)
       } catch (error) {
         await this.releaseLeases(leases)
-        this.unknown.add(memberId)
+        this.unknown.add(address)
         throw error
       }
     }
@@ -823,16 +863,16 @@ export class MemberOptionalTools {
       await this.releaseLeases(leases)
       return
     }
-    const scope = this.createOwnedScope(memberId, agent)
+    const scope = this.createOwnedScope(key, agent)
     const bindings = new Map<string, Binding>()
-    const candidate: Mount = { agent, owner, scope, bindings, leases, version, flights: new Set(), active: false }
+    const candidate: Mount = { key, agent, owner, scope, bindings, leases, version, flights: new Set(), active: false }
     try {
       for (const { grant, proof } of prepared) {
         const original = proof.definition
         const body = original.execute
         const wrapper: ToolDefinition = { ...original,
           execute: (args, exec) => {
-            if (exec.agent !== agent || !this.bindingCurrent(memberId, candidate, bindings.get(grant.name)!)) {
+            if (exec.agent !== agent || !this.bindingCurrent(key, candidate, bindings.get(grant.name)!)) {
               throw new Error(`Optional tool authorization is no longer valid: ${grant.name}`)
             }
             const started = body.call(original, args, exec)
@@ -850,15 +890,15 @@ export class MemberOptionalTools {
         scope.ctx.tools.register(wrapper)
       }
       candidate.active = true
-      this.mounts.set(memberId, candidate)
-      this.unknown.delete(memberId)
-      this.failures.delete(memberId)
-      for (const binding of bindings.values()) if (!this.bindingCurrent(memberId, candidate, binding)) throw new Error(`Optional tool installation could not be verified: ${binding.grant.name}`)
+      this.mounts.set(address, candidate)
+      this.unknown.delete(address)
+      this.failures.delete(address)
+      for (const binding of bindings.values()) if (!this.bindingCurrent(key, candidate, binding)) throw new Error(`Optional tool installation could not be verified: ${binding.grant.name}`)
       this.reportChanged(memberId)
     } catch (error) {
       candidate.active = false
       try {
-        await this.disposeOwnedScope(memberId, scope)
+        await this.disposeOwnedScope(address, scope)
         await this.releaseLeases(leases)
         if (previous !== undefined && !this.stop.signal.aborted && previous.owner.current()) {
           const restored = new Map<string, PoolToolLease>()
@@ -872,42 +912,58 @@ export class MemberOptionalTools {
             throw unretainable
           }
           previous.leases = restored
-          previous.scope = this.createOwnedScope(memberId, agent)
+          previous.scope = this.createOwnedScope(key, agent)
           for (const binding of previous.bindings.values()) previous.scope.ctx.tools.register(binding.wrapper)
           previous.active = true
-          this.mounts.set(memberId, previous)
-          this.unknown.delete(memberId)
+          this.mounts.set(address, previous)
+          this.unknown.delete(address)
           for (const binding of previous.bindings.values()) {
-            if (!this.bindingCurrent(memberId, previous, binding)) throw new Error(`Previous optional-tool effects could not be restored: ${binding.grant.name}`)
+            if (!this.bindingCurrent(key, previous, binding)) throw new Error(`Previous optional-tool effects could not be restored: ${binding.grant.name}`)
           }
         } else {
-          this.mounts.delete(memberId)
+          this.mounts.delete(address)
         }
       } catch (restoration) {
         if (previous !== undefined) previous.active = false
-        this.unknown.add(memberId)
+        this.unknown.add(address)
         throw new AggregateError([error, restoration], 'Optional tool application and restoration failed')
       }
       throw error
     }
   }
 
-  /** Remove only this Agent's wrappers; process-local source proofs survive a normal Session replacement. */
-  async release(memberId: AgentTeamMemberId): Promise<void> {
-    const mount = this.mounts.get(memberId)
-    if (mount !== undefined) {
-      mount.active = false
-      await Promise.allSettled([...mount.flights])
+  /** Remove only this exact generation's wrappers: a successor under the same address is a different Agent, so a late release answers `false`. */
+  async releaseExact(owner: MemberToolExecutionOwner): Promise<boolean> {
+    const address = addressOf(owner.key)
+    const mount = this.mounts.get(address)
+    if (mount === undefined || mount.agent !== owner.agent) return false
+    await this.dropAddress(address, mount)
+    return true
+  }
+
+  async releaseMember(memberId: AgentTeamMemberId): Promise<void> {
+    for (const [address, key] of [...this.addresses]) {
+      if (key.memberId !== memberId) continue
+      await this.dropAddress(address, this.mounts.get(address))
     }
-    for (const scope of [...this.ownedScopes.get(memberId) ?? []]) await this.disposeOwnedScope(memberId, scope)
-    // Leases go after the wrappers: the last release may drop a retired generation.
-    if (mount !== undefined) await this.releaseLeases(mount.leases)
-    this.mounts.delete(memberId)
-    this.unknown.delete(memberId)
     if (this.deps.member(memberId)?.state === 'inactive') {
       this.selections.delete(memberId)
       for (const [ref, proof] of this.grants) if (proof.memberId === memberId) this.grants.delete(ref)
     }
+  }
+
+  private async dropAddress(address: string, mount: Mount | undefined): Promise<void> {
+    if (mount !== undefined) {
+      mount.active = false
+      await Promise.allSettled([...mount.flights])
+    }
+    for (const scope of [...this.ownedScopes.get(address) ?? []]) await this.disposeOwnedScope(address, scope)
+    // Leases go after the wrappers: the last release may drop a retired generation.
+    if (mount !== undefined) await this.releaseLeases(mount.leases)
+    this.mounts.delete(address)
+    this.unknown.delete(address)
+    this.failures.delete(address)
+    this.addresses.delete(address)
   }
 
   /** Stop new optional calls and cancel idle waits before Host teardown drains Agents. */
@@ -920,11 +976,13 @@ export class MemberOptionalTools {
   async dispose(): Promise<void> {
     this.close()
     await Promise.all(this.jobs.values())
-    for (const id of new Set([...this.mounts.keys(), ...this.ownedScopes.keys()])) await this.release(id)
+    const members = new Set([...this.addresses.values()].map(key => key.memberId))
+    for (const memberId of members) await this.releaseMember(memberId)
     this.requested.clear()
     this.grants.clear()
     this.pendingGrants.clear()
     this.selections.clear()
     this.failures.clear()
+    this.addresses.clear()
   }
 }

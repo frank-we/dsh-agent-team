@@ -734,8 +734,8 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly optionalTools: MemberOptionalTools = new MemberOptionalTools({
     ctx: this.ctx,
     member: memberId => this.ledger?.getMember(memberId),
-    agent: memberId => this.executionHandleOfMember(memberId)?.agent,
-    executionOwner: memberId => this.optionalToolExecutionOwner(memberId),
+    agent: key => this.executionOwners.lookup(key)?.handle.agent,
+    executionOwner: key => this.optionalToolExecutionOwner(key),
     accepting: () => this.accepting,
     forbidden: memberId => this.optionalToolConflicts(memberId),
     pool: () => this.toolSourcePool,
@@ -1586,7 +1586,7 @@ export default class AgentTeam extends TypertRemoteService {
       // The unified authority took over before this Member's Agent exists:
       // scheduling here is a no-op until activation mounts one, and the
       // activation's own `schedule` covers the mounted generation.
-      this.optionalTools.schedule(member.memberId)
+      this.scheduleOptionalTools(member.memberId)
     }
   }
 
@@ -2427,7 +2427,7 @@ export default class AgentTeam extends TypertRemoteService {
     // that just replaced the one this call retired.
     this.removeExecutionHandleExact(key, active)
     this.executionModels.forgetExact(key, active.agent)
-    await this.optionalTools.release(memberId)
+    await this.optionalTools.releaseExact(this.optionalToolOwnerOf(key, active.agent))
     this.memberRuntime.forgetToolPolicyInstalledIn(key, retiredPolicyScope)
     this.diagnostics.clear(key, 'activation')
     this.dropInboxCoverage(memberId)
@@ -2764,7 +2764,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.emitCommitted(outcome.value.receipt)
         this.invalidateToolCatalog()
       }
-      if (outcome.value.kind === 'accepted' || outcome.value.kind === 'unchanged') this.optionalTools.schedule(request.memberId)
+      if (outcome.value.kind === 'accepted' || outcome.value.kind === 'unchanged') this.scheduleOptionalTools(request.memberId)
       return this.mapUnifiedOutcome(outcome.value)
     } finally { this.optionalTools.settleAcceptance(acceptance, request.memberId) }
   }
@@ -3898,11 +3898,12 @@ export default class AgentTeam extends TypertRemoteService {
       : this.currentWorkspaceBindingFor(memberId, workspaceId, actualSessionId, expectedBinding)
   }
 
-  private optionalToolExecutionOwner(memberId: AgentTeamMemberId): MemberToolExecutionOwner | undefined {
-    const handle = this.executionHandleOfMember(memberId)
+  /** The owner of one execution address, read from the live handle store by that exact key: the origin-gated accessors answer nothing for another Workspace. */
+  private optionalToolExecutionOwner(key: WorkspaceExecutionKey): MemberToolExecutionOwner | undefined {
+    const handle = this.executionOwners.lookup(key)?.handle
     if (handle === undefined) return undefined
     const agent = handle.agent
-    const binding = this.currentOriginBindingFor(memberId, agent.session.id)
+    const binding = this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id)
     if (binding === undefined) return undefined
     if (!this.accepting || this.retiringAgents.has(agent)) return undefined
     try {
@@ -3910,11 +3911,25 @@ export default class AgentTeam extends TypertRemoteService {
     } catch {
       return undefined
     }
-    return Object.freeze({ agent, current: () => this.optionalToolExecutionOwnerHeld(memberId, agent, binding) })
+    return Object.freeze({ key, agent, current: () => this.optionalToolExecutionOwnerHeld(key, agent, binding) })
   }
 
-  private optionalToolExecutionOwnerHeld(memberId: AgentTeamMemberId, agent: Agent, binding: AgentTeamWorkspaceExecutionBinding): boolean {
-    const handle = this.executionHandleFor({ memberId, workspaceId: binding.workspaceId })
+  /** Schedule the Member's origin address; a Member with no execution there has nothing to converge yet. */
+  private scheduleOptionalTools(memberId: AgentTeamMemberId): void {
+    const workspaceId = this.ledger?.getMember(memberId)?.workspaceId
+    if (workspaceId === undefined) return
+    const owner = this.optionalToolExecutionOwner({ memberId, workspaceId })
+    if (owner !== undefined) this.optionalTools.schedule(owner)
+  }
+
+  /** The owner of one exact generation, for a release that must name the Agent it retires. */
+  private optionalToolOwnerOf(key: WorkspaceExecutionKey, agent: Agent): MemberToolExecutionOwner {
+    const binding = this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id)
+    return Object.freeze({ key, agent, current: () => binding !== undefined && this.optionalToolExecutionOwnerHeld(key, agent, binding) })
+  }
+
+  private optionalToolExecutionOwnerHeld(key: WorkspaceExecutionKey, agent: Agent, binding: AgentTeamWorkspaceExecutionBinding): boolean {
+    const handle = this.executionOwners.lookup(key)?.handle
     if (handle === undefined || handle.agent !== agent) return false
     if (!this.accepting || this.retiringAgents.has(agent)) return false
     try {
@@ -3922,7 +3937,7 @@ export default class AgentTeam extends TypertRemoteService {
     } catch {
       return false
     }
-    return this.currentWorkspaceBindingFor(memberId, binding.workspaceId, agent.session.id, binding) !== undefined
+    return this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, binding) !== undefined
   }
 
   private liveRecoveryOwner(memberId: AgentTeamMemberId): LiveRecoveryOwner | undefined {
@@ -5038,7 +5053,7 @@ export default class AgentTeam extends TypertRemoteService {
           this.ctx.logger.warn(`agent-team: private memory did not install for ${this.memberScope(member.memberId, activated.id)}: ${(error as Error).message}`)
         })
       }
-      this.optionalTools.schedule(member.memberId)
+      this.optionalTools.schedule(this.optionalToolOwnerOf(key, created.agent))
       this.memberIdle.status(member.memberId, created.agent.status, Date.now())
       this.executionModels.install(key, created.agent, { selection: selectionRef })
       this.diagnostics.clear(key, 'activation')
@@ -5161,7 +5176,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (stale !== undefined) {
         const stalePolicyScope = scopeOf(stale.agent.ctx)
         this.removeExecutionHandleExact(key, stale)
-        await this.optionalTools.release(memberId)
+        await this.optionalTools.releaseExact(this.optionalToolOwnerOf(key, stale.agent))
         // The composition-loss diagnostic is stale once the rebuild starts; a later activation must not resurface it.
         this.emitMemberPresenceChanged(member)
         await this.disposeWithWakeGuard(stale)
@@ -6332,7 +6347,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.executionOwners.removeExact(entry.key, entry.handle)
     }
     this.executionModels.forgetMember(memberId)
-    await this.optionalTools.release(memberId)
+    await this.optionalTools.releaseMember(memberId)
     this.memberRuntime.forgetMember(memberId)
     this.memberIdle.forget(memberId)
   }

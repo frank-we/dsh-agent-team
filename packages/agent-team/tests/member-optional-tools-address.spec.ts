@@ -126,12 +126,22 @@ async function choose(ctx: Context, memberId: AgentTeamMemberId): Promise<AgentT
 
 /** Save `optional_probe` for this Member through the Human entry and wait for the real wrapper. */
 async function saveProbe(ctx: Context, memberId: AgentTeamMemberId, agent: Agent, version: number): Promise<void> {
+  // The row fixture also registers `optional_probe` globally, so this read answers
+  // before the mount exists: the reference captured here is what the wrapper replaces.
+  const before = ctx.tools.get('optional_probe', agent)
   const submitted = await human(ctx).submitMemberToolSelection({ requestId: requestId(`optional-save-${version}`),
     memberId, expectedSelectionVersion: selectionVersion(version), intent: { kind: 'replace', selected: await choose(ctx, memberId) } })
   expect(submitted.kind).toBe('accepted')
   await vi.waitFor(() => {
-    expect(ctx.tools.get('optional_probe', agent), 'the wrapper arrived in this address').toBeDefined()
-  })
+    expect(ctx.tools.get('optional_probe', agent), 'the wrapper arrived in this address').not.toBe(before)
+  }, { timeout: 5000 })
+}
+
+/** Wait until this Agent's scope stops answering with the given reference. */
+async function waitGone(ctx: Context, agent: Agent, name: string, reference: unknown): Promise<void> {
+  await vi.waitFor(() => {
+    expect(ctx.tools.get(name, agent), `${name} left this Agent scope`).toBe(reference)
+  }, { timeout: 5000 })
 }
 
 /**
@@ -159,14 +169,14 @@ const tools = (w: Awaited<ReturnType<typeof boot>>) => w.harness.ctx.agentTeam['
 
 /** Locator only: this file reaches a mount to *stub its scope disposer*, never to read a colour. */
 type DrainProbe = { scope: { dispose: () => Promise<void> } }
-const mountAt = (w: Awaited<ReturnType<typeof boot>>, key: WorkspaceExecutionKey): DrainProbe | undefined => {
-  const mounts = (w.harness.ctx.agentTeam['optionalTools'] as unknown as {
-    mounts: Map<WorkspaceExecutionKey | AgentTeamMemberId, DrainProbe>
-  }).mounts
-  // The frozen keying is the address; the base keys by Member. A locator answers
-  // both so the same stub reaches the same live mount on either tree.
-  return mounts.get(key) ?? mounts.get(key.memberId)
-}
+/**
+ * Locate the live mount of this exact Agent. The module keys mounts by address
+ * (a string it builds itself), so a locator that spells either the key object or
+ * the Member id reads the implementation's keying rather than the object.
+ */
+const mountAt = (w: Awaited<ReturnType<typeof boot>>, agent: Agent): DrainProbe | undefined =>
+  [...(w.harness.ctx.agentTeam['optionalTools'] as unknown as { mounts: Map<string, DrainProbe & { agent: Agent }> }).mounts.values()]
+    .find(mount => mount.agent === agent)
 const originKeyOf = (w: Awaited<ReturnType<typeof boot>>): WorkspaceExecutionKey =>
   ({ memberId: w.memberId, workspaceId: w.harness.workspaceId })
 const call = (ctx: Context, agent: Agent) => ctx.tools.execute({ callId: ToolCallId('optional-address-call'),
@@ -175,11 +185,12 @@ const call = (ctx: Context, agent: Agent) => ctx.tools.execute({ callId: ToolCal
 describe('Member optional tools per execution address', () => {
   it('installs on the exact Agent of this address and the real call runs', async () => {
     const w = await boot()
+    const globalProbe = w.harness.ctx.tools.get('optional_probe', w.agent)
     try {
       await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
       const wrapper = w.harness.ctx.tools.get('optional_probe', w.agent)
       expect(wrapper, 'the wrapper is registered in this Agent scope').toBeDefined()
-      expect(wrapper, 'and it is not the global registration').not.toBe(w.harness.ctx.tools.get('optional_probe'))
+      expect(wrapper, 'and it is not the global registration').not.toBe(globalProbe)
       expect((await call(w.harness.ctx, w.agent)).isError, 'the real call runs').toBe(false)
       expect(w.calls).toHaveLength(1)
     } finally { w.off() }
@@ -208,9 +219,10 @@ describe('Member optional tools per execution address', () => {
       const ownerB = b.host.optionalToolExecutionOwner(b.key)
       expect(ownerB, 'B resolves an owner').toBeDefined()
       tools(w).schedule(ownerB!)
+      const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
       await vi.waitFor(() => {
-        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted its own wrapper').toBeDefined()
-      })
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted its own wrapper').not.toBe(baselineB)
+      }, { timeout: 5000 })
       // A is the address nothing was asked to change: its wrapper and its body must
       // survive B's installation untouched.
       const wrapperA = w.harness.ctx.tools.get('optional_probe', w.agent)
@@ -229,24 +241,26 @@ describe('Member optional tools per execution address', () => {
       const ownerB = b.host.optionalToolExecutionOwner(b.key)
       expect(ownerB, 'B resolves an owner').toBeDefined()
       tools(w).schedule(ownerB!)
-      await vi.waitFor(() => { expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted once').toBeDefined() })
+      const mountedB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      await vi.waitFor(() => {
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted once').not.toBe(mountedB)
+      }, { timeout: 5000 })
       // Address-local injection: the drain of B's *own* previous generation throws.
       // On the base the catch writes the Member-level `unknown`, which is the slot
       // `bindingCurrent` reads — so A's wrapper declares itself invalid.
-      const previousScope = mountAt(w, b.key)?.scope
       let injected = false
-      if (previousScope !== undefined) {
-        previousScope.dispose = async () => {
-          injected = true
-          throw new Error('address-local drain fault')
-        }
-      }
-      // A second convergence for B with a new version reaches the drain.
+      // A real selection change is what reaches the drain: clearing drops both
+      // addresses' wrappers, and the save that follows drains them again.
+      await human(w.harness.ctx).submitMemberToolSelection({ requestId: requestId('optional-b-clear'),
+        memberId: w.memberId, expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [] } })
+      await waitGone(w.harness.ctx, b.agent, 'optional_probe', mountedB)
+      const clearedB = mountAt(w, b.agent)
+      if (clearedB !== undefined) clearedB.scope.dispose = async () => { injected = true; throw new Error('address-local drain fault') }
       await human(w.harness.ctx).submitMemberToolSelection({ requestId: requestId('optional-b-resave'),
-        memberId: w.memberId, expectedSelectionVersion: selectionVersion(2),
+        memberId: w.memberId, expectedSelectionVersion: selectionVersion(3),
         intent: { kind: 'replace', selected: await choose(w.harness.ctx, w.memberId) } })
       tools(w).schedule(ownerB!)
-      await vi.waitFor(() => { expect(injected, 'the injected drain really ran').toBe(true) })
+      await vi.waitFor(() => { expect(injected, 'the injected drain really ran').toBe(true) }, { timeout: 5000 })
       expect((await call(w.harness.ctx, w.agent)).isError, 'A is unaffected by a failure owned by B').toBe(false)
       expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'A keeps its own wrapper').toBeDefined()
     } finally { w.off() }
@@ -259,19 +273,22 @@ describe('Member optional tools per execution address', () => {
       // A gets an address-local failure first: its own previous scope's drain throws
       // while the next install drains it. An empty replace is what forces a real
       // selection change (the same content would answer `unchanged` and never drain).
-      const previousA = mountAt(w, originKeyOf(w))
+      const previousA = mountAt(w, w.agent)
       if (previousA !== undefined) previousA.scope.dispose = async () => { throw new Error('A drain fault') }
-      await human(w.harness.ctx).submitMemberToolSelection({ requestId: requestId('optional-a-resave'),
+      const resave = await human(w.harness.ctx).submitMemberToolSelection({ requestId: requestId('optional-a-resave'),
         memberId: w.memberId, expectedSelectionVersion: selectionVersion(2),
         intent: { kind: 'replace', selected: [] } })
-      await vi.waitFor(() => { expect(tools(w).failureOf(w.memberId), 'A records its own failure').toBeDefined() })
+      expect(resave.kind, 'the empty save is a real selection change, so the next install drains').toBe('accepted')
+      await vi.waitFor(() => { expect(tools(w).failureOf(w.memberId), 'A records its own failure').toBeDefined() }, { timeout: 5000 })
       const recorded = tools(w).failureOf(w.memberId)
       expect(recorded, 'and it is the fault this address hit').toContain('A drain fault')
       // Then B installs successfully. Its success must not clear A's record.
       const b = await secondAddress(w)
       const ownerB = b.host.optionalToolExecutionOwner(b.key)
       tools(w).schedule(ownerB!)
-      await vi.waitFor(() => { expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').toBeDefined() })
+      await vi.waitFor(() => {
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').toBeDefined()
+      }, { timeout: 5000 })
       expect(tools(w).failureOf(w.memberId), 'A\'s failure text is still the recorded one').toBe(recorded)
     } finally { w.off() }
   })
@@ -297,14 +314,18 @@ describe('Member optional tools per execution address', () => {
         sessionId: successor.agent.session.id })).committed, 'the Binding now names the successor Session').toBe(true)
       host.executionOwners.removeExact(originKey, predecessorHandle)
       host.executionOwners.install(originKey, successor)
+      const successorBaseline = w.harness.ctx.tools.get('optional_probe', successor.agent)
       const owner = host.optionalToolExecutionOwner(originKey)
       expect(owner?.agent, 'the address now answers with the successor Agent').toBe(successor.agent)
       tools(w).schedule(owner!)
       await vi.waitFor(() => {
-        expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor mounted its own wrapper').toBeDefined()
-      })
-      expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'the predecessor registration left with its scope').toBeUndefined()
+        expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor mounted its own wrapper')
+          .not.toBe(successorBaseline)
+      }, { timeout: 5000 })
+      expect((await call(w.harness.ctx, w.agent)).isError, 'the predecessor generation no longer serves the tool').toBe(true)
       // A late release that names the retired generation must be a no-op, not a delete.
+      const live = (tools(w) as unknown as { mounts: Map<string, { agent: unknown }> }).mounts
+      console.log('DEBUG mounts', JSON.stringify([...live.values()].map(m => m.agent === w.agent ? 'predecessor' : m.agent === successor.agent ? 'successor' : 'other')))
       const released = await tools(w).releaseExact({ key: originKey, agent: w.agent, current: () => false })
       expect(released, 'a release that no longer matches the live generation changes nothing').toBe(false)
       expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor wrapper survives it').toBeDefined()

@@ -63,6 +63,34 @@ function countMaintenance(agent: { runMaintenance: (task: (signal: AbortSignal) 
   return { state, held: held.promise, release: release.resolve, restore: () => { agent.runMaintenance = original } }
 }
 
+/**
+ * Locate the live mount of this exact Agent without naming the module's key: the
+ * key moved from Member to address in 77, and a cell that spells either one is
+ * reading the implementation's assumption rather than the effect.
+ */
+interface MountProbe {
+  readonly scope: { dispose: () => Promise<void> }
+  readonly flights: Set<Promise<unknown>>
+  readonly active?: boolean
+}
+const mountOf = (optionalTools: unknown, agent: unknown): MountProbe | undefined =>
+  [...(optionalTools as { mounts: Map<unknown, { agent: unknown }> }).mounts.values()]
+    .find(mount => mount.agent === agent) as MountProbe | undefined
+
+/** The one convergence job of a single-address scene, located without naming the key. */
+const jobOf = (optionalTools: unknown): Promise<void> | undefined =>
+  [...(optionalTools as { jobs: Map<unknown, Promise<void>> }).jobs.values()][0]
+
+/** Converge this Member's origin address through the Host's own resolver, as production does. */
+const scheduleOrigin = (team: unknown, harness: MemberBootResult, memberId: Parameters<typeof requestId>[0] & string): void => {
+  const host = team as {
+    optionalToolExecutionOwner(key: { memberId: string; workspaceId: string }): unknown
+    optionalTools: { schedule(owner: unknown): void }
+  }
+  const owner = host.optionalToolExecutionOwner({ memberId, workspaceId: harness.workspaceId })
+  if (owner !== undefined) host.optionalTools.schedule(owner)
+}
+
 describe('Member tool execution owner', () => {
   it('applies a saved production tool on the actual origin target Session and installs it once', async () => {
     const { adapter, team, owner, memberId, ledger, canonical, target, agent, optionalTools } = await bootOwner({ fork: true, label: 'owner-fork' })
@@ -77,11 +105,14 @@ describe('Member tool execution owner', () => {
       expect((await owner.submit({ requestId: requestId('owner-fork-grant'), memberId,
         expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [{ kind: 'grant', token: todo.token }] } })).kind)
         .toBe('accepted')
-      const job = optionalTools['jobs'].get(memberId) as Promise<void>
-      await Promise.race([job, boot.held])
+      // The real effect this cell waits on is the wrapper arriving in the Agent
+      // scope; the private job map is no longer the observation (77 §4.1).
+      await Promise.race([vi.waitFor(() => {
+        expect(agent.ctx.tools.get('todo_write', agent), 'the mount reached this Agent').toBeDefined()
+      }), boot.held])
       expect(boot.state.completed).toBeLessThan(3)
       await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
-      expect(optionalTools['mounts'].has(memberId)).toBe(true)
+      expect(mountOf(optionalTools, agent), 'and it is the mount of this exact Agent').toBeDefined()
       expect(adapter.requests.length).toBe(requests)
       const call = await agent.ctx.tools.execute({ callId: ToolCallId('owner-fork-call'), name: 'todo_write',
         arguments: { todos: [{ content: 'actual owner', status: 'pending' }] }, agent, signal: new AbortController().signal })
@@ -105,7 +136,7 @@ describe('Member tool execution owner', () => {
       expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [{ kind: 'grant', token: todo.token }] } })).kind)
       .toBe('accepted')
     await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
-    expect(optionalTools['mounts'].has(memberId)).toBe(true)
+    expect(mountOf(optionalTools, agent), 'this Agent holds the mount').toBeDefined()
     const call = await agent.ctx.tools.execute({ callId: ToolCallId('owner-control-call'), name: 'todo_write',
       arguments: { todos: [{ content: 'control', status: 'pending' }] }, agent, signal: new AbortController().signal })
     expect(call.isError).toBe(false)
@@ -154,13 +185,13 @@ describe('Member tool execution owner', () => {
       expect((await owner.submit({ requestId: requestId('owner-absent-grant'), memberId,
         expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [{ kind: 'grant', token: todo.token }] } })).kind)
         .toBe('accepted')
-      const job = optionalTools['jobs'].get(memberId)
+      const job = jobOf(optionalTools)
       await Promise.race([job, boot.held])
       expect(boot.state.completed).toBeLessThan(3)
       const after = await owner.read(memberId)
       expect(after.saved.grants.map(grant => grant.name)).toEqual(['todo_write'])
       expect(after.application.kind).not.toBe('applied')
-      expect(optionalTools['mounts'].has(memberId)).toBe(false)
+      expect(mountOf(optionalTools, agent), 'nothing of this Agent is mounted').toBeUndefined()
       expect(adapter.requests.length).toBe(requests)
       // A later legitimate schedule — the same Session that Binding names — applies it.
       await team.suspendMember({ requestId: requestId('owner-absent-suspend'), memberId })
@@ -200,7 +231,7 @@ describe('Member tool execution owner', () => {
     }
     const boot = countMaintenance(agent)
     try {
-      optionalTools.schedule(memberId)
+      scheduleOrigin(team, harness, memberId)
       await entered.promise
       const held = ledger.executionBindingOf(memberId, harness.workspaceId)!
       expect((await ledger.replaceExecutionBinding({ requestId: requestId('owner-idle-bump'),
@@ -212,7 +243,7 @@ describe('Member tool execution owner', () => {
       expect(boot.state.completed).toBe(0)
       expect((await owner.read(memberId)).application.kind).not.toBe('applied')
       // A fresh schedule on the new generation applies the same saved intent.
-      optionalTools.schedule(memberId)
+      scheduleOrigin(team, harness, memberId)
       await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
       expect((await agent.ctx.tools.execute({ callId: ToolCallId('owner-idle-fork-call'), name: 'todo_write',
         arguments: { todos: [{ content: 'fresh owner', status: 'pending' }] }, agent,
@@ -239,7 +270,7 @@ describe('Member tool execution owner', () => {
     expect((await owner.submit({ requestId: requestId('owner-drain-clear'), memberId,
       expectedSelectionVersion: cleared.saved.version, intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
     await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
-    const previous = optionalTools['mounts'].get(memberId) as { scope: { dispose: () => Promise<void> } }
+    const previous = mountOf(optionalTools, agent) as MountProbe
     expect(previous).toBeDefined()
     // `scope.dispose` is one of the real awaits in the install drain, and it
     // happens after the owner capture: holding it pins the window exactly.
@@ -262,12 +293,12 @@ describe('Member tool execution owner', () => {
       releasing.resolve()
       expect((await resave).kind).toBe('accepted')
       // Let the job finish: the drain check's verdict lands after the task returns.
-      await vi.waitFor(() => expect(optionalTools['jobs'].has(memberId)).toBe(false))
+      await vi.waitFor(() => expect(jobOf(optionalTools), 'the convergence job finished').toBeUndefined())
       const settled = await owner.read(memberId)
       // The stale capture must install nothing — and it must not surface as a
       // failure either: this is the exact boundary against "verified" throwing.
       expect(settled.application.kind).not.toBe('applied')
-      expect(optionalTools['mounts'].get(memberId)?.active ?? false).toBe(false)
+      expect(mountOf(optionalTools, agent)?.active ?? false, 'no mount of this Agent is active').toBe(false)
       expect(agent.ctx.tools.get('todo_write', agent)).toBeUndefined()
       expect(optionalTools.failureOf(memberId)).toBeUndefined()
     } finally {
@@ -284,7 +315,7 @@ describe('Member tool execution owner', () => {
       expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [{ kind: 'grant', token: todo.token }] } })).kind)
       .toBe('accepted')
     await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
-    const previous = optionalTools['mounts'].get(memberId) as { flights: Set<Promise<unknown>> }
+    const previous = mountOf(optionalTools, agent) as MountProbe
     expect(previous).toBeDefined()
     // A controlled promise in the mount's own flight set *is* a legally started
     // call still running; no second selectable row or controllable body needed.
@@ -294,12 +325,12 @@ describe('Member tool execution owner', () => {
       const cleared = await owner.read(memberId)
       expect((await owner.submit({ requestId: requestId('owner-flights-clear'), memberId,
         expectedSelectionVersion: cleared.saved.version, intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
-      const job = optionalTools['jobs'].get(memberId) as Promise<void>
+      const job = jobOf(optionalTools) as Promise<void>
       // The job must not finish while that flight runs; 300ms is only the
       // absence test for "finished too early", the entry point is the flight.
       const early = await Promise.race([job.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 300))])
       expect(early).toBe(false)
-      expect(optionalTools['mounts'].get(memberId)?.active ?? false).toBe(false)
+      expect(mountOf(optionalTools, agent)?.active ?? false, 'the mount of this Agent is inactive').toBe(false)
       expect((await owner.read(memberId)).application.kind).not.toBe('applied')
       flight.resolve()
       await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))

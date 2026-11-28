@@ -88,12 +88,15 @@ describe('Member optional global tools', () => {
     const idle = vi.spyOn(agent, 'whenIdle')
     const maintenance = vi.spyOn(agent, 'runMaintenance')
     try {
+      // The address this Member executes in: the same pair the Host resolves an owner for.
+      const address = { memberId, workspaceId: harness.workspaceId }
       for (const toolSelection of [undefined, { version: selectionVersion(1), grants: [] }]) {
+        const owner = { key: address, agent, current: () => true }
         const tools = new MemberOptionalTools({ ctx: harness.ctx, member: () => ({ ...member, toolSelection }),
-          agent: () => agent, executionOwner: () => ({ agent, current: () => true }),
+          agent: () => agent, executionOwner: () => owner,
           accepting: () => true, forbidden: () => new Set(), changed: () => {} })
         try {
-          tools.schedule(memberId)
+          tools.schedule(owner)
           expect(idle).not.toHaveBeenCalled()
           expect(maintenance).not.toHaveBeenCalled()
         } finally { await tools.dispose() }
