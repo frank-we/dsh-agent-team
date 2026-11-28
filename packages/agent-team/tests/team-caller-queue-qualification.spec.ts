@@ -53,6 +53,8 @@ const FREE_TOKEN = 'FREE_TOKEN'
 
 /** Every ledger writer one Agent message commit can reach. */
 const MESSAGE_KINDS = new Set(['team/main-message-posted', 'team/thread-started', 'team/thread-replied'])
+/** The one read writer a private Thread read can reach. */
+const READ_KINDS = new Set(['team/thread-read'])
 
 interface Outcome {
   readonly ok: boolean
@@ -64,6 +66,16 @@ const outcomeOf = async (writing: Promise<{ readonly kind: string }>): Promise<O
   try {
     const value = await writing
     return { ok: true, kind: value.kind, text: '' }
+  } catch (error) {
+    return { ok: false, kind: 'threw', text: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** A read answers with a picture, not a `kind`: only whether it settled is assertable here. */
+const settles = async (writing: Promise<unknown>): Promise<Outcome> => {
+  try {
+    await writing
+    return { ok: true, kind: 'settled', text: '' }
   } catch (error) {
     return { ok: false, kind: 'threw', text: error instanceof Error ? error.message : String(error) }
   }
@@ -92,9 +104,10 @@ async function queueWorld(tag: string) {
     name: `caller queue ${tag}`, description: 'caller queue qualification',
   })
   const projectRef = project.project.projectRef as AgentTeamProjectRef
+  const handle = `q-${tag}`.replace(/[^a-z0-9]+/gi, '-').slice(0, 24)
   const added = await team.addMember({
     requestId: requestId(`${tag}-add`), workspaceId,
-    handle: `q-${tag}`.replace(/[^a-z0-9]+/gi, '-').slice(0, 24), description: '', presetId: 'team-member',
+    handle, description: '', presetId: 'team-member',
     projectRefs: [projectRef],
   })
   const memberId: AgentTeamMemberId = added.status.member.memberId
@@ -108,6 +121,12 @@ async function queueWorld(tag: string) {
   const table = ledger['table'] as unknown as LedgerTable
 
   const id = (suffix: string) => requestId(`${tag}-${suffix}`) as AgentTeamRequestId
+
+  /** A Thread the Member has an unread fact in, so a private read really has something to confirm. */
+  const opener = await team.startThread({
+    requestId: id('opener'), workspaceId, projectRef, kind: 'discussion', body: `@${handle} ${tag} human opener`,
+  })
+  const threadRef = opener.thread.threadRef
 
   /** The real public Member entry this world calls. */
   const post = (requestIdFor: AgentTeamRequestId, body: string): Promise<{ readonly kind: string }> =>
@@ -173,7 +192,7 @@ async function queueWorld(tag: string) {
     const original = table.put.bind(table)
     const seen: { readonly requestId: string; readonly kind: string; readonly when: string }[] = []
     table.put = async (operationId, operation) => {
-      if (MESSAGE_KINDS.has(operation.kind)) {
+      if (MESSAGE_KINDS.has(operation.kind) || READ_KINDS.has(operation.kind)) {
         seen.push({ requestId: operation.requestId, kind: operation.kind, when: state.released ? 'after-release' : 'during-hold' })
       }
       return original(operationId, operation)
@@ -221,7 +240,10 @@ async function queueWorld(tag: string) {
   return {
     team, ledger, fixture, prior, memberId, projectRef, workspaceId,
     otherSessionId: SessionId(`session:${tag}-elsewhere`) as SessionIdBrand,
-    id, post, mainBodies, captureBindingBeforeCall, p1,
+    id, post, mainBodies, captureBindingBeforeCall, p1, threadRef,
+    readThread: (requestIdFor: AgentTeamRequestId) => team.readThreadForAgent(prior.agent, {
+      requestId: requestIdFor, workspaceId, threadRef,
+    }),
     holdProjectUpdatePut, watchWriters, observeActualLedgerPost, projectUpdate,
   }
 }
@@ -340,6 +362,60 @@ describe('Team caller queued qualification', () => {
       expect(w.mainBodies().some(body => body.includes(FREE_TOKEN)), 'and the Human Main stream really carries it').toBe(true)
     } finally {
       post.restore()
+      writers.restore()
+      hold.release()
+      hold.restore()
+    }
+  })
+
+  it('Q2: a private read already waiting in the real queue consumes no watermark once its execution is gone', async () => {
+    const w = await queueWorld('q2')
+    const expected = w.captureBindingBeforeCall()
+    const state = { released: false }
+    const hold = w.holdProjectUpdatePut()
+    const writers = w.watchWriters(state)
+    try {
+      const ahead = w.team.updateProject(w.projectUpdate(w.id('ahead-project'), 'held preceding update'))
+      await hold.entered
+      const moved = w.ledger.replaceExecutionBinding({
+        requestId: w.id('ahead-bind'), actor: agentTeamHostActor(),
+        memberId: expected.memberId, workspaceId: expected.workspaceId,
+        expectedSessionId: expected.currentSessionId, expectedGeneration: expected.generation,
+        sessionId: w.otherSessionId,
+      })
+      const attempt = settles(w.readThread(w.id('queue-read')))
+      state.released = true
+      hold.release()
+      await ahead
+      writers.restore()
+      expect((await moved).committed, 'the ahead Binding replace committed behind the held update').toBe(true)
+      const outcome = await attempt
+      expect(outcome.kind, `the queued read refused instead of acknowledging (${describeOutcome(outcome)})`).toBe('threw')
+      expect(writers.putsFor(w.id('queue-read')), 'and it wrote no watermark and consumed no marker').toEqual([])
+    } finally {
+      writers.restore()
+      hold.release()
+      hold.restore()
+    }
+  })
+
+  it('Q2/control: the same window with nothing changed lets the private read acknowledge', async () => {
+    const w = await queueWorld('q2-none')
+    const state = { released: false }
+    const hold = w.holdProjectUpdatePut()
+    const writers = w.watchWriters(state)
+    try {
+      const ahead = w.team.updateProject(w.projectUpdate(w.id('ahead-project'), 'held preceding update'))
+      await hold.entered
+      const attempt = settles(w.readThread(w.id('queue-read')))
+      state.released = true
+      hold.release()
+      await ahead
+      writers.restore()
+      const outcome = await attempt
+      expect(outcome.ok, `the queued read still confirms when nothing moved (${describeOutcome(outcome)})`).toBe(true)
+      expect(writers.putsFor(w.id('queue-read')).length, 'and it wrote exactly one read operation').toBe(1)
+    } finally {
       writers.restore()
       hold.release()
       hold.restore()

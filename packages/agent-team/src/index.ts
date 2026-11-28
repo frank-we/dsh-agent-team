@@ -3389,8 +3389,8 @@ export default class AgentTeam extends TypertRemoteService {
   async readMainStreamForAgent(agent: Agent, request: AgentTeamMainStreamReadRequest,
     select?: (read: AgentTeamMainStreamReadResult & { readonly visibleMessageRefs: readonly AgentTeamMessageRef[]; readonly visibleActivityRefs: readonly AgentTeamActivityRef[] }) => number,
   ): Promise<AgentTeamMainStreamReadResult & { readonly visibleMessageRefs: readonly AgentTeamMessageRef[]; readonly visibleActivityRefs: readonly AgentTeamActivityRef[] }> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().readMainStream({ ...request, actor }, select === undefined ? undefined
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().readMainStream({ ...request, actor, call }, select === undefined ? undefined
       : preview => select(this.mainReadContext(agent, actor, request, preview)))
     if (result.committed && result.value.receipt !== undefined) this.emitCommitted(result.value.receipt)
     return this.mainReadContext(agent, actor, request, result.value)
@@ -3536,8 +3536,8 @@ export default class AgentTeam extends TypertRemoteService {
   async readThreadForAgent(agent: Agent, request: AgentTeamThreadReadRequest,
     select?: (read: AgentTeamThreadReadResult & { readonly visibleMessageRefs: readonly AgentTeamMessageRef[]; readonly visibleActivityRefs: readonly AgentTeamActivityRef[] }) => number,
   ): Promise<AgentTeamThreadReadResult & { readonly visibleMessageRefs: readonly AgentTeamMessageRef[]; readonly visibleActivityRefs: readonly AgentTeamActivityRef[] }> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().readThread({ ...request, actor }, select === undefined ? undefined
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().readThread({ ...request, actor, call }, select === undefined ? undefined
       : preview => select(this.threadReadContext(agent, actor, request, preview)))
     const receipt = result.committed ? result.value.receipt : undefined
     if (receipt !== undefined) this.emitCommitted(receipt)

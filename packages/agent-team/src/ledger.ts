@@ -357,6 +357,7 @@ export interface AgentTeamAuthorizedStartThreadRequest extends AgentTeamStartThr
 
 export interface AgentTeamAuthorizedMainStreamReadRequest extends AgentTeamMainStreamReadRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedReplyRequest extends AgentTeamReplyRequest {
@@ -394,6 +395,7 @@ export interface AgentTeamAuthorizedThreadAttentionRequest extends AgentTeamThre
 
 export interface AgentTeamAuthorizedThreadReadRequest extends AgentTeamThreadReadRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
   /**
    * Host-internal confirmation bound: acknowledge only the default unread
    * batch's prefix through this Thread sequence. `0` acknowledges no fact and
@@ -2682,7 +2684,7 @@ export class AgentTeamLedger {
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(Object.freeze({ receipt: this.receipt(operation), projectRef: project.projectRef, readThroughSequence: readThrough,
         entries: picture, consumedMarkers: consumed, standing: this.mainStandingFrom(this.state, actor.memberId, project.projectRef) }))
-    })
+    }, request.call)
   }
 
   /**
@@ -3838,7 +3840,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return Object.freeze({ value: Object.freeze({ receipt: this.receipt(operation), ...this.readPicture(prepared) }), committed: true })
-    })
+    }, request.call)
   }
 
   /**
