@@ -4788,6 +4788,10 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(expected.delivered).not.toBe('')
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
       seedStanding(team as never, memberId as never, workspaceId, agent, standing)
+      // The seed is a real delivery and spends one attempt, so the baseline this
+      // cell compares against is taken AFTER it: otherwise the assertion measures
+      // the seed instead of the apply under test.
+      const attemptAfterSeed = attemptsOf(team as never, memberId as never)?.ordinary
       const state = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(state.ordinary?.covered).toBe(expected.delivered)
       const held = JSON.parse(state.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
@@ -4797,7 +4801,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
         { covered: state.ordinary!.covered, undelivered: [], undeliveredMain: [] }).trigger).toBeDefined()
       expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount).toBe(unreadBefore)
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
-      expect(snapshotOf(team as never, memberId as never)?.delivery?.ordinary?.attempt).toBe(standing.ordinary!.attempt)
+      expect(snapshotOf(team as never, memberId as never)?.delivery?.ordinary?.attempt).toBe(attemptAfterSeed)
     }, 180_000)
 
     it('keeps card-bearing Main debt unproved unless the exact durable pending still carries it', async () => {
