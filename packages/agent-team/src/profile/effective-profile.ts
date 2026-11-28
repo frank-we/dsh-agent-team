@@ -83,6 +83,7 @@ const validateLayer = (layer: AgentTeamProfileNarrowing): 'invalid-config' | und
 
 const ALLOW_LIST_KINDS = new Set(['unrestricted', 'limited'])
 const PERMISSION_KINDS = new Set(['unset', 'set'])
+const PERMISSION_VALUES = new Set(['granted', 'revoked'])
 
 const validateConfig = (config: Record<string, unknown>): 'invalid-config' | undefined => {
   for (const field of ['tools', 'skills'] as const) {
@@ -97,7 +98,7 @@ const validateConfig = (config: Record<string, unknown>): 'invalid-config' | und
   for (const axis of PERMISSION_AXES) {
     const value = permissions[axis]
     if (!isRecord(value) || !PERMISSION_KINDS.has(value['kind'] as string)) return 'invalid-config'
-    if (value['kind'] === 'set' && value['value'] === undefined) return 'invalid-config'
+    if (value['kind'] === 'set' && !PERMISSION_VALUES.has(value['value'] as string)) return 'invalid-config'
     if (value['kind'] === 'unset' && 'value' in value) return 'invalid-config'
   }
   return undefined

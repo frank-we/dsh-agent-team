@@ -256,6 +256,30 @@ describe('effective profile resolver', () => {
     })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
   })
 
+  it('rejects a permission value outside the two words the axis understands, and keeps a declared grant', () => {
+    for (const value of ['banana', 1, null]) {
+      expect(resolveEffectiveProfile({
+        revision: revisionOf({ ...base, permissions: { ...base.permissions, shell: { kind: 'set', value } } as never }),
+        policies: { host: {} },
+      }), `value ${JSON.stringify(value)}`).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+    }
+
+    const granted = resolveEffectiveProfile({
+      revision: revisionOf({ ...base, permissions: { ...base.permissions, shell: { kind: 'set', value: 'granted' } } }),
+      policies: { host: {} },
+    })
+    expect(granted.kind).toBe('resolved')
+    if (granted.kind !== 'resolved') return
+    expect(granted.config.permissions.shell).toStrictEqual({ kind: 'set', value: 'granted' })
+  })
+
+  it('rejects a policy layer whose allow carries a member that is not a name', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { task: { tools: { allow: ['t1', 5] } }, host: {} } as never,
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
   it('rejects a permission value whose kind is unset but still carries a value', () => {
     expect(resolveEffectiveProfile({
       revision: revisionOf({
