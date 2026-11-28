@@ -89,6 +89,40 @@ const replace = (scene: Scene, expected: AgentTeamWorkspaceExecutionBinding, tar
     expectedGeneration: expected.generation, sessionId: target,
   })
 
+/**
+ * Capture the Agent the Host's own activation setup builds, by delegating
+ * through the public `options.setup(agentCtx, agent)` entry and returning its
+ * result unchanged. Needed because a withdrawn activation's Agent is disposed
+ * before the assertions run, yet the leftover record has to be read with the
+ * *exact object* — `read` judges the address and that object, not liveness.
+ */
+const captureSetupAgent = (scene: Scene): { readonly captured: () => Agent | undefined; readonly restore: () => void } => {
+  const registry = scene.harness.ctx.agents as unknown as {
+    resume(options: Record<string, unknown>): Promise<unknown>
+    create(options: Record<string, unknown>): Promise<unknown>
+  }
+  const realResume = registry.resume.bind(registry)
+  const realCreate = registry.create.bind(registry)
+  let captured: Agent | undefined
+  const delegate = (options: Record<string, unknown>): Record<string, unknown> => {
+    const inner = options.setup as ((ctx: unknown, agent: Agent) => unknown) | undefined
+    if (inner === undefined) return options
+    return { ...options, setup: (ctx: unknown, agent: Agent) => { captured = agent; return inner(ctx, agent) } }
+  }
+  registry.resume = (options: Record<string, unknown>) => realResume(delegate(options))
+  registry.create = (options: Record<string, unknown>) => realCreate(delegate(options))
+  return {
+    captured: () => captured,
+    restore: () => { registry.resume = realResume as typeof registry.resume; registry.create = realCreate as typeof registry.create },
+  }
+}
+
+/** The admission that address left behind, read with the exact captured Agent. */
+const admissionOfCaptured = (scene: Scene, agent: Agent): unknown =>
+  (scene.team as unknown as {
+    executionModels?: { read(key: { memberId: string; workspaceId: string }, agent: Agent): { readonly admission?: unknown } | undefined }
+  }).executionModels?.read({ memberId: scene.memberId, workspaceId: scene.workspaceId }, agent)?.admission
+
 const coordinatorOptions = (scene: Scene) => (scene.team as unknown as {
   readonly contextManagement: {
     readonly options: {
@@ -150,6 +184,7 @@ describe('AgentTeam origin activation effects', () => {
     await subject.team.suspendMember({ requestId: requestId('origin-race-suspend'), memberId: subject.memberId })
 
     const gate = Promise.withResolvers<void>()
+    const setupCapture = captureSetupAgent(subject)
     subject.harness.presets.holdMount = gate.promise
     try {
       const resuming = subject.team.resumeMember({ requestId: requestId('origin-race-resume'), memberId: subject.memberId })
@@ -165,15 +200,16 @@ describe('AgentTeam origin activation effects', () => {
       await resuming
     } finally {
       subject.harness.presets.holdMount = undefined
+      setupCapture.restore()
     }
 
     expect(handle(subject) !== undefined, 'a generation advance inside the mount window publishes nothing').toBe(false)
-    // Recorded gap, not a guard: the withdrawn activation used to be checked
-    // through the private `routeAdmissions.has(memberId)` key. The address-owned
-    // registry deliberately returns no record without a live Agent, so that
-    // key-existence assertion has no observable face here any more. The public
-    // projection was measured on both heads and did not discriminate, so it was
-    // removed rather than kept as a green assertion that guards nothing.
+    // The withdrawn activation leaves no admission of its own behind. Read with
+    // the exact Agent its setup built: the record is judged by address and that
+    // object, so a disposed Agent still answers for what it left.
+    expect(setupCapture.captured(), 'the activation really ran a setup').toBeDefined()
+    expect(admissionOfCaptured(subject, setupCapture.captured()!),
+      'the withdrawn activation leaves no admission of its own behind').toBeUndefined()
     expect(subject.harness.ctx.agents.get(target) !== undefined, 'the Agent the withdrawn activation created is disposed').toBe(false)
     expect(statusOf(subject).diagnostic, 'a withdrawn activation is not the Member\'s failure').toBeUndefined()
     expect(bindingOf(subject)!.generation, 'the successor generation the window wrote still stands').toBe(3)
@@ -191,6 +227,7 @@ describe('AgentTeam origin activation effects', () => {
     }
     const workspace = registry.get(subject.workspaceId as never)!
     const attach = workspace.attachSession.bind(workspace)
+    const setupCapture = captureSetupAgent(subject)
     const entered = Promise.withResolvers<void>()
     const gate = Promise.withResolvers<void>()
     let blocking = false
@@ -214,16 +251,17 @@ describe('AgentTeam origin activation effects', () => {
       await resuming
     } finally {
       workspace.attachSession = attach as typeof workspace.attachSession
+      setupCapture.restore()
     }
 
     expect(handle(subject) !== undefined, 'a Session swap inside the attach window publishes nothing').toBe(false)
     expect(subject.harness.ctx.agents.get(target) !== undefined, 'the Agent created for the captured target is disposed').toBe(false)
-    // Recorded gap, not a guard: the withdrawn activation used to be checked
-    // through the private `routeAdmissions.has(memberId)` key. The address-owned
-    // registry deliberately returns no record without a live Agent, so that
-    // key-existence assertion has no observable face here any more. The public
-    // projection was measured on both heads and did not discriminate, so it was
-    // removed rather than kept as a green assertion that guards nothing.
+    // The withdrawn activation leaves no admission of its own behind. Read with
+    // the exact Agent its setup built: the record is judged by address and that
+    // object, so a disposed Agent still answers for what it left.
+    expect(setupCapture.captured(), 'the activation really ran a setup').toBeDefined()
+    expect(admissionOfCaptured(subject, setupCapture.captured()!),
+      'the withdrawn activation leaves no admission of its own behind').toBeUndefined()
     expect(statusOf(subject).diagnostic).toBeUndefined()
     expect(bindingOf(subject)!.currentSessionId, 'the successor target the window wrote still stands')
       .toBe(SessionId('session:attach-swapped'))
@@ -237,6 +275,7 @@ describe('AgentTeam origin activation effects', () => {
     await subject.team.suspendMember({ requestId: requestId('origin-control-suspend'), memberId: subject.memberId })
 
     const gate = Promise.withResolvers<void>()
+    const setupCapture = captureSetupAgent(subject)
     subject.harness.presets.holdMount = gate.promise
     try {
       const resuming = subject.team.resumeMember({ requestId: requestId('origin-control-resume'), memberId: subject.memberId })
@@ -246,6 +285,7 @@ describe('AgentTeam origin activation effects', () => {
       await resuming
     } finally {
       subject.harness.presets.holdMount = undefined
+      setupCapture.restore()
     }
 
     const live = handle(subject)
