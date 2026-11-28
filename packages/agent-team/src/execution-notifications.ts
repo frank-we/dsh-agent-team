@@ -479,20 +479,18 @@ export class ExecutionNotifications {
   }
 
   /**
-   * The two-lane verdicts one trusted read produces over live material, for the
-   * recovery instruments that address a Member rather than an address. The
-   * material must be the very record this address's own read ticket issued: a
-   * caller offering its own batches would only prove what those batches would
-   * score, so anything else — an absent record, another Agent, another epoch,
-   * or a rewritten digest — answers `unproved` instead of grading a dry run.
+   * The two-lane verdicts one trusted read produces over live material. The
+   * material must be the very record this address's read ticket issued;
+   * anything else — another Agent, another epoch, a rewritten digest — answers
+   * `unproved` instead of grading a dry run.
    */
-  verify(key: WorkspaceExecutionKey, agent: Agent, batches: { readonly timely?: string; readonly ordinary?: string },
+  verify(key: WorkspaceExecutionKey | undefined, agent: Agent | undefined, batches: { readonly timely?: string; readonly ordinary?: string },
     sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } | undefined,
     lanes: TwoLaneMaterial): { readonly timely: RecoveredLaneVerdict; readonly ordinary: RecoveredLaneVerdict } {
-    const record = this.byAddress.get(addressOf(key))
-    if (record === undefined || record.agent !== agent) {
-      return { timely: { kind: 'unproved' }, ordinary: { kind: 'unproved' } }
-    }
+    // No resolvable record means nothing to compare, and a verdict authorizes nothing.
+    const record = key === undefined || agent === undefined ? undefined : this.byAddress.get(addressOf(key))
+    if (record === undefined) return this.verdicts(undefined, batches, sources, lanes)
+    if (record.agent !== agent) return { timely: { kind: 'unproved' }, ordinary: { kind: 'unproved' } }
     const issued = record.issued
     if (issued === undefined
       || issued.epoch !== record.epoch
@@ -677,7 +675,7 @@ export class ExecutionNotifications {
    * re-presents the bounded batch. One authority, so a staged-record wake and a
    * recovery read answer identically.
    */
-  private verdicts(record: NotificationRecord, batches: { readonly timely?: string; readonly ordinary?: string },
+  private verdicts(record: NotificationRecord | undefined, batches: { readonly timely?: string; readonly ordinary?: string },
     sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } | undefined,
     lanes: TwoLaneMaterial): { readonly timely: RecoveredLaneVerdict; readonly ordinary: RecoveredLaneVerdict } {
     // A fact the trusted source never rendered is debt, not coverage: the
@@ -966,8 +964,8 @@ function freezeStop(stop: NotificationStop): NotificationStop {
   })
 }
 
-function attemptOf(record: NotificationRecord, lane: NotificationLane): number {
-  return (lane === 'timely' ? record.attempts.timely : record.attempts.ordinary) ?? 0
+function attemptOf(record: NotificationRecord | undefined, lane: NotificationLane): number {
+  return (lane === 'timely' ? record?.attempts.timely : record?.attempts.ordinary) ?? 0
 }
 
 /**

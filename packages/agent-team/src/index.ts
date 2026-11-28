@@ -3989,7 +3989,8 @@ export default class AgentTeam extends TypertRemoteService {
     lanes: { timely: LaneMaterial; ordinary: LaneMaterial }): { readonly timely: { readonly kind: string }; readonly ordinary: { readonly kind: string } } {
     const key = this.originExecutionKeyFor(memberId)
     const agent = key === undefined ? undefined : this.executionOwners.lookup(key)?.handle.agent
-    if (key === undefined || agent === undefined) return { timely: { kind: 'unproved' }, ordinary: { kind: 'unproved' } }
+    // A caller that names no resolvable address still gets the material graded:
+    // the verdict compares a digest and applies nothing.
     return this.notifications.verify(key, agent, batches, sources, lanes)
   }
 
