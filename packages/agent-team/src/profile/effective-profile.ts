@@ -83,6 +83,14 @@ const deepFreeze = <T>(value: T): T => {
 }
 
 export function resolveEffectiveProfile(input: AgentTeamEffectiveProfileInput): AgentTeamEffectiveProfile {
+  const revision = input.revision as unknown
+  if (!isRecord(revision) || typeof revision['revisionId'] !== 'string' || revision['revisionId'] === ''
+    || !isRecord(revision['config'])) {
+    return { kind: 'rejected', reason: 'invalid-config' }
+  }
+  const policies = input.policies as unknown
+  if (!isRecord(policies) || !isRecord(policies['host'])) return { kind: 'rejected', reason: 'invalid-config' }
+
   const records: AgentTeamEffectiveProfileNarrowingRecord[] = []
   const { config } = input.revision
 

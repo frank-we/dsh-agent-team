@@ -75,6 +75,20 @@ describe('effective profile resolver', () => {
     })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
   })
 
+  it('refuses to resolve when the mandatory host layer is absent (not reachable through the type face: boundary defence)', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: {} as never,
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
+  it('refuses a revision that carries no identity instead of returning an anonymous snapshot', () => {
+    expect(resolveEffectiveProfile({
+      revision: { revisionId: '', config: base },
+      policies: { host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
   it('freezes the output and is idempotent', () => {
     const input = { revision: revisionOf(base), policies: { host: {} } }
     const a = resolveEffectiveProfile(input)
