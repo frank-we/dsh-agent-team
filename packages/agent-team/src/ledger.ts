@@ -4532,16 +4532,8 @@ export class AgentTeamLedger {
     return this.state.agentProfileRevisions.get(revisionId)
   }
 
-  profileOf(profileId: AgentTeamProfileId): AgentTeamAgentProfile | undefined {
-    return this.state.agentProfiles.get(profileId)
-  }
-
   desiredProfileOf(memberId: AgentTeamMemberId): AgentTeamMemberDesiredProfile | undefined {
     return this.state.desiredProfiles.get(memberId)
-  }
-
-  operationCount(): number {
-    return this.state.ordered.length
   }
 
   changeScopesOf(operation: AgentTeamOperation): readonly AgentTeamChangeScope[] | undefined {
