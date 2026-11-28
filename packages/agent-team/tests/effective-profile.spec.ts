@@ -37,6 +37,24 @@ describe('effective profile resolver', () => {
     expect(out.narrowing.map(entry => entry.by)).toEqual(['task', 'host'])
   })
 
+  it('reads a policy layer by its own shape: a stray kind never widens and an absent allow never narrows', () => {
+    const stray = resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { task: { tools: { kind: 'bogus', allow: ['t1'] } }, host: {} } as never,
+    })
+    expect(stray.kind).toBe('resolved')
+    if (stray.kind !== 'resolved') return
+    expect(stray.config.tools).toStrictEqual({ kind: 'limited', allow: ['t1'] })
+
+    const absent = resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'unrestricted' } }),
+      policies: { task: { tools: { kind: 'unrestricted' } }, host: {} } as never,
+    })
+    expect(absent.kind).toBe('resolved')
+    if (absent.kind !== 'resolved') return
+    expect(absent.config.tools).toStrictEqual({ kind: 'unrestricted' })
+  })
+
   it('keeps unset unset and never turns it into granted or revoked', () => {
     const out = resolveEffectiveProfile({ revision: revisionOf(base), policies: { host: {} } })
     expect(out.kind).toBe('resolved')
