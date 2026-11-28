@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { ProfileApplications, captureFrom } from '../src/profile/profile-application.ts'
+import { ProfileApplications, admitDispatch, captureFrom } from '../src/profile/profile-application.ts'
 import type {
-  AgentTeamProfileInstaller, AgentTeamProfileInstallOutcome, AgentTeamProfileDesiredPort,
+  AgentTeamProfileCeilingFacts, AgentTeamProfileDispatchRequest,
+  AgentTeamProfileDesiredPort, AgentTeamProfileInstaller, AgentTeamProfileInstallOutcome,
 } from '../src/profile/profile-application.ts'
 import type { AgentTeamProfileExecutionCapture } from '../src/types/profile-application.ts'
 import type { AgentTeamAgentProfileConfig } from '../src/types/profile.ts'
@@ -273,5 +274,60 @@ describe('profile execution capture', () => {
     expect(actual.fields).toStrictEqual([])
     expect(calls).toBe(0)
     expect(effective).toStrictEqual(before)
+  })
+})
+
+describe('profile dispatch ceiling', () => {
+  const ceiling = (overrides: Partial<AgentTeamProfileCeilingFacts> = {}): AgentTeamProfileCeilingFacts => ({
+    memberEnabled: true,
+    participating: true,
+    bindingCurrent: true,
+    revoked: { shell: false, fileWrite: false, network: false },
+    enforceable: { shell: true, fileWrite: true, network: true },
+    ...overrides,
+  })
+  const request = (overrides: Partial<AgentTeamProfileDispatchRequest> = {}): AgentTeamProfileDispatchRequest => ({
+    axis: 'shell',
+    startedBeforeCeiling: false,
+    ...overrides,
+  })
+
+  it('admits a dispatch the live ceiling still allows', () => {
+    expect(admitDispatch(ceiling(), request())).toStrictEqual({ kind: 'admitted' })
+  })
+
+  it('denies a new dispatch on an axis the ceiling revoked', () => {
+    const verdict = admitDispatch(ceiling({ revoked: { shell: true, fileWrite: false, network: false } }), request())
+    expect(verdict).toMatchObject({ kind: 'denied', reason: 'revoked' })
+  })
+
+  it('says revocation is unenforceable instead of pretending the axis is closed', () => {
+    const verdict = admitDispatch(ceiling({
+      revoked: { shell: true, fileWrite: false, network: false },
+      enforceable: { shell: false, fileWrite: true, network: true },
+    }), request())
+    expect(verdict).toMatchObject({ kind: 'denied', reason: 'revocation-unenforceable' })
+  })
+
+  it('stops a new dispatch once the authority behind the address is gone', () => {
+    for (const gone of [{ memberEnabled: false }, { participating: false }, { bindingCurrent: false }]) {
+      const verdict = admitDispatch(ceiling(gone), request())
+      expect(verdict).toMatchObject({ kind: 'denied', reason: 'authority-gone' })
+    }
+  })
+
+  it('lets an effect that started before the ceiling settle instead of reporting it as zero', () => {
+    const verdict = admitDispatch(ceiling({
+      memberEnabled: false,
+      revoked: { shell: true, fileWrite: true, network: true },
+      enforceable: { shell: false, fileWrite: false, network: false },
+    }), request({ startedBeforeCeiling: true }))
+    expect(verdict).toStrictEqual({ kind: 'admitted' })
+  })
+
+  it('admits a dispatch on an axis the revision said nothing about', () => {
+    const noAxis: AgentTeamProfileDispatchRequest = { startedBeforeCeiling: false }
+    expect(admitDispatch(ceiling({ revoked: { shell: true, fileWrite: false, network: false } }), noAxis))
+      .toStrictEqual({ kind: 'admitted' })
   })
 })

@@ -306,3 +306,44 @@ export function captureFrom(sources: AgentTeamProfileCaptureSources): AgentTeamP
     }),
   })
 }
+
+export type AgentTeamProfileDispatchAxis = 'shell' | 'fileWrite' | 'network'
+
+export interface AgentTeamProfileCeilingFacts {
+  readonly memberEnabled: boolean
+  readonly participating: boolean
+  readonly bindingCurrent: boolean
+  readonly revoked: Readonly<Record<AgentTeamProfileDispatchAxis, boolean>>
+  readonly enforceable: Readonly<Record<AgentTeamProfileDispatchAxis, boolean>>
+}
+
+export interface AgentTeamProfileDispatchRequest {
+  readonly axis?: AgentTeamProfileDispatchAxis
+  readonly startedBeforeCeiling: boolean
+}
+
+export type AgentTeamProfileDispatchVerdict =
+  | { readonly kind: 'admitted' }
+  | { readonly kind: 'denied'; readonly reason: 'revoked' | 'revocation-unenforceable' | 'authority-gone'; readonly detail: string }
+
+export function admitDispatch(
+  facts: AgentTeamProfileCeilingFacts,
+  request: AgentTeamProfileDispatchRequest,
+): AgentTeamProfileDispatchVerdict {
+  if (request.startedBeforeCeiling) return { kind: 'admitted' }
+  if (!facts.memberEnabled) {
+    return { kind: 'denied', reason: 'authority-gone', detail: 'the Member is not enabled, so this address starts no new execution' }
+  }
+  if (!facts.participating) {
+    return { kind: 'denied', reason: 'authority-gone', detail: 'the Workspace is no longer granted to this Member' }
+  }
+  if (!facts.bindingCurrent) {
+    return { kind: 'denied', reason: 'authority-gone', detail: 'the binding moved on, so this address is not the current execution' }
+  }
+  const axis = request.axis
+  if (axis === undefined || facts.revoked[axis] !== true) return { kind: 'admitted' }
+  if (facts.enforceable[axis] !== true) {
+    return { kind: 'denied', reason: 'revocation-unenforceable', detail: `'${axis}' is revoked and nothing at this address can enforce it` }
+  }
+  return { kind: 'denied', reason: 'revoked', detail: `'${axis}' is revoked for this address` }
+}
