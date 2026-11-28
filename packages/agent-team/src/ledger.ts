@@ -1374,10 +1374,11 @@ export class AgentTeamLedger {
       if (head !== undefined && head.name === name && isDeepStrictEqual(head.config, config)) {
         return this.committed({ kind: 'unchanged' as const, profile: prior!, revision: head })
       }
-      const revision = this.mintProfileRevision(profileId, (prior?.headVersion ?? 0) + 1, name, config,
+      const adoption = prior === undefined ? this.legacyAdoptionFor(member) : undefined
+      const adoptedVersion = adoption === undefined ? (prior?.headVersion ?? 0) : adoption.revision.version
+      const revision = this.mintProfileRevision(profileId, adoptedVersion + 1, name, config,
         { kind: 'member-local', memberId: request.memberId, sourceRevisionId: request.sourceRevisionId, diff: request.diff })
       const profile = this.mintProfileHead(revision, prior)
-      const adoption = prior === undefined ? this.legacyAdoptionFor(member) : undefined
       const desired = this.mintDesired(request.memberId, revision.revisionId, this.state.desiredProfiles.get(request.memberId))
       const operation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()),
@@ -5812,8 +5813,11 @@ export class AgentTeamLedger {
       if (desired.version !== (projection.desiredProfiles.get(desired.memberId)?.version ?? 0) + 1) {
         throw new Error('invalid Member desired version')
       }
-      if (adoption !== undefined && projection.agentProfiles.has(adoption.profile.profileId)) {
-        throw new Error('adoption of an existing Agent Profile')
+      if (adoption !== undefined) {
+        const held = this.versionsOfProfile(projection, adoption.profile.profileId)
+        if (held.size > 0 || held.has(adoption.revision.version)) {
+          throw new Error('adoption of an existing Agent Profile')
+        }
       }
       return
     }
@@ -5821,9 +5825,18 @@ export class AgentTeamLedger {
       const { profile, revision, desired, adoption } = operation.data
       if (operation.actor.kind !== 'human') throw new Error('invalid Member personalization authority')
       if (!projection.members.has(desired.memberId)) throw new Error('invalid Member personalization target')
-      const prior = projection.agentProfiles.get(profile.profileId)
-      if (revision.version !== (prior?.headVersion ?? 0) + 1 || profile.headRevisionId !== revision.revisionId) {
+      const held = this.versionsOfProfile(projection, profile.profileId)
+      if (adoption !== undefined) {
+        if (adoption.revision.profileId !== profile.profileId) throw new Error('invalid Agent Profile adoption target')
+        const adoptedVersion = adoption.revision.version
+        if (held.has(adoptedVersion) || revision.version !== adoptedVersion + 1) {
+          throw new Error('invalid Member personalization adoption version')
+        }
+      } else if (held.has(revision.version) || revision.version !== held.size + 1) {
         throw new Error('invalid Member personalization revision')
+      }
+      if (profile.headRevisionId !== revision.revisionId) {
+        throw new Error('invalid Member personalization head')
       }
       if (desired.version !== (projection.desiredProfiles.get(desired.memberId)?.version ?? 0) + 1) {
         throw new Error('invalid Member personalization desired version')
@@ -9102,6 +9115,14 @@ export class AgentTeamLedger {
       earlierFactCount: prepared.earlierFactCount,
       ...(prepared.attention === undefined ? {} : { attention: prepared.attention }),
       consumedDirectMarkers: prepared.inbox.directMarkers.removed, reminders: prepared.reminders })
+  }
+
+  private versionsOfProfile(projection: Projection, profileId: AgentTeamProfileId): ReadonlySet<number> {
+    const versions = new Set<number>()
+    for (const revision of projection.agentProfileRevisions.values()) {
+      if (revision.profileId === profileId) versions.add(revision.version)
+    }
+    return versions
   }
 
   private hasHumanAuthority(actor: AgentTeamActor): boolean {
