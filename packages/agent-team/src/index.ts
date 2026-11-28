@@ -1992,7 +1992,10 @@ export default class AgentTeam extends TypertRemoteService {
     // so it is the only verification that may cover another lane's failure.
     // Each verification supersedes the previous one on this address: a late
     // result of an older attempt must never rewrite what a newer one settled.
-    const memberKey = this.originExecutionKeyFor(member.memberId) // captured once, here: no review below derives one
+    // The address this review answers for, taken from the exact Agent: a
+    // Member's durable row names only its origin, so deriving the key from it
+    // would confirm another address's medium under this one's name.
+    const memberKey = this.executionOwners.forAgent(agent)?.key // captured once, here: no review below derives one
     const owner = memberKey === undefined ? undefined : this.notificationOwnerFor(memberKey, agent)
     if (owner === undefined) return 'superseded'
     // The boundary this review covers is captured by the record before anything
@@ -3862,7 +3865,10 @@ export default class AgentTeam extends TypertRemoteService {
     // await: the address, its exact Agent, and the persistence capability's
     // identity as a VALUE. A capability that moved on — or a scope that no
     // longer runs — makes this read's result someone else's fact.
-    const memberKey = this.originExecutionKeyFor(member.memberId) // captured once, here
+    // The address this read answers for, taken from the exact Agent: the
+    // durable row names only the origin, and a read of one address may never
+    // stand as the other's evidence.
+    const memberKey = this.executionOwners.forAgent(agent)?.key // captured once, here
     const owner = memberKey === undefined ? undefined : this.notificationOwnerFor(memberKey, agent)
     if (owner === undefined) return 'superseded'
     // A read epoch the application guards check: a newer re-verification on the
@@ -3873,7 +3879,7 @@ export default class AgentTeam extends TypertRemoteService {
     const epoch = verification.sequence
     try {
       const scopeOwns = (): boolean => {
-        const live = memberKey === undefined ? undefined : this.executionHandleFor(memberKey)?.agent
+        const live = memberKey === undefined ? undefined : this.executionOwners.lookup(memberKey)?.handle.agent
         if (live !== agent) return false
         // A disposed fiber has its uid cleared and rejects every effect: reading
         // it is the liveness question, so a throw means the scope is gone.
