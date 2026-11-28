@@ -30,6 +30,7 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
 import { MemberOptionalTools, type MemberToolExecutionOwner } from './member-optional-tools.ts'
+import { synthesizeProfile } from './profile/profile-synthesis.ts'
 import type {
   AgentTeamAgentProfileRevisionsRequest, AgentTeamAgentProfileRevisionsResult,
   AgentTeamAgentProfilesRequest, AgentTeamAgentProfilesResult,
@@ -2724,7 +2725,13 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   profileRevisionOf(memberId: AgentTeamMemberId): AgentTeamProfileRevision | undefined {
-    return this.memberRuntime.profileRevisionFor(memberId)
+    const member = this.ledger?.getMember(memberId)
+    if (member === undefined) return undefined
+    return synthesizeProfile({
+      memberId: member.memberId, presetId: member.presetId,
+      ...(member.model === undefined ? {} : { model: member.model }),
+      ...(member.capabilities === undefined ? {} : { capabilities: member.capabilities }),
+    })
   }
 
   private memberProfileWire(result: AgentTeamSubmitMemberProfileResult): AgentTeamSubmitMemberProfileWireResult {
