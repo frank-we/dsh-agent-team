@@ -295,10 +295,13 @@ describe('Member optional tools per execution address', () => {
       expect(recorded, 'and it is the fault this address hit').toContain('A drain fault')
       // Then B installs successfully. Its success must not clear A's record.
       const b = await secondAddress(w)
-      const ownerB = b.host.optionalToolExecutionOwner(b.key)
-      tools(w).schedule(ownerB!)
+      expect(b.host.optionalToolExecutionOwner(b.key), 'B resolves an owner').toBeDefined()
+      const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      // The Human's own save is what reaches B — an in-cell schedule would mask a
+      // broken fan-out, which is exactly the setup this cell must not depend on.
+      await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
-        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').toBeDefined()
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'the save reached B').not.toBe(baselineB)
       }, { timeout: 5000 })
       expect(tools(w).failureOf(w.memberId), 'A\'s failure text is still the recorded one').toBe(recorded)
     } finally { w.off() }
@@ -403,9 +406,9 @@ describe('Member optional tools per execution address', () => {
     try {
       await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
       const b = await secondAddress(w)
-      const ownerB = b.host.optionalToolExecutionOwner(b.key)
-      tools(w).schedule(ownerB!)
+      expect(b.host.optionalToolExecutionOwner(b.key), 'B resolves an owner').toBeDefined()
       const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').not.toBe(baselineB)
       }, { timeout: 5000 })
@@ -441,9 +444,9 @@ describe('Member optional tools per execution address', () => {
     try {
       await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
       const b = await secondAddress(w)
-      const ownerB = b.host.optionalToolExecutionOwner(b.key)
-      tools(w).schedule(ownerB!)
+      expect(b.host.optionalToolExecutionOwner(b.key), 'B resolves an owner').toBeDefined()
       const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').not.toBe(baselineB)
       }, { timeout: 5000 })
