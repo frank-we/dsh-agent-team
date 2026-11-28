@@ -15,6 +15,7 @@ import * as agentTeamInvariant from '../src/invariant.ts'
 import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 import { actualOf, deliveryOf, snapshotOf, stopOf } from './helpers/notification-actual.ts'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
+import { NOTIFICATION_BODY_MAX_CHARACTERS } from '../src/surface-visibility.ts'
 import { planInboxDelivery } from '../src/inbox-delivery.ts'
 import { deliveryBatchId } from '../src/notification-lanes.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -322,8 +323,15 @@ describe('post-commit delivery', () => {
       projectRef: project.project.projectRef, body: `@${member.handle} first mention` })
     if (started.kind !== 'committed') throw new Error('the anchor mention did not commit')
     const threadRef = started.thread.threadRef
-    // A second unread mention on the same Thread: the material now holds both
-    // facts, while the trusted notice rendered only the first.
+    // The notice renders at most eight Thread scopes; a ninth owes its fact and is
+    // recorded as an omission. That is the product's own way of producing "the batch
+    // answers everything, the source names only what it could render" — the shape
+    // this cell needs, reached by rendering rather than by writing storage.
+    for (let index = 0; index < 8; index += 1) {
+      const extra = await ctx.agentTeam.startThread({ requestId: requestId(`debt-extra-${index}`), workspaceId: alpha,
+        projectRef: project.project.projectRef, kind: 'discussion', body: `@${member.handle} extra mention ${index}` })
+      if (extra.kind !== 'committed') throw new Error('an extra mention did not commit')
+    }
     const replied = await ctx.agentTeam.reply({ requestId: requestId('debt-second'), workspaceId: alpha,
       threadRef, body: `@${member.handle} second mention`, baseRevision: started.thread.revision })
     if (replied.kind !== 'committed') throw new Error('the second mention did not commit')
@@ -371,7 +379,9 @@ describe('post-commit delivery', () => {
     // a string id and a `source` that `noticeBindingOf` can read, and a pending notice
     // already counts as settled (`notification-recovery.ts:284`), so no turn events
     // are needed — a `turn/end` would only matter on the admitted path.
-    const queuedNotice = seamCalls[0]!
+    // The notice that was rendered AFTER both mentions existed: its own surface is
+    // what decides which facts it could carry, and the over-budget one is the omission.
+    const queuedNotice = seamCalls[seamCalls.length - 1]!
     const settleEvents = (() => {
       let seq = 0
       const at = (type: string, data: unknown): unknown => ({ type, seq: seq++, time: 0, data })
