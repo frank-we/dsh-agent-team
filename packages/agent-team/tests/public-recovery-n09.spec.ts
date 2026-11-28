@@ -2896,7 +2896,10 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       await ctx.agentTeam.suspendMember({ requestId: requestId('m3m-f-suspend'), memberId: memberId as never })
       expect(attemptsOf(team as never, memberId as never)).toBeUndefined()
       expect(snapshotOf(team as never, memberId as never)?.stop).toBeUndefined()
-      expect(snapshotOf(team as never, memberId as never)?.units).toEqual([])
+      // The suspend RELEASED the record, so there is no view at all — not an empty
+      // unit list. `units: []` would also pass for a live record that happens to hold
+      // no failure, which is a different (and wrong) claim here.
+      expect(snapshotOf(team as never, memberId as never), 'the released address has no record').toBeUndefined()
       expect((snapshotOf(team as never, memberId as never)?.inFlight ?? []).filter(e => String(e.domain).startsWith(String(memberId)))).toHaveLength(0)
       expect(attemptsOf(team as never, memberBId as never)?.ordinary).toBe(1)
       expect(ctx.agents.get(agent.session.id)).not.toBe(agent)
