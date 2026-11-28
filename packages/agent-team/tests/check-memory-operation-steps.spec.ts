@@ -68,6 +68,23 @@ const lineOf = (text: string, marker: string): number => {
   return text.slice(0, at).split('\n').length
 }
 
+/**
+ * The memory tree is checked as a tree, so a fixture holding only the frozen module cannot show that
+ * the scan reaches the modules beside it. These write the delivered plugin files verbatim as the
+ * positive control; each negative control then adds one effect to a file the gate used to skip.
+ */
+const pluginDir = join('packages', 'agent-team', 'src', 'memory', 'plugin')
+const deliveredPlugin = (name: string): Promise<string> =>
+  readFile(new URL(`../src/memory/plugin/${name}`, import.meta.url), 'utf8')
+const plugin = async (name: string, text: string): Promise<void> => {
+  await mkdir(join(root, pluginDir), { recursive: true })
+  await writeFile(join(root, pluginDir, name), text)
+}
+const pluginRelative = (name: string): string => join(pluginDir, name)
+const deliverPluginTree = async (): Promise<void> => {
+  for (const name of ['index.ts', 'interface.ts', 'runtime.ts']) await plugin(name, await deliveredPlugin(name))
+}
+
 const IMPORT = "import { mkdir, rm } from 'node:fs/promises'"
 const NAMESPACE = `${IMPORT}\nimport * as fsp from 'node:fs/promises'`
 const RELEASE = `    await this.#queue
@@ -272,6 +289,212 @@ describe('memory operation step check', () => {
 
   it('fails on a root that cannot be read', async () => {
     const result = await check(join(root, 'missing'))
+    expect(result.code).not.toBe(0)
+    expect(result.output).toContain('cannot read')
+  })
+
+  it('accepts the delivered memory tree and names how many modules it scanned beside the frozen one', async () => {
+    await deliverPluginTree()
+    const result = await check()
+    expect(result.code).toBe(0)
+    expect(result.output).toContain(`the other 3 module(s) under ${join('packages', 'agent-team', 'src', 'memory')}`)
+  })
+
+  it('refuses a FileSystem effect a module beside the frozen one starts for itself', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    return await this.#fs.readText(undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'await this.#fs.readText(undefined)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
+  it('refuses the FileSystem handle a module beside the frozen one already takes from its context', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string | undefined> {
+    const handle = this.#ctx?.get('fs') as FileSystem | undefined
+    return await handle?.readText(undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'await handle?.readText(undefined)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
+  it('refuses the FileSystem handle the plugin helper hands out', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    const handle = this.#fsNow()
+    return await handle.readText(undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'await handle.readText(undefined)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
+  it('refuses an effect started on the FileSystem handle a module beside the frozen one asks for inline', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    return await this.#fsNow().readText('probe-a', undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, "await this.#fsNow().readText('probe-a'")
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
+  it('refuses a FileSystem field a module beside the frozen one copies into a local first', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    const handle = this.#fs
+    return await handle.readText(undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'await handle.readText(undefined)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
+  it('refuses a FileSystem method a module beside the frozen one destructures out of a handle', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    const { readText } = this.#fsNow()
+    return await readText(undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'await readText(undefined)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
+  it('refuses a destructured FileSystem method that is renamed on the way out', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    const { readText: r } = this.#fsNow()
+    return await r(undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'await r(undefined)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'r' is started outside the frozen module")
+  })
+
+  it('refuses a FileSystem method a module beside the frozen one holds instead of calling', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  probe(): unknown {
+    const handle = this.#fsNow()
+    const purge = handle.readText
+    return purge
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'const purge = handle.readText')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is taken out of its FileSystem")
+  })
+
+  it('refuses a module beside the frozen one that imports node:fs/promises for itself', async () => {
+    await plugin('index.ts', `import * as fsp from 'node:fs/promises'
+
+export const probe = () => fsp.rm('/tmp/x')
+`)
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('index.ts')}:3`)
+    expect(result.output).toContain("'rm' is started outside the frozen module")
+  })
+
+  it('refuses a module beside the frozen one that imports one effect from node:fs/promises', async () => {
+    await plugin('index.ts', `import { rm } from 'node:fs/promises'
+
+export const probe = (path: string) => rm(path)
+`)
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('index.ts')}:3`)
+    expect(result.output).toContain("'rm' is started outside the frozen module")
+  })
+
+  it('still refuses a raw effect in the frozen module when the plugin tree is beside it', async () => {
+    await deliverPluginTree()
+    const mutated = await replace(STEP_READ, '        : await this.#fs.readText(target, owner.signal)')
+    const line = lineOf(mutated, 'await this.#fs.readText(target, owner.signal)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${moduleRelative}:${line}`)
+    expect(result.output).toContain("'readText' starts outside a step")
+  })
+
+  it('fails on a module beside the frozen one that does not parse', async () => {
+    await plugin('broken.ts', 'export const x = (\n')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain('does not parse')
+    expect(result.output).toContain(pluginRelative('broken.ts'))
+  })
+
+  it('fails on a memory tree that holds no frozen module', async () => {
+    await rm(join(root, modulePath))
+    await deliverPluginTree()
+    const result = await check()
     expect(result.code).not.toBe(0)
     expect(result.output).toContain('cannot read')
   })
