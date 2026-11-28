@@ -151,4 +151,36 @@ describe('profile revision read authority', () => {
     expect(revision, 'an archived Member keeps its row, so the read still answers for it').toBeDefined()
     expect(revision?.profileId).toBe(`profile:${memberId}`)
   })
+
+  it('keeps the legacy projection the existing consumers read', async () => {
+    const ctx = await harness()
+    await ctx.agentTeam.addMember({
+      requestId: 'member-legacy' as never, workspaceId: alpha,
+      handle: 'legacy', description: '', presetId: 'team-member',
+      model: { provider: 'mock', model: 'kept' }, projectRefs: [],
+    })
+    const row = await rowOf(ctx, 'legacy')
+    const revision = ctx.agentTeam.profileRevisionOf(row.member.memberId)
+    expect(revision).toBeDefined()
+
+    // These are the facts the pre-existing consumers observe from a legacy synthesis. They are
+    // asserted here rather than left to the three consumer specs alone: a green run of those only
+    // proves nothing broke, while pinning the shape here proves this read would report a change.
+    const config = revision!.config
+    expect(config.preset).toBe('team-member')
+    expect(config.model).toMatchObject({ kind: 'pinned', provider: 'mock', model: 'kept' })
+    expect(config.persona).toBe('')
+    // The adoption contract keeps the narrowing axes `unset`, never `false`/`0`: a synthesized
+    // `revoked` or a zero budget would be a real policy, not an absence of one.
+    expect(config.permissions.shell).toStrictEqual({ kind: 'unset' })
+    expect(config.permissions.fileWrite).toStrictEqual({ kind: 'unset' })
+    expect(config.permissions.network).toStrictEqual({ kind: 'unset' })
+    expect(config.budget.maxTokensPerAttempt).toStrictEqual({ kind: 'unset' })
+    expect(config.budget.maxAttemptsPerTask).toStrictEqual({ kind: 'unset' })
+    expect(config.concurrency.maxParallelAttempts).toStrictEqual({ kind: 'unset' })
+    expect(config.memoryPolicy.autoPublish).toStrictEqual({ kind: 'unset' })
+    expect(config.memoryPolicy.requireConfirmation).toStrictEqual({ kind: 'unset' })
+    expect(config.delegation).toStrictEqual({ kind: 'unset' })
+    expect(revision!.origin).toBeDefined()
+  })
 })
