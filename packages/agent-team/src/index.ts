@@ -1524,7 +1524,6 @@ export default class AgentTeam extends TypertRemoteService {
     if (member?.toolSelection?.authority === 'unified') {
       return new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
     }
-    // The origin address names the policy surface: a Member with no durable row has no install to read, so only the fixed names apply.
     const key = member === undefined ? undefined : { memberId, workspaceId: member.workspaceId }
     const baseline = key === undefined
       ? new Set<string>([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
@@ -5215,11 +5214,13 @@ export default class AgentTeam extends TypertRemoteService {
       const key = { memberId, workspaceId: member.workspaceId }
       const stale = this.executionHandleFor(key)
       if (stale !== undefined) {
+        // Captured before the first await, like the retire path: this rebuild releases the generation it found.
+        const stalePolicyScope = scopeOf(stale.agent.ctx)
         this.removeExecutionHandleExact(key, stale)
         this.modelSelections.delete(memberId)
         this.routeAdmissions.delete(memberId)
         await this.optionalTools.release(memberId)
-        this.memberRuntime.forgetMember(memberId)
+        this.memberRuntime.forgetToolPolicyInstalledIn(key, stalePolicyScope)
         // The composition-loss diagnostic this heal answers is stale once the
         // rebuild starts; a later activation must not resurface it.
         this.emitMemberPresenceChanged(member)
