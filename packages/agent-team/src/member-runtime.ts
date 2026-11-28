@@ -101,9 +101,8 @@ interface OwnedCapabilities {
 /** Index key for one address: the two values that name an execution, never an object identity — a caller's same-value copy is the same address. */
 const addressOf = (key: WorkspaceExecutionKey): string => JSON.stringify([key.memberId, key.workspaceId])
 
-/** Per-Member runtime state: every capability record here is keyed by execution address and released together with its Member. */
 export class MemberRuntime {
-  /** Capability state per execution address. The Member id rides in the record so a global exit can enumerate one Member's addresses without decoding a key. */
+  /** Capability state per execution address, released with its Member; the Member id rides in the record so a global exit can enumerate its addresses without decoding a key. */
   private readonly capabilities = new Map<string, OwnedCapabilities>()
   private readonly profileRevisions = new Map<AgentTeamMemberId, AgentTeamProfileRevision>()
 

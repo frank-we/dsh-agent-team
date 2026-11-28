@@ -2398,6 +2398,8 @@ export default class AgentTeam extends TypertRemoteService {
 
   private async retireMemberGeneration(key: WorkspaceExecutionKey, active: AgentHandle, previousSessionId: SessionId): Promise<void> {
     const memberId = key.memberId
+    // Captured before the wait: a successor installing its own policy under this key must not be released with it.
+    const retiredPolicyScope = scopeOf(active.agent.ctx)
     this.recovery.stopTracking(key, 'session-disposed')
     await this.waitLogged('wait-external', { label: this.memberLabel(memberId), sessionId: previousSessionId },
       'for the retired Agent to release its Session write path',
@@ -2409,7 +2411,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.modelSelections.delete(memberId)
     this.routeAdmissions.delete(memberId)
     await this.optionalTools.release(memberId)
-    this.memberRuntime.forgetMember(memberId)
+    this.memberRuntime.forgetToolPolicyInstalledIn(key, retiredPolicyScope)
     this.diagnostics.clear(key, 'activation')
     this.dropInboxCoverage(memberId)
     // The successor rederives the same durable facts through its own explicit
