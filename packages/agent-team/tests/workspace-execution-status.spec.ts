@@ -30,8 +30,6 @@ interface HostPort {
     }): Promise<{ readonly committed: boolean }>
   }
   diagnostics: { set(key: WorkspaceExecutionKey, slot: 'runtime', value: string): void }
-  /** The stop writer still files per Member; this seam installs that state as an explicit test-owned input. */
-  notificationStops: { set(memberId: AgentTeamMemberId, value: unknown): void }
 }
 
 describe('the roster reports each Workspace its own execution', () => {
@@ -98,10 +96,21 @@ describe('the roster reports each Workspace its own execution', () => {
 
   it('lets a stopped notice path ride a healthy row instead of turning it red', async () => {
     const w = await world()
-    // Only the notice path is stopped: the Member itself runs, so the row must not read as a failure.
-    w.host.notificationStops.set(w.memberId, Object.freeze({
-      stages: Object.freeze({ delivery: undefined, flush: { detail: 'flush refused', occurredAt: new Date().toISOString() }, 'recovery-read': undefined }),
-    }))
+    // Only the notice path is stopped: the Member itself runs, so the row must not read as a failure. The stop is
+    // written through the product's own confirmation door — a durability flush that answers "not confirmed" — because
+    // the Member-keyed map this cell used to file no longer exists; a cell that kept poking it would be asserting a
+    // store the Host does not have.
+    const source = w.host as unknown as {
+      executionOwners: { lookup(key: WorkspaceExecutionKey): { readonly handle: { readonly agent: Agent } } | undefined }
+      requireLedger(): { getMember(memberId: AgentTeamMemberId): unknown }
+      verifyRecoveryDurability(member: unknown, agent: Agent, context: { readonly scope: string; readonly causeText: string }):
+      Promise<'confirmed' | 'stopped' | 'superseded'>
+    }
+    const key: WorkspaceExecutionKey = { memberId: w.memberId, workspaceId: w.origin }
+    const agent = source.executionOwners.lookup(key)!.handle.agent
+    ;(w.boot.ctx.get('sessions') as { flush: (session: unknown) => Promise<boolean> }).flush = async () => false
+    expect(await source.verifyRecoveryDurability(source.requireLedger().getMember(w.memberId), agent,
+      { scope: 'the stopped notice path', causeText: 'the row keeps its healthy colour' })).toBe('stopped')
     const stopped = w.readIn(w.origin)!.execution!
     expect(stopped.diagnostic).toMatchObject({ class: 'notification-stopped' })
     expect(['available', 'working'], 'a stopped notice path is not a failing Member').toContain(stopped.presence)
