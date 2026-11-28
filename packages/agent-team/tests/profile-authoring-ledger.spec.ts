@@ -6,21 +6,23 @@
  * (`agentProfiles` / `agentProfileRevisionsOf` / `profileRevisionOf` /
  * `desiredProfileOf`) plus the record count that proves "no write happened".
  *
- * Three must-red items of #76 §10.1 are deliberately NOT cells here — all three
- * are unreachable rather than untested, and the difference has to stay on the
- * record: an absent cell means "no cell", never "verified".
+ * Two must-red items of #76 §10.1 are deliberately NOT cells here — both are
+ * unreachable rather than untested, and the difference has to stay on the record:
+ * an absent cell means "no cell", never "verified".
  *
  * `Member 直接编辑` is refused by the request type (`actor: AgentTeamHumanActor`),
  * so a ledger cell could only reach it through a cast — the green would be the
  * cast's, not a caller's. `空或未注册的 preset` beyond the empty string needs the
- * preset registry, which lives on the Host surface, not the ledger. And the
- * ledger's own `hasHumanAuthority` guard is unreachable too: the Host builds
- * `agentTeamHumanActor()` itself (`index.ts` submit entries) and hands it to the
- * ledger, so no caller can present a non-human actor and the denial branch is
- * dead from the public face — proving it needs a cast, which again proves the
- * cast. Deleting all three guards leaves these cells green, and that is the
- * honest reading, not a missing cell: see #251 ⑥'s five-knife run, where the
- * `Human 治理` row was the only one that stayed green.
+ * preset registry, which lives on the Host surface, not the ledger.
+ *
+ * The ledger's own `hasHumanAuthority` guard is two conjuncts, and only one of
+ * them is dead: `actor.kind === 'human'` cannot fail because every write request
+ * types its actor as `AgentTeamHumanActor`, while `actor.memberId === the
+ * recorded Human` is live — a plain `{ kind: 'human', memberId: 'member:other' }`
+ * passes the type and is refused at runtime, so that half is a cell (below).
+ * A knife that deletes the whole guard cannot tell the halves apart: it reds the
+ * cell, but it never shows which conjunct was carrying the weight. Delete one
+ * conjunct at a time.
  */
 import { describe, expect, it } from 'vitest'
 import { addLedgerMember, agentTeamHumanActor, harness, ledgerAtBoot, requestId } from './helpers/host-harness.ts'
@@ -305,6 +307,43 @@ describe('Agent Profile authoring', () => {
       const cold = ledgerAtBoot(test)
       expect(cold.status().operationCount).toBe(writes(ledger))
       expect(cold.agentProfileRevisionsOf(personalId).map(revision => revision.version)).toStrictEqual([1, 2])
+    } finally { await cleanup(test) }
+  })
+
+  it('refuses a human actor that is not the recorded Human, on every write port', async () => {
+    const { test, ledger, memberId } = await boot()
+    try {
+      const shared = await ledger.submitAgentProfile({ requestId: requestId('w0'), actor: agentTeamHumanActor(), expectedVersion: 0, name: 'Shared', config: configA })
+      expect(shared.value.kind).toBe('accepted')
+      if (shared.value.kind !== 'accepted') return
+      const before = writes(ledger)
+      const impostor = { kind: 'human', memberId: 'member:not-the-recorded-human' as AgentTeamMemberId, handle: 'not-the-recorded-human' } as const
+
+      const authored = await ledger.submitAgentProfile({ requestId: requestId('w1'), actor: impostor, expectedVersion: 0, name: 'Planted', config: configA })
+      expect(authored.value.kind).toBe('rejected')
+      if (authored.value.kind !== 'rejected') return
+      expect(authored.value.reason).toBe('unauthorized')
+
+      const personalized = await ledger.submitMemberProfile({
+        requestId: requestId('w2'), actor: impostor, memberId, expectedVersion: 0,
+        sourceRevisionId: shared.value.revision.revisionId, diff: { persona: 'planted' },
+      })
+      expect(personalized.value.kind).toBe('rejected')
+      if (personalized.value.kind !== 'rejected') return
+      expect(personalized.value.reason).toBe('unauthorized')
+
+      const desired = await ledger.setMemberDesiredProfile({
+        requestId: requestId('w3'), actor: impostor, memberId,
+        revisionId: shared.value.revision.revisionId, expectedDesiredVersion: 0,
+      })
+      expect(desired.value.kind).toBe('rejected')
+      if (desired.value.kind !== 'rejected') return
+      expect(desired.value.reason).toBe('unauthorized')
+
+      expect(writes(ledger)).toBe(before)
+      expect(ledger.agentProfiles().map(profile => profile.name)).toStrictEqual(['Shared'])
+      expect(ledger.desiredProfileOf(memberId)).toBeUndefined()
+      expect(ledger.agentProfileRevisionsOf(`profile:${memberId}` as never)).toHaveLength(0)
     } finally { await cleanup(test) }
   })
 
