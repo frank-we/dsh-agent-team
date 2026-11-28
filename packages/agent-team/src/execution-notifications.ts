@@ -231,6 +231,27 @@ export interface OwnedNotificationRead extends NotificationRecoveryReadConfirmed
   readonly agent: Agent
 }
 
+/**
+ * One address's whole transient state as a value: the same key-and-exact-Agent
+ * read surface as `NotificationActual`, granting nothing — no writable map, no
+ * ticket, no authorization to deliver.
+ */
+export interface NotificationStateView {
+  readonly delivery: InboxNoticeDelivery | undefined
+  readonly attempts: Readonly<{ timely?: number; ordinary?: number }>
+  readonly stop: NotificationStop | undefined
+  /** The read epoch this address answers to. */
+  readonly epoch: number
+  /** The trusted read a startup staged for the first later plan, until that plan consumes it. */
+  readonly staged: Readonly<{ readonly batches: { readonly timely?: string; readonly ordinary?: string }; readonly sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } }> | undefined
+  /** Every standing stage failure, by domain. */
+  readonly units: readonly NotificationFailureUnit[]
+  /** Every stage verification still in flight, by domain. */
+  readonly inFlight: readonly NotificationVerificationInFlight[]
+  /** Every verification a whole-stage review already spent. */
+  readonly spent: readonly { readonly domain: string; readonly sessionId: SessionId; readonly sequence: number }[]
+}
+
 /** One lane's delivery attempt, spent before the queue write and reportable if that write throws. */
 export interface NotificationDeliveryAttempt {
   readonly attempt: number
@@ -308,6 +329,28 @@ export class ExecutionNotifications {
   }
 
   /**
+   * The whole transient state of one address, read-only: the same gate as
+   * `read`, every field its own value, and nothing here may be written back.
+   */
+  snapshot(key: WorkspaceExecutionKey, actualAgent: Agent | undefined): NotificationStateView | undefined {
+    if (actualAgent === undefined) return undefined
+    const record = this.byAddress.get(addressOf(key))
+    if (record === undefined || record.agent !== actualAgent) return undefined
+    return Object.freeze({
+      delivery: record.delivery === undefined ? undefined : freezeDelivery(record.delivery),
+      attempts: Object.freeze({ ...record.attempts }),
+      stop: record.stop === undefined ? undefined : freezeStop(record.stop),
+      epoch: record.epoch,
+      staged: record.staged === undefined
+        ? undefined
+        : Object.freeze({ batches: Object.freeze({ ...record.staged.batches }), sources: Object.freeze({ ...record.staged.sources }) }),
+      units: Object.freeze([...record.units.values()].map(unit => freezeUnit(unit))),
+      inFlight: Object.freeze([...record.inFlight.values()].map(entry => Object.freeze({ ...entry }))),
+      spent: Object.freeze([...record.spent].map(([domain, spent]) => Object.freeze({ domain, sessionId: spent.sessionId, sequence: spent.sequence }))),
+    })
+  }
+
+  /**
    * Plan both lanes for this owner: the first plan after a startup consumes the
    * staged trusted batches once and merges them into the standing coverage;
    * every later plan reuses the original planner over the standing record.
@@ -370,15 +413,17 @@ export class ExecutionNotifications {
     const record = this.held(owner)
     if (record === undefined) return undefined
     const sessionId = owner.agent.session.id
-    const laneKey = lane ?? 'recovery'
-    const sequence = (record.tokens.get(laneKey) ?? 0) + 1
-    record.tokens.set(laneKey, sequence)
-    if (stage === 'recovery-read') record.epoch = sequence
+    // A token belongs to one stage's domain, so a flush review can never retire
+    // a standing read (nor the reverse): the read epoch stays the read's own,
+    // and only a newer read supersedes an older one.
     const domain = failureDomain(stage, lane)
+    const sequence = (record.tokens.get(domain) ?? 0) + 1
+    record.tokens.set(domain, sequence)
+    if (stage === 'recovery-read') record.epoch = sequence
     record.inFlight.set(domain, { domain, sessionId, sequence })
     const covered = lane === undefined ? this.captureBoundary(record, stage) : undefined
     const current = (): boolean => this.byAddress.get(addressOf(record.key)) === record
-      && owner.current() && record.tokens.get(laneKey) === sequence
+      && owner.current() && record.tokens.get(domain) === sequence
     return Object.freeze({
       sequence,
       current,
@@ -501,8 +546,8 @@ export class ExecutionNotifications {
     const existing = record.units.get(domain)
     // A verification a newer one superseded writes nothing: its result is no
     // longer this domain's current fact.
-    if (source.token !== undefined && source.lane !== undefined
-      && (record.tokens.get(source.lane) ?? 0) !== source.token) return
+    if (source.token !== undefined
+      && (record.tokens.get(failureDomain(stage, source.lane)) ?? 0) !== source.token) return
     // A healed verification is spent: a successful whole-stage review covered
     // the failure THIS verification proved, so its late result writes nothing.
     // A new verification is a new identity, so the same domain fails again.
@@ -544,7 +589,7 @@ export class ExecutionNotifications {
     const domain = failureDomain(stage, source.lane)
     const unit = record.units.get(domain)
     if (unit !== undefined
-      && (source.token === undefined || source.lane === undefined || (record.tokens.get(source.lane) ?? 0) === source.token)
+      && (source.token === undefined || (record.tokens.get(domain) ?? 0) === source.token)
       && !(source.sequence !== undefined && unit.origin !== source.sequence && unit.coveredBy?.sequences.has(source.sequence) === true)) {
       record.units.delete(domain)
     }
@@ -896,6 +941,17 @@ function freezeDelivery(delivery: InboxNoticeDelivery): InboxNoticeDelivery {
   return Object.freeze({
     ...(delivery.timely === undefined ? {} : { timely: freezeLane(delivery.timely) }),
     ...(delivery.ordinary === undefined ? {} : { ordinary: freezeLane(delivery.ordinary) }),
+  })
+}
+
+/** One stage failure as a value: the covered boundary keeps its own set, so no reader shares it. */
+function freezeUnit(unit: NotificationFailureUnit): NotificationFailureUnit {
+  return Object.freeze({
+    domain: unit.domain, stage: unit.stage, detail: unit.detail, lane: unit.lane,
+    occurredAt: unit.occurredAt, sessionId: unit.sessionId, origin: unit.origin,
+    coveredBy: unit.coveredBy === undefined
+      ? undefined
+      : Object.freeze({ sessionId: unit.coveredBy.sessionId, sequences: new Set(unit.coveredBy.sequences) }),
   })
 }
 
