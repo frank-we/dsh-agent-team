@@ -339,7 +339,6 @@ describe('Member optional tools per execution address', () => {
       expect((await call(w.harness.ctx, w.agent)).isError, 'the predecessor generation no longer serves the tool').toBe(true)
       // A late release that names the retired generation must be a no-op, not a delete.
       const live = (tools(w) as unknown as { mounts: Map<string, { agent: unknown }> }).mounts
-      console.log('DEBUG mounts', JSON.stringify([...live.values()].map(m => m.agent === w.agent ? 'predecessor' : m.agent === successor.agent ? 'successor' : 'other')))
       const released = await tools(w).releaseExact({ key: originKey, agent: w.agent, current: () => false })
       expect(released, 'a release that no longer matches the live generation changes nothing').toBe(false)
       expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor wrapper survives it').toBeDefined()
