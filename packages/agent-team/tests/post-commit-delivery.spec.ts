@@ -345,16 +345,54 @@ describe('post-commit delivery', () => {
     // them here therefore still reaches deleted storage and fails loudly, which
     // is the honest signal until the migration decides how staging is written
     // (restore(owner, OwnedRead, 'startup') needs a genuine read-ticket product).
-    const staging = ctx.agentTeam as unknown as {
-      recoveredNotificationBatches: Map<string, unknown>
-      recoveredNotificationSources: Map<string, unknown>
+    // The trusted batch is staged by the PRODUCT, not written into its storage:
+    // `restore(..., 'startup')` is the only writer, and the Host reaches it through
+    // `recoverNotificationBookkeeping(..., 'startup')`. That call needs three gates
+    // open, and this fixture had only the first two conditions met:
+    //   ① a composed persistence capability with a stable identity — this cell
+    //      already sets `persistence.identity` above;
+    //   ② a readable stored prefix — `sessionPersistence.open` was missing, so the
+    //      reader threw, the read came back `blocked`, and the recovery-read stop
+    //      was recorded instead of any staging. That was the blocker, not the Agent.
+    //   ③ the fold settles a notice from LOG EVENTS only (`turn/start`, a splice,
+    //      the `user/message` admission, a completed `turn/end`) — it never touches
+    //      a live Agent, so those four events can simply be replayed here.
+    const persistenceWithOpen = ctx.get('sessionPersistence') as {
+      list: () => Promise<unknown>
+      identity?: symbol
+      open?: (sessionId: unknown, mode: string) => Promise<unknown>
     }
-    staging.recoveredNotificationBatches.set(member.memberId, { timely: batch })
-    staging.recoveredNotificationSources.set(member.memberId, {
-      timely: { lane: 'timely', batch, hintCutoff: started.thread.revision, factRefs: [...firstRef], omissions: [] },
+    // Gate ① — the same in-place override the neighbouring cells already make: a
+    // recovery read only runs against a composed capability with a stable identity.
+    // Without it the read answers `superseded` before ever opening the prefix.
+    persistenceWithOpen.identity = Symbol('test persistence capability')
+    const settleEvents = (() => {
+      const notice = seamCalls[0]!
+      let seq = 0
+      const at = (type: string, data: unknown): unknown => ({ type, seq: seq++, time: 0, data })
+      return [
+        at('turn/start', { turn: 1 }),
+        at('agent/inbox/spliced', { inserted: [notice] }),
+        at('user/message', notice),
+        at('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+      ]
+    })()
+    persistenceWithOpen.open = async () => ({
+      header: { sessionId: seamAgent.session.id, parentSession: undefined },
+      inheritedEventCount: 0,
+      read: async () => ({ events: settleEvents }),
+      close: async () => {},
     })
-    // The re-derivation: the second mention is debt, so the restart presents
-    // it instead of standing the whole plan down.
+    // The restart: the product reads that prefix, stages the one settled batch, and
+    // the second mention is debt, so it is presented instead of standing down.
+    // The durable row, not `members()`: the row projection asks the preset stub for
+    // `composedPreset`, which this light fixture does not provide, and that question
+    // is not what this cell is about.
+    const durableRow = ctx.agentTeam['ledger'].getMember(member.memberId)!
+    seamCalls.length = 0
+    await ctx.agentTeam['recoverNotificationBookkeeping'](durableRow, seamAgent, 'startup')
+      ' staged=' + JSON.stringify((ctx.agentTeam as unknown as { notifications: { snapshot: (k: unknown, a: unknown) => { staged?: unknown } | undefined } })
+        .notifications.snapshot({ memberId: member.memberId, workspaceId: alpha }, seamAgent)?.staged ?? null))
     seamCalls.length = 0
     ctx.agentTeam['notifyMember'](seamAgent, { kind: 'activation', previousSessionId: seamAgent.id })
     expect(seamCalls).toHaveLength(1)
