@@ -413,9 +413,8 @@ export class ExecutionNotifications {
     const record = this.held(owner)
     if (record === undefined) return undefined
     const sessionId = owner.agent.session.id
-    // A token belongs to one stage's domain, so a flush review can never retire
-    // a standing read (nor the reverse): the read epoch stays the read's own,
-    // and only a newer read supersedes an older one.
+    // A token belongs to one stage's domain: a flush review never retires a
+    // standing read, and only a newer read supersedes an older one.
     const domain = failureDomain(stage, lane)
     const sequence = (record.tokens.get(domain) ?? 0) + 1
     record.tokens.set(domain, sequence)
