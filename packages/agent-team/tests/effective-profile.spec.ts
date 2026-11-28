@@ -176,6 +176,61 @@ describe('effective profile resolver', () => {
     expect(out.config.tools).toStrictEqual({ kind: 'limited', allow: ['t1', 't2'] })
   })
 
+  it('reads a granted marker inside an object container by the same priority as an array', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { host: { permissions: { shell: { granted: true } } } as never },
+    })).toStrictEqual({ kind: 'rejected', reason: 'unsourced-widening' })
+    expect(resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { host: { permissions: { shell: { granted: true, revoked: true } } } as never },
+    })).toStrictEqual({ kind: 'rejected', reason: 'policy-conflict' })
+  })
+
+  it('reads a revoked marker inside a container as a real revocation, never as junk', () => {
+    for (const value of [{ revoked: true }, ['revoked']]) {
+      const out = resolveEffectiveProfile({
+        revision: revisionOf(base),
+        policies: { project: { permissions: { shell: value } }, host: {} } as never,
+      })
+      expect(out.kind, `container ${JSON.stringify(value)}`).toBe('resolved')
+      if (out.kind !== 'resolved') return
+      expect(out.config.permissions.shell).toStrictEqual({ kind: 'set', value: 'revoked' })
+      expect(out.narrowing.filter(entry => entry.field === 'permissions.shell'))
+        .toStrictEqual([{ field: 'permissions.shell', by: 'project', detail: 'revoked' }])
+    }
+  })
+
+  it('rejects a policy layer that is not a record instead of throwing or skipping it', () => {
+    for (const layer of [null, 'nope', 7, ['task']]) {
+      expect(resolveEffectiveProfile({
+        revision: revisionOf(base),
+        policies: { task: layer, host: {} } as never,
+      }), `layer ${JSON.stringify(layer)}`).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+    }
+  })
+
+  it('rejects a config that is missing a group the resolver reads', () => {
+    const { tools: _tools, ...withoutTools } = base
+    expect(resolveEffectiveProfile({
+      revision: { revisionId: 'rev:no-tools', config: withoutTools as never },
+      policies: { host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+
+    const { permissions: _permissions, ...withoutPermissions } = base
+    expect(resolveEffectiveProfile({
+      revision: { revisionId: 'rev:no-permissions', config: withoutPermissions as never },
+      policies: { host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
+  it('rejects a permissions group that does not carry all three axes', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf({ ...base, permissions: { shell: { kind: 'unset' } } as never }),
+      policies: { host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
   it('does not let a later edit change an earlier snapshot', () => {
     const r1 = revisionOf(base)
     const first = resolveEffectiveProfile({ revision: r1, policies: { host: {} } })

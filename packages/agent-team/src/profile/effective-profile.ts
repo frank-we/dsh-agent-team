@@ -53,21 +53,21 @@ const narrowPermission = (
   records: AgentTeamEffectiveProfileNarrowingRecord[],
 ): AgentTeamProfilePermissionValue | 'unsourced-widening' | 'policy-conflict' | 'invalid-config' => {
   if (value === undefined) return current
-  if (value === 'revoked') {
-    records.push({ field: `permissions.${axis}`, by, detail: 'revoked' })
-    return Object.freeze({ kind: 'set' as const, value: 'revoked' as const })
-  }
-  if (value === 'granted') return 'unsourced-widening'
-  if (Array.isArray(value)) {
-    const grants = value.includes('granted')
-    const revokes = value.includes('revoked')
-    if (grants && revokes) return 'policy-conflict'
-    if (grants) return 'unsourced-widening'
-  }
-  return 'invalid-config'
+  const marks = isRecord(value)
+    ? { grants: value['granted'] === true, revokes: value['revoked'] === true }
+    : Array.isArray(value)
+      ? { grants: value.includes('granted'), revokes: value.includes('revoked') }
+      : { grants: false, revokes: false }
+  const revokes = value === 'revoked' || marks.revokes
+  if (revokes && (value === 'granted' || marks.grants)) return 'policy-conflict'
+  if (value === 'granted' || marks.grants) return 'unsourced-widening'
+  if (!revokes) return 'invalid-config'
+  records.push({ field: `permissions.${axis}`, by, detail: 'revoked' })
+  return Object.freeze({ kind: 'set' as const, value: 'revoked' as const })
 }
 
 const validateLayer = (layer: AgentTeamProfileNarrowing): 'invalid-config' | undefined => {
+  if (!isRecord(layer)) return 'invalid-config'
   for (const field of ['tools', 'skills'] as const) {
     const entry = (layer as Record<string, unknown>)[field]
     if (entry === undefined) continue
@@ -78,6 +78,25 @@ const validateLayer = (layer: AgentTeamProfileNarrowing): 'invalid-config' | und
   }
   const permissions = (layer as Record<string, unknown>)['permissions']
   if (permissions !== undefined && !isRecord(permissions)) return 'invalid-config'
+  return undefined
+}
+
+const PERMISSION_KINDS = new Set(['unset', 'set'])
+
+const validateConfig = (config: Record<string, unknown>): 'invalid-config' | undefined => {
+  for (const field of ['tools', 'skills'] as const) {
+    const list = config[field]
+    if (!isRecord(list)) return 'invalid-config'
+    if (list['kind'] === 'limited' && !Array.isArray(list['allow'])) return 'invalid-config'
+  }
+  const permissions = config['permissions']
+  if (!isRecord(permissions)) return 'invalid-config'
+  for (const axis of PERMISSION_AXES) {
+    const value = permissions[axis]
+    if (!isRecord(value) || typeof value['kind'] !== 'string' || !PERMISSION_KINDS.has(value['kind'])) {
+      return 'invalid-config'
+    }
+  }
   return undefined
 }
 
@@ -100,6 +119,8 @@ export function resolveEffectiveProfile(input: AgentTeamEffectiveProfileInput): 
   }
   const policies = input.policies as unknown
   if (!isRecord(policies) || !isRecord(policies['host'])) return { kind: 'rejected', reason: 'invalid-config' }
+  const configInvalid = validateConfig(revision['config'] as Record<string, unknown>)
+  if (configInvalid !== undefined) return { kind: 'rejected', reason: configInvalid }
 
   const records: AgentTeamEffectiveProfileNarrowingRecord[] = []
   const { config } = input.revision
