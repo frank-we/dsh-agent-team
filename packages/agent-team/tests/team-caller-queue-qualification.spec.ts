@@ -233,6 +233,31 @@ async function queueWorld(tag: string) {
     }
   }
 
+  /** The read-side twin: it resolves `entered` only after the real `ledger.readThread` call enqueued. */
+  const observeActualLedgerRead = (watched: AgentTeamRequestId) => {
+    const target = ledger as unknown as { readThread: (request: unknown, select?: unknown) => Promise<unknown> }
+    const original = target.readThread.bind(ledger)
+    const entered = Promise.withResolvers<void>()
+    let seen = false
+    let restored = false
+    target.readThread = (request: unknown, select?: unknown) => {
+      const result = original(request, select) as Promise<unknown>
+      if (!seen && (request as { requestId?: string }).requestId === watched) {
+        seen = true
+        entered.resolve()
+      }
+      return result
+    }
+    return {
+      entered: entered.promise,
+      restore: () => {
+        if (restored) return
+        restored = true
+        target.readThread = original
+      },
+    }
+  }
+
   const projectUpdate = (requestIdFor: AgentTeamRequestId, name: string) => ({
     requestId: requestIdFor, workspaceId, projectRef, name, description: 'held preceding update',
   })
@@ -240,7 +265,7 @@ async function queueWorld(tag: string) {
   return {
     team, ledger, fixture, prior, memberId, projectRef, workspaceId,
     otherSessionId: SessionId(`session:${tag}-elsewhere`) as SessionIdBrand,
-    id, post, mainBodies, captureBindingBeforeCall, p1, threadRef,
+    id, post, mainBodies, captureBindingBeforeCall, p1, threadRef, observeActualLedgerRead,
     readThread: (requestIdFor: AgentTeamRequestId) => team.readThreadForAgent(prior.agent, {
       requestId: requestIdFor, workspaceId, threadRef,
     }),
@@ -383,7 +408,14 @@ describe('Team caller queued qualification', () => {
         expectedSessionId: expected.currentSessionId, expectedGeneration: expected.generation,
         sessionId: w.otherSessionId,
       })
+      const read = w.observeActualLedgerRead(w.id('queue-read'))
       const attempt = settles(w.readThread(w.id('queue-read')))
+      const reached = await Promise.race([
+        read.entered.then(() => 'entered'),
+        attempt.then(outcome => `settled-before-the-queue:${describeOutcome(outcome)}`),
+      ])
+      read.restore()
+      expect(reached, 'the read really entered the ledger queue before the window closed').toBe('entered')
       state.released = true
       hold.release()
       await ahead
@@ -407,7 +439,14 @@ describe('Team caller queued qualification', () => {
     try {
       const ahead = w.team.updateProject(w.projectUpdate(w.id('ahead-project'), 'held preceding update'))
       await hold.entered
+      const read = w.observeActualLedgerRead(w.id('queue-read'))
       const attempt = settles(w.readThread(w.id('queue-read')))
+      const reached = await Promise.race([
+        read.entered.then(() => 'entered'),
+        attempt.then(outcome => `settled-before-the-queue:${describeOutcome(outcome)}`),
+      ])
+      read.restore()
+      expect(reached, 'the read really entered the ledger queue before the window closed').toBe('entered')
       state.released = true
       hold.release()
       await ahead
