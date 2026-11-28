@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
@@ -209,6 +210,20 @@ it('a real failed apply rejects, reports its own address and can finish on retry
   expect(out.effect).toBe('applied')
   expect(w.team['diagnostics'].read(w.a)?.capabilityApply).toBeUndefined()
   await vi.waitFor(async () => expect(await w.catalog(w.origin)).toEqual(['alpha']))
+  // The retry above took the same-scope reapply path, which reuses the address's record instead of installing a
+  // new one: the guard has to still be there. A tool registered after the policy is the instrument, because the
+  // restriction alone would hide a missing guard — the execution either reaches the body or it is denied.
+  const foreign = vi.fn(async () => [{ type: 'text' as const, text: 'capability foreign ran' }])
+  const disposeForeign = w.origin.ctx.tools.register(defineContentToolFixture({
+    name: 'capability_foreign', description: 'foreign', parameters: {}, execute: foreign,
+  }))
+  try {
+    const denied = await w.execute(w.origin, 'capability_foreign')
+    expect(denied.isError, 'the guard survives the reapply that recorded the retry').toBe(true)
+    expect(foreign, 'a tool outside the applied allow never runs').not.toHaveBeenCalled()
+  } finally {
+    disposeForeign()
+  }
 })
 
 it('Member-global and Host exits clear their actual addresses and real Agents', async () => {
