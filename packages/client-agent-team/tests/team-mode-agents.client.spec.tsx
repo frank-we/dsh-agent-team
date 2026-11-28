@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { runtimeWithTeam } from './harness.tsx'
+import { memberExecutionView } from '../src/client/memberExecution.ts'
 
 /** 0.1.7 selection read: the conversation follows the session holding the workspace service's `mainView` reference. */
 function mainViewSessionId(b: Awaited<ReturnType<typeof runtimeWithTeam>>): string | undefined {
@@ -487,6 +488,7 @@ describe('Team agent surfaces', () => {
       ...b.status('member:builder', 'w1', 'builder', 'unavailable'),
       member: { ...b.status('member:builder', 'w1', 'builder', 'unavailable').member, state: 'suspended' as const },
       availability: 'suspended' as const,
+      capabilityState: 'pending' as const,
       workspaceIds: ['w1', 'w2'],
     })
     const beta = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
@@ -495,6 +497,9 @@ describe('Team agent surfaces', () => {
     // The global state is named here, and the row offers no Session it does not have.
     expect(beta.view.getByRole('img', { name: /暂停|不可用/ })).toBeTruthy()
     expect(beta.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
+    // Half one's own knife: the Client has no separate word for a suspended Member, so the state that must survive
+    // is the projection's own — `suspended`, not the not-started shape a dropped lifecycle branch would produce.
+    expect(memberExecutionView(suspended(beta) as never, 'w2' as never).availability).toBe('suspended')
     await beta.runtime.dispose()
 
     // A's own runtime failure, read from B: the row must not borrow it, and B must not claim A's Session.
@@ -506,6 +511,8 @@ describe('Team agent surfaces', () => {
     elsewhere.members.mockImplementation(async () => ({ ok: true, value: [failing(elsewhere)] }))
     expect(await elsewhere.view.findByText('builder')).toBeTruthy()
     expect(elsewhere.view.queryByRole('img', { name: /model failed/ }), 'B never borrows A\u2019s failure').toBeNull()
+    // Half two's own knife: the same read must carry no diagnostic at all, not merely fail to print one.
+    expect(memberExecutionView(failing(elsewhere) as never, 'w2' as never).diagnostic).toBeUndefined()
     expect(elsewhere.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
     await elsewhere.runtime.dispose()
   })
