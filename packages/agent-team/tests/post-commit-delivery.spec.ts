@@ -366,15 +366,20 @@ describe('post-commit delivery', () => {
     // recovery read only runs against a composed capability with a stable identity.
     // Without it the read answers `superseded` before ever opening the prefix.
     persistenceWithOpen.identity = Symbol('test persistence capability')
+    // The prefix the durable log would hold after the first notice was queued: one
+    // splice that inserted that very notice. `spliceShape` requires the slot to carry
+    // a string id and a `source` that `noticeBindingOf` can read, and a pending notice
+    // already counts as settled (`notification-recovery.ts:284`), so no turn events
+    // are needed — a `turn/end` would only matter on the admitted path.
+    const queuedNotice = seamCalls[0]!
     const settleEvents = (() => {
-      const notice = seamCalls[0]!
       let seq = 0
       const at = (type: string, data: unknown): unknown => ({ type, seq: seq++, time: 0, data })
       return [
-        at('turn/start', { turn: 1 }),
-        at('agent/inbox/spliced', { inserted: [notice] }),
-        at('user/message', notice),
-        at('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+        at('agent/inbox/spliced', {
+          target: 'next-turn', start: 0, removedCount: 0,
+          inserted: [{ id: queuedNotice.id, source: queuedNotice.source }],
+        }),
       ]
     })()
     persistenceWithOpen.open = async () => ({
@@ -393,7 +398,6 @@ describe('post-commit delivery', () => {
     seamCalls.length = 0
     await ctx.agentTeam['recoverNotificationBookkeeping'](durableRow, seamAgent, 'startup')
     seamCalls.length = 0
-    ctx.agentTeam['notifyMember'](seamAgent, { kind: 'activation', previousSessionId: seamAgent.id })
     expect(seamCalls).toHaveLength(1)
     expect(JSON.stringify(seamCalls[0])).toContain('second mention')
   })
