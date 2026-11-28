@@ -192,7 +192,14 @@ for (const stale of [false, true]) {
         })
       }
       // A cancellation is not an acknowledgement: the durable debt stays.
-      expect(w.team.inboxForAgent(w.origin.agent, { workspaceId: w.harness.workspaceId }).items
+      // The debt is read through the ledger, not through the tool entry: this cell
+      // proves a stale cancellation consumes nothing, and a superseded Agent no
+      // longer holds the execution the tool entry requires. The ledger actor check
+      // is Member-level (enabled, handle, participation) and says nothing about
+      // Session generation, so it answers the question this cell asks.
+      const owedHandle = w.ledger.getMember(w.memberId)!
+      expect(w.ledger.inbox({ kind: 'member', memberId: w.memberId, handle: owedHandle.handle },
+        { workspaceId: w.harness.workspaceId }).items
         .find(item => item.thread.threadRef === sent.threadRef)?.directCount, 'the fact stays owed').toBe(1)
     } finally {
       restore()

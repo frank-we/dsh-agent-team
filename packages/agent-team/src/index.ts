@@ -3507,6 +3507,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   inboxForAgent(agent: Agent, request: { readonly workspaceId?: WorkspaceId; readonly limit?: number }): AgentTeamInbox {
+    this.requireCurrentExecution(agent)
     this.scheduleTaskReminderEvaluation()
     const actor = this.memberActor(agent)
     if (request.workspaceId === undefined) return this.requireLedger().memberInbox(actor, request)
