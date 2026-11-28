@@ -1601,12 +1601,12 @@ export default class AgentTeam extends TypertRemoteService {
       actualStatus: actual?.status,
       rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
       diagnostics: this.diagnostics.read(key),
-      noticeStop: workspaceId === ledger.getMember(memberId)?.workspaceId ? this.noticeStopTextOf(memberId) : undefined,
+      noticeStop: workspaceId === ledger.getMember(memberId)?.workspaceId ? this.noticeStopTextOf(key) : undefined,
     })
   }
 
-  private noticeStopTextOf(memberId: AgentTeamMemberId): string | undefined {
-    const stop = this.notificationStops.get(memberId)
+  private noticeStopTextOf(key: WorkspaceExecutionKey): string | undefined {
+    const stop = this.notifications.read(key, this.executionOwners.lookup(key)?.handle.agent)?.stop
     if (stop === undefined) return undefined
     const text = (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
       .filter(([, detail]) => detail !== undefined)
