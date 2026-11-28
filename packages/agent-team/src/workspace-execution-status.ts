@@ -6,7 +6,7 @@ import type {
   AgentTeamWorkspaceExecutionBinding,
 } from './types.ts'
 
-/** One address's own facts. Rules: docs/architecture/client-and-remote.md; a stopped notice path rides a healthy row. */
+/** One address's own facts. Rules: docs/architecture/client-and-remote.md. */
 export interface WorkspaceExecutionFacts {
   readonly workspaceId: WorkspaceId
   readonly memberState: 'enabled' | 'suspended' | 'inactive' | 'archived'
@@ -14,6 +14,7 @@ export interface WorkspaceExecutionFacts {
   readonly actualStatus: Agent['status'] | undefined
   readonly rollover: boolean
   readonly diagnostics: ExecutionDiagnosticSlots | undefined
+  readonly noticeStop: string | undefined
 }
 
 export function projectWorkspaceExecution(facts: WorkspaceExecutionFacts): AgentTeamClientExecutionStatus {
@@ -47,7 +48,10 @@ export function projectWorkspaceExecution(facts: WorkspaceExecutionFacts): Agent
       ? Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'unavailable' as const, presence: 'unavailable' as const })
       : Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'unavailable' as const, presence: 'unavailable' as const, diagnostic })
   }
-  const diagnostic = localDiagnosticOf(facts.diagnostics)
+  const local = localDiagnosticOf(facts.diagnostics)
+  const diagnostic = local ?? (facts.noticeStop === undefined
+    ? undefined
+    : Object.freeze({ class: 'notification-stopped' as const, detail: facts.noticeStop }))
   const presence = diagnostic !== undefined && diagnostic.class !== 'notification-stopped'
     ? 'error' as const
     : facts.actualStatus === 'running' ? 'working' as const : 'available' as const

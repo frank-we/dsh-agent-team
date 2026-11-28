@@ -12,6 +12,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { agentTeamHostActor } from '../src/ledger.ts'
+import { projectWorkspaceExecution } from '../src/workspace-execution-status.ts'
 import type { AgentTeamMemberId } from '../src/types.ts'
 import type { WorkspaceExecutionKey } from '../src/workspace-execution-owners.ts'
 import { EmptyAdapter, bootMemberHarness, requestId, type MemberBootResult } from './helpers/member-boot.ts'
@@ -26,6 +27,8 @@ interface HostPort {
     }): Promise<{ readonly committed: boolean }>
   }
   diagnostics: { set(key: WorkspaceExecutionKey, slot: 'runtime', value: string): void }
+  /** The stop writer still files per Member; this seam installs that state as an explicit test-owned input. */
+  notificationStops: { set(memberId: AgentTeamMemberId, value: unknown): void }
 }
 
 describe('the roster reports each Workspace its own execution', () => {
@@ -90,6 +93,22 @@ describe('the roster reports each Workspace its own execution', () => {
     expect(w.readIn(w.beta)!.execution).toMatchObject({ presence: 'unavailable', availability: 'not-started' })
   })
 
+  it('lets a stopped notice path ride a healthy row instead of turning it red', async () => {
+    const w = await world()
+    // Only the notice path is stopped: the Member itself runs, so the row must not read as a failure.
+    w.host.notificationStops.set(w.memberId, Object.freeze({
+      stages: Object.freeze({ delivery: undefined, flush: { detail: 'flush refused', occurredAt: new Date().toISOString() }, 'recovery-read': undefined }),
+    }))
+    const stopped = w.readIn(w.origin)!.execution!
+    expect(stopped.diagnostic).toMatchObject({ class: 'notification-stopped' })
+    expect(['available', 'working'], 'a stopped notice path is not a failing Member').toContain(stopped.presence)
+    expect(stopped.availability).toBe('active')
+    // The positive control: the same address with a real runtime failure does read red, so the cell above is not
+    // "presence is always healthy" — it is the stop branch being the one that keeps it healthy.
+    w.host.diagnostics.set({ memberId: w.memberId, workspaceId: w.origin }, 'runtime', 'A_RUNTIME_TOKEN')
+    expect(w.readIn(w.origin)!.execution).toMatchObject({ presence: 'error', diagnostic: { class: 'runtime' } })
+  })
+
   it('reports a Member that is suspended globally as suspended in every address', async () => {
     const w = await world()
     await w.boot.ctx.agentTeam.suspendMember({ requestId: requestId('execution-suspend'), memberId: w.memberId })
@@ -109,6 +128,37 @@ describe('the roster reports each Workspace its own execution', () => {
     w.host.executionOwners.install({ memberId: w.memberId, workspaceId: w.beta }, second)
     return second
   }
+})
+
+/** Literal facts, kept apart from the Host reads above: these four branches have no real input this boot can produce. */
+describe('the projection states what a Binding alone decides', () => {
+  const binding = (state: 'active' | 'suspended' | 'retired') => ({
+    memberId: 'member:literal' as AgentTeamMemberId, workspaceId: 'workspace:literal' as WorkspaceId,
+    currentSessionId: SessionId('session:literal'), generation: 1, state,
+  })
+  const project = (facts: Parameters<typeof projectWorkspaceExecution>[0]) => projectWorkspaceExecution(facts)
+
+  it('reports a retired Binding as retired, not as a Member that never started', () => {
+    expect(project({ workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('retired'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined }))
+      .toMatchObject({ started: true, availability: 'retired', presence: 'unavailable' })
+  })
+
+  it('reports a suspended Binding as suspended', () => {
+    expect(project({ workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('suspended'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined }))
+      .toMatchObject({ started: true, availability: 'suspended', presence: 'unavailable' })
+  })
+
+  it('names the swap in progress instead of an unqualified unavailable', () => {
+    const rolled = project({ workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('active'), actualStatus: undefined, rollover: true, diagnostics: undefined, noticeStop: undefined })
+    expect(rolled).toMatchObject({ started: true, availability: 'unavailable', presence: 'unavailable' })
+    expect(rolled.diagnostic).toMatchObject({ class: 'rollover' })
+  })
+
+  it('says nothing it cannot prove when a Binding has no live Agent and no swap', () => {
+    const bare = project({ workspaceId: 'workspace:literal' as WorkspaceId, memberState: 'enabled', binding: binding('active'), actualStatus: undefined, rollover: false, diagnostics: undefined, noticeStop: undefined })
+    expect(bare).toMatchObject({ started: true, availability: 'unavailable', presence: 'unavailable' })
+    expect(bare.diagnostic, 'an absent actual Agent is not a diagnosis').toBeUndefined()
+  })
 })
 
 /** Kept for the type import above; the harness result is only ever read through the public Remote. */

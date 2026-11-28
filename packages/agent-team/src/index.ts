@@ -1594,24 +1594,24 @@ export default class AgentTeam extends TypertRemoteService {
     const binding = ledger.executionBindingOf(memberId, workspaceId)
     const actual = this.actualExecutionAgentAt(key)
     const held = this.executionOwners.lookup(key)?.handle
-    const projected = projectWorkspaceExecution({
+    return projectWorkspaceExecution({
       workspaceId,
       memberState: ledger.getMember(memberId)?.state ?? 'inactive',
       binding,
       actualStatus: actual?.status,
       rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
       diagnostics: this.diagnostics.read(key),
+      noticeStop: workspaceId === ledger.getMember(memberId)?.workspaceId ? this.noticeStopTextOf(memberId) : undefined,
     })
-    if (projected.diagnostic !== undefined || workspaceId !== ledger.getMember(memberId)?.workspaceId) return projected
+  }
+
+  private noticeStopTextOf(memberId: AgentTeamMemberId): string | undefined {
     const stop = this.notificationStops.get(memberId)
-    const stopText = stop === undefined
-      ? undefined
-      : (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
-        .filter(([, detail]) => detail !== undefined)
-        .map(([stage, detail]) => `${stage}: ${detail!.detail}`).join(' | ')
-    return stopText === undefined || stopText === ''
-      ? projected
-      : Object.freeze({ ...projected, diagnostic: Object.freeze({ class: 'notification-stopped' as const, detail: stopText }) })
+    if (stop === undefined) return undefined
+    const text = (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
+      .filter(([, detail]) => detail !== undefined)
+      .map(([stage, detail]) => `${stage}: ${detail!.detail}`).join(' | ')
+    return text === '' ? undefined : text
   }
 
   private memberSessionsOf(memberId: AgentTeamMemberId, workspaceIds: readonly WorkspaceId[]): readonly AgentTeamClientMemberSession[] {
