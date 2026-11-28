@@ -35,7 +35,7 @@ export interface AgentTeamAgentProfileConfig {
   }
 }
 
-export interface AgentTeamEffectiveProfileRevision {
+export interface AgentTeamEffectiveProfileSource {
   readonly revisionId: string
   readonly config: AgentTeamAgentProfileConfig
 }
@@ -49,7 +49,7 @@ export type AgentTeamProfileNarrowing = {
 }
 
 export interface AgentTeamEffectiveProfileInput {
-  readonly revision: AgentTeamEffectiveProfileRevision
+  readonly revision: AgentTeamEffectiveProfileSource
   readonly policies: {
     readonly task?: AgentTeamProfileNarrowing
     readonly project?: AgentTeamProfileNarrowing

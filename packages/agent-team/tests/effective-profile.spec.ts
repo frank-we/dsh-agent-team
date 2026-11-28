@@ -61,7 +61,7 @@ describe('effective profile resolver', () => {
     })).toStrictEqual({ kind: 'rejected', reason: 'unsourced-widening' })
   })
 
-  it('rejects a layer that both grants and revokes the same axis (trigger shape is provisional — §8 pins the word, not the shape)', () => {
+  it('rejects a layer that both grants and revokes the same axis as a policy conflict', () => {
     expect(resolveEffectiveProfile({
       revision: revisionOf(base),
       policies: { task: { permissions: { shell: ['granted', 'revoked'] } } as never, host: {} },
