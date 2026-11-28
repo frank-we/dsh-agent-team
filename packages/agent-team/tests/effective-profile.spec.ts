@@ -1,0 +1,121 @@
+/**
+ * The resolver's six contract cells from 79 §8.3, plus the two rejection words §8.2 pins but the skeleton
+ * leaves unexercised, and the set-semantics rule that keeps a replayed submission from becoming a new revision.
+ *
+ * Every cell drives the real resolver over a frozen revision: the rules here are pure, so a stand-in would
+ * agree with a wrong implementation on exactly the cases these cells exist to catch.
+ */
+import { describe, expect, it } from 'vitest'
+import type { AgentTeamAgentProfileConfig } from '../src/types/effective-profile.ts'
+import { resolveEffectiveProfile } from '../src/profile/effective-profile.ts'
+
+const base: AgentTeamAgentProfileConfig = {
+  persona: '',
+  preset: 'team-member',
+  model: { kind: 'inherit-host-default' },
+  skills: { kind: 'limited', allow: ['a', 'b'] },
+  tools: { kind: 'limited', allow: ['t1', 't2'] },
+  permissions: { shell: { kind: 'unset' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' } },
+  delegation: { kind: 'unset' },
+  concurrency: { maxParallelAttempts: { kind: 'unset' } },
+  budget: { maxTokensPerAttempt: { kind: 'unset' }, maxAttemptsPerTask: { kind: 'unset' } },
+  memoryPolicy: { autoPublish: { kind: 'unset' }, requireConfirmation: { kind: 'unset' } },
+}
+
+const revisionOf = (config: AgentTeamAgentProfileConfig, revisionId = 'rev:base') => ({ revisionId, config })
+
+describe('effective profile resolver', () => {
+  it('narrows twice without widening', () => {
+    const out = resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { task: { tools: { allow: ['t1'] } }, host: { skills: { allow: ['a'] } } },
+    })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.tools).toStrictEqual({ kind: 'limited', allow: ['t1'] })
+    expect(out.config.skills).toStrictEqual({ kind: 'limited', allow: ['a'] })
+    expect(out.narrowing.map(entry => entry.by)).toEqual(['task', 'host'])
+  })
+
+  it('keeps unset unset and never turns it into granted or revoked', () => {
+    const out = resolveEffectiveProfile({ revision: revisionOf(base), policies: { host: {} } })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.permissions.shell).toStrictEqual({ kind: 'unset' })
+  })
+
+  it('revokes an axis when any layer revokes it', () => {
+    const out = resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { project: { permissions: { shell: 'revoked' } }, host: {} },
+    })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.permissions.shell).toStrictEqual({ kind: 'set', value: 'revoked' })
+  })
+
+  it('rejects an unsourced widening (not reachable through the type face: boundary defence for untyped input)', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { host: { permissions: { shell: 'granted' } } as never },
+    })).toStrictEqual({ kind: 'rejected', reason: 'unsourced-widening' })
+  })
+
+  it('rejects a layer that both grants and revokes the same axis (trigger shape is provisional — §8 pins the word, not the shape)', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { task: { permissions: { shell: ['granted', 'revoked'] } } as never, host: {} },
+    })).toStrictEqual({ kind: 'rejected', reason: 'policy-conflict' })
+  })
+
+  it('rejects a malformed layer instead of reading it as an absent one', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { host: { tools: { allow: 't1' } } as never },
+    })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
+  })
+
+  it('freezes the output and is idempotent', () => {
+    const input = { revision: revisionOf(base), policies: { host: {} } }
+    const a = resolveEffectiveProfile(input)
+    const b = resolveEffectiveProfile(input)
+    expect(a).toStrictEqual(b)
+    expect(Object.isFrozen(a)).toBe(true)
+    if (a.kind !== 'resolved') return
+    expect(Object.isFrozen(a.config)).toBe(true)
+    expect(Object.isFrozen(a.config.permissions)).toBe(true)
+    expect(() => { (a.config as { persona: string }).persona = 'mutated' }).toThrow()
+  })
+
+  it('does not let a later edit change an earlier snapshot', () => {
+    const r1 = revisionOf(base)
+    const first = resolveEffectiveProfile({ revision: r1, policies: { host: {} } })
+    const r2 = revisionOf({ ...base, persona: 'changed' }, 'rev:second')
+    const second = resolveEffectiveProfile({ revision: r2, policies: { host: {} } })
+    expect(first).toStrictEqual(resolveEffectiveProfile({ revision: r1, policies: { host: {} } }))
+    expect(second).not.toStrictEqual(first)
+  })
+
+  it('treats an allow-list as a set: same members in any order resolve identically', () => {
+    const forward = resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'limited', allow: ['t2', 't1'] } }),
+      policies: { task: { tools: { allow: ['t1', 't2'] } }, host: {} },
+    })
+    const reverse = resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'limited', allow: ['t1', 't2'] } }),
+      policies: { task: { tools: { allow: ['t2', 't1'] } }, host: {} },
+    })
+    expect(forward).toStrictEqual(reverse)
+    expect(forward.kind === 'resolved' && forward.config.tools).toStrictEqual({ kind: 'limited', allow: ['t1', 't2'] })
+  })
+
+  it('narrows to empty when a layer allows nothing, and keeps that apart from unrestricted', () => {
+    const out = resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'unrestricted' } }),
+      policies: { host: { tools: { allow: [] } } },
+    })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.tools).toStrictEqual({ kind: 'limited', allow: [] })
+  })
+})
