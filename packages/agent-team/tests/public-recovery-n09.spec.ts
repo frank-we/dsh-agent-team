@@ -5255,9 +5255,10 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
       // Complete current presentation: the rebuild claims the CURRENT whole plan, and the
       // verified timely neighbour keeps its own covered record and attempt untouched.
-      const attemptBeforeRebuild = (team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
-        attemptsOf(team as never, memberId as never)?.ordinary ?? 0
       seedStanding(team as never, memberId as never, workspaceId, agent, standing)
+      // The seed is a real delivery and spends one attempt: the baseline this cell
+      // compares against is taken AFTER it, or it measures the seed instead of the apply.
+      const attemptBeforeRebuild = attemptsOf(team as never, memberId as never)?.ordinary ?? 0
       const full = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(full.ordinary?.covered).toBe(plan.delivered)
       // The projection is the runtime's counter, and this rebuild never advances it.
