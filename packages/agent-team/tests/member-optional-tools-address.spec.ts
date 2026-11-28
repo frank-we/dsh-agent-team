@@ -414,7 +414,10 @@ describe('Member optional tools per execution address', () => {
       rowState.held = { started: () => { starts += 1; if (starts === 2) started.resolve() }, release }
       const first = call(w.harness.ctx, w.agent)
       const second = call(b.second.agent.ctx, b.agent)
-      await started.promise
+      // Bounded: a mutation that stops one address from mounting must turn this cell
+      // red, not leave the suite waiting on a body that will never start.
+      await Promise.race([started.promise, new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('both addresses never reached their held body')), 5000))])
       const disposing = tools(w).dispose()
       let finished = false
       void disposing.then(() => { finished = true })
