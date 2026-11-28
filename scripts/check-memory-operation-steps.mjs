@@ -437,9 +437,9 @@ const inspectForeign = (path, text) => {
     if (ts.isPropertyAccessExpression(node) && !SYNC_METHODS.has(privateText(node.name))) {
       const parent = node.parent
       const isCallee = parent !== undefined && ts.isCallExpression(parent) && parent.expression === node
-      const onHandle = isThisFs(node.expression)
-        || (ts.isIdentifier(node.expression) && held.has(node.expression.text))
-        || (ts.isIdentifier(node.expression) && effects.namespaces.has(node.expression.text))
+      const onHandle = handsOutFileSystem(node.expression)
+        || (ts.isIdentifier(node.expression)
+          && (held.has(node.expression.text) || effects.namespaces.has(node.expression.text)))
       if (onHandle) {
         push(node, isCallee
           ? startsOutside(privateText(node.name))

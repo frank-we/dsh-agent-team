@@ -356,6 +356,24 @@ ${anchor}`)
     expect(result.output).toContain("'readText' is started outside the frozen module")
   })
 
+  it('refuses an effect started on the FileSystem handle a module beside the frozen one asks for inline', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    return await this.#fsNow().readText('probe-a', undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, "await this.#fsNow().readText('probe-a'")
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
   it('refuses a FileSystem field a module beside the frozen one copies into a local first', async () => {
     await deliverPluginTree()
     const anchor = '  #fsNow(): FileSystem {'
@@ -399,6 +417,17 @@ ${anchor}`)
     await plugin('index.ts', `import * as fsp from 'node:fs/promises'
 
 export const probe = () => fsp.rm('/tmp/x')
+`)
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('index.ts')}:3`)
+    expect(result.output).toContain("'rm' is started outside the frozen module")
+  })
+
+  it('refuses a module beside the frozen one that imports one effect from node:fs/promises', async () => {
+    await plugin('index.ts', `import { rm } from 'node:fs/promises'
+
+export const probe = (path: string) => rm(path)
 `)
     const result = await check()
     expect(result.code).toBe(1)
