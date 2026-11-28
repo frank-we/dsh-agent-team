@@ -9,6 +9,7 @@
  * qualification, the real IO and the lifecycle.
  * @module
  */
+import { isDeepStrictEqual } from 'node:util'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -433,16 +434,26 @@ export class ExecutionNotifications {
   }
 
   /**
-   * The two-lane verdicts a trusted read produces over live material, for the
-   * recovery instruments that address a Member rather than an address. An
-   * entry that does not hold this exact Agent answers `unproved` rather than
-   * borrowing another address's material.
+   * The two-lane verdicts one trusted read produces over live material, for the
+   * recovery instruments that address a Member rather than an address. The
+   * material must be the very record this address's own read ticket issued: a
+   * caller offering its own batches would only prove what those batches would
+   * score, so anything else — an absent record, another Agent, another epoch,
+   * or a rewritten digest — answers `unproved` instead of grading a dry run.
    */
   verify(key: WorkspaceExecutionKey, agent: Agent, batches: { readonly timely?: string; readonly ordinary?: string },
     sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } | undefined,
     lanes: TwoLaneMaterial): { readonly timely: RecoveredLaneVerdict; readonly ordinary: RecoveredLaneVerdict } {
     const record = this.byAddress.get(addressOf(key))
     if (record === undefined || record.agent !== agent) {
+      return { timely: { kind: 'unproved' }, ordinary: { kind: 'unproved' } }
+    }
+    const issued = record.issued
+    if (issued === undefined
+      || issued.epoch !== record.epoch
+      || issued.batches.timely !== batches.timely
+      || issued.batches.ordinary !== batches.ordinary
+      || !isDeepStrictEqual(issued.sources, sources ?? {})) {
       return { timely: { kind: 'unproved' }, ordinary: { kind: 'unproved' } }
     }
     return this.verdicts(record, batches, sources, lanes)
