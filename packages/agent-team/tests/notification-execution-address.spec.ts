@@ -617,8 +617,10 @@ it('a superseded read ticket cannot restore: the record only takes its current i
     'the current read still restores').toBe(true)
 
   // ② A newer ticket ALONE supersedes: issuing advances the epoch (`:421`) before any
-  // readResult, so `:469` refuses the older read. The ticket is ended so it does not
-  // linger in `inFlight` and colour the next assertion.
+  // readResult, so `:469` refuses the older read. The ticket is ended for tidiness
+  // only — `inFlight` is keyed by DOMAIN, not by sequence, so issuing this ticket had
+  // already replaced the previous entry and `end()` here is a no-op. It is not a
+  // cleanup requirement, and reading it as one would overstate what it does.
   const second = await realRead()
   notifications.beginVerification(ownerA, 'recovery-read')!.end()
   expect(notifications.restore(ownerA, second, 'operator', lanes),
