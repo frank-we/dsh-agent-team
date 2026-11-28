@@ -5214,17 +5214,16 @@ export default class AgentTeam extends TypertRemoteService {
       const key = { memberId, workspaceId: member.workspaceId }
       const stale = this.executionHandleFor(key)
       if (stale !== undefined) {
-        // Captured before the first await, like the retire path: this rebuild releases the generation it found.
         const stalePolicyScope = scopeOf(stale.agent.ctx)
         this.removeExecutionHandleExact(key, stale)
         this.modelSelections.delete(memberId)
         this.routeAdmissions.delete(memberId)
         await this.optionalTools.release(memberId)
-        this.memberRuntime.forgetToolPolicyInstalledIn(key, stalePolicyScope)
-        // The composition-loss diagnostic this heal answers is stale once the
-        // rebuild starts; a later activation must not resurface it.
+        // The composition-loss diagnostic is stale once the rebuild starts; a later activation must not resurface it.
         this.emitMemberPresenceChanged(member)
         await this.disposeWithWakeGuard(stale)
+        // After the dispose: removing the handle leaves a running turn alive; only the dispose stops the Agent.
+        this.memberRuntime.forgetToolPolicyInstalledIn(key, stalePolicyScope)
       }
       await this.activateMember(member)
       return this.executionHandleFor(key) !== undefined
