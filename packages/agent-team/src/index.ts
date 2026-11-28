@@ -3987,12 +3987,18 @@ export default class AgentTeam extends TypertRemoteService {
     return this.notifications.verify(key, agent, batches, sources, lanes)
   }
 
-  /** Apply one trusted read over live material, replacing this address's standing coverage. */
-  private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: NotificationRecoveryRead,
+  /**
+   * Apply one trusted read over live material through the record's own
+   * `restore`, never around it: the read must be the one this address's read
+   * ticket issued, and the owner must still hold.
+   */
+  private applyRecoveredCoverage(memberId: AgentTeamMemberId, read: OwnedNotificationRead,
     lanes: { timely: LaneMaterial; ordinary: LaneMaterial }, agent: Agent): InboxNoticeDelivery | undefined {
     const key = this.originExecutionKeyFor(memberId)
     if (key === undefined) return undefined
-    this.notifications.apply(key, agent, read, lanes)
+    const owner = this.notificationOwnerFor(key, agent)
+    if (owner === undefined) return undefined
+    if (!this.notifications.restore(owner, read, 'operator', lanes)) return undefined
     return this.notifications.read(key, agent)?.delivery
   }
 

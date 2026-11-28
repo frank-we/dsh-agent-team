@@ -448,14 +448,6 @@ export class ExecutionNotifications {
     return this.verdicts(record, batches, sources, lanes)
   }
 
-  /** Apply one trusted read over live material, replacing this address's standing coverage. */
-  apply(key: WorkspaceExecutionKey, agent: Agent, read: NotificationRecoveryRead, lanes: TwoLaneMaterial): boolean {
-    const record = this.byAddress.get(addressOf(key))
-    if (record === undefined || record.agent !== agent) return false
-    this.replaceStanding(record, read, lanes)
-    return true
-  }
-
   /** Drop the record only while it holds this exact Agent: a successor filed here keeps its own state. */
   releaseExact(key: WorkspaceExecutionKey, agent: Agent): boolean {
     const address = addressOf(key)
