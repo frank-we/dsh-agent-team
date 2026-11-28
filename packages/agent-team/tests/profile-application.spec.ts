@@ -1,0 +1,189 @@
+import { describe, expect, it } from 'vitest'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { ProfileApplications } from '../src/profile/profile-application.ts'
+import type {
+  AgentTeamProfileInstaller, AgentTeamProfileInstallOutcome, AgentTeamProfileDesiredPort,
+} from '../src/profile/profile-application.ts'
+import type { AgentTeamProfileExecutionCapture } from '../src/types/profile-application.ts'
+import type { AgentTeamAgentProfileConfig } from '../src/types/profile.ts'
+import type { AgentTeamEffectiveProfile } from '../src/types/effective-profile.ts'
+import type { AgentTeamMemberId, AgentTeamProfileRevisionId } from '../src/types.ts'
+
+/**
+ * Application is a per-address fact, so the fixture is two addresses of one Member and one revision
+ * they both desire. Every cell here asks what one address measured, never what the revision said:
+ * a checker that only ever returned `applied` would look identical to one that works.
+ */
+const memberId = 'member-1' as AgentTeamMemberId
+const alpha = 'workspace-alpha' as WorkspaceId
+const beta = 'workspace-beta' as WorkspaceId
+const revisionId = 'profile-revision:r2' as AgentTeamProfileRevisionId
+
+const baseConfig: AgentTeamAgentProfileConfig = {
+  persona: '',
+  preset: 'team-member',
+  model: { kind: 'pinned', provider: 'p', model: 'm' },
+  skills: { kind: 'limited', allow: ['memory'] },
+  tools: { kind: 'limited', allow: ['team_task'] },
+  permissions: {
+    shell: { kind: 'unset' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' },
+  },
+  delegation: { kind: 'unset' },
+  concurrency: { maxParallelAttempts: { kind: 'unset' } },
+  budget: { maxTokensPerAttempt: { kind: 'unset' }, maxAttemptsPerTask: { kind: 'unset' } },
+  memoryPolicy: { autoPublish: { kind: 'unset' }, requireConfirmation: { kind: 'unset' } },
+}
+
+const effectiveOf = (config: AgentTeamAgentProfileConfig): AgentTeamEffectiveProfile => ({
+  kind: 'resolved', revisionId, config, narrowing: [],
+})
+
+const applied = (): AgentTeamProfileInstallOutcome => ({ state: 'applied' })
+
+const installer = (overrides: Partial<AgentTeamProfileInstaller> = {}): AgentTeamProfileInstaller => ({
+  model: () => applied(),
+  skills: () => applied(),
+  tools: () => applied(),
+  preset: () => applied(),
+  ...overrides,
+})
+
+const desiredPort = (source: 'durable' | 'legacy-synthesis' = 'durable'): AgentTeamProfileDesiredPort => ({
+  desiredFor: () => ({ revisionId, source }),
+})
+
+const agentOf = (name: string): Agent => ({ session: { id: `${name}-session` } }) as unknown as Agent
+
+const captureOf = (
+  workspaceId: WorkspaceId,
+  agent: Agent,
+  live = true,
+): AgentTeamProfileExecutionCapture => ({
+  key: { memberId, workspaceId },
+  agent,
+  binding: {
+    memberId, workspaceId, currentSessionId: `${String(workspaceId)}-session` as never,
+    generation: 1, state: 'active',
+  },
+  accepting: true,
+  participation: true,
+  current: () => live,
+})
+
+const boot = (overrides: Partial<AgentTeamProfileInstaller> = {}) => {
+  const applications = new ProfileApplications(desiredPort(), installer(overrides))
+  return { applications, alphaAgent: agentOf('alpha'), betaAgent: agentOf('beta') }
+}
+
+describe('profile application', () => {
+  it('answers pending for an address with no live execution and never borrows another', async () => {
+    const { applications, alphaAgent } = boot()
+    await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(baseConfig))
+    expect(applications.read({ memberId, workspaceId: alpha }, alphaAgent).application.kind).toBe('applied')
+
+    const betaActual = applications.read({ memberId, workspaceId: beta }, undefined)
+    expect(betaActual.application.kind).toBe('pending')
+    expect(betaActual.application).toMatchObject({ reason: 'no-live-execution' })
+    expect(betaActual.key).toStrictEqual({ memberId, workspaceId: beta })
+    expect(betaActual.fields.every(field => field.state !== 'applied')).toBe(true)
+  })
+
+  it('keeps the working address applied when the other address fails to install', async () => {
+    // The failure must be the second address's own: an installer that refuses for every caller
+    // would make this cell agree with its name by refusing both, which proves no isolation at all.
+    const alphaAgent = agentOf('alpha')
+    const betaAgent = agentOf('beta')
+    const applications = new ProfileApplications(desiredPort(), installer({
+      tools: agent => (agent === betaAgent
+        ? { state: 'failed', detail: 'registry refused the wrapper' }
+        : { state: 'applied' }),
+    }))
+    await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(baseConfig))
+    const betaActual = await applications.apply(captureOf(beta, betaAgent), effectiveOf(baseConfig))
+
+    expect(betaActual.application).toMatchObject({ kind: 'failed' })
+    expect(applications.read({ memberId, workspaceId: alpha }, alphaAgent).application.kind).toBe('applied')
+    expect(applications.read({ memberId, workspaceId: beta }, betaAgent).application.kind).toBe('failed')
+  })
+
+  it('lets a configured field with no executor keep the whole address from applied', async () => {
+    const { applications, alphaAgent } = boot()
+    const config: AgentTeamAgentProfileConfig = {
+      ...baseConfig,
+      budget: { maxTokensPerAttempt: { kind: 'set', value: 1000 }, maxAttemptsPerTask: { kind: 'unset' } },
+    }
+    const actual = await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(config))
+    expect(actual.application).toMatchObject({ kind: 'failed', code: 'field-not-enforced' })
+    expect(actual.application.kind === 'failed' ? actual.application.detail : '').toContain('budget')
+    expect(actual.fields.find(field => field.field === 'budget')?.state).toBe('not-enforced')
+  })
+
+  it('answers pending when a reader names the address but no Agent', async () => {
+    const { applications, alphaAgent } = boot()
+    await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(baseConfig))
+    expect(applications.read({ memberId, workspaceId: alpha }, alphaAgent).application.kind).toBe('applied')
+    const unnamed = applications.read({ memberId, workspaceId: alpha }, undefined)
+    expect(unnamed.application).toMatchObject({ kind: 'pending', reason: 'no-live-execution' })
+    expect(unnamed.fields).toStrictEqual([])
+  })
+
+  it('carries the reason an address is waiting for instead of a generic retry', async () => {
+    const { applications, alphaAgent } = boot({
+      preset: () => ({ state: 'pending', pendingReason: 'requires-generation-replacement' }),
+    })
+    const actual = await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(baseConfig))
+    expect(actual.application).toMatchObject({ kind: 'pending', reason: 'requires-generation-replacement' })
+    expect(actual.fields.find(field => field.field === 'preset')?.state).toBe('pending')
+  })
+
+  it('treats a model the revision left on the host default as unconfigured', async () => {
+    const { applications, alphaAgent } = boot()
+    const config: AgentTeamAgentProfileConfig = { ...baseConfig, model: { kind: 'inherit-host-default' } }
+    const actual = await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(config))
+    expect(actual.fields.find(field => field.field === 'model')?.state).toBe('unconfigured')
+    expect(actual.application.kind).toBe('applied')
+  })
+
+  it('reports a field the revision never configured as unconfigured rather than failed', async () => {
+    const { applications, alphaAgent } = boot()
+    const actual = await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(baseConfig))
+    expect(actual.application.kind).toBe('applied')
+    const unconfigured = actual.fields.filter(field => field.state === 'unconfigured').map(field => field.field)
+    expect(unconfigured).toEqual(expect.arrayContaining(['permissions', 'budget', 'concurrency', 'memoryPolicy', 'persona', 'delegation']))
+  })
+
+  it('installs nothing when the capture no longer answers for the address', async () => {
+    const { applications, alphaAgent } = boot()
+    const stale = captureOf(alpha, alphaAgent, false)
+    const actual = await applications.apply(stale, effectiveOf(baseConfig))
+    expect(actual.application).toMatchObject({ kind: 'failed' })
+    expect(actual.fields).toStrictEqual([])
+  })
+
+  it('keeps the record of one generation away from the next one at the same address', async () => {
+    const { applications, alphaAgent } = boot()
+    await applications.apply(captureOf(alpha, alphaAgent), effectiveOf(baseConfig))
+    const successor = agentOf('alpha-successor')
+    const actual = applications.read({ memberId, workspaceId: alpha }, successor)
+    expect(actual.application).toMatchObject({ kind: 'pending', reason: 'no-live-execution' })
+    expect(actual.fields).toStrictEqual([])
+  })
+
+  it('releases only the generation that filed the record', async () => {
+    const { applications, alphaAgent } = boot()
+    const capture = captureOf(alpha, alphaAgent)
+    await applications.apply(capture, effectiveOf(baseConfig))
+    applications.releaseExact(captureOf(alpha, agentOf('someone-else')))
+    expect(applications.read({ memberId, workspaceId: alpha }, alphaAgent).application.kind).toBe('applied')
+    applications.releaseExact(capture)
+    expect(applications.read({ memberId, workspaceId: alpha }, alphaAgent).application.kind).toBe('pending')
+  })
+
+  it('reports a rejected effective profile as failed without installing anything', async () => {
+    const { applications, alphaAgent } = boot()
+    const actual = await applications.apply(captureOf(alpha, alphaAgent), { kind: 'rejected', reason: 'invalid-config' })
+    expect(actual.application).toMatchObject({ kind: 'failed' })
+    expect(actual.fields).toStrictEqual([])
+  })
+})
