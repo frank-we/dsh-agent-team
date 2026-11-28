@@ -2395,6 +2395,25 @@ export default class AgentTeam extends TypertRemoteService {
     return this.executionOwners.removeExact(key, handle)
   }
 
+  /**
+   * The Agent one address may report as its actual execution: its live handle whose
+   * own Session is still that address's current active Binding. A handle the Binding
+   * has already moved off is not an actual execution, however present in the index.
+   */
+  private actualExecutionAgent(key: WorkspaceExecutionKey): Agent | undefined {
+    const handle = this.executionHandleFor(key)
+    if (handle === undefined || this.retiringAgents.has(handle.agent)) return undefined
+    if (this.requireLedger().getMember(key.memberId)?.state !== 'enabled') return undefined
+    try {
+      handle.agent.ctx.fiber.assertActive()
+    } catch {
+      return undefined
+    }
+    return this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, handle.agent.session.id) === undefined
+      ? undefined
+      : handle.agent
+  }
+
   private async retireMemberGeneration(key: WorkspaceExecutionKey, active: AgentHandle, previousSessionId: SessionId): Promise<void> {
     const memberId = key.memberId
     // Captured before the wait: a successor installing its own policy under this key must not be released with it.
@@ -2781,9 +2800,8 @@ export default class AgentTeam extends TypertRemoteService {
       target,
       targetVersion,
       targetAcceptedSequence: this.targetAcceptedSequenceOf(request.memberId),
-      // The Host resolves the actual Agent: only its origin address may execute,
-      // and an unmounted or replaced handle is no actual execution.
-      actualAgent: this.executionHandleFor(key)?.agent,
+      // The Host qualifies the actual Agent; the Module only checks the exact object.
+      actualAgent: this.actualExecutionAgent(key),
       // This address's own active Binding, never the Member's compatible Session.
       currentSessionId: binding?.state === 'active' ? binding.currentSessionId : undefined,
       attempts: this.routeAttemptViews(key),
@@ -5143,12 +5161,12 @@ export default class AgentTeam extends TypertRemoteService {
       if (stale !== undefined) {
         const stalePolicyScope = scopeOf(stale.agent.ctx)
         this.removeExecutionHandleExact(key, stale)
-        this.executionModels.forgetExact(key, stale.agent)
         await this.optionalTools.release(memberId)
         // The composition-loss diagnostic is stale once the rebuild starts; a later activation must not resurface it.
         this.emitMemberPresenceChanged(member)
         await this.disposeWithWakeGuard(stale)
-        // After the dispose: removing the handle leaves a running turn alive; only the dispose stops the Agent.
+        // After the dispose: neither removing the handle nor the model record stops a running turn.
+        this.executionModels.forgetExact(key, stale.agent)
         this.memberRuntime.forgetToolPolicyInstalledIn(key, stalePolicyScope)
       }
       await this.activateMember(member)

@@ -1,9 +1,8 @@
 /**
- * The model selection and route admission one live execution owns — by Member and
- * Workspace — and the projection derived from those refs. Two Workspaces of one
+ * The model selection and route admission one live execution owns, by Member and
+ * Workspace, with the projection derived from those refs: two Workspaces of one
  * Member are two executions, and the one with no Agent must not answer with the
- * other's. It creates nothing, judges no eligibility, persists nothing.
- *
+ * other's. Nothing here creates an Agent, judges eligibility or persists a byte.
  * @module
  */
 import type { Agent, ModelSelectionRef } from '@deepseek-ai/dsh-agent'
@@ -51,7 +50,6 @@ function addressOf(key: WorkspaceExecutionKey): string {
 }
 
 function refsOf(record: ExecutionModelRecord): ExecutionModelRefs {
-  // A structural snapshot: the refs are readable, the record is not retargetable.
   return Object.freeze({
     agent: record.agent,
     ...(record.selection === undefined ? {} : { selection: record.selection }),
@@ -86,8 +84,7 @@ export class ExecutionModels {
 
   /**
    * Every state but the target facts comes from this address's refs: no selection
-   * here makes the echo unknowable (`null` target included), no admission here
-   * means nothing proves this address applied or idled.
+   * makes the echo unknowable (`null` included), no admission proves nothing ran.
    */
   project(key: WorkspaceExecutionKey, facts: ExecutionModelProjectionFacts): AgentTeamMemberModelTargetResult {
     const refs = this.read(key, facts.actualAgent)
@@ -108,20 +105,19 @@ export class ExecutionModels {
     this.byAddress.delete(address)
   }
 
-  /** Every address one Member owns. */
+  /** Every address one Member owns, then every address: the Member exit and the Host exit. */
   forgetMember(memberId: AgentTeamMemberId): void {
     for (const [address, record] of this.byAddress) {
       if (record.key.memberId === memberId) this.byAddress.delete(address)
     }
   }
 
-  /** Every address of every Member. */
   disposeAll(): void {
     this.byAddress.clear()
   }
 }
 
-/** Derived, never stored: an unreached selection is `failed`; a `null` target on a live one is `confirmed`. */
+/** Derived, never stored: an unreached selection is `failed`, `null` on a live one `confirmed`. */
 function deriveEcho(selection: ModelSelectionRef | undefined, target: AgentTeamMemberModelIntent): AgentTeamMemberModelTargetResult['echo'] {
   if (selection?.current === undefined) return Object.freeze({ kind: 'pending' })
   if (target === null) return Object.freeze({ kind: 'confirmed' })
@@ -134,8 +130,8 @@ function deriveEcho(selection: ModelSelectionRef | undefined, target: AgentTeamM
 }
 
 /**
- * Order: this address's pause, a running preparation, an unresolved migration on
- * its Session, then what a real request proved. `null` cannot make absence `idle`.
+ * Order: this address's pause, a preparation, an unresolved migration on its Session,
+ * then what a real request proved; `null` cannot make absence `idle`.
  */
 function deriveApplication(
   admission: MemberRouteAdmissionState | undefined,
