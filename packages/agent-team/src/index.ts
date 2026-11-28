@@ -718,7 +718,6 @@ export default class AgentTeam extends TypertRemoteService {
   })
   private readonly memberRuntime: MemberRuntime = new MemberRuntime({
     ctx: this.ctx,
-    liveMemberContext: memberId => this.liveContextFor(memberId),
     runningAgents: this.runningAgents,
     optionalDefinitions: (memberId, agent) => this.optionalTools.definitions(memberId, agent),
     selectionInstalled: (memberId, agent) => this.optionalTools.selectionInstalled(memberId, agent),
@@ -982,13 +981,6 @@ export default class AgentTeam extends TypertRemoteService {
     return parent === undefined
       ? `Replies to: ${ref}`
       : `Replies to: @${this.printableSender(parent.sender)} — "${parent.excerpt}" [${ref}]`
-  }
-
-  /** The live agent context of one Member, resolved at call time; throws when the Member has no live handle. */
-  private liveContextFor(memberId: AgentTeamMemberId): Context {
-    const handle = this.executionHandleOfMember(memberId)
-    if (handle === undefined) throw new Error(`Agent Member '${this.memberLabel(memberId)}' has no live session for a tool-policy update`)
-    return handle.agent.ctx
   }
 
   private wakeRecycleConfig(): WakeRecycleConfig {
@@ -1532,7 +1524,12 @@ export default class AgentTeam extends TypertRemoteService {
     if (member?.toolSelection?.authority === 'unified') {
       return new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
     }
-    return new Set([...this.memberRuntime.baselineNames(memberId), ...this.optionalForbidden.get(memberId) ?? []])
+    // The origin address names the policy surface: a Member with no durable row has no install to read, so only the fixed names apply.
+    const key = member === undefined ? undefined : { memberId, workspaceId: member.workspaceId }
+    const baseline = key === undefined
+      ? new Set<string>([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
+      : this.memberRuntime.baselineNames(key)
+    return new Set([...baseline, ...this.optionalForbidden.get(memberId) ?? []])
   }
 
   private currentBaselineFacts(member: AgentTeamAgentMember) {
@@ -2657,7 +2654,7 @@ export default class AgentTeam extends TypertRemoteService {
           selection.current = current.model ?? this.ctx.agentDefaultModel.currentSelection()
           effect = 'applied'
         }
-        if (!this.memberRuntime.appliedCapabilitiesMatch(current.memberId, current.capabilities)) {
+        if (!this.memberRuntime.appliedCapabilitiesMatch(requestKey, current.capabilities)) {
           try {
             effect = await this.applyCapabilityEdit(active, current)
           } catch (error) {
@@ -2674,7 +2671,7 @@ export default class AgentTeam extends TypertRemoteService {
         }
         // The failure slot exists to bridge the gap until the stored intent is
         // actually in force; an already-applied row retires a stale one too.
-        if (this.memberRuntime.appliedCapabilitiesMatch(current.memberId, current.capabilities)) {
+        if (this.memberRuntime.appliedCapabilitiesMatch(requestKey, current.capabilities)) {
           this.diagnostics.clear(requestKey, 'capabilityApply')
         }
       }
@@ -3059,9 +3056,9 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.info(`agent-team: member '${stored.handle}' session '${stored.sessionId}' stage 'wait-turn' waited ${Date.now() - started}ms for its turn boundary before applying the stored configuration`)
     }
     if (this.generationSwappedDuringWait(key, active, boundary)) return 'deferred:generation-changed'
-    this.memberRuntime.reapplyMemberToolPolicy(stored)
-    this.memberRuntime.swapSkillSelection(memberId, stored.capabilities?.skills?.allow)
-    this.memberRuntime.recordAppliedCapabilities(memberId, stored.capabilities)
+    this.memberRuntime.reapplyMemberToolPolicy(stored, key, active.agent.ctx)
+    this.memberRuntime.swapSkillSelection(key, stored.capabilities?.skills?.allow)
+    this.memberRuntime.recordAppliedCapabilities(key, stored.capabilities)
     return 'applied'
   }
 
@@ -4880,7 +4877,7 @@ export default class AgentTeam extends TypertRemoteService {
           // The mount awaited: the lease is rechecked before anything is
           // installed into this scope.
           if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its preset was mounting')
-          toolPolicyScope = this.memberRuntime.applyMemberToolPolicy(agentCtx, member)
+          toolPolicyScope = this.memberRuntime.applyMemberToolPolicy(agentCtx, member, key)
           this.validateMemberPreset(agentCtx)
         } catch (error) {
           // Tag composition failures with their own class: the activation
@@ -5060,9 +5057,9 @@ export default class AgentTeam extends TypertRemoteService {
         this.abandonActivation(key, member, created, setupAdmission, selected, toolPolicyScope)
         return
       }
-      this.memberRuntime.mountMemberSkillProvider(member, created.agent.ctx, member.capabilities?.skills?.allow)
+      this.memberRuntime.mountMemberSkillProvider(member, created.agent.ctx, member.capabilities?.skills?.allow, key)
       // Both capability effects are now live: record the intent the surface reflects so a later edit or retry compares against reality.
-      this.memberRuntime.recordAppliedCapabilities(member.memberId, member.capabilities)
+      this.memberRuntime.recordAppliedCapabilities(key, member.capabilities)
       await workspace.attachSession(activationSessionId)
       // The attach awaited: the lease is rechecked before this handle is
       // published and before anything is projected onto it, so a Member
@@ -5201,7 +5198,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.routeAdmissions.delete(member.memberId)
     }
     if (selected !== undefined && this.modelSelections.get(member.memberId) === selected) this.modelSelections.delete(member.memberId)
-    this.memberRuntime.forgetToolPolicyInstalledIn(member.memberId, toolPolicyScope)
+    this.memberRuntime.forgetToolPolicyInstalledIn(key, toolPolicyScope)
   }
 
 
@@ -5274,7 +5271,8 @@ export default class AgentTeam extends TypertRemoteService {
     if (failures?.activation !== undefined) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState: 'pending', diagnostic: failures.activation })
     const handle = this.executionHandleOfMember(member.memberId)
     if (handle === undefined) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState: 'pending' })
-    const capabilityState: 'applied' | 'pending' = this.memberRuntime.appliedCapabilitiesMatch(member.memberId, member.capabilities) ? 'applied' : 'pending'
+    const capabilityKey = { memberId: member.memberId, workspaceId: member.workspaceId }
+    const capabilityState: 'applied' | 'pending' = this.memberRuntime.appliedCapabilitiesMatch(capabilityKey, member.capabilities) ? 'applied' : 'pending'
     // A rollover commits its ledger binding before the old generation retires
     // and the new one activates; during that window the live handle still runs
     // the previous Session. The Member stays visible but must not report the
@@ -5296,7 +5294,7 @@ export default class AgentTeam extends TypertRemoteService {
     // surface until the effect lands. The warning digest rides along — the
     // unknown-name signal and the apply failure answer different questions.
     if (failures?.capabilityApply !== undefined) {
-      const capabilityWarnings = this.memberRuntime.capabilityWarningsFor(member.memberId)
+      const capabilityWarnings = this.memberRuntime.capabilityWarningsFor(capabilityKey)
       return Object.freeze({
         member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.capabilityApply,
         ...(capabilityWarnings === undefined ? {} : { capabilityWarnings }),
@@ -5315,7 +5313,7 @@ export default class AgentTeam extends TypertRemoteService {
         }),
       })
     }
-    const capabilityWarnings = this.memberRuntime.capabilityWarningsFor(member.memberId)
+    const capabilityWarnings = this.memberRuntime.capabilityWarningsFor(capabilityKey)
     // A stopped notification retry is not a failing Member: it runs, but its
     // automatic notice path is stopped until an explicit recovery. The typed
     // diagnostic rides the healthy row so the operator sees why the durable
