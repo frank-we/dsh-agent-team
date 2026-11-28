@@ -332,84 +332,91 @@ describe('post-commit delivery', () => {
         projectRef: project.project.projectRef, kind: 'discussion', body: `@${member.handle} extra mention ${index}` })
       if (extra.kind !== 'committed') throw new Error('an extra mention did not commit')
     }
+    // A restart begins with an EMPTY record, so the notice the trusted prefix
+    // holds was planned against empty bookkeeping. This process has been
+    // delivering since the first mention, and `invalidate` is not enough: it
+    // clears `covered` but keeps `undelivered`, and that leftover alone makes
+    // the recorded batch digest unrecomputable. Dropping the record and
+    // re-installing this exact Agent is the Module's own way to that state —
+    // the premise, never the outcome this cell measures.
+    const address = ctx.agentTeam['executionOwners'].forAgent(seamAgent)!.key
+    if (!ctx.agentTeam['notifications'].releaseExact(address, seamAgent)) throw new Error('this exact Agent holds the address')
+    ctx.agentTeam['notifications'].install(address, seamAgent)
     const replied = await ctx.agentTeam.reply({ requestId: requestId('debt-second'), workspaceId: alpha,
       threadRef, body: `@${member.handle} second mention`, baseRevision: started.thread.revision })
     if (replied.kind !== 'committed') throw new Error('the second mention did not commit')
-    // The batch the trusted prefix would attest: both mentions present in the
-    // material, while the notice rendered only the first (the second is the
-    // omission debt the source records by leaving it out of `factRefs`).
     const ledger = ctx.agentTeam['ledger']!
     const material = ledger.notificationSnapshot(member.memberId as never)
-    const lanes = splitInboxLanes({ threads: material.threads as never, main: material.main as never })
-    const plan = planInboxDelivery({
-      threads: lanes.timely.threads as never,
-      main: lanes.timely.main.map(({ project: mainProject, entries }: { project: { projectRef: string }; entries: readonly unknown[] }) => ({ projectRef: mainProject.projectRef as never, entries: entries as never })),
-      covered: undefined,
-    })
-    const batch = deliveryBatchId(plan.delivered)
-    const firstRef = (seamCalls[0]!.source as unknown as { teamFacts?: { factRefs?: readonly string[] } }).teamFacts?.factRefs ?? []
-    // NOT migrated: `read()` exposes delivery, attempts and stop — it does NOT
-    // expose the staged startup batches, and there is no public seeder. Seeding
-    // them here therefore still reaches deleted storage and fails loudly, which
-    // is the honest signal until the migration decides how staging is written
-    // (restore(owner, OwnedRead, 'startup') needs a genuine read-ticket product).
-    // The trusted batch is staged by the PRODUCT, not written into its storage:
-    // `restore(..., 'startup')` is the only writer, and the Host reaches it through
-    // `recoverNotificationBookkeeping(..., 'startup')`. That call needs three gates
-    // open, and this fixture had only the first two conditions met:
-    //   ① a composed persistence capability with a stable identity — this cell
-    //      already sets `persistence.identity` above;
-    //   ② a readable stored prefix — `sessionPersistence.open` was missing, so the
-    //      reader threw, the read came back `blocked`, and the recovery-read stop
-    //      was recorded instead of any staging. That was the blocker, not the Agent.
-    //   ③ the fold settles a notice from LOG EVENTS only (`turn/start`, a splice,
-    //      the `user/message` admission, a completed `turn/end`) — it never touches
-    //      a live Agent, so those four events can simply be replayed here.
+    const bodies = new Map<string, string>()
+    for (const item of material.threads as never as { facts: { fact: { message?: { messageRef: string; body: string } } }[] }[]) {
+      for (const entry of item.facts) {
+        const message = entry.fact.message
+        if (message !== undefined) bodies.set(message.messageRef, message.body)
+      }
+    }
+    // What the product itself recorded as the debt: the notice it queued names the
+    // facts it could render and leaves exactly one out. That ref — not a body this
+    // cell picked — is what a restart owes.
+    const queuedNotice = seamCalls[seamCalls.length - 1]!
+    const queuedFacts = (queuedNotice.source as unknown as { teamFacts?: { factRefs?: readonly string[]; omissions?: readonly string[] } }).teamFacts
+    const renderedBySource = queuedFacts?.factRefs ?? []
+    const omittedBySource = queuedFacts?.omissions ?? []
+    if (omittedBySource.length !== 1) throw new Error(`the trusted notice leaves exactly one fact out, not ${omittedBySource.length}`)
+    const omittedRef = omittedBySource[0]!
+    const omittedBody = bodies.get(omittedRef)
+    if (omittedBody === undefined) throw new Error('the omitted ref names a fact in the material')
+    // The prefix the durable log would hold: one splice that inserted that very
+    // notice. `spliceShape` requires a string id and a `source` `noticeBindingOf`
+    // can read, and a pending notice already counts as settled
+    // (`notification-recovery.ts:284`).
+    const settleEvents = (() => {
+      let seq = 0
+      const at = (type: string, data: unknown): unknown => ({ type, seq: seq++, time: 0, data })
+      return [at('agent/inbox/spliced', {
+        target: 'next-turn', start: 0, removedCount: 0,
+        inserted: [{ id: queuedNotice.id, source: queuedNotice.source }],
+      })]
+    })()
+    // The read runs only against a composed capability with a stable identity;
+    // without it the read answers `superseded` before ever opening the prefix.
     const persistenceWithOpen = ctx.get('sessionPersistence') as {
       list: () => Promise<unknown>
       identity?: symbol
       open?: (sessionId: unknown, mode: string) => Promise<unknown>
     }
-    // Gate ① — the same in-place override the neighbouring cells already make: a
-    // recovery read only runs against a composed capability with a stable identity.
-    // Without it the read answers `superseded` before ever opening the prefix.
     persistenceWithOpen.identity = Symbol('test persistence capability')
-    // The prefix the durable log would hold after the first notice was queued: one
-    // splice that inserted that very notice. `spliceShape` requires the slot to carry
-    // a string id and a `source` that `noticeBindingOf` can read, and a pending notice
-    // already counts as settled (`notification-recovery.ts:284`), so no turn events
-    // are needed — a `turn/end` would only matter on the admitted path.
-    // The notice that was rendered AFTER both mentions existed: its own surface is
-    // what decides which facts it could carry, and the over-budget one is the omission.
-    const queuedNotice = seamCalls[seamCalls.length - 1]!
-    const settleEvents = (() => {
-      let seq = 0
-      const at = (type: string, data: unknown): unknown => ({ type, seq: seq++, time: 0, data })
-      return [
-        at('agent/inbox/spliced', {
-          target: 'next-turn', start: 0, removedCount: 0,
-          inserted: [{ id: queuedNotice.id, source: queuedNotice.source }],
-        }),
-      ]
-    })()
     persistenceWithOpen.open = async () => ({
       header: { sessionId: seamAgent.session.id, parentSession: undefined },
       inheritedEventCount: 0,
       read: async () => ({ events: settleEvents }),
       close: async () => {},
     })
-    // The restart: the product reads that prefix, stages the one settled batch, and
-    // the second mention is debt, so it is presented instead of standing down.
-    // The durable row, not `members()`: the row projection asks the preset stub for
-    // `composedPreset`, which this light fixture does not provide, and that question
-    // is not what this cell is about.
-    const durableRow = ctx.agentTeam['ledger']!.getMember(member.memberId)
+    // The restart is two product calls, exactly as the activation makes it: the
+    // recovery stages the trusted read, and the activation that follows plans and
+    // queues the notice. Staging alone delivers nothing.
+    // The durable row, not `members()`: the row projection asks the preset stub
+    // for `composedPreset`, which this light fixture does not provide.
+    const durableRow = ledger.getMember(member.memberId)
     if (durableRow === undefined) throw new Error('the Member row is durable')
     seamCalls.length = 0
-    await ctx.agentTeam['recoverNotificationBookkeeping'](durableRow, seamAgent, 'startup')
-    seamCalls.length = 0
+    const staged = await ctx.agentTeam['recoverNotificationBookkeeping'](durableRow, seamAgent, 'startup')
+    expect(typeof staged === 'string' ? staged : staged.kind).toBe('confirmed')
+    ctx.agentTeam['notifyMember'](seamAgent, { kind: 'activation' })
+    // Evidence level: Module (the test reader Adapter over a replayed log), not a
+    // real hard restart.
     expect(seamCalls).toHaveLength(1)
-    expect(JSON.stringify(seamCalls[0])).toContain('second mention')
+    const restarted = (seamCalls[0]!.source as unknown as { teamFacts?: { factRefs?: readonly string[]; omissions?: readonly string[] } }).teamFacts
+    const presentedAgain = restarted?.factRefs ?? []
+    // The debt the source left out is presented again: the restart re-presents it
+    // instead of treating it as answered. This is the contract's whole point, and
+    // it is where the cell is red today: the trusted read verifies, its coverage
+    // is recovered, and the notice still renders the same window and drops the
+    // same fact — coverage reaches the batch bookkeeping but never the render.
+    expect(JSON.stringify(seamCalls[0])).toContain(omittedBody)
+    expect(presentedAgain.filter(ref => renderedBySource.includes(ref))).toStrictEqual([])
+    // Unread is untouched: a queued notice is delivery intent, not a read, so the
+    // fact stays owed in the ledger.
+    expect(JSON.stringify(ledger.notificationSnapshot(member.memberId as never))).toContain(omittedRef)
   })
 
   it('retries a failed wake over ordinary Thread unread alone, which no marker explains', async () => {
