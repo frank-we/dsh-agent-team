@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { memoryPluginWorld } from './helpers/memory-plugin-world.ts'
-import type { TeamMemoryRuntime } from './helpers/memory-plugin-world.ts'
+import type { PublicationHold, TeamMemoryRuntime } from './helpers/memory-plugin-world.ts'
 
 /** A hold that never fills must fail the cell by name instead of hanging the run. */
 async function bounded(promise: Promise<void>, message: string): Promise<void> {
@@ -277,6 +277,48 @@ describe('memory sub-plugin: withdrawal, release and close', () => {
         .toBe('rejected')
       expect(await world.canonicalBytes('memory.md')).toBe('before')
     } finally {
+      await world.dispose()
+    }
+  }, 60_000)
+
+  it('P6-2c: a step taken while release is in flight is refused by the release guard itself', async () => {
+    const world = await memoryPluginWorld()
+    let hold: PublicationHold | undefined
+    let held: Promise<unknown> | undefined
+    let releasing: Promise<void> | undefined
+    try {
+      const plugin: TeamMemoryRuntime = await world.runtime()
+      const installation = await plugin.install(world.agentA)
+      const read = await plugin.execute(world.caller(world.agentA), { action: 'read', filePath: 'memory.md' })
+      const baseRevision = read.kind === 'read' ? read.revision : undefined
+
+      // Release's first await is the files module's serial queue, so parking a real write at the
+      // provider's pre-publication checkpoint parks release right after its synchronous
+      // `#installations.delete`. That is a real window: no sleep stands in for it.
+      hold = await world.holdPublication()
+      held = plugin.execute(world.caller(world.agentA), {
+        action: 'commit', filePath: 'memory.md', baseRevision: baseRevision!, content: 'held',
+      }).catch(() => undefined)
+      await bounded(hold.entered, 'P6-2c: the held write never reached the publication checkpoint')
+      releasing = installation.release()
+
+      const during = await plugin.execute(world.caller(world.agentA), { action: 'read', filePath: 'memory.md' })
+        .then(
+          result => ({ kind: result.kind, reason: 'reason' in result ? result.reason : '' }),
+          (error: unknown) => ({ kind: `threw:${(error as Error).message}`, reason: '' }),
+        )
+      expect(during.kind, 'P6-2c: a step during release must settle as rejected, not throw').toBe('rejected')
+      // The cause is the deletion that lands before release's first await. A cell reading only `kind`
+      // cannot tell this refusal from the release-abort one, so this one reads the reason itself.
+      expect(during.reason, 'P6-2c: the refusal is the release guard, not the installation abort')
+        .toBe('this Agent has no active memory installation')
+
+      expect(await world.canonicalBytes('memory.md')).toBe('before')
+    } finally {
+      // A red assertion has to red as an assertion: the hold is released and the parked work is
+      // settled here, so a failing cell cannot report a timeout from its own cleanup instead.
+      hold?.release()
+      await Promise.allSettled([held, releasing].filter((pending): pending is Promise<unknown> => pending !== undefined))
       await world.dispose()
     }
   }, 60_000)
