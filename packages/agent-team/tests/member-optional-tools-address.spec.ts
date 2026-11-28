@@ -137,6 +137,18 @@ async function saveProbe(ctx: Context, memberId: AgentTeamMemberId, agent: Agent
   }, { timeout: 5000 })
 }
 
+/**
+ * Save a selection through the Human entry — the intent change the Host must fan out
+ * to every address. The version comes from the current row: a save that changes
+ * nothing answers `unchanged` and does not advance it, so counting saves is wrong.
+ */
+async function save(ctx: Context, memberId: AgentTeamMemberId, selected: AgentTeamToolChoice[]): Promise<void> {
+  const current = await human(ctx).memberToolOptions({ memberId })
+  const submitted = await human(ctx).submitMemberToolSelection({ requestId: requestId(`optional-save-${current.saved.version}-${selected.length}`),
+    memberId, expectedSelectionVersion: current.saved.version, intent: { kind: 'replace', selected } })
+  expect(['accepted', 'unchanged'], `the save was accepted or already in force, got ${submitted.kind}`).toContain(submitted.kind)
+}
+
 /** Wait until this Agent's scope stops answering with the given reference. */
 async function waitGone(ctx: Context, agent: Agent, name: string, reference: unknown): Promise<void> {
   await vi.waitFor(() => {
@@ -216,12 +228,16 @@ describe('Member optional tools per execution address', () => {
     try {
       await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
       const b = await secondAddress(w)
-      const ownerB = b.host.optionalToolExecutionOwner(b.key)
-      expect(ownerB, 'B resolves an owner').toBeDefined()
-      tools(w).schedule(ownerB!)
-      const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      expect(b.host.optionalToolExecutionOwner(b.key), 'B resolves an owner').toBeDefined()
+      // The Human's own save is what must reach B: nothing in this cell schedules an address.
+      await save(w.harness.ctx, w.memberId, [])
+      await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
-        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted its own wrapper').not.toBe(baselineB)
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'the save reached B without an in-cell schedule')
+          .toBeDefined()
+      }, { timeout: 5000 })
+      await vi.waitFor(() => {
+        expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'and the origin address').toBeDefined()
       }, { timeout: 5000 })
       // A is the address nothing was asked to change: its wrapper and its body must
       // survive B's installation untouched.
@@ -238,28 +254,23 @@ describe('Member optional tools per execution address', () => {
     try {
       await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
       const b = await secondAddress(w)
-      const ownerB = b.host.optionalToolExecutionOwner(b.key)
-      expect(ownerB, 'B resolves an owner').toBeDefined()
-      tools(w).schedule(ownerB!)
-      const mountedB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      expect(b.host.optionalToolExecutionOwner(b.key), 'B resolves an owner').toBeDefined()
+      // What B's scope answers before it holds a wrapper: the row's own registration.
+      const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      // The Human's save reaches both addresses on its own; nothing here schedules one.
+      await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
-        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted once').not.toBe(mountedB)
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted once').not.toBe(baselineB)
       }, { timeout: 5000 })
       // Address-local injection: the drain of B's *own* previous generation throws.
-      // On the base the catch writes the Member-level `unknown`, which is the slot
-      // `bindingCurrent` reads — so A's wrapper declares itself invalid.
+      // On the base the catch writes the Member-level `unknown`, the slot
+      // `bindingCurrent` reads — so A's wrapper would declare itself invalid.
       let injected = false
-      // A real selection change is what reaches the drain: clearing drops both
-      // addresses' wrappers, and the save that follows drains them again.
-      await human(w.harness.ctx).submitMemberToolSelection({ requestId: requestId('optional-b-clear'),
-        memberId: w.memberId, expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: [] } })
-      await waitGone(w.harness.ctx, b.agent, 'optional_probe', mountedB)
+      await save(w.harness.ctx, w.memberId, [])
+      await waitGone(w.harness.ctx, b.agent, 'optional_probe', baselineB)
       const clearedB = mountAt(w, b.agent)
       if (clearedB !== undefined) clearedB.scope.dispose = async () => { injected = true; throw new Error('address-local drain fault') }
-      await human(w.harness.ctx).submitMemberToolSelection({ requestId: requestId('optional-b-resave'),
-        memberId: w.memberId, expectedSelectionVersion: selectionVersion(3),
-        intent: { kind: 'replace', selected: await choose(w.harness.ctx, w.memberId) } })
-      tools(w).schedule(ownerB!)
+      await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => { expect(injected, 'the injected drain really ran').toBe(true) }, { timeout: 5000 })
       expect((await call(w.harness.ctx, w.agent)).isError, 'A is unaffected by a failure owned by B').toBe(false)
       expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'A keeps its own wrapper').toBeDefined()
@@ -382,6 +393,93 @@ describe('Member optional tools per execution address', () => {
       rowState.held = { started: null, release: null }
       w.off()
     }
+  })
+
+  it('waits for every address\'s in-flight body before dispose returns', async () => {
+    const w = await boot()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let starts = 0
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const b = await secondAddress(w)
+      const ownerB = b.host.optionalToolExecutionOwner(b.key)
+      tools(w).schedule(ownerB!)
+      const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      await vi.waitFor(() => {
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').not.toBe(baselineB)
+      }, { timeout: 5000 })
+      // One legally started body per address, both still running.
+      rowState.probeMode = 'held'
+      rowState.held = { started: () => { starts += 1; if (starts === 2) started.resolve() }, release }
+      const first = call(w.harness.ctx, w.agent)
+      const second = call(b.second.agent.ctx, b.agent)
+      await started.promise
+      const disposing = tools(w).dispose()
+      let finished = false
+      void disposing.then(() => { finished = true })
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(finished, 'dispose does not return while a body of either address still runs').toBe(false)
+      release.resolve()
+      await disposing
+      expect((await first).isError, 'the origin body completed').toBe(false)
+      expect((await second).isError, 'the second address body completed').toBe(false)
+      expect(w.calls, 'both bodies really ran to completion').toHaveLength(2)
+    } finally {
+      release.resolve()
+      rowState.probeMode = 'done'
+      rowState.held = { started: null, release: null }
+      w.off()
+    }
+  })
+
+  it('does not fold the successor of another address into a waiting job', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const b = await secondAddress(w)
+      const ownerB = b.host.optionalToolExecutionOwner(b.key)
+      tools(w).schedule(ownerB!)
+      const baselineB = w.harness.ctx.tools.get('optional_probe', b.agent)
+      await vi.waitFor(() => {
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').not.toBe(baselineB)
+      }, { timeout: 5000 })
+      // Hold the origin address inside its idle wait, then advance B's generation.
+      // A job that re-reads the owner after the wait would adopt B's successor.
+      const entered = Promise.withResolvers<void>()
+      const releasing = Promise.withResolvers<void>()
+      const originalWhenIdle = w.agent.whenIdle.bind(w.agent)
+      let holds = 0
+      w.agent.whenIdle = async () => {
+        holds += 1
+        const idle = originalWhenIdle()
+        if (holds === 1) { entered.resolve(); await releasing.promise }
+        return idle
+      }
+      const host = w.harness.ctx.agentTeam as unknown as HostPort
+      const ledger = host.requireLedger() as unknown as {
+        executionBindingOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): { readonly currentSessionId: SessionId; readonly generation: number } | undefined
+        replaceExecutionBinding(request: Record<string, unknown>): Promise<{ readonly committed: boolean }>
+      }
+      try {
+        tools(w).schedule(host.optionalToolExecutionOwner(originKeyOf(w))!)
+        await entered.promise
+        const heldB = ledger.executionBindingOf(w.memberId, b.key.workspaceId)!
+        expect((await ledger.replaceExecutionBinding({ requestId: requestId('optional-cross-bump'),
+          actor: agentTeamHostActor(), memberId: w.memberId, workspaceId: b.key.workspaceId,
+          expectedSessionId: heldB.currentSessionId, expectedGeneration: heldB.generation,
+          sessionId: heldB.currentSessionId })).committed, 'B advanced its generation').toBe(true)
+        releasing.resolve()
+        await new Promise(resolve => setTimeout(resolve, 80))
+        // The waiting job belonged to the origin address: B's successor generation
+        // must still hold its own wrapper, and the origin must still serve its own.
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B keeps the wrapper it installed').toBeDefined()
+        expect((await call(w.harness.ctx, w.agent)).isError, 'and the origin address still runs').toBe(false)
+      } finally {
+        releasing.resolve()
+        w.agent.whenIdle = originalWhenIdle
+      }
+    } finally { w.off() }
   })
 
   it('refuses a new optional body after close', async () => {

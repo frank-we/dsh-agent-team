@@ -3914,12 +3914,12 @@ export default class AgentTeam extends TypertRemoteService {
     return Object.freeze({ key, agent, current: () => this.optionalToolExecutionOwnerHeld(key, agent, binding) })
   }
 
-  /** Schedule the Member's origin address; a Member with no execution there has nothing to converge yet. */
+  /** Hand a Member-level intent change to every address that executes it: a per-Member save is not a per-address one. */
   private scheduleOptionalTools(memberId: AgentTeamMemberId): void {
-    const workspaceId = this.ledger?.getMember(memberId)?.workspaceId
-    if (workspaceId === undefined) return
-    const owner = this.optionalToolExecutionOwner({ memberId, workspaceId })
-    if (owner !== undefined) this.optionalTools.schedule(owner)
+    for (const entry of this.executionOwners.entries(memberId)) {
+      const owner = this.optionalToolExecutionOwner(entry.key)
+      if (owner !== undefined) this.optionalTools.schedule(owner)
+    }
   }
 
   /** The owner of one exact generation, for a release that must name the Agent it retires. */
