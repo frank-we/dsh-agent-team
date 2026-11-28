@@ -4664,8 +4664,21 @@ export default class AgentTeam extends TypertRemoteService {
   /** One non-message Agent call: the same capture the message entries carry, so a queued write is still this call's when it starts. */
   private memberCallWith(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId']): { readonly actor: AgentTeamMemberActor; readonly call: AgentTeamLedgerCall } {
     const actor = this.memberCall(agent, workspaceId)
+    const entry = this.executionOwners.forAgent(agent)
+    if (entry === undefined) throw new Error('Agent is not an active Team Member')
+    const { key, handle } = entry
+    const expected = this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id)
+    if (expected === undefined) throw new Error(unqualifiedExecution)
     return { actor, call: this.capturedCall(agent, workspaceId, actor, () => {
+      const current = this.executionOwners.forAgent(agent)
+      if (current === undefined) throw new Error('Agent is not an active Team Member')
+      if (current.key.memberId !== key.memberId || current.key.workspaceId !== key.workspaceId || current.handle !== handle) {
+        throw new Error(unqualifiedExecution)
+      }
       this.requireCurrentExecution(agent)
+      if (this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, expected) === undefined) {
+        throw new Error(unqualifiedExecution)
+      }
       this.requireAgentWorkspace(actor, workspaceId)
     }) }
   }
@@ -4692,7 +4705,22 @@ export default class AgentTeam extends TypertRemoteService {
   private controlReadCall(agent: Agent): { readonly actor: AgentTeamMemberActor; readonly call: AgentTeamLedgerCall } {
     const actor = this.memberActor(agent)
     this.requireCurrentExecution(agent)
-    return { actor, call: this.capturedCall(agent, undefined, actor, () => { this.requireCurrentExecution(agent) }) }
+    const entry = this.executionOwners.forAgent(agent)
+    if (entry === undefined) throw new Error('Agent is not an active Team Member')
+    const { key, handle } = entry
+    const expected = this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id)
+    if (expected === undefined) throw new Error(unqualifiedExecution)
+    return { actor, call: this.capturedCall(agent, undefined, actor, () => {
+      const current = this.executionOwners.forAgent(agent)
+      if (current === undefined) throw new Error('Agent is not an active Team Member')
+      if (current.key.memberId !== key.memberId || current.key.workspaceId !== key.workspaceId || current.handle !== handle) {
+        throw new Error(unqualifiedExecution)
+      }
+      this.requireCurrentExecution(agent)
+      if (this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, expected) === undefined) {
+        throw new Error(unqualifiedExecution)
+      }
+    }) }
   }
 
   /** Fence one Member call: accepting Host, the current execution Binding of the entry holding this Agent, matching Workspace participation. */
