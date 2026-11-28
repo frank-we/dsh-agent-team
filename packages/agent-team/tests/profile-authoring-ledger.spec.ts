@@ -196,6 +196,10 @@ describe('Agent Profile authoring', () => {
       expect(ledger.profileRevisionOf(only.revisionId)?.version).toBe(1)
       expect(ledger.profileRevisionOf(only.revisionId)?.config.preset).toBe('team-member')
       expect(ledger.desiredProfileOf(memberId)?.revisionId).toBe(shared.value.revision.revisionId)
+
+      const cold = ledgerAtBoot(test)
+      expect(cold.status().operationCount).toBe(writes(ledger))
+      expect(cold.agentProfileRevisionsOf(personalId).map(revision => revision.version)).toStrictEqual([1])
     } finally { await cleanup(test) }
   })
 
@@ -243,6 +247,10 @@ describe('Agent Profile authoring', () => {
       })
       expect(stale.value.kind).toBe('conflict')
       expect(writes(ledger)).toBe(afterFirst)
+
+      const cold = ledgerAtBoot(test)
+      expect(cold.status().operationCount).toBe(writes(ledger))
+      expect(cold.agentProfileRevisionsOf(personalId).map(revision => revision.version)).toStrictEqual([1])
     } finally { await cleanup(test) }
   })
 
@@ -283,6 +291,10 @@ describe('Agent Profile authoring', () => {
       const revisions = ledger.agentProfileRevisionsOf(personalId)
       expect(revisions.map(revision => revision.version)).toStrictEqual(revisions.map((_, index) => index + 1))
       expect(personal.value.profile.headVersion).toBe(revisions.length)
+
+      const cold = ledgerAtBoot(test)
+      expect(cold.status().operationCount).toBe(writes(ledger))
+      expect(cold.agentProfileRevisionsOf(personalId).map(revision => revision.version)).toStrictEqual([1, 2])
     } finally { await cleanup(test) }
   })
 
