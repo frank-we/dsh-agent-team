@@ -45,6 +45,7 @@ import type {
   AgentTeamSubmitMemberProfileResult,
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
+import { ProfileApplications, type AgentTeamProfileInstaller, type AgentTeamProfileInstallOutcome } from './profile/profile-application.ts'
 import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
@@ -279,6 +280,9 @@ import type {
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
   AgentTeamProfileRevision,
+  AgentTeamProfileRevisionId,
+  AgentTeamProfileActual,
+  AgentTeamMemberProfileActualRequest,
 } from './types.ts'
 
 export { agentTeamDomainSpec, agentTeamOperationSchema } from './spec.ts'
@@ -710,6 +714,10 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly memoryHost: HostMemoryDelegation
   /** The model refs each live execution owns, by address; see execution-models.ts. */
   private readonly executionModels = new ExecutionModels()
+  private readonly profileApplications = new ProfileApplications(
+    { desiredFor: key => this.desiredProfileForAddress(key) },
+    this.profileInstallerForAddress(),
+  )
   /**
    * The in-flight route-writer chains: an admission's settle → flush → ledger
    * association, tracked so a dispose waits for them instead of racing a late
@@ -2762,6 +2770,35 @@ export default class AgentTeam extends TypertRemoteService {
     const profile = ledger.profileOf(request.profileId)
     if (profile === undefined) return Object.freeze({ kind: 'rejected', reason: 'profile-unavailable' })
     return Object.freeze({ kind: 'found', profile, revisions: ledger.agentProfileRevisionsOf(request.profileId) })
+  }
+
+  @Remote('memberProfileActual')
+  memberProfileActualForClient(request: AgentTeamMemberProfileActualRequest): AgentTeamProfileActual {
+    this.requireWorkspace(request.workspaceId)
+    const key = { memberId: request.memberId, workspaceId: request.workspaceId }
+    const actualAgent = this.executionOwners.lookup(key)?.handle.agent
+    return this.profileApplications.read(key, actualAgent)
+  }
+
+  private desiredProfileForAddress(key: WorkspaceExecutionKey): { readonly revisionId: AgentTeamProfileRevisionId; readonly source: 'durable' | 'legacy-synthesis' } {
+    const desired = this.requireLedger().desiredProfileOf(key.memberId)
+    if (desired !== undefined) return Object.freeze({ revisionId: desired.revisionId, source: 'durable' })
+    const synthesized = this.profileRevisionOf(key.memberId)
+    if (synthesized === undefined) throw new Error('Member has no Profile fact at all')
+    return Object.freeze({ revisionId: synthesized.revisionId, source: 'legacy-synthesis' })
+  }
+
+  private profileInstallerForAddress(): AgentTeamProfileInstaller {
+    const unwired = (field: string): AgentTeamProfileInstallOutcome => Object.freeze({
+      state: 'failed',
+      detail: `no ${field} installer is wired at this address yet, so nothing was installed`,
+    })
+    return {
+      model: () => unwired('model'),
+      skills: () => unwired('skills'),
+      tools: () => unwired('tools'),
+      preset: () => unwired('preset'),
+    }
   }
 
   @Remote('memberDesiredProfile')

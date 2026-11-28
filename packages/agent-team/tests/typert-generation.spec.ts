@@ -38,6 +38,7 @@ const EXPECTED_REMOTE_METHODS = [
   'managementGrants',
   'memberDesiredProfile',
   'memberModelTarget',
+  'memberProfileActual',
   'memberToolOptions',
   'members',
   'postMainMessage',
