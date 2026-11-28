@@ -408,6 +408,7 @@ export interface AgentTeamAuthorizedThreadReadRequest extends AgentTeamThreadRea
 /** A narrow control read, with the Member authority it acts for. Only an enabled Member reads its own receipts. */
 export interface AgentTeamAuthorizedControlReadRequest extends AgentTeamControlReadRequest {
   readonly actor: AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedRemoveMemberRequest extends AgentTeamRemoveMemberRequest {
@@ -3122,7 +3123,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.taskResult(operation))
-    })
+    }, request.call)
   }
 
   removeMember(request: AgentTeamAuthorizedRemoveMemberRequest): Promise<AgentTeamLedgerResult<AgentTeamRemoveMemberResult>> {
@@ -3889,7 +3890,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(Object.freeze({ receipt: this.receipt(operation), ...this.controlReadPicture(member.memberId, prepared) }))
-    })
+    }, request.call)
   }
 
   /**

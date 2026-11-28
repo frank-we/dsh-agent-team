@@ -3527,8 +3527,8 @@ export default class AgentTeam extends TypertRemoteService {
    */
   async readControlFactForAgent(agent: Agent, request: AgentTeamControlReadRequest,
     select?: (preview: AgentTeamControlReadResult) => boolean): Promise<AgentTeamLedgerResult<AgentTeamControlReadResult>> {
-    const actor = this.memberActor(agent)
-    const result = await this.requireLedger().readControlFact({ ...request, actor }, select)
+    const { actor, call } = this.controlReadCall(agent)
+    const result = await this.requireLedger().readControlFact({ ...request, actor, call }, select)
     if (result.committed) this.emitCommitted(result.value.receipt!)
     return result
   }
@@ -4670,12 +4670,12 @@ export default class AgentTeam extends TypertRemoteService {
     }) }
   }
 
-  private capturedCall(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId'], actor: AgentTeamMemberActor, assertCurrent: () => void): AgentTeamLedgerCall {
+  private capturedCall(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId'] | undefined, actor: AgentTeamMemberActor, assertCurrent: () => void): AgentTeamLedgerCall {
     const surface = (): ReturnType<typeof visibleTeamSurface> => visibleTeamSurface(agent)
     return {
       assertCurrent: () => {
         this.requireAccepting()
-        this.requireWorkspace(workspaceId)
+        if (workspaceId !== undefined) this.requireWorkspace(workspaceId)
         assertCurrent()
       },
       factsVisible: (facts, thread) => {
@@ -4687,6 +4687,12 @@ export default class AgentTeam extends TypertRemoteService {
         return entries.every(entry => isMainEntryOnSurface(visible, entry, projectRef))
       },
     }
+  }
+
+  private controlReadCall(agent: Agent): { readonly actor: AgentTeamMemberActor; readonly call: AgentTeamLedgerCall } {
+    const actor = this.memberActor(agent)
+    this.requireCurrentExecution(agent)
+    return { actor, call: this.capturedCall(agent, undefined, actor, () => { this.requireCurrentExecution(agent) }) }
   }
 
   /** Fence one Member call: accepting Host, the current execution Binding of the entry holding this Agent, matching Workspace participation. */
