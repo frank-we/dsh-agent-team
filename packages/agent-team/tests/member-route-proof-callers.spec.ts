@@ -1350,8 +1350,10 @@ describe('M05 rework: one guard for every asynchronous admission step (H1–H6)'
       return read(id)
     }) as typeof reader.read
     const admission = (journey.harness.ctx.agentTeam as unknown as {
-      routeAdmissions: Map<string, { reconcile: () => Promise<void> }>
-    }).routeAdmissions.get(journey.memberId)!
+      executionModels: {
+        read(key: { memberId: string; workspaceId: string }, agent: unknown): { readonly admission?: { reconcile: () => Promise<void> } } | undefined
+      }
+    }).executionModels.read({ memberId: journey.memberId, workspaceId: journey.harness.workspaceId }, journey.agent)!.admission!
     return {
       journey,
       reconcile: () => admission.reconcile(),
@@ -1544,8 +1546,10 @@ describe('M05 rework: the continuation chain rechecks its owner after every star
     expect(attemptsOf(journey).filter(view => view.phase === 'migration')[0]!.status,
       'the gap a cold claim is asked about').toBe('prepared')
     const admission = (journey.harness.ctx.agentTeam as unknown as {
-      routeAdmissions: Map<string, { reconcile: () => Promise<void> }>
-    }).routeAdmissions.get(journey.memberId)!
+      executionModels: {
+        read(key: { memberId: string; workspaceId: string }, agent: unknown): { readonly admission?: { reconcile: () => Promise<void> } } | undefined
+      }
+    }).executionModels.read({ memberId: journey.memberId, workspaceId: journey.harness.workspaceId }, journey.agent)!.admission!
     // The scope is gone while the ledger still says enabled on the same Session:
     // a captured Agent is not a binding, however alive it looks.
     await journey.agent.ctx.fiber.dispose().catch(() => {})
@@ -1721,8 +1725,10 @@ describe('M05 rework: an owner that withdraws mid-continuation writes no success
       return result
     }) as typeof reader.read
     const admission = (journey.harness.ctx.agentTeam as unknown as {
-      routeAdmissions: Map<string, { reconcile: () => Promise<void> }>
-    }).routeAdmissions.get(journey.memberId)!
+      executionModels: {
+        read(key: { memberId: string; workspaceId: string }, agent: unknown): { readonly admission?: { reconcile: () => Promise<void> } } | undefined
+      }
+    }).executionModels.read({ memberId: journey.memberId, workspaceId: journey.harness.workspaceId }, journey.agent)!.admission!
     const reconciling = admission.reconcile().catch(() => {})
     await entered.promise
     const before = journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.sessionId
@@ -1917,8 +1923,10 @@ describe('M05 rework: every new guard site rechecks its owner before it writes (
     // held: the withdrawal is the Human suspending the Member, and the cold
     // claim has to observe it before it records anything.
     const admission = (journey.harness.ctx.agentTeam as unknown as {
-      routeAdmissions: Map<string, { reconcile: () => Promise<void> }>
-    }).routeAdmissions.get(journey.memberId)!
+      executionModels: {
+        read(key: { memberId: string; workspaceId: string }, agent: unknown): { readonly admission?: { reconcile: () => Promise<void> } } | undefined
+      }
+    }).executionModels.read({ memberId: journey.memberId, workspaceId: journey.harness.workspaceId }, journey.agent)!.admission!
     const reconciling = admission.reconcile().catch(() => {})
     await entered.promise
     const suspending = journey.team.suspendMember({ requestId: requestId('v2-suspend'), memberId: journey.memberId }).catch(() => {})

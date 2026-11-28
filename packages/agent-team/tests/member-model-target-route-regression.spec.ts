@@ -319,18 +319,30 @@ describe('S17 — the M04 rows R1–R4 hold with the route admission live', () =
     // Window 1 — the committed echo never reached the live session: the read
     // reports the failure, and the saved target is not rolled back.
     expect(await save(boot0, memberId, 'r4-echo', { provider: 'mock', model: 'pinned' }, 0)).toMatchObject({ kind: 'accepted' })
-    const selections = (boot0.team as unknown as {
-      modelSelections: Map<AgentTeamMemberId, { current: AgentTeamModelSelection | undefined; assembled: AgentTeamModelSelection | undefined }>
-    }).modelSelections
-    selections.get(memberId)!.current = { provider: 'mock', model: 'stale-selection' }
+    const models = (boot0.team as unknown as {
+      executionModels: {
+        read(key: { memberId: AgentTeamMemberId; workspaceId: Boot['harness']['workspaceId'] }, agent: unknown): {
+          readonly selection?: { current: AgentTeamModelSelection | undefined; assembled: AgentTeamModelSelection | undefined }
+          readonly admission?: unknown
+        } | undefined
+        forgetExact(key: { memberId: AgentTeamMemberId; workspaceId: Boot['harness']['workspaceId'] }, agent: unknown): void
+        install(key: { memberId: AgentTeamMemberId; workspaceId: Boot['harness']['workspaceId'] }, agent: unknown, value: { admission: unknown }): unknown
+      }
+    }).executionModels
+    const key = { memberId, workspaceId: boot0.harness.workspaceId }
+    const live = liveAgent(boot0, memberId)
+    models.read(key, live)!.selection!.current = { provider: 'mock', model: 'stale-selection' }
     const failed = projection(boot0, memberId)
     expect(failed.echo).toMatchObject({ kind: 'failed', code: 'selection-echo-refused' })
     expect(failed.target).toEqual({ provider: 'mock', model: 'pinned' })
     expect(failed.targetVersion).toBe(1)
-    selections.get(memberId)!.current = { provider: 'mock', model: 'pinned' }
+    models.read(key, live)!.selection!.current = { provider: 'mock', model: 'pinned' }
 
     // Window 2 — an unknowable echo (no live binding) stays pending.
-    selections.delete(memberId)
+    // Drop the selection alone; the address's admission keeps operating.
+    const held = models.read(key, live)
+    models.forgetExact(key, live)
+    if (held?.admission !== undefined) models.install(key, live, { admission: held.admission })
     expect(projection(boot0, memberId).echo.kind).toBe('pending')
 
     // Window 3 — the migration's durability barrier fails for real: the Session

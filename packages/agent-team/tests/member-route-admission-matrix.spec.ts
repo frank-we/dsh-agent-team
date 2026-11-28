@@ -189,10 +189,19 @@ describe('M05 route admission matrix', () => {
     const memberId = await addMember(team, workspaceId, 's02-layering')
     await saveTarget(team, memberId, 's02', { provider: 'mock', model: 'target-model' })
     // A poked assembled selection alone proves nothing: no real request, no applied.
-    const selections = (team as unknown as {
-      modelSelections: Map<AgentTeamMemberId, { current: AgentTeamModelSelection | undefined; assembled: AgentTeamModelSelection | undefined }>
-    }).modelSelections
-    selections.get(memberId)!.assembled = { provider: 'mock', model: 'target-model' }
+    // The live selection reference at this address, from the address-owned registry.
+    const models = (team as unknown as {
+      executionModels: {
+        read(key: { memberId: AgentTeamMemberId; workspaceId: Boot['harness']['workspaceId'] }, agent: unknown): {
+          readonly selection?: { current: AgentTeamModelSelection | undefined; assembled: AgentTeamModelSelection | undefined }
+        } | undefined
+      }
+    }).executionModels
+    const liveSelection = models.read(
+      { memberId, workspaceId },
+      liveAgent({ harness, adapter, team }, memberId),
+    )!.selection!
+    liveSelection.assembled = { provider: 'mock', model: 'target-model' }
     const poked = team.memberModelTarget({ memberId, workspaceId })
     expect(poked.target).toEqual({ provider: 'mock', model: 'target-model' })
     expect(poked.echo).toMatchObject({ kind: 'confirmed' })
