@@ -89,6 +89,7 @@ interface OwnedCapabilities {
   readonly scope: ScopeKey | undefined
   readonly bindings: ReadonlyMap<string, ToolDefinition>
   restriction?: () => void
+  guards?: Array<() => void>
   /** The allow-list enforced behind `restriction`: the rollback source when a swap fails, so a failed apply never leaves the address less restricted. */
   allow?: readonly string[]
   /** Capability intent the live surface is known to reflect: presence is the proof, and a stored `undefined` means applied with no capabilities. Never persisted; absent when unprovable, so an unknown surface re-applies. */
@@ -143,9 +144,8 @@ export class MemberRuntime {
     const preUnified = member.toolSelection?.authority !== 'unified'
     const dropped = preUnified ? (configured ?? []).filter(name => !knownSet.has(name)) : []
     this.setCapabilityWarnings(owned, dropped.map(name => ({ name, knownNames: known })))
-    // The old capability allow-list is authoritative only before adoption. A
-    // unified Member's revocable preset rows arrive through optionalDefinitions
-    // from exact durable grants, while fixed Team/directory tools stay here.
+    // The old allow-list is authoritative only before adoption: a unified Member's revocable rows arrive
+    // through optionalDefinitions, while fixed Team/directory tools stay here.
     const allow = [...new Set([
       ...preUnified ? (configured ?? known).filter(name => knownSet.has(name)) : [],
       ...AGENT_TEAM_TOOL_NAMES,
@@ -176,7 +176,6 @@ export class MemberRuntime {
     return bindings
   }
 
-  /** Install a fresh record plus the guard and prompt closures that own its surface: a successor scope gets its own record, so the previous scope's closures keep reading their own allow-list. */
   private installCapabilities(agentCtx: Context, key: WorkspaceExecutionKey): OwnedCapabilities {
     const owned: OwnedCapabilities = { memberId: key.memberId, scope: scopeOf(agentCtx), bindings: this.memberToolBindingsOf(agentCtx) }
     this.registerToolGuards(agentCtx, owned)
@@ -189,16 +188,18 @@ export class MemberRuntime {
     const scope = owned.scope
     const bindings = owned.bindings
     const memberId = owned.memberId
-    agentCtx.tools.guard(execution => {
-      if (execution.agent !== scope) return undefined
-      const optional = execution.agent === undefined ? undefined : this.deps.optionalDefinitions?.(memberId, execution.agent)
-      const definition = owned.allow?.includes(execution.name)
-        ? bindings.get(execution.name) : optional?.get(execution.name)
-      if (definition === undefined) return `Tool "${execution.name}" is not declared for this Team Member`
-      if (tools.get(execution.name, scope) !== definition) return `Team Member tool replaced: ${execution.name}`
-      return undefined
-    })
-    agentCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
+    const guards: Array<() => void> = []
+    try {
+      guards.push(agentCtx.tools.guard(execution => {
+        if (execution.agent !== scope) return undefined
+        const optional = execution.agent === undefined ? undefined : this.deps.optionalDefinitions?.(memberId, execution.agent)
+        const definition = owned.allow?.includes(execution.name)
+          ? bindings.get(execution.name) : optional?.get(execution.name)
+        if (definition === undefined) return `Tool "${execution.name}" is not declared for this Team Member`
+        if (tools.get(execution.name, scope) !== definition) return `Team Member tool replaced: ${execution.name}`
+        return undefined
+      }))
+      guards.push(agentCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
       if (context.scope !== scope) return next()
       const assembly = await next()
       const allow = new Set(owned.allow)
@@ -228,7 +229,13 @@ export class MemberRuntime {
           return declared
         }),
       }
-    })
+      }))
+    } catch (error) {
+      // Only what this attempt acquired: a failed registration must not leave a guard behind.
+      for (const dispose of guards) dispose()
+      throw error
+    }
+    owned.guards = guards
   }
 
   /** Original preset names reserved against optional-tool replacement. */
@@ -414,6 +421,10 @@ export class MemberRuntime {
 
   /** One record's own exit: release its real seams first, then drop the record so no index entry outlives them. */
   private forgetCapabilities(address: string, owned: OwnedCapabilities): void {
+    // A record that leaves the index stops answering for a surface its successor owns, so its guard and
+    // prompt go with it; a re-apply on the same scope only resets facts and keeps them.
+    for (const dispose of owned.guards ?? []) dispose()
+    delete owned.guards
     const mount = owned.skillMount
     if (mount !== undefined) {
       delete owned.skillMount
