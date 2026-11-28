@@ -89,6 +89,53 @@ describe('effective profile resolver', () => {
     })).toStrictEqual({ kind: 'rejected', reason: 'invalid-config' })
   })
 
+  it('records which layer revoked a permission axis', () => {
+    const out = resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { project: { permissions: { shell: 'revoked' } }, host: {} },
+    })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.narrowing.filter(entry => entry.field === 'permissions.shell'))
+      .toStrictEqual([{ field: 'permissions.shell', by: 'project', detail: 'revoked' }])
+  })
+
+  it('never lets a layer widen an empty allow-list', () => {
+    const out = resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'limited', allow: [] } }),
+      policies: {
+        task: { tools: { allow: ['t1'] } },
+        project: { tools: { allow: ['t1'] } },
+        host: { tools: { allow: ['t1'] } },
+      },
+    })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.tools).toStrictEqual({ kind: 'limited', allow: [] })
+  })
+
+  it('keeps every permission axis unset, not just shell', () => {
+    const out = resolveEffectiveProfile({ revision: revisionOf(base), policies: { host: {} } })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.permissions).toStrictEqual({
+      shell: { kind: 'unset' },
+      fileWrite: { kind: 'unset' },
+      network: { kind: 'unset' },
+    })
+  })
+
+  it('keeps an unrestricted allow-list unrestricted when no layer narrows it', () => {
+    const out = resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'unrestricted' }, skills: { kind: 'unrestricted' } }),
+      policies: { host: {} },
+    })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.tools).toStrictEqual({ kind: 'unrestricted' })
+    expect(out.config.skills).toStrictEqual({ kind: 'unrestricted' })
+  })
+
   it('freezes the output and is idempotent', () => {
     const input = { revision: revisionOf(base), policies: { host: {} } }
     const a = resolveEffectiveProfile(input)
@@ -99,6 +146,34 @@ describe('effective profile resolver', () => {
     expect(Object.isFrozen(a.config)).toBe(true)
     expect(Object.isFrozen(a.config.permissions)).toBe(true)
     expect(() => { (a.config as { persona: string }).persona = 'mutated' }).toThrow()
+  })
+
+  it('copies every field it did not narrow, and never freezes the caller object', () => {
+    const revision = revisionOf(base)
+    const out = resolveEffectiveProfile({ revision, policies: { host: {} } })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.model).not.toBe(revision.config.model)
+    expect(Object.isFrozen(revision.config)).toBe(false)
+    expect(() => { (revision.config as { persona: string }).persona = 'caller edit' }).not.toThrow()
+    expect(out.config.persona).toBe('')
+  })
+
+  it('reads a bare granted inside any container as an unsourced widening', () => {
+    expect(resolveEffectiveProfile({
+      revision: revisionOf(base),
+      policies: { host: { permissions: { shell: ['granted'] } } as never },
+    })).toStrictEqual({ kind: 'rejected', reason: 'unsourced-widening' })
+  })
+
+  it('normalizes an allow-list that no layer narrowed', () => {
+    const out = resolveEffectiveProfile({
+      revision: revisionOf({ ...base, tools: { kind: 'limited', allow: ['t2', 't1', 't1'] } }),
+      policies: { host: {} },
+    })
+    expect(out.kind).toBe('resolved')
+    if (out.kind !== 'resolved') return
+    expect(out.config.tools).toStrictEqual({ kind: 'limited', allow: ['t1', 't2'] })
   })
 
   it('does not let a later edit change an earlier snapshot', () => {

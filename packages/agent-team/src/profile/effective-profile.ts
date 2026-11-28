@@ -58,8 +58,13 @@ const narrowPermission = (
     return Object.freeze({ kind: 'set' as const, value: 'revoked' as const })
   }
   if (value === 'granted') return 'unsourced-widening'
-  const both = Array.isArray(value) && value.includes('granted') && value.includes('revoked')
-  return both ? 'policy-conflict' : 'invalid-config'
+  if (Array.isArray(value)) {
+    const grants = value.includes('granted')
+    const revokes = value.includes('revoked')
+    if (grants && revokes) return 'policy-conflict'
+    if (grants) return 'unsourced-widening'
+  }
+  return 'invalid-config'
 }
 
 const validateLayer = (layer: AgentTeamProfileNarrowing): 'invalid-config' | undefined => {
@@ -76,11 +81,16 @@ const validateLayer = (layer: AgentTeamProfileNarrowing): 'invalid-config' | und
   return undefined
 }
 
-const deepFreeze = <T>(value: T): T => {
-  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value
-  for (const nested of Object.values(value as Record<string, unknown>)) deepFreeze(nested)
-  return Object.freeze(value)
+const freezeCopy = <T>(value: T): T => {
+  if (typeof value !== 'object' || value === null) return value
+  const copy = Array.isArray(value)
+    ? value.map(entry => freezeCopy(entry))
+    : Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, nested]) => [key, freezeCopy(nested)]))
+  return Object.freeze(copy) as T
 }
+
+const normalizeAllowList = (list: AgentTeamProfileAllowList): AgentTeamProfileAllowList =>
+  list.kind === 'limited' ? Object.freeze({ kind: 'limited' as const, allow: Object.freeze(asSet(list.allow)) }) : list
 
 export function resolveEffectiveProfile(input: AgentTeamEffectiveProfileInput): AgentTeamEffectiveProfile {
   const revision = input.revision as unknown
@@ -116,10 +126,10 @@ export function resolveEffectiveProfile(input: AgentTeamEffectiveProfileInput): 
     }
   }
 
-  const resolved = deepFreeze({
+  const resolved = freezeCopy({
     ...config,
-    tools,
-    skills,
+    tools: normalizeAllowList(tools),
+    skills: normalizeAllowList(skills),
     permissions: { ...permissions },
   })
 
