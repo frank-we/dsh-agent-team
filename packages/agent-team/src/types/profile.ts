@@ -163,6 +163,15 @@ export type AgentTeamSubmitMemberProfileResult =
   | { readonly kind: 'conflict'; readonly profile: AgentTeamAgentProfile | undefined; readonly headVersion: number }
   | { readonly kind: 'rejected'; readonly reason: AgentTeamMemberProfileRejection }
 
+export interface AgentTeamMemberProfileSubmission {
+  readonly requestId: AgentTeamRequestId
+  readonly memberId: AgentTeamMemberId
+  readonly expectedVersion: number
+  readonly sourceRevisionId: AgentTeamProfileRevisionId
+  readonly name: string
+  readonly persona: string
+}
+
 export interface AgentTeamSetMemberDesiredProfileRequest {
   readonly requestId: AgentTeamRequestId
   readonly memberId: AgentTeamMemberId

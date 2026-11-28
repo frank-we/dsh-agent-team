@@ -1,5 +1,8 @@
 import type {
   AgentTeamAgentProfile,
+  AgentTeamMemberDesiredProfile,
+  AgentTeamMemberDesiredProfileRejection,
+  AgentTeamMemberProfileRejection,
   AgentTeamProfileId,
   AgentTeamProfileRevision,
   AgentTeamProfileRevisionId,
@@ -1496,3 +1499,15 @@ export interface AgentTeamMemberDesiredProfileResult {
   readonly version?: number
   readonly updatedAt?: string
 }
+
+export type AgentTeamSubmitMemberProfileWireResult =
+  | { readonly kind: 'accepted'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
+  | { readonly kind: 'conflict'; readonly profile: AgentTeamAgentProfile | null; readonly headVersion: number }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamMemberProfileRejection }
+
+export type AgentTeamSetMemberDesiredProfileWireResult =
+  | { readonly kind: 'accepted'; readonly desired: AgentTeamMemberDesiredProfile; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged'; readonly desired: AgentTeamMemberDesiredProfile }
+  | { readonly kind: 'conflict'; readonly desired: AgentTeamMemberDesiredProfile | null }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamMemberDesiredProfileRejection }

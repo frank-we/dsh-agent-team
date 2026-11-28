@@ -34,9 +34,15 @@ import type {
   AgentTeamAgentProfileRevisionsRequest, AgentTeamAgentProfileRevisionsResult,
   AgentTeamAgentProfilesRequest, AgentTeamAgentProfilesResult,
   AgentTeamMemberDesiredProfileRequest, AgentTeamMemberDesiredProfileResult,
+  AgentTeamSetMemberDesiredProfileWireResult, AgentTeamSubmitMemberProfileWireResult,
 } from './types/requests-results.ts'
 import type {
-  AgentTeamSetMemberDesiredProfileResult, AgentTeamSubmitAgentProfileResult, AgentTeamSubmitMemberProfileResult,
+  AgentTeamSetMemberDesiredProfileRequest,
+  AgentTeamSubmitAgentProfileRequest,
+  AgentTeamSubmitAgentProfileResult,
+  AgentTeamMemberProfileSubmission,
+  AgentTeamSetMemberDesiredProfileResult,
+  AgentTeamSubmitMemberProfileResult,
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
 import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
@@ -92,11 +98,6 @@ import { CONTEXT_CONTINUITY_PROJECTION_KEY, carriedInputOf, createTeamContextPro
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor, modelTargetOperationOf } from './ledger.ts'
 import { ProjectLatestThreads } from './project-latest-threads.ts'
 import type { AgentTeamLedgerResult } from './ledger.ts'
-import type {
-  AgentTeamAuthorizedSetMemberDesiredProfileRequest,
-  AgentTeamAuthorizedSubmitAgentProfileRequest,
-  AgentTeamAuthorizedSubmitMemberProfileRequest,
-} from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
 import { classifyRecoverableError, failureDetail, RecoveryCoordinator, type RecoveryFact } from './recovery.ts'
 import { StoredSessionReadError, StoredSessionReader, sessionFailureOf, type StoredSessionInspection } from './stored-session-reader.ts'
@@ -2724,6 +2725,16 @@ export default class AgentTeam extends TypertRemoteService {
     return this.memberRuntime.profileRevisionFor(memberId)
   }
 
+  private memberProfileWire(result: AgentTeamSubmitMemberProfileResult): AgentTeamSubmitMemberProfileWireResult {
+    if (result.kind !== 'conflict') return result
+    return Object.freeze({ kind: 'conflict' as const, profile: result.profile ?? null, headVersion: result.headVersion })
+  }
+
+  private desiredWire(result: AgentTeamSetMemberDesiredProfileResult): AgentTeamSetMemberDesiredProfileWireResult {
+    if (result.kind !== 'conflict') return result
+    return Object.freeze({ kind: 'conflict' as const, desired: result.desired ?? null })
+  }
+
   private requireProfileHuman(): void {
     if (!this.isToolSelectionHuman()) throw new Error('Only the owning Human may author Agent Profiles')
   }
@@ -2767,7 +2778,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   @Remote('submitAgentProfile')
-  async submitAgentProfile(request: AgentTeamAuthorizedSubmitAgentProfileRequest): Promise<AgentTeamSubmitAgentProfileResult> {
+  async submitAgentProfile(request: AgentTeamSubmitAgentProfileRequest): Promise<AgentTeamSubmitAgentProfileResult> {
     if (!this.isToolSelectionHuman()) return { kind: 'rejected', reason: 'unauthorized' }
     if (!this.accepting || this.ledger === undefined) return { kind: 'rejected', reason: 'host-not-ready' }
     if (!await this.presetAvailable(request.config.preset)) return { kind: 'rejected', reason: 'preset-unavailable' }
@@ -2775,22 +2786,23 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   @Remote('submitMemberProfile')
-  async submitMemberProfile(request: AgentTeamAuthorizedSubmitMemberProfileRequest): Promise<AgentTeamSubmitMemberProfileResult> {
+  async submitMemberProfile(request: AgentTeamMemberProfileSubmission): Promise<AgentTeamSubmitMemberProfileWireResult> {
     if (!this.isToolSelectionHuman()) return { kind: 'rejected', reason: 'unauthorized' }
     if (!this.accepting || this.ledger === undefined) return { kind: 'rejected', reason: 'host-not-ready' }
-    if (request.diff.preset !== undefined && !await this.presetAvailable(request.diff.preset)) {
-      return { kind: 'rejected', reason: 'preset-unavailable' }
-    }
     return this.enqueueLifecycle(request.memberId, async () =>
-      (await this.requireLedger().submitMemberProfile({ ...request, actor: agentTeamHumanActor() })).value)
+      this.memberProfileWire((await this.requireLedger().submitMemberProfile({ requestId: request.requestId,
+        memberId: request.memberId, expectedVersion: request.expectedVersion,
+        sourceRevisionId: request.sourceRevisionId,
+        ...(request.name === '' ? {} : { name: request.name }),
+        diff: { persona: request.persona }, actor: agentTeamHumanActor() })).value))
   }
 
   @Remote('setMemberDesiredProfile')
-  async setMemberDesiredProfile(request: AgentTeamAuthorizedSetMemberDesiredProfileRequest): Promise<AgentTeamSetMemberDesiredProfileResult> {
+  async setMemberDesiredProfile(request: AgentTeamSetMemberDesiredProfileRequest): Promise<AgentTeamSetMemberDesiredProfileWireResult> {
     if (!this.isToolSelectionHuman()) return { kind: 'rejected', reason: 'unauthorized' }
     if (!this.accepting || this.ledger === undefined) return { kind: 'rejected', reason: 'host-not-ready' }
     return this.enqueueLifecycle(request.memberId, async () =>
-      (await this.requireLedger().setMemberDesiredProfile({ ...request, actor: agentTeamHumanActor() })).value)
+      this.desiredWire((await this.requireLedger().setMemberDesiredProfile({ ...request, actor: agentTeamHumanActor() })).value))
   }
 
   /** Read optional global tools and the Member's saved and applied selection. */
