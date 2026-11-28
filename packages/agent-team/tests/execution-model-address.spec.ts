@@ -38,26 +38,21 @@ type HostInternals = {
   }
 }
 /**
- * Fault-injection locator for the *test-owned* live selection of one address.
+ * Locator for the *test-owned* live selection of one address.
  *
  * This is an input adapter, never a read face: no assertion in this file reads
  * it, every measured value goes through the public `memberModelTarget`. It
- * exists because the "the echo never reached the live session" fault has to be
- * poked into the live ref, and that ref moved from a Member-keyed slot to the
- * address-owned record. It resolves the new Interface first and only falls back
- * to the base slot so the cell can also be read on a head that predates the
- * Module — reported to the author as a narrowing, not as product behaviour.
+ * exists only because the "the echo never reached the live session" fault has
+ * to be poked into the live reference, and that reference now lives in the
+ * address-owned registry. Module-only: the base Member-keyed slot is gone, and
+ * keeping a second read path here would be the compatibility door the card
+ * forbids.
  */
 type SelectionRef = { current: AgentTeamModelSelection | undefined; assembled: AgentTeamModelSelection | undefined }
-const selectionOf = (team: MemberBootResult['ctx']['agentTeam'], key: Key, agent: unknown): SelectionRef | undefined => {
-  const internals = team as unknown as {
-    executionModels?: { read(k: Key, a: unknown): { readonly selection?: SelectionRef } | undefined }
-    modelSelections?: Map<AgentTeamMemberId, SelectionRef>
-  }
-  return internals.executionModels !== undefined
-    ? internals.executionModels.read(key, agent)?.selection
-    : internals.modelSelections?.get(key.memberId)
-}
+const selectionOf = (team: MemberBootResult['ctx']['agentTeam'], key: Key, agent: unknown): SelectionRef | undefined =>
+  (team as unknown as {
+    executionModels: { read(k: Key, a: unknown): { readonly selection?: SelectionRef } | undefined }
+  }).executionModels.read(key, agent)?.selection
 
 interface Scene {
   readonly h: MemberBootResult
