@@ -62,6 +62,10 @@ Host 从 durable unread state 派生 Agent notifications。Host 经 Agent public
 
 Pending hints 按 Member 合并。Consumed 或 ignored 的 hint 不再触发 turn。后面的 durable change、resume 或 runtime-error recovery 会重置 notification state。重置发生后，hint 才重新触发。Restart/resume 用同一个 durable Inbox check，所以 transient Session queues 不是 authority。这是 at-least-once notification intent，不是 exactly-once model processing。Agent 可能忽略、失败或重复 Team read operation。
 
+投递状态不按 Member。每条 lane 的 covered 与 attempt、startup 暂存的可信读取、后续结果所对的读取 epoch、以及每次让自动重试停下的阶段失败，都归该 Agent 所占的地址：Workspace key 加那个 exact Agent。
+
+因此一个 Member 的两个 Workspace 各自持有自己的债务，谁都不替另一个确认、停下或重新派生。没有合格 live 执行的地址什么都不呈现，并保留自己的债务。
+
 对于可恢复的临时 service errors，Host 按 Member 的连续 `agent/error` occurrences 计数。计数依据不是 recovery wakeups 或 error text。前两次 errors 各自在延迟后 wake 一次。第 3 次立即停止自动 recovery，并保留 error 交给 operator。不同 recoverable kinds 不中断连续 error 的计数。只有 clean turn end 清零，non-recoverable error 取消 tracking。Recovery notice 自带合并内容：continuation 与当前 durable Inbox facts。所以 ordinary Inbox notification 不会覆盖 Recovery notice，也不会追加第二条提示。
 
 每次投递与恢复决定都通过 Host logger 留下一行有界记录：Inbox 唤醒写明 Member id、Session、引发它的 requestId 与 operationId、本次投递的 lane，以及本次执行尝试，并说明已排队的通知尚未被模型读取。未读事实未变时不消耗新的执行尝试，也不产生诊断级别以上的行。投递失败记 warn，业务提交仍是最终结果，并停止该 Member 对失败 lane 的自动重试，直到显式恢复；自动恢复记录其分类、次数、等待、触发、停止与跟踪结束的原因。

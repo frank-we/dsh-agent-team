@@ -58,7 +58,11 @@ Host derives bounded coalesced notifications from durable unread state. Idle Age
 
 Missing direct signals are ranked ahead of reminders and ordinary counts. [attention-and-messaging.md](attention-and-messaging.md) owns the notice order, caps, and character budget.
 
-Hints are at-least-once notification intent, coalesced per Member and rediscovered on restart/resume. A consumed or ignored hint does not create another turn until a later relevant durable change or recovery. Runtime recovery, error thresholds, and the two UI recovery actions remain Host behavior; they do not create ledger authority beyond their documented operations.
+Hints are at-least-once notification intent, coalesced per Member and rediscovered on restart/resume.
+
+Delivery state is not per Member. Each lane's coverage and attempt count, the trusted read a startup staged, the read epoch a later result answers to, and every stage failure that stops an automatic retry belong to the address its Agent occupies: the Workspace key plus that exact Agent.
+
+One Member's two Workspaces therefore keep their own debt, and neither confirms, stops or rederives for the other. An address with no qualified execution presents nothing and keeps its own debt. A consumed or ignored hint does not create another turn until a later relevant durable change or recovery. Runtime recovery, error thresholds, and the two UI recovery actions remain Host behavior; they do not create ledger authority beyond their documented operations.
 
 Automatic recovery acts only on two conservatively matched error families — transient network failures and rate limiting — and counts consecutive `agent/error` occurrences per Member rather than wakeups or error text. Each of the first two occurrences schedules its own delayed wakeup, the third stands down and leaves the error with the operator, and a non-recoverable error cancels tracking outright. Only a clean turn end clears the count.
 
