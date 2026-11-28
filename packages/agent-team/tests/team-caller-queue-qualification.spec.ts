@@ -431,6 +431,51 @@ describe('Team caller queued qualification', () => {
     }
   })
 
+  it('Q2/generation: a private read waiting in the queue refuses when only the generation advanced', async () => {
+    // The contract is "capture the full expected Binding", not "re-ask whether the
+    // record is current": with the SAME Agent on the SAME Session and only the
+    // generation bumped, a re-ask answers "still current" and would let the queued
+    // read write a watermark the caller no longer holds the right to set.
+    const w = await queueWorld('q2-gen')
+    const expected = w.captureBindingBeforeCall()
+    const state = { released: false }
+    const hold = w.holdProjectUpdatePut()
+    const writers = w.watchWriters(state)
+    try {
+      const ahead = w.team.updateProject(w.projectUpdate(w.id('ahead-project'), 'held preceding update'))
+      await hold.entered
+      // toOtherSession = false: same Session, only expectedGeneration moves on.
+      // Enqueued, NOT awaited: it sits behind the held update, and awaiting it here
+      // would deadlock on that hold before the read ever reaches the queue.
+      const moved = w.ledger.replaceExecutionBinding({
+        requestId: requestId('q2-gen-move'), actor: agentTeamHostActor(),
+        memberId: expected.memberId, workspaceId: expected.workspaceId,
+        expectedSessionId: expected.currentSessionId, expectedGeneration: expected.generation,
+        sessionId: expected.currentSessionId as SessionIdBrand,
+      })
+      const read = w.observeActualLedgerRead(w.id('queue-read'))
+      const attempt = settles(w.readThread(w.id('queue-read')))
+      const reached = await Promise.race([
+        read.entered.then(() => 'entered'),
+        attempt.then(outcome => `settled-before-the-queue:${describeOutcome(outcome)}`),
+      ])
+      read.restore()
+      expect(reached, 'the read really entered the ledger queue before the window closed').toBe('entered')
+      state.released = true
+      hold.release()
+      await ahead
+      writers.restore()
+      expect((await moved).committed, 'the ahead generation bump committed behind the held update').toBe(true)
+      const outcome = await attempt
+      expect(outcome.kind, `the queued read refused instead of acknowledging (${describeOutcome(outcome)})`).toBe('threw')
+      expect(writers.putsFor(w.id('queue-read')), 'and it wrote no watermark and consumed no marker').toEqual([])
+    } finally {
+      writers.restore()
+      hold.release()
+      hold.restore()
+    }
+  })
+
   it('Q2/control: the same window with nothing changed lets the private read acknowledge', async () => {
     const w = await queueWorld('q2-none')
     const state = { released: false }
