@@ -29,21 +29,24 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   // Put the real Host into the stopped state the recovery path writes: the
   // per-stage stop the flush/recovery-read failures record, on a Member that
   // stays enabled and available.
-  const memberId = await page.evaluate(async () => {
-    const nodes = document.querySelectorAll('[data-agent-row]')
-    void nodes
-    return null
-  })
-  void memberId
-  const statuses = scaffold!.ctx.agentTeam.members() as unknown as ReadonlyArray<{ member: { memberId: string; handle: string; state: string } }>
+  const team = scaffold!.ctx.agentTeam
+  const statuses = team.members() as unknown as ReadonlyArray<{
+    member: { memberId: string; workspaceId: string; handle: string; state: string }
+  }>
   const stopped = statuses.find(entry => entry.member.handle === 'stopped-worker')!
-  const stops = scaffold!.ctx.agentTeam['notificationStops'] as Map<unknown, unknown>
-  stops.set(stopped.member.memberId, {
-    stages: {
-      delivery: undefined,
-      flush: { detail: 'flush confirmed no durability listener: queued notices are not durable', occurredAt: new Date().toISOString() },
-      'recovery-read': undefined,
-    },
+  // Drive the stop through the same write path the Host uses: a real flush
+  // verification ticket on this address. Writing the record's storage directly
+  // (the previous form) wrote past that path, so the row could be made to show a
+  // stop the Host would never have produced — the fixture proved the renderer,
+  // not the pipeline that feeds it.
+  const key = { memberId: stopped.member.memberId, workspaceId: stopped.member.workspaceId }
+  const owner = team['notificationOwnerFor'](key as never)
+  if (owner === undefined) throw new Error('the stopped-worker Member holds no qualified notification address to stop')
+  const ticket = team['notifications'].beginVerification(owner, 'flush')
+  if (ticket === undefined) throw new Error('the flush verification ticket was refused for the stopped-worker address')
+  ticket.fail({
+    detail: 'flush confirmed no durability listener: queued notices are not durable',
+    occurredAt: new Date().toISOString(),
   })
 
   // A trivial ledger change refetches the rows so the stopped Member renders

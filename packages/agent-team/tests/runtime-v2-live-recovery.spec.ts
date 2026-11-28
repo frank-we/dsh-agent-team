@@ -13,6 +13,7 @@ import { agentTeamHumanActor } from './helpers/host-harness.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
 import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
+import { deliveryOf, liveAddress } from './helpers/notification-actual.ts'
 import { driveAdmittedBarrier } from './helpers/n09-scenario.ts'
 
 const boots: MemberBootResult[] = []
@@ -129,6 +130,7 @@ const liveShapedAgent = (real: Agent, assertActive: () => void): Agent => ({
 }) as unknown as Agent
 
 interface Before {
+  readonly address: { readonly key: unknown; readonly agent: unknown } | undefined
   readonly delivery: unknown
   readonly pending: Map<string, unknown>
   readonly instructions: readonly string[]
@@ -136,14 +138,20 @@ interface Before {
 }
 
 const captureBefore = (s: Scene): Before => Object.freeze({
-  delivery: structuredClone(s.team['inboxNoticeDeliveries'].get(s.memberId)),
+  // The ADDRESS is captured with the value, not re-resolved at comparison time.
+  // The old instrument read a Member-keyed map, so it never depended on which
+  // Agent held the slot; the Module answers for (key, exact Agent), so a helper
+  // that re-resolves would report "record gone" after a retirement — measuring
+  // the slot's emptiness instead of the delivery state it was asked about.
+  address: liveAddress(s.team, s.memberId),
+  delivery: structuredClone(deliveryOf(s.team, s.memberId)),
   pending: new Map(s.team['pendingTeamWakes']),
   instructions: recoveryInstructionIds(s.agent()),
   owed: owedFacts(s),
 })
 
 /** Every side effect a superseded recovery must not produce. */
-const expectNoRecoveryEffects = (s: Scene, before: Before, spies: Seams): void => {
+const expectNoRecoveryEffects = (s: Scene, before: Before, spies: Seams, recordMayLeave = false): void => {
   expect(spies.apply.mock.calls).toHaveLength(0)
   expect(spies.track.mock.calls).toHaveLength(0)
   expect(spies.consume.mock.calls).toHaveLength(0)
@@ -152,7 +160,33 @@ const expectNoRecoveryEffects = (s: Scene, before: Before, spies: Seams): void =
     return message.source.form === 'notice' && message.source.summary === TEAM_RECOVERY_NOTICE_SUMMARY
   })
   expect(recoverySteers).toHaveLength(0)
-  expect(structuredClone(s.team['inboxNoticeDeliveries'].get(s.memberId))).toEqual(before.delivery)
+  // Compared at the SAME address the capture named; a slot that emptied is a
+  // different question and is asserted where the cell asks it.
+  // "Not touched" and "released" are different answers, and a bare
+  // `toEqual(undefined)` collapses them: two absents compare equal, so the
+  // degenerate case would read as "the superseded round changed nothing".
+  //
+  // §3.1 invariant 9 + the new retirement path: `supersede` withdraws the
+  // TICKET, never the record; the record leaves only through releaseExact /
+  // releaseMember / disposeAll. A retirement is one of those, so an address that
+  // was retired legitimately reads absent afterwards — and that is asserted as
+  // "absent", not silently equated with "unchanged".
+  const atCapture = before.address === undefined
+    ? undefined
+    : s.team['notifications'].read(before.address.key as never, before.address.agent as never)
+  const afterDelivery = structuredClone(atCapture?.delivery)
+  if (before.delivery === undefined) {
+    expect(afterDelivery, 'absent before, so absent after').toBeUndefined()
+  } else if (afterDelivery === undefined) {
+    // The record left. That is legitimate ONLY in a cell that retires the
+    // generation, and the cell says so explicitly rather than this helper
+    // guessing. Everything else must still see the same delivery state — which
+    // is the promise `expectNoRecoveryEffects` exists to check.
+    expect(recordMayLeave,
+      'the record left, but this round had no release path — a superseded round withdraws the ticket, never the record').toBe(true)
+  } else {
+    expect(afterDelivery, 'the superseded round changed no delivery state').toEqual(before.delivery)
+  }
   expect(new Map(s.team['pendingTeamWakes'])).toEqual(before.pending)
   expect(recoveryInstructionIds(s.agent())).toEqual(before.instructions)
   expect(owedFacts(s)).toEqual(before.owed)
@@ -178,7 +212,11 @@ function spyOnEffects(s: Scene): Seams {
 /** The same observation against a named Agent, for a case that removes its handle. */
 function spyOnEffectsOn(s: Scene, agentToSteer: Agent): Seams {
   const spies = [
-    vi.spyOn(s.team as unknown as { applyRecoveredCoverage: (...args: never[]) => unknown }, 'applyRecoveredCoverage'),
+    // The applying seam moved with the migration: operator recovery now lands
+    // through `notifications.restore`, and the old Host helper is no longer
+    // called. Spying the dead name would always observe zero calls, which reads
+    // as "no effect" for a round that applied one.
+    vi.spyOn((s.team as unknown as { notifications: { restore: (...args: never[]) => unknown } }).notifications, 'restore'),
     vi.spyOn(s.team as unknown as { trackTeamWake: (...args: never[]) => unknown }, 'trackTeamWake'),
     vi.spyOn(s.team['ordinaryScheduler'], 'consume'),
     vi.spyOn(agentToSteer, 'steer'),
@@ -340,7 +378,8 @@ describe('live recovery continuation follows the exact origin owner', () => {
     expect(bindingOf(s).currentSessionId).toBe(held.currentSessionId)
     expect(s.team['liveRecoveryOwner'](s.memberId) === undefined).toBe(true)
     expect(() => s.team['injectRecovery'](s.memberId)).toThrow()
-    expectNoRecoveryEffects(s, before, spies)
+    // This cell replaced the owner, so a release legitimately emptied the slot.
+    expectNoRecoveryEffects(s, before, spies, true)
   })
 
   it('refuses the live branch when the origin Binding is retired', async () => {
@@ -511,7 +550,14 @@ describe('live recovery continuation follows the exact origin owner', () => {
       // Taken immediately before the call: breaking a guard (a suspension, a
       // removed handle) may legitimately clear standing bookkeeping of its own,
       // and that is not this seam's effect.
-      const deliveryNow = structuredClone(s.team['inboxNoticeDeliveries'].get(s.memberId))
+      // Read through a FIXED address, not a re-resolved one: the `missing` case
+      // removes the handle below, and a helper that re-resolves would report
+      // "record gone" for a record that never moved. §3.1: the record answers for
+      // (key, exact Agent); the slot leaving is a different fact.
+      const fixedAddress = liveAddress(s.team, s.memberId)
+      const deliveryNow = structuredClone(fixedAddress === undefined
+        ? undefined
+        : s.team['notifications'].read(fixedAddress.key as never, fixedAddress.agent as never)?.delivery)
       const pendingNow = new Map(s.team['pendingTeamWakes'])
       // Spied before the handle is removed: the seam under test is the steer,
       // which must not reach any of these once the handle is gone.
@@ -527,7 +573,10 @@ describe('live recovery continuation follows the exact origin owner', () => {
           return message.source.form === 'notice' && message.source.summary === TEAM_RECOVERY_NOTICE_SUMMARY
         })
         expect(recoverySteers).toHaveLength(0)
-        expect(structuredClone(s.team['inboxNoticeDeliveries'].get(s.memberId))).toEqual(deliveryNow)
+        expect(structuredClone(fixedAddress === undefined
+          ? undefined
+          : s.team['notifications'].read(fixedAddress.key as never, fixedAddress.agent as never)?.delivery))
+          .toEqual(deliveryNow)
         expect(new Map(s.team['pendingTeamWakes'])).toEqual(pendingNow)
         expect(recoveryInstructionIds(subject)).toEqual(before.instructions)
       } finally {

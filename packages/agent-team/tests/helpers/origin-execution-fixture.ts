@@ -35,6 +35,12 @@ export function originExecutionFixture(team: AgentTeam, memberId: AgentTeamMembe
       const current = team['executionOwners'].lookup(key)?.handle
       if (current !== undefined) team['executionOwners'].removeExact(key, current)
       team['executionOwners'].install(key, handle)
+      // The notification record is published WITH the execution — activation
+      // installs both at the same point (see the Host's activation step). A
+      // fixture that installs the handle alone leaves the address with no
+      // record, and every read then answers "not this address" — which looks
+      // like a product decision rather than a missing fixture step.
+      team['notifications'].install(key, handle.agent)
     },
     remove: () => {
       // The exact handle, never the key alone: a successor may already hold this

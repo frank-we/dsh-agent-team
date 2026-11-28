@@ -13,6 +13,7 @@ import AgentTeam from '../src/index.ts'
 import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
 import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
+import { actualOf, deliveryOf, snapshotOf, stopOf } from './helpers/notification-actual.ts'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
 import { planInboxDelivery } from '../src/inbox-delivery.ts'
 import { deliveryBatchId } from '../src/notification-lanes.ts'
@@ -166,7 +167,6 @@ describe('post-commit delivery', () => {
       threadRef: sent.thread.threadRef, body: `@${member.handle} following up`, baseRevision: sent.thread.revision })
     expect(second.kind).toBe('committed')
     if (second.kind !== 'committed') return
-    console.log('PCD stops', JSON.stringify([...ctx.agentTeam['notificationStops'].entries()].map(([id, stop]) => ({ id, stages: stop.stages }))))
     expect(state.calls).toHaveLength(0)
     const stopped = lines(debug).find(line => line.includes('automatic notification retry is stopped'))
     expect(stopped).toBeDefined()
@@ -233,8 +233,8 @@ describe('post-commit delivery', () => {
     expect(await ordinary).toBe('confirmed')
     gates[0]!.resolve(false)
     expect(await timely).toBe('stopped')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(true)
-    const detail = JSON.stringify(team.notificationStops.get(member.memberId as never))
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(true)
+    const detail = JSON.stringify(snapshotOf(team as never, member.memberId as never as never)?.stop)
     expect(detail).toContain('no durability listener')
 
     // The timely lane's own re-verification clears it.
@@ -242,7 +242,7 @@ describe('post-commit delivery', () => {
     await new Promise(resolve => setTimeout(resolve, 5))
     gates[2]!.resolve(true)
     expect(await retry).toBe('confirmed')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(false)
   })
 
   it('a late stored-read failure never rebuilds a stop a newer read already cleared', async () => {
@@ -288,15 +288,15 @@ describe('post-commit delivery', () => {
     }
     const first = await team.recoverNotificationBookkeeping(member, agent)
     expect(typeof first === 'object' && first.kind).toBe('blocked')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(true)
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(true)
     const older = team.recoverNotificationBookkeeping(member, agent) // hangs on the second read
     await new Promise(resolve => setTimeout(resolve, 5))
     const newer = team.recoverNotificationBookkeeping(member, agent)
     expect((await newer as { kind: string }).kind).toBe('confirmed')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(false)
     answers[0]!({ ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } })
     expect(await older).toBe('superseded')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(false)
   })
 
   it('re-seeds the trusted source omission debt as undelivered, so a restart re-presents the debt instead of covering it', async () => {
@@ -335,8 +335,17 @@ describe('post-commit delivery', () => {
     })
     const batch = deliveryBatchId(plan.delivered)
     const firstRef = (seamCalls[0]!.source as unknown as { teamFacts?: { factRefs?: readonly string[] } }).teamFacts?.factRefs ?? []
-    ctx.agentTeam['recoveredNotificationBatches'].set(member.memberId, { timely: batch })
-    ctx.agentTeam['recoveredNotificationSources'].set(member.memberId, {
+    // NOT migrated: `read()` exposes delivery, attempts and stop — it does NOT
+    // expose the staged startup batches, and there is no public seeder. Seeding
+    // them here therefore still reaches deleted storage and fails loudly, which
+    // is the honest signal until the migration decides how staging is written
+    // (restore(owner, OwnedRead, 'startup') needs a genuine read-ticket product).
+    const staging = ctx.agentTeam as unknown as {
+      recoveredNotificationBatches: Map<string, unknown>
+      recoveredNotificationSources: Map<string, unknown>
+    }
+    staging.recoveredNotificationBatches.set(member.memberId, { timely: batch })
+    staging.recoveredNotificationSources.set(member.memberId, {
       timely: { lane: 'timely', batch, hintCutoff: started.thread.revision, factRefs: [...firstRef], omissions: [] },
     })
     // The re-derivation: the second mention is debt, so the restart presents
@@ -455,8 +464,13 @@ describe('post-commit delivery', () => {
     const retired = members[0]!
     const replacement = wakeSeam()
     replacement.state.fail = false
+    // The Host's own order: the outgoing session's release happens with its
+    // disposal, and the successor's record is published with its activation. This
+    // cell has to mirror that order — releasing AFTER installing would wipe the
+    // record it just created, and the successor would read "no record for this
+    // address" for a reason the product never produces.
+    team['notifications'].releaseMember(retired.member.memberId)
     originExecutionFixture(team, retired.member.memberId).inject({ agent: replacement.agent, dispose: async () => {} })
-    team['clearMemberNotificationState'](retired.member.memberId)
     team['notifyMember'](replacement.agent, { kind: 'activation', previousSessionId: retired.agent.id })
     await vi.waitFor(() => expect(team['notificationEffectTails'].size).toBe(0))
     expect(retired.state.calls).toHaveLength(0)
@@ -489,7 +503,7 @@ describe('post-commit delivery', () => {
     }
     const delivered = state.calls.length
     expect(delivered).toBe(9)
-    const delivery = ctx.agentTeam['inboxNoticeDeliveries'].get(member.memberId)
+    const delivery = deliveryOf(ctx.agentTeam, member.memberId)
     expect(delivery?.timely?.covered).not.toBe('')
     expect(delivery?.timely?.undelivered.length).toBeGreaterThan(0)
 
@@ -519,11 +533,11 @@ describe('post-commit delivery', () => {
     expect(snapshot).toEqual({ threads: ledger.notificationFacts(member.memberId), main: ledger.mainNotificationFacts(member.memberId) })
     expect(ledger['notificationReadSet']).toBeUndefined()
     const plan = team['inboxDeliveryPlan'](snapshot.threads, snapshot.main)
-    const delivery = structuredClone(team['inboxNoticeDeliveries'].get(member.memberId))
+    const delivery = structuredClone(deliveryOf(team, member.memberId))
     const planned = team['notificationText'](agent, snapshot.threads, member.memberId, snapshot.main, plan)
     expect(planned).toEqual(team['notificationText'](agent, snapshot.threads, member.memberId, snapshot.main))
     expect(planned.undelivered.length).toBeGreaterThan(0)
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)).toEqual(delivery)
+    expect(deliveryOf(team, member.memberId)).toEqual(delivery)
 
     const facts = vi.spyOn(ledger, 'notificationFacts').mockImplementationOnce(() => { throw new Error('snapshot failure') })
     expect(() => ledger.notificationSnapshot(member.memberId)).toThrow('snapshot failure')
@@ -553,17 +567,17 @@ describe('post-commit delivery', () => {
     capture(agent)
     const checkpoints: unknown[] = []
     const checkpoint = (label: string): void => {
-      const delivery = team['inboxNoticeDeliveries'].get(member.memberId)
+      const delivery = deliveryOf(team, member.memberId)
       checkpoints.push({ label, events: structuredClone(events), delivery: structuredClone(delivery) })
     }
     for (let index = 0; index < 9; index += 1) await team.startThread({ kind: 'discussion', requestId: requestId(`equivalence-thread-${index}`), workspaceId: alpha,
       projectRef: project.project.projectRef, body: `@${member.handle} item ${index}` })
     checkpoint('truncated')
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)?.timely?.undelivered.length).toBeGreaterThan(0)
+    expect(deliveryOf(team, member.memberId)?.timely?.undelivered.length).toBeGreaterThan(0)
     seam.state.fail = true
     await team.postMainMessage({ requestId: requestId('equivalence-failure'), workspaceId: alpha,
       projectRef: project.project.projectRef, body: `@${member.handle} main update` })
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)?.timely?.covered).toBe('')
+    expect(deliveryOf(team, member.memberId)?.timely?.covered).toBe('')
     checkpoint('steer-failure')
     seam.state.fail = false
     // A stopped Member's automatic retry is off: a running edge stands down,
@@ -589,11 +603,11 @@ describe('post-commit delivery', () => {
     checkpoint('replacement-activation')
     const first = team['ledger']!.notificationFacts(member.memberId)[0]!.item.thread
     await team.readThreadForAgent(agent, { requestId: requestId('equivalence-read'), workspaceId: alpha, threadRef: first.threadRef })
-    const attemptsBeforeRunning = team['inboxNoticeDeliveries'].get(member.memberId)!.timely!.attempt
+    const attemptsBeforeRunning = deliveryOf(team, member.memberId)!.timely!.attempt
     const eventsBeforeRunning = events.length
     team['notifyMember'](agent, { kind: 'running' })
     checkpoint('read-then-running')
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)!.timely!.attempt).toBe(attemptsBeforeRunning + 1)
+    expect(deliveryOf(team, member.memberId)!.timely!.attempt).toBe(attemptsBeforeRunning + 1)
     expect(events).toHaveLength(eventsBeforeRunning + 1)
     expect(events.length).toBeGreaterThan(before)
     const carried = createUserMessage({ content: [{ type: 'text', text: 'Carried user input' }], source: { kind: 'user' } })
