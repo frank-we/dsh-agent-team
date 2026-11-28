@@ -5,7 +5,10 @@ import { TeamStateDot } from './TeamStateDot.tsx'
 import type { TeamStateDotState } from './TeamStateDot.tsx'
 import css from './presence.module.css'
 
-export function presenceLabel(status: AgentTeamClientMemberStatus, t: TeamSidebarProps['t']): string {
+/** The narrow shape a row's dot needs: the address's presence and its own diagnostic, from either a status or a view. */
+export type PresenceFacts = Pick<AgentTeamClientMemberStatus, 'presence' | 'diagnostic'>
+
+export function presenceLabel(status: PresenceFacts, t: TeamSidebarProps['t']): string {
   const label = status.presence === 'available' ? t('statusAvailable')
     : status.presence === 'working' ? t('statusWorking')
       : status.presence === 'error' ? t('statusError') : t('statusUnavailable')
@@ -18,16 +21,16 @@ export function diagnosticText(status: Pick<AgentTeamClientMemberStatus, 'diagno
   return diagnostic.location === undefined ? diagnostic.detail : `${diagnostic.detail} (${diagnostic.location.path})`
 }
 
-export function restartOffered(status: AgentTeamClientMemberStatus): boolean {
+export function restartOffered(status: PresenceFacts): boolean {
   return status.diagnostic?.class !== 'rollover'
 }
 
-export function presenceDotState(presence: AgentTeamClientMemberStatus['presence']): TeamStateDotState {
+export function presenceDotState(presence: PresenceFacts['presence']): TeamStateDotState {
   return presence === 'available' ? 'done' : presence === 'working' ? 'ongoing' : presence === 'error' ? 'error' : 'quiet'
 }
 
 export function TeamPresenceDot({ status, t }: {
-  readonly status: AgentTeamClientMemberStatus
+  readonly status: PresenceFacts
   readonly t: TeamSidebarProps['t']
 }) {
   const label = presenceLabel(status, t)

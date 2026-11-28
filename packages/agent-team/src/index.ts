@@ -54,6 +54,7 @@ import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset
 import { ToolSourcePool } from './tool-source-pool.ts'
 import { WorkspaceExecutionOwners, type WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import { ExecutionDiagnostics, type ExecutionDiagnosticSlots } from './execution-diagnostics.ts'
+import { projectWorkspaceExecution } from './workspace-execution-status.ts'
 import { TEAM_TOOL_SOURCE_ROWS } from './tool-source-rows.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
 import { HostMemoryDelegation, createHostMemoryQualification } from './memory-host/delegation.ts'
@@ -144,6 +145,7 @@ import type {
   AgentTeamControlReadResult,
   AgentTeamClaimResult,
   AgentTeamClientMemberSession,
+  AgentTeamClientExecutionStatus,
   AgentTeamClientMemberStatus,
   AgentTeamAttachmentId,
   AgentTeamModelSelection,
@@ -1575,8 +1577,39 @@ export default class AgentTeam extends TypertRemoteService {
       .filter(status => request.workspaceId === undefined || ledger.participatesIn(status.member.memberId, request.workspaceId))
       .map(({ member: { privateMemoryPath: _privateMemoryPath, ...member }, ...status }) => {
         const workspaceIds = ledger.workspacesOf(member.memberId)
-        return Object.freeze({ ...status, member: Object.freeze(member), workspaceIds, sessions: this.memberSessionsOf(member.memberId, workspaceIds) })
+        // A read that named a Workspace must answer for that Workspace; a global roster read keeps the origin aggregate
+        // and omits the field, so absence never has to be guessed as "not started".
+        const execution = request.workspaceId === undefined ? undefined : this.executionStatusFor(member.memberId, request.workspaceId)
+        return Object.freeze({
+          ...status,
+          member: Object.freeze(member),
+          workspaceIds,
+          sessions: this.memberSessionsOf(member.memberId, workspaceIds),
+          ...(execution === undefined ? {} : { execution }),
+        })
       })
+  }
+
+  /**
+   * One Member's execution in one Workspace, read from that address only: its Binding, the exact Agent it holds, and the
+   * diagnostics filed under the same key. Nothing here consults the origin aggregate, because a Member running in A
+   * says nothing about whether B has started.
+   */
+  private executionStatusFor(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamClientExecutionStatus {
+    const key: WorkspaceExecutionKey = { memberId, workspaceId }
+    const ledger = this.requireLedger()
+    const binding = ledger.executionBindingOf(memberId, workspaceId)
+    const actual = this.actualExecutionAgentAt(key)
+    const held = this.executionOwners.lookup(key)?.handle
+    return projectWorkspaceExecution({
+      workspaceId,
+      memberState: ledger.getMember(memberId)?.state ?? 'inactive',
+      binding,
+      actualStatus: actual?.status,
+      // The live handle still running the Session this Binding replaced: a swap in progress, not a missing Agent.
+      rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
+      diagnostics: this.diagnostics.read(key),
+    })
   }
 
   private memberSessionsOf(memberId: AgentTeamMemberId, workspaceIds: readonly WorkspaceId[]): readonly AgentTeamClientMemberSession[] {
@@ -2183,6 +2216,26 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private actualExecutionAgent(key: WorkspaceExecutionKey): Agent | undefined {
     const handle = this.executionHandleFor(key)
+    if (handle === undefined || this.retiringAgents.has(handle.agent)) return undefined
+    if (this.requireLedger().getMember(key.memberId)?.state !== 'enabled') return undefined
+    try {
+      handle.agent.ctx.fiber.assertActive()
+    } catch {
+      return undefined
+    }
+    return this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, handle.agent.session.id) === undefined
+      ? undefined
+      : handle.agent
+  }
+
+  /**
+   * The Agent one address may report as its actual execution, read at that address. The origin-only Adapter above
+   * answers nothing for any other Workspace, so a per-address read must come from the key itself — borrowing the origin
+   * answer would be exactly the cross-address guess this projection removes. Same qualification: enabled Member, live
+   * fiber, not retiring, and a handle whose own Session is still that address's current active Binding.
+   */
+  private actualExecutionAgentAt(key: WorkspaceExecutionKey): Agent | undefined {
+    const handle = this.executionOwners.lookup(key)?.handle
     if (handle === undefined || this.retiringAgents.has(handle.agent)) return undefined
     if (this.requireLedger().getMember(key.memberId)?.state !== 'enabled') return undefined
     try {

@@ -9,6 +9,7 @@ import type {
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlayOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
+import { memberExecutionView, type MemberExecutionView } from './memberExecution.ts'
 import { TeamMemberIdentity } from './TeamMemberRow.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
 import { moveSidebarItem, useSidebarOrder } from './sidebar-order.ts'
@@ -67,8 +68,8 @@ function sessionFor(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceI
  * Session names its Workspace only when that Workspace holds a Binding here. Without both links the row stays silent
  * about location rather than guessing one, because naming the wrong Workspace is the same defect this card removes.
  */
-function failureLocationNote(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId, t: TeamSidebarProps['t']): string | undefined {
-  const failedSessionId = status.diagnostic?.sessionId
+function failureLocationNote(status: AgentTeamClientMemberStatus, view: MemberExecutionView, workspaceId: WorkspaceId, t: TeamSidebarProps['t']): string | undefined {
+  const failedSessionId = view.diagnostic?.sessionId
   if (failedSessionId === undefined) return undefined
   const holder = status.sessions.find(session => session.sessionId === failedSessionId)
   return holder === undefined || holder.workspaceId === workspaceId ? undefined : t('diagnosticOtherWorkspaceSession')
@@ -124,7 +125,10 @@ function useMemberSessionFollow(
         follows.current.set(memberId, now === undefined ? { kind: 'idle' } : { kind: 'pending', previousSessionId: seat, nextSessionId: now })
       }
       const follow = follows.current.get(memberId)
-      if (follow?.kind === 'pending' && follow.nextSessionId !== undefined && follow.nextSessionId === now && status.availability === 'active') {
+      // Only the seat's own address may steer it, so the follow waits for that address to report itself active; the
+      // origin aggregate would let a Session elsewhere look ready and drag a seat that is not in it.
+      const seatActive = memberExecutionView(status, seatWorkspaceId).availability === 'active'
+      if (follow?.kind === 'pending' && follow.nextSessionId !== undefined && follow.nextSessionId === now && seatActive) {
         follows.current.set(memberId, { kind: 'followed', nextSessionId: follow.nextSessionId })
         if (seat === follow.previousSessionId) openRef.current(follow.nextSessionId)
       }
@@ -373,6 +377,11 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   const intentId = useRef<ReturnType<typeof mintRequestId>>()
   /** The flight this row is observing, so a late settlement only writes to the window that is still looking. */
   const observedFlight = useRef<DepartureFlight>()
+  /**
+   * The row draws one Member in one Workspace: the shared view composes the global lifecycle, this address's own
+   * projection and this address's Session, so the dot, the menu and the open action cannot disagree.
+   */
+  const view = memberExecutionView(status, workspaceId)
   const withdrawing = workspaceId !== status.member.workspaceId
   const departureKey = withdrawing
     ? withdrawKey({ workspaceId, memberId: status.member.memberId })
@@ -416,7 +425,8 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
     try {
       const result = await recoverMember({
         requestId: mintRequestId(),
-        workspaceId: status.member.workspaceId,
+        // The address this row draws: recovering A's Session while the reader looks at B would repair the wrong one.
+        workspaceId,
         memberId: status.member.memberId,
       })
       await onUpdated()
@@ -431,8 +441,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       setRowAlert(undefined)
       // A page opened while the Member was down predates the live Session;
       // re-selecting is a no-op when already bound and rebinds when stale.
-      const session = sessionFor(status, workspaceId)?.sessionId
-      if (current === true && session !== undefined) openMemberSession(session)
+      if (current === true && view.openable && view.sessionId !== undefined) openMemberSession(view.sessionId)
     } catch (cause) {
       setRowAlert(t('restartFailed', { message: cause instanceof Error ? cause.message : String(cause) }))
     }
@@ -489,9 +498,9 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   // A Workspace this Member has not started has no Session to open, and the row says so instead of offering an action
   // that cannot resolve. Disabling the button would not be honest either: the row styles show no disabled shape, so a
   // refused click would look exactly like a working one.
-  const sessionId = sessionFor(status, workspaceId)?.sessionId
+  const sessionId = view.sessionId
   // The failure keeps its line whether or not this Workspace has a Session; the missing Session is a second, later fact.
-  const locationNote = failureLocationNote(status, workspaceId, t)
+  const locationNote = failureLocationNote(status, view, workspaceId, t)
   const notes = [
     ...(locationNote === undefined ? [] : [locationNote]),
     ...(sessionId === undefined ? [t('agentNotStartedHere')] : []),
@@ -501,23 +510,23 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || undefined} {...(sessionId === undefined ? { 'data-not-started': '' } : {})}>
         {sessionId === undefined
           ? <div className={`${css.agentSelect} ${css.agentNotStarted}`}>
-            <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} note={notes} t={t} />
+            <TeamMemberIdentity status={status} presence={view} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} note={notes} t={t} />
           </div>
-          : <button type="button" className={css.agentSelect} aria-label={t('openAgentSession', { name: status.member.handle })} aria-current={current ? 'page' : undefined} disabled={status.availability !== 'active'} onClick={() => {
+          : <button type="button" className={css.agentSelect} aria-label={t('openAgentSession', { name: status.member.handle })} aria-current={current ? 'page' : undefined} disabled={view.availability !== 'active'} onClick={() => {
             openMemberSession(sessionId, message => {
               setRowAlert(t('openAgentSessionFailed', { name: status.member.handle.replace(/^@/, ''), message }))
             })
           }}>
-            <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} {...(notes.length === 0 ? {} : { note: notes })} t={t} />
+            <TeamMemberIdentity status={status} presence={view} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} {...(notes.length === 0 ? {} : { note: notes })} t={t} />
           </button>}
         <span className={css.rowMenu}>
           <TeamRowMenu
             label={t('actionsAgent', { name: status.member.handle })}
             items={[
               { id: 'edit', label: t('editAgent'), icon: <IconEditOutlineRegular /> },
-              ...((status.presence === 'error' || status.diagnostic?.class === 'notification-stopped')
+              ...((view.presence === 'error' || view.diagnostic?.class === 'notification-stopped')
                 ? [{ id: 'resume', label: t('resumeAgent'), icon: <IconPlayOutlineRegular /> }] : []),
-              ...(status.availability === 'unavailable' && restartOffered(status) ? [{ id: 'restart', label: t('restartAgent'), icon: <IconRefreshOutlineRegular /> }] : []),
+              ...(view.availability === 'unavailable' && restartOffered(view) ? [{ id: 'restart', label: t('restartAgent'), icon: <IconRefreshOutlineRegular /> }] : []),
               { id: 'archive', label: t(withdrawing ? 'withdrawAgent' : 'archiveAgent'), icon: <IconArchiveOutlineRegular size={16} />, danger: true },
             ]}
             onSelect={(id) => {

@@ -285,8 +285,15 @@ export const rosterProjectName = (
  * this: `member.sessionId` names one Session only, so a Session starting in another Workspace would leave the key
  * unchanged and the cached lookup would keep answering from the state before it existed.
  */
-export const rosterSessionKey = (status: AgentTeamClientMemberStatus): string =>
-  status.sessions.map(session => `${session.workspaceId}:${session.sessionId ?? ''}:${session.state}:${session.started}`).join('|')
+export const rosterSessionKey = (status: AgentTeamClientMemberStatus): string => {
+  const sessions = status.sessions.map(session => `${session.workspaceId}:${session.sessionId ?? ''}:${session.state}:${session.started}`).join('|')
+  // The address's own projection changes openability without changing any Session row (a pause, a failure, a lost
+  // actual Agent), so a memo keyed on roster content must carry it or the chip keeps answering from before it.
+  const execution = status.execution === undefined
+    ? ''
+    : `#${status.execution.workspaceId}:${status.execution.availability}:${status.execution.presence}:${status.execution.diagnostic?.class ?? ''}`
+  return sessions + execution
+}
 
 /**
  * Undefined when nobody on the roster answers to it. The Human resolves to a handle with no session, never a link.
@@ -307,7 +314,10 @@ export const rosterMember = (
   if (hit === undefined) return undefined
   // A Workspace with no Session has nothing to open, so the chip stays plain text rather than a dead link.
   const sessionId = hit.sessions.find(session => session.workspaceId === workspaceId)?.sessionId
-  const openable = hit.availability === 'active' && sessionId !== undefined
+  // A projection that names another Workspace is not this chip's answer; a roster read that carries none (the global
+  // catalog) keeps the origin aggregate it was loaded with.
+  const scoped = hit.execution === undefined || hit.execution.workspaceId === workspaceId ? hit.execution : undefined
+  const openable = hit.availability === 'active' && (scoped === undefined || scoped.availability === 'active') && sessionId !== undefined
   return {
     memberId: hit.member.memberId,
     handle: hit.member.handle.replace(/^@/, ''),

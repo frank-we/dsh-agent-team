@@ -57,6 +57,12 @@ A successful refresh swaps the whole snapshot and returns to the first page; lat
 
 The Member tool editor calls `memberToolOptions` and `submitMemberToolSelection` directly through generated Remote, outside the query cache: tokens belong to this Host instance. Workspace changes trigger rereads; tokens and re-confirmation stay in the dialog draft, never browser storage. See [Host authority](host-authority.md#member-capabilities-and-skills) for authorization and [the component](../frontend-design/components.md#member-tool-editor) for interaction.
 
+A roster read that names a Workspace carries each Member's `execution` for that address; a global catalog read omits it and keeps the origin aggregate.
+
+The Client composes the two once, in one view helper shared by the Agent row and the reference chip. The Member's own lifecycle state decides identity and global actions; the address's projection decides the dot, the failure line and whether its Session may be opened.
+
+A projection naming another Workspace is no answer for this one, never a reason to fall back to the aggregate. Opening and recovering send the Workspace being drawn, and a rollover is followed only once the seat's own address reports itself active.
+
 The Team sidebar keeps Projects/Agents ordering as a browser-only `localStorage` preference, merged over Remote defaults.
 
 An embedded Member Session uses the shipped composer unmodified: the Team registers no member-session composer surface — no seat shadow, no trigger sources, no dock strip. rc.1 moved the trigger-menu overlay into `conversation.composer.bar`'s children, where a shadowing entry would inherit — and strand — the overlay. The Team's own command/member reference entry points carried no irreplaceable value over the shipped vocabulary, so they were removed together.
