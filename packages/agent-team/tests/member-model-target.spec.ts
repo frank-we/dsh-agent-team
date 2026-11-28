@@ -59,11 +59,42 @@ const kindOf = (result: AgentTeamSubmitMemberModelTargetResult): string => resul
 const ledgerOf = (team: Boot['team']): AgentTeamLedger =>
   (team as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
 
-/** The live selection refs the Host keeps per Member, for fault-window injection. */
-const selectionsOf = (boot: Boot): Map<AgentTeamMemberId, { current: AgentTeamModelSelection | undefined; assembled: AgentTeamModelSelection | undefined }> =>
-  (boot.team as unknown as {
-    modelSelections: Map<AgentTeamMemberId, { current: AgentTeamModelSelection | undefined; assembled: AgentTeamModelSelection | undefined }>
-  }).modelSelections
+interface LiveModelRefs {
+  current: AgentTeamModelSelection | undefined
+  assembled: AgentTeamModelSelection | undefined
+}
+interface ExecutionModelPort {
+  read(key: { memberId: AgentTeamMemberId; workspaceId: WorkspaceId }, agent: unknown): { readonly selection?: LiveModelRefs; readonly admission?: unknown } | undefined
+  forgetExact(key: { memberId: AgentTeamMemberId; workspaceId: WorkspaceId }, agent: unknown): void
+  install(key: { memberId: AgentTeamMemberId; workspaceId: WorkspaceId }, agent: unknown, value: { admission: unknown }): unknown
+}
+
+/** The address-owned model registry the Host keeps, for fault-window injection. */
+const executionModelsOf = (team: Boot['team']): ExecutionModelPort =>
+  (team as unknown as { executionModels: ExecutionModelPort }).executionModels
+
+/** The live Agent this Member's address runs, located through the public registry. */
+const liveAgentOf = (boot: Boot, memberId: AgentTeamMemberId): unknown => {
+  const status = boot.team.members().find(item => item.member.memberId === memberId)!
+  return boot.harness.ctx.agents.get(status.member.sessionId)!
+}
+
+/** One address's live selection reference. */
+const selectionRefOf = (boot: Boot, memberId: AgentTeamMemberId): LiveModelRefs =>
+  executionModelsOf(boot.team).read({ memberId, workspaceId: boot.harness.workspaceId }, liveAgentOf(boot, memberId))!.selection!
+
+/**
+ * Drop just this address's selection while its admission keeps working — the
+ * same observable state the old Member-keyed slot produced by deleting its key.
+ */
+const forgetSelectionOf = (boot: Boot, memberId: AgentTeamMemberId): void => {
+  const key = { memberId, workspaceId: boot.harness.workspaceId }
+  const agent = liveAgentOf(boot, memberId)
+  const models = executionModelsOf(boot.team)
+  const held = models.read(key, agent)
+  models.forgetExact(key, agent)
+  if (held?.admission !== undefined) models.install(key, agent, { admission: held.admission })
+}
 
 describe('M04: the edit entry accepts a durable model target', () => {
   it('accepts atomically, writes the echo, and leaves the application pending with no model call', async () => {
@@ -275,7 +306,7 @@ describe('M04: the echo tri-state separates the fault windows', () => {
 
     // Simulate the refused echo write: a live session whose selection the echo
     // never reached. The read derives the failure; nothing rolls back.
-    selectionsOf({ harness, adapter: undefined as never, team }).get(memberId)!.current = selection('stale-selection')
+    selectionRefOf({ harness, adapter: undefined as never, team }, memberId).current = selection('stale-selection')
     const failed = team.memberModelTarget({ memberId, workspaceId })
     expect(failed.echo).toMatchObject({ kind: 'failed', code: 'selection-echo-refused' })
     expect(failed.target).toEqual(selection('echoed-model'))
@@ -301,7 +332,7 @@ describe('M04: the echo tri-state separates the fault windows', () => {
       model: selection('pending-model'), expectedTargetVersion: version(0),
     })
     // No live binding: the echo is not knowable and rebuilds at activation.
-    selectionsOf({ harness, adapter: undefined as never, team }).delete(memberId)
+    forgetSelectionOf({ harness, adapter: undefined as never, team }, memberId)
     const read = team.memberModelTarget({ memberId, workspaceId })
     expect(read.echo.kind).toBe('pending')
     expect(read.target).toEqual(selection('pending-model'))
@@ -317,11 +348,11 @@ describe('M04: the echo tri-state separates the fault windows', () => {
       requestId: requestId('m05-applied-1'), memberId,
       model: selection('real-model'), expectedTargetVersion: version(0),
     })
-    const selections = selectionsOf({ harness, adapter: undefined as never, team })
+    const live = selectionRefOf({ harness, adapter: undefined as never, team }, memberId)
     // M05 strengthened the proof: an assembled snapshot alone proves nothing —
     // only a real ordinary request's durable header route, taken under the
     // accepted version, does. A poke without a real request stays pending.
-    selections.get(memberId)!.assembled = selection('real-model')
+    live.assembled = selection('real-model')
     const poked = team.memberModelTarget({ memberId, workspaceId })
     expect(poked.application.kind).toBe('pending')
 

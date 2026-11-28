@@ -246,7 +246,7 @@ export type AgentTeamMemberModelSubmitRejection =
   | 'member-not-enabled'
   | 'invalid-request'
 
-/** Read the current model target projection of one Member: the accepted target, its version, and the derived echo and application states. */
+/** Read one Member's model target projection at one Workspace: the Member-wide target and version, and the actuals that address's execution proves. */
 export interface AgentTeamMemberModelTargetRequest {
   readonly memberId: AgentTeamMemberId
   readonly workspaceId: WorkspaceId
@@ -257,11 +257,11 @@ export interface AgentTeamMemberModelTargetResult {
   readonly target: AgentTeamMemberModelIntent
   /** Monotonic version of the accepted target; 0 means none has been accepted yet. */
   readonly targetVersion: AgentTeamTargetVersion
-  /** Echo of the target onto the Member's current Session binding; see AgentTeamMemberModelEchoState. */
+  /** Echo onto the live selection of the execution in the requested Workspace; `pending` where none exists. */
   readonly echo: AgentTeamMemberModelEchoState
-  /** How the target has been applied; see AgentTeamMemberModelApplicationState. */
+  /** How the target was applied at that address; see AgentTeamMemberModelApplicationState. */
   readonly application: AgentTeamMemberModelApplicationState
-  /** Route of the last real ordinary request, proven from the live Session; `null` when none is provable. Never the selection read. */
+  /** Route of the last real ordinary request at that address, proven from its Session; `null` when none is provable. Never the selection read. */
   readonly lastActual: AgentTeamMemberModelRoute | null
 }
 

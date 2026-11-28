@@ -606,6 +606,8 @@ interface Projection {
 /** One route admission attempt as the fold currently derives it from the operations seen. */
 interface RouteAttemptFoldState {
   readonly attempt: AgentTeamRouteAttempt
+  /** The Workspace the prepared operation recorded: only that address may read this history back. */
+  readonly workspaceId: WorkspaceId
   readonly phase: 'first' | 'same' | 'effort-only' | 'migration'
   readonly sessionCutoffSeq: number
   readonly turn: number
@@ -6075,6 +6077,7 @@ export class AgentTeamLedger {
       // attempt's phase, cutoff, and pending input identities ride along.
       target.routeAttempts.set(operation.data.attempt.attemptId, {
         attempt: operation.data.attempt,
+        workspaceId: operation.data.workspaceId,
         phase: operation.data.phase,
         sessionCutoffSeq: operation.data.sessionCutoffSeq,
         turn: operation.data.turn,
