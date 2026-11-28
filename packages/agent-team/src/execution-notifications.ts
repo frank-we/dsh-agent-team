@@ -303,7 +303,7 @@ export class ExecutionNotifications {
     return Object.freeze({
       delivery: record.delivery === undefined ? undefined : freezeDelivery(record.delivery),
       attempts: Object.freeze({ ...record.attempts }),
-      stop: record.stop,
+      stop: record.stop === undefined ? undefined : freezeStop(record.stop),
     })
   }
 
@@ -875,11 +875,38 @@ export class ExecutionNotifications {
   }
 }
 
-/** One delivery record frozen down to its lane states: a reader never shares a mutable inner object. */
+/**
+ * One lane state as its own value: the undelivered lists are copied, so a
+ * reader that keeps this never sees a later attempt change it. Freezing alone
+ * only forbids writes; it does not detach what the record still owns.
+ */
+function freezeLane(state: LaneDeliveryState): LaneDeliveryState {
+  return Object.freeze({
+    covered: state.covered,
+    attempt: state.attempt,
+    undelivered: Object.freeze([...state.undelivered]),
+    ...(state.undeliveredMain === undefined
+      ? {}
+      : { undeliveredMain: Object.freeze(state.undeliveredMain.map(entry => Object.freeze({ projectRef: entry.projectRef, sequences: Object.freeze([...entry.sequences]) }))) }),
+  })
+}
+
+/** One delivery record as a value: every lane state detached, so a later write cannot reach a reader's copy. */
 function freezeDelivery(delivery: InboxNoticeDelivery): InboxNoticeDelivery {
   return Object.freeze({
-    ...(delivery.timely === undefined ? {} : { timely: Object.freeze({ ...delivery.timely }) }),
-    ...(delivery.ordinary === undefined ? {} : { ordinary: Object.freeze({ ...delivery.ordinary }) }),
+    ...(delivery.timely === undefined ? {} : { timely: freezeLane(delivery.timely) }),
+    ...(delivery.ordinary === undefined ? {} : { ordinary: freezeLane(delivery.ordinary) }),
+  })
+}
+
+/** One stop as a value: every stage detail copied, for the same reason as a lane state. */
+function freezeStop(stop: NotificationStop): NotificationStop {
+  const detail = (stage: NotificationStopStage): NotificationStopStageDetail | undefined => {
+    const found = stop.stages[stage]
+    return found === undefined ? undefined : Object.freeze({ ...found })
+  }
+  return Object.freeze({
+    stages: Object.freeze({ delivery: detail('delivery'), flush: detail('flush'), 'recovery-read': detail('recovery-read') }),
   })
 }
 
