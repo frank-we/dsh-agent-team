@@ -3730,7 +3730,12 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const laneVerdict = (team: OrdinaryTeam, memberId: string, read: unknown, lanes: unknown, lane: 'timely' | 'ordinary'): string =>
       (team as unknown as { verifyRecoveredCoverage: (memberId: string, batches: unknown, sources: unknown, lanes: unknown) => Record<'timely' | 'ordinary', { kind: string }> })
         .verifyRecoveredCoverage(memberId, (read as { batches: unknown }).batches, (read as { sources: unknown }).sources, lanes)[lane].kind
-    const ordinaryVerdict = (team: OrdinaryTeam, read: unknown, lanes: unknown): string => laneVerdict(team, '', read, lanes, 'ordinary')
+    // The member id is the record the verdict is derived against. The old shim passed
+    // an empty string, which the member-keyed map tolerated; the Module resolves the
+    // address from it, so an empty id leaves no record and the verdict can only be
+    // `unproved`. Callers pass the real id.
+    const ordinaryVerdict = (team: OrdinaryTeam, memberId: string, read: unknown, lanes: unknown): string =>
+      laneVerdict(team, memberId, read, lanes, 'ordinary')
     /** Flush the real writer, take a NEW operator read of that prefix, and hand back that lane's settled source. */
     const settledRead = async (team: OrdinaryTeam, test: { ctx: { sessions: { flush: (session: Session) => Promise<boolean> } } },
       agent: Agent, memberId: string, lane: 'timely' | 'ordinary'): Promise<{ read: unknown; batch: string; source: NoticeSourceBinding }> => {
@@ -3808,7 +3813,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const { read, batch, source } = await confirmedRead(team, test, agent, memberId)
       // The digest this read holds really verifies against the live material, so what follows is the
       // verified branch and never the stale or unproved one.
-      expect(ordinaryVerdict(team, read, lanes)).toBe('verified')
+      expect(ordinaryVerdict(team, memberId, read, lanes)).toBe('verified')
       const before = snapshotOf(team as never, memberId as never)?.delivery
       // The standing record's own coverage string is what the batch digest names.
       expect(before?.ordinary?.covered ?? '').not.toBe('')
@@ -3925,7 +3930,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(betaMessages).toHaveLength(2)
       const newestBetaSequence = Math.max(...betaCount.sequences)
       const read = await confirmedRead(team, test, agent, memberId)
-      expect(ordinaryVerdict(team, read.read, lanes)).toBe('verified')
+      expect(ordinaryVerdict(team, memberId, read.read, lanes)).toBe('verified')
       const coveredBefore = snapshotOf(team as never, memberId as never)?.delivery?.ordinary?.covered ?? ''
       expect(coveredBefore).not.toBe('')
       // Positive: both Projects' own lines are present with their own ranges, so the whole lane stands.
