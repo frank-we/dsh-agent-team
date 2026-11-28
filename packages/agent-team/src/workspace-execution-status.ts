@@ -6,7 +6,7 @@ import type {
   AgentTeamWorkspaceExecutionBinding,
 } from './types.ts'
 
-/** One address's own facts; the projection rules are stated in docs/architecture/client-and-remote.md. */
+/** One address's own facts. Rules: docs/architecture/client-and-remote.md; a stopped notice path rides a healthy row. */
 export interface WorkspaceExecutionFacts {
   readonly workspaceId: WorkspaceId
   readonly memberState: 'enabled' | 'suspended' | 'inactive' | 'archived'
@@ -48,7 +48,9 @@ export function projectWorkspaceExecution(facts: WorkspaceExecutionFacts): Agent
       : Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'unavailable' as const, presence: 'unavailable' as const, diagnostic })
   }
   const diagnostic = localDiagnosticOf(facts.diagnostics)
-  const presence = facts.actualStatus === 'running' ? 'working' as const : 'available' as const
+  const presence = diagnostic !== undefined && diagnostic.class !== 'notification-stopped'
+    ? 'error' as const
+    : facts.actualStatus === 'running' ? 'working' as const : 'available' as const
   return diagnostic === undefined
     ? Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'active' as const, presence })
     : Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'active' as const, presence, diagnostic })

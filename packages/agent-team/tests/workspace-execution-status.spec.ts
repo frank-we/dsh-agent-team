@@ -81,6 +81,15 @@ describe('the roster reports each Workspace its own execution', () => {
     await realB.dispose()
   })
 
+  it('reads red where the failure is, not merely unavailable', async () => {
+    const w = await world()
+    w.host.diagnostics.set({ memberId: w.memberId, workspaceId: w.origin }, 'runtime', 'A_RUNTIME_TOKEN')
+    // The row's dot and menu are driven by presence, so a local failure has to raise it: reporting "available" with a
+    // diagnostic beside it would hide the recovery entry the error rows offer.
+    expect(w.readIn(w.origin)!.execution).toMatchObject({ presence: 'error', availability: 'active' })
+    expect(w.readIn(w.beta)!.execution).toMatchObject({ presence: 'unavailable', availability: 'not-started' })
+  })
+
   it('reports a Member that is suspended globally as suspended in every address', async () => {
     const w = await world()
     await w.boot.ctx.agentTeam.suspendMember({ requestId: requestId('execution-suspend'), memberId: w.memberId })
