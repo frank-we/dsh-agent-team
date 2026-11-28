@@ -110,3 +110,28 @@ export function leaveNoCoverage(
   if (owner === undefined) return false
   return team['notifications'].invalidate(owner as never, lane)
 }
+
+/**
+ * Re-record a whole captured standing through real deliveries, lane by lane.
+ *
+ * The old instruments assigned the record wholesale (`set(memberId, standing)`).
+ * The contract has no such write: coverage is recorded by `beginDelivery`, one
+ * lane at a time (§3.1 invariant 4). So a captured standing is replayed as the
+ * deliveries that would have produced it — same values, same path.
+ *
+ * Returns the lanes it re-recorded, so a cell can assert the seed really landed
+ * instead of assuming it.
+ */
+export function seedStanding(
+  team: AgentTeam, memberId: AgentTeamMemberId, workspaceId: string, agent: Agent,
+  standing: { readonly timely?: { readonly covered: string }; readonly ordinary?: { readonly covered: string } } | undefined,
+): readonly ('timely' | 'ordinary')[] {
+  if (standing === undefined) return []
+  const seeded: ('timely' | 'ordinary')[] = []
+  for (const lane of ['timely', 'ordinary'] as const) {
+    const covered = standing[lane]?.covered
+    if (covered === undefined) continue
+    if (seedCoverage(team, memberId, workspaceId, agent, lane, covered) !== undefined) seeded.push(lane)
+  }
+  return seeded
+}

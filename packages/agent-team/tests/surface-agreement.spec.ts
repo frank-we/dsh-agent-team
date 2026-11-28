@@ -83,7 +83,16 @@ function wakeSeam(): { readonly agent: Agent; readonly state: { readonly calls: 
   const state = { calls: [] as UserMessage[] }
   const session = Session.create(SessionId('session:agreement'))
   const wake = (message: UserMessage): void => { state.calls.push(message); session.append('user/message', message, { surfaceOp: 'append' }) }
-  const agent = { id: session.id, session, status: 'idle', inbox: { nextTurn: [], nextStep: [], remove: () => {} }, steer: wake, followup: wake } as unknown as Agent
+  // The notification owner qualification reads the Agent's own fiber to ask
+  // whether its scope still runs; a hand-written Agent without one throws there,
+  // and the owner is refused — a fixture gap that looks exactly like "the Host
+  // delivered nothing". This seam is alive by construction.
+  const agent = {
+    id: session.id, session, status: 'idle',
+    inbox: { nextTurn: [], nextStep: [], remove: () => {} },
+    steer: wake, followup: wake,
+    ctx: { fiber: { assertActive: () => {} } },
+  } as unknown as Agent
   return { agent, state }
 }
 

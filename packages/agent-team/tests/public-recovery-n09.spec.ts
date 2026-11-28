@@ -41,7 +41,7 @@ import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-sce
 import { verifyRoutePaused, type RouteAttemptRow, type RoutePauseRow, type RoutePausedEvidence, type RoutePausedExpectation } from './helpers/n09-route-paused-verifier.ts'
 import { startHoldableMaintenance } from './helpers/n03-admission.ts'
 import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
-import { attemptsOf, deliveryOf, leaveNoCoverage, seedCoverage, snapshotOf, stopOf } from './helpers/notification-actual.ts'
+import { attemptsOf, deliveryOf, leaveNoCoverage, seedCoverage, seedStanding, snapshotOf, stopOf } from './helpers/notification-actual.ts'
 import type { AgentTeamMainTimelineEntry } from '../src/types/requests-results.ts'
 import type { AgentTeamThreadReadFact } from '../src/types/entities.ts'
 import { fileURLToPath } from 'node:url'
@@ -4188,7 +4188,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const selected = team.inboxDeliveryPlan([{ item: material.item, facts: [aFact], reminders: [] }], [])
       expect(selected.delivered).not.toBe('')
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const timelyBefore = laneAttemptOf(team, memberId, 'timely')
       const state = team.applyRecoveredCoverage(memberId, oldRead, lanes, agent)!
       expect(state.timely?.covered).toBe(selected.delivered)
@@ -4212,14 +4212,15 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
 
       // Without a standing record the same branch still answers the presented range,
       // with the attempt restarting at 0.
-      team.inboxNoticeDeliveries.delete(memberId)
+      leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'timely')
+      leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'ordinary')
       const noStandingBefore = laneAttemptOf(team, memberId, 'timely')
       const noStanding = team.applyRecoveredCoverage(memberId, oldRead, lanes, agent)!
       expect(noStanding.timely?.covered).toBe(selected.delivered)
       expect(noStanding.timely?.attempt).toBe(noStandingBefore)
       // With nothing presented, no partial range is claimed at all.
       cropSurface(agent)
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect(team.applyRecoveredCoverage(memberId, oldRead, lanes, agent)?.timely?.covered ?? '').toBe('')
     }, 180_000)
 
@@ -4279,7 +4280,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const selected = team.inboxDeliveryPlan([], [alphaMaterial])
       expect(selected.delivered).not.toBe('')
       const ordinaryBefore = snapshotOf(team as never, memberId as never)?.delivery?.ordinary?.covered ?? ''
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const state = team.applyRecoveredCoverage(memberId, oldRead, lanes, agent)!
       expect(state.timely?.covered).toBe(selected.delivered)
       expect(state.timely?.undelivered).toEqual([])
@@ -4301,7 +4302,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const lanesFull = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
       const fullPlan = team.inboxDeliveryPlan(lanesFull.timely.threads, lanesFull.timely.main)
       expect(laneVerdict(team, memberId, oldRead, lanesFull, 'timely')).toBe('stale')
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const whole = team.applyRecoveredCoverage(memberId, oldRead, lanesFull, agent)!
       expect(whole.timely?.covered).toBe(fullPlan.delivered)
     }, 180_000)
@@ -4367,7 +4368,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(messageFacts.every(fact => isFactOnSurface(visibleTeamSurface(agent), fact, mention.thread.threadRef))).toBe(true)
       expect(laneVerdict(team, memberId, read, lanes, 'timely')).toBe('unproved')
       // Test-owned consumption state: the standing this lane held before B moved it.
-      team.inboxNoticeDeliveries.set(memberId, standingA)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standingA)
       const plan = team.inboxDeliveryPlan(lanes.timely.threads, lanes.timely.main)
       expect(plan.delivered).not.toBe('')
       // Same representation, really different: the old record is a JSON range string too.
@@ -4397,7 +4398,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const aOnly = { item: material.item, facts: [messageFacts[0]], reminders: [] }
       const expected = team.inboxDeliveryPlan([aOnly], [])
       expect(expected.delivered).not.toBe('')
-      team.inboxNoticeDeliveries.set(memberId, standingA)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standingA)
       const partial = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(partial.timely?.covered).toBe(expected.delivered)
       const heldRanges = JSON.parse(partial.timely!.covered) as readonly (readonly [string, ...number[]])[]
@@ -4406,7 +4407,8 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
         { covered: partial.timely!.covered, undelivered: [], undeliveredMain: [] }).trigger).toBeDefined()
 
       // Without any standing at all the same range is rebuilt with attempt 0.
-      team.inboxNoticeDeliveries.delete(memberId)
+      leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'timely')
+      leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'ordinary')
       const noStandingBeforeB = laneAttemptOf(team, memberId, 'timely')
       const noStanding = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(noStanding.timely?.covered).toBe(expected.delivered)
@@ -4471,7 +4473,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // The old standing is non-empty and is NOT borrowed once nothing is presented. The
       // trusted-cut parameter this test used to inject is gone; the read's own coordinate
       // above is what proves the empty answer untrusted.
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
       expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.timely?.covered ?? '').toBe('')
       // The full material still owes both facts to the next planner.
@@ -4555,7 +4557,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
       const attemptBeforeApply = (team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
         attemptsOf(team as never, memberId as never)?.ordinary ?? 0
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const state = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(state.ordinary?.covered).toBe(expected.delivered)
       // The projection is the runtime's counter, and this apply never advances it.
@@ -4574,7 +4576,8 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
 
       // Without a standing record the same partial range is claimed.
-      team.inboxNoticeDeliveries.delete(memberId)
+      leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'timely')
+      leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'ordinary')
       const noStanding = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(noStanding.ordinary?.covered).toBe(expected.delivered)
       // The projection is the runtime's counter: deleting the record never
@@ -4588,7 +4591,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       bindNotice(agent, aLine, { ...aSource, factRefs: aSource.factRefs.filter(ref => ref !== aCount.refs[0]),
         omissions: [...aSource.omissions, aCount.refs[0]!] }, aBodies)
       expect(noticeWithLine(agent, aLine)).toBeDefined()
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.ordinary?.covered ?? '').toBe('')
 
       // Two notices that each carry half the counted set never add up to one route.
@@ -4608,7 +4611,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const lanesFull = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
       const fullPlan = team.inboxDeliveryPlan(lanesFull.ordinary.threads, lanesFull.ordinary.main)
       expect(laneVerdict(team, memberId, read, lanesFull, 'ordinary')).toBe('stale')
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect(team.applyRecoveredCoverage(memberId, read, lanesFull, agent)?.ordinary?.covered).toBe(fullPlan.delivered)
 
       // With nothing of this lane presented, no partial range is claimed at all.
@@ -4680,7 +4683,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const expected = team.inboxDeliveryPlan([], [alphaMaterial])
       expect(expected.delivered).not.toBe('')
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const state = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(state.ordinary?.covered).toBe(expected.delivered)
       expect(state.ordinary?.undelivered).toEqual([])
@@ -4774,7 +4777,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const expected = team.inboxDeliveryPlan([], [countedMaterial])
       expect(expected.delivered).not.toBe('')
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const state = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(state.ordinary?.covered).toBe(expected.delivered)
       const held = JSON.parse(state.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
@@ -4847,7 +4850,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(noticeWithLine(agent, mainLine(mixedRef, mixedCount.refs.length, mixedCount.newest))).toBeDefined()
       const expected = team.inboxDeliveryPlan([], [countedMaterial])
       expect(expected.delivered).not.toBe('')
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const unproved = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(unproved.ordinary?.covered).toBe(expected.delivered)
       const unprovedHeld = JSON.parse(unproved.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
@@ -4856,7 +4859,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // With no current count presented at all, the mixed route is not kept and
       // nothing of this lane is claimed.
       cropSurface(agent)
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.ordinary?.covered ?? '').toBe('')
       // A real unheld Host reissue pending, observed inside a maintenance window:
       // the durable pending is non-empty, never presented, settled, and the
@@ -5004,7 +5007,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(laneVerdict(team, readerId, read, lanes, 'ordinary')).toBe('stale')
       // Positive first: with the detail present the whole lane stands.
       const fullPlan = team.inboxDeliveryPlan(lanes.ordinary.threads, lanes.ordinary.main)
-      team.inboxNoticeDeliveries.set(readerId, standing)
+      seedStanding(team as never, readerId as never, workspaceId, reader, standing)
       expect(team.applyRecoveredCoverage(readerId, read, lanes, reader)?.ordinary?.covered).toBe(fullPlan.delivered)
       // Crop ONLY the node carrying the full Activity payload; the count node stays.
       cropNode(reader, payload!.sequence)
@@ -5018,7 +5021,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const expected = team.inboxDeliveryPlan([discussionMaterial], [])
       expect(expected.delivered).not.toBe('')
       const unreadBefore = ctx.agentTeam.inboxForAgent(reader, { workspaceId }).totalUnreadCount
-      team.inboxNoticeDeliveries.set(readerId, standing)
+      seedStanding(team as never, readerId as never, workspaceId, reader, standing)
       const state = team.applyRecoveredCoverage(readerId, read, lanes, reader)!
       expect(state.ordinary?.covered).toBe(expected.delivered)
       const held = JSON.parse(state.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
@@ -5118,7 +5121,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
       expect(laneVerdict(team, memberId, oldRead, lanes, 'ordinary')).toBe('stale')
 
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const appliedState = team.applyRecoveredCoverage(memberId, oldRead, lanes, agent)
       // The stale lane without current presentation keeps its ledger debt: the old
       // signature is never promoted into the current range.
@@ -5239,7 +5242,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // verified timely neighbour keeps its own covered record and attempt untouched.
       const attemptBeforeRebuild = (team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
         attemptsOf(team as never, memberId as never)?.ordinary ?? 0
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const full = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(full.ordinary?.covered).toBe(plan.delivered)
       // The projection is the runtime's counter, and this rebuild never advances it.
@@ -5265,7 +5268,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(noticeWithLine(agent, bLine)).toBeUndefined()
       const aOnly = team.inboxDeliveryPlan([aMaterial], [])
       expect(aOnly.delivered).not.toBe('')
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const partial = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(partial.ordinary?.covered).toBe(aOnly.delivered)
       const held = JSON.parse(partial.ordinary!.covered) as readonly (readonly [string, ...number[]])[]
@@ -5283,14 +5286,15 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       bindNotice(agent, bLine, { ...bSource, factRefs: bSource.factRefs.filter(ref => ref !== bCount.refs[0]),
         omissions: [...bSource.omissions, bCount.refs[0]!] }, bBodies)
       expect(noticeWithLine(agent, bLine)).toBeDefined()
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.ordinary?.covered).toBe(aOnly.delivered)
       // Nor by a line naming a count this route does not have.
       bindNotice(agent, taskLine(task.task!.taskRef, bCount.refs.length + 1, bCount.newest), bSource, bBodies)
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.ordinary?.covered).toBe(aOnly.delivered)
       // Without any standing record the same route is claimed.
-      team.inboxNoticeDeliveries.delete(memberId)
+      leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'timely')
+      leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'ordinary')
       const noStanding = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(noStanding.ordinary?.covered).toBe(aOnly.delivered)
       // The projection is the runtime's counter: deleting the record never
@@ -5400,7 +5404,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // The read's own coordinate above is what makes the empty answer untrusted: the
       // trusted-cut parameter this test used to inject is gone, so this is the only consumer
       // call the empty answer gets.
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect(team.applyRecoveredCoverage(memberId, read, lanes, agent)?.ordinary?.covered ?? '').toBe('')
       // The old standing was dropped, not merely left unused.
       expect(snapshotOf(team as never, memberId as never)?.delivery?.ordinary?.covered ?? '').toBe('')
@@ -5493,7 +5497,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
       // Nothing of the current fact is presented: the queued notice answers the OLD batch,
       // so a stale read claims nothing and never promotes the queue into coverage.
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const applied = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { timely?: { covered: string } } | undefined
       expect(applied?.timely?.covered ?? '').toBe('')
       expect(snapshotOf(team as never, memberId as never)?.delivery?.timely?.covered ?? '').toBe('')
@@ -5512,7 +5516,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const expected = team.inboxDeliveryPlan([{ item: material.item, facts: material.facts, reminders: [] }], [])
       expect(expected.delivered).not.toBe('')
       expect(expected.delivered).not.toBe(standing.timely!.covered)
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const rebuilt = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { timely?: { covered: string } } | undefined
       expect(rebuilt?.timely?.covered).toBe(expected.delivered)
       // Remove the injected presentation by an exact surface replace: cropSurface is a
@@ -5523,7 +5527,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // and nothing comes back — the consumer never re-inserts what it did not claim.
       agent.inbox.remove(original!.id)
       expect(matchedPending(team, read, agent, 'timely')).toHaveLength(0)
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect((team.applyRecoveredCoverage(memberId, read, lanes, agent) as { timely?: { covered: string } } | undefined)?.timely?.covered ?? '').toBe('')
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
     }, 180_000)
@@ -5638,7 +5642,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
       // No current count line is presented: the queued notice answers the OLD route, so the
       // stale read claims nothing instead of promoting the queue into route coverage.
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const applied = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined
       expect(applied?.ordinary?.covered ?? '').toBe('')
       expect(snapshotOf(team as never, memberId as never)?.delivery?.ordinary?.covered ?? '').toBe('')
@@ -5662,7 +5666,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const expected = team.inboxDeliveryPlan([{ item: material.item, facts: material.facts, reminders: [] }], [])
       expect(expected.delivered).not.toBe('')
       expect(expected.delivered).not.toBe(standing.ordinary!.covered)
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       const rebuilt = team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined
       expect(rebuilt?.ordinary?.covered).toBe(expected.delivered)
       // Removing the injected presentation by its exact node: the same read no longer
@@ -5674,7 +5678,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(visibleTeamSurface(agent).some(entry => noticeSourceOf(entry)?.lane === 'timely')).toBe(true)
       agent.inbox.remove(original.id)
       expect(matchedPending(team, read, agent, 'ordinary')).toHaveLength(0)
-      team.inboxNoticeDeliveries.set(memberId, standing)
+      seedStanding(team as never, memberId as never, workspaceId, agent, standing)
       expect((team.applyRecoveredCoverage(memberId, read, lanes, agent) as { ordinary?: { covered: string } } | undefined)?.ordinary?.covered ?? '').toBe('')
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
       // A REAL newer pending, taken by the same claim/release device: another
