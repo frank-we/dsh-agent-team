@@ -6,7 +6,6 @@ import type {
   AgentTeamWorkspaceExecutionBinding,
 } from './types.ts'
 
-/** One address's own facts. Rules: docs/architecture/client-and-remote.md. */
 export interface WorkspaceExecutionFacts {
   readonly workspaceId: WorkspaceId
   readonly memberState: 'enabled' | 'suspended' | 'inactive' | 'archived'
