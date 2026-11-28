@@ -9,7 +9,6 @@
  * qualification, the real IO and the lifecycle.
  * @module
  */
-import { isDeepStrictEqual } from 'node:util'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -413,9 +412,8 @@ export class ExecutionNotifications {
     const record = this.held(owner)
     if (record === undefined) return undefined
     const sessionId = owner.agent.session.id
-    // A token belongs to one stage's domain, so a flush review can never retire
-    // a standing read (nor the reverse): the read epoch stays the read's own,
-    // and only a newer read supersedes an older one.
+    // A token belongs to one stage's domain: a flush review never retires a
+    // standing read, and only a newer read supersedes an older one.
     const domain = failureDomain(stage, lane)
     const sequence = (record.tokens.get(domain) ?? 0) + 1
     record.tokens.set(domain, sequence)
@@ -479,27 +477,16 @@ export class ExecutionNotifications {
   }
 
   /**
-   * The two-lane verdicts a read's material earns. With a record present the
-   * material must be that record's own issued digest, so anything else answers
-   * `unproved`; with no record there is nothing to compare and the verdict
-   * reflects only the caller's material — it proves nothing about any record.
+   * The two-lane verdicts a read's material earns. Grading is not application:
+   * a verdict compares a digest and authorizes nothing, so it grades any read's
+   * material — a newer ticket superseding that read does not make its digest
+   * unreadable. Only `restore` gates on the record's current ticket.
    */
   verify(key: WorkspaceExecutionKey | undefined, agent: Agent | undefined, batches: { readonly timely?: string; readonly ordinary?: string },
     sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } | undefined,
     lanes: TwoLaneMaterial): { readonly timely: RecoveredLaneVerdict; readonly ordinary: RecoveredLaneVerdict } {
-    // No resolvable record means nothing to compare, and a verdict authorizes nothing.
     const record = key === undefined || agent === undefined ? undefined : this.byAddress.get(addressOf(key))
-    if (record === undefined) return this.verdicts(undefined, batches, sources, lanes)
-    if (record.agent !== agent) return { timely: { kind: 'unproved' }, ordinary: { kind: 'unproved' } }
-    const issued = record.issued
-    if (issued === undefined
-      || issued.epoch !== record.epoch
-      || issued.batches.timely !== batches.timely
-      || issued.batches.ordinary !== batches.ordinary
-      || !isDeepStrictEqual(issued.sources, sources ?? {})) {
-      return { timely: { kind: 'unproved' }, ordinary: { kind: 'unproved' } }
-    }
-    return this.verdicts(record, batches, sources, lanes)
+    return this.verdicts(record?.agent === agent ? record : undefined, batches, sources, lanes)
   }
 
   /** Drop the record only while it holds this exact Agent: a successor filed here keeps its own state. */
