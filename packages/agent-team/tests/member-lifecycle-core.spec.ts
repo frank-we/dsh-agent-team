@@ -608,8 +608,9 @@ describe('Agent Team Member lifecycle', () => {
     const gate = new Promise<void>(resolve => { release = resolve })
     const realMount = ctx.agentTeam['mountMemoryPlugin'].bind(ctx.agentTeam)
     ctx.agentTeam['mountMemoryPlugin'] = (() => { entered(); return gate.then(() => realMount()) }) as typeof realMount
+    let recovering: ReturnType<typeof ctx.agentTeam.recoverMember> | undefined
     try {
-      const recovering = ctx.agentTeam.recoverMember({ requestId: requestId('hold-recover'), workspaceId, memberId: member.memberId })
+      recovering = ctx.agentTeam.recoverMember({ requestId: requestId('hold-recover'), workspaceId, memberId: member.memberId })
       await insideDispose
       // The window: the handle is out of the index, the Agent is still running, and the rebuild has not finished
       // stopping it. The guard must still be installed here — releasing it first would let a turn that is already
@@ -617,16 +618,20 @@ describe('Agent Team Member lifecycle', () => {
       const denied = await ctx.tools.execute({ signal: new AbortController().signal, agent: stale, name: 'held_foreign', arguments: {}, callId: ToolCallId('held-1') })
       expect(denied.isError, 'the guard is still installed while the retired Agent is still alive').toBe(true)
       expect(body, 'a tool outside the applied allow never runs inside the window').not.toHaveBeenCalled()
-      release()
-      await recovering
     } finally {
+      // A red above must not leave the rebuild parked on the gate: release it, let the recovery finish, and only
+      // then put the method back and drop the foreign tool it was registered on.
+      release()
+      await recovering?.catch(() => undefined)
       ctx.agentTeam['mountMemoryPlugin'] = realMount
       disposeForeign()
     }
-    // After the release the retired generation is gone and its successor serves its own tools.
+    // After the release the retired generation is gone and its successor actually serves a legal tool.
     const successor = ctx.agents.get(added.status.member.sessionId)
+    expect(successor, 'the rebuilt generation is live under the Member\u2019s Session').toBeDefined()
     expect(successor, 'the retired Agent is replaced by the rebuilt one').not.toBe(stale)
-    expect(ctx.tools.schemas(successor!).length, 'the successor serves a real tool surface').toBeGreaterThan(0)
+    const legal = await ctx.tools.execute({ signal: new AbortController().signal, agent: successor!, name: 'team_inbox', arguments: {}, callId: ToolCallId('held-2') })
+    expect(legal.isError, 'the successor serves its own legal tools').not.toBe(true)
   })
 
   it('re-derives a Member\u2019s failed last turn when the Host restarts', async () => {
