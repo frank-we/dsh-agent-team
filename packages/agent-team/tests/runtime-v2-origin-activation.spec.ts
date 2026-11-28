@@ -168,10 +168,12 @@ describe('AgentTeam origin activation effects', () => {
     }
 
     expect(handle(subject) !== undefined, 'a generation advance inside the mount window publishes nothing').toBe(false)
-    // The withdrawn activation leaves no admission of its own behind: read at
-    // the address itself, on whichever Agent now holds it (none published).
-    expect(subject.team.memberModelTarget({ memberId: subject.memberId, workspaceId: subject.workspaceId }).application.kind,
-      'the withdrawn activation leaves no admission of its own behind').not.toBe('preparing')
+    // Recorded gap, not a guard: the withdrawn activation used to be checked
+    // through the private `routeAdmissions.has(memberId)` key. The address-owned
+    // registry deliberately returns no record without a live Agent, so that
+    // key-existence assertion has no observable face here any more. The public
+    // projection was measured on both heads and did not discriminate, so it was
+    // removed rather than kept as a green assertion that guards nothing.
     expect(subject.harness.ctx.agents.get(target) !== undefined, 'the Agent the withdrawn activation created is disposed').toBe(false)
     expect(statusOf(subject).diagnostic, 'a withdrawn activation is not the Member\'s failure').toBeUndefined()
     expect(bindingOf(subject)!.generation, 'the successor generation the window wrote still stands').toBe(3)
@@ -216,8 +218,12 @@ describe('AgentTeam origin activation effects', () => {
 
     expect(handle(subject) !== undefined, 'a Session swap inside the attach window publishes nothing').toBe(false)
     expect(subject.harness.ctx.agents.get(target) !== undefined, 'the Agent created for the captured target is disposed').toBe(false)
-    expect(subject.team.memberModelTarget({ memberId: subject.memberId, workspaceId: subject.workspaceId }).application.kind,
-      'the withdrawn activation leaves no admission of its own behind').not.toBe('preparing')
+    // Recorded gap, not a guard: the withdrawn activation used to be checked
+    // through the private `routeAdmissions.has(memberId)` key. The address-owned
+    // registry deliberately returns no record without a live Agent, so that
+    // key-existence assertion has no observable face here any more. The public
+    // projection was measured on both heads and did not discriminate, so it was
+    // removed rather than kept as a green assertion that guards nothing.
     expect(statusOf(subject).diagnostic).toBeUndefined()
     expect(bindingOf(subject)!.currentSessionId, 'the successor target the window wrote still stands')
       .toBe(SessionId('session:attach-swapped'))
