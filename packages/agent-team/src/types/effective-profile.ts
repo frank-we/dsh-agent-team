@@ -1,38 +1,17 @@
-export type AgentTeamProfilePolicyValue<T> =
-  | { readonly kind: 'unset' }
-  | { readonly kind: 'set'; readonly value: T }
+import type {
+  AgentTeamAgentProfileConfig,
+  AgentTeamAgentProfileModel,
+  AgentTeamProfileAllowList,
+  AgentTeamProfilePermissionValue,
+  AgentTeamProfilePolicyValue,
+} from './profile.ts'
 
-export type AgentTeamProfileAllowList =
-  | { readonly kind: 'unrestricted' }
-  | { readonly kind: 'limited'; readonly allow: readonly string[] }
-
-export type AgentTeamAgentProfileModel =
-  | { readonly kind: 'inherit-host-default' }
-  | { readonly kind: 'pinned'; readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
-
-export type AgentTeamProfilePermissionValue = AgentTeamProfilePolicyValue<'granted' | 'revoked'>
-
-export interface AgentTeamAgentProfileConfig {
-  readonly persona: string
-  readonly preset: string
-  readonly model: AgentTeamAgentProfileModel
-  readonly skills: AgentTeamProfileAllowList
-  readonly tools: AgentTeamProfileAllowList
-  readonly permissions: {
-    readonly shell: AgentTeamProfilePermissionValue
-    readonly fileWrite: AgentTeamProfilePermissionValue
-    readonly network: AgentTeamProfilePermissionValue
-  }
-  readonly delegation: AgentTeamProfilePolicyValue<string>
-  readonly concurrency: { readonly maxParallelAttempts: AgentTeamProfilePolicyValue<number> }
-  readonly budget: {
-    readonly maxTokensPerAttempt: AgentTeamProfilePolicyValue<number>
-    readonly maxAttemptsPerTask: AgentTeamProfilePolicyValue<number>
-  }
-  readonly memoryPolicy: {
-    readonly autoPublish: AgentTeamProfilePolicyValue<boolean>
-    readonly requireConfirmation: AgentTeamProfilePolicyValue<boolean>
-  }
+export type {
+  AgentTeamAgentProfileConfig,
+  AgentTeamAgentProfileModel,
+  AgentTeamProfileAllowList,
+  AgentTeamProfilePermissionValue,
+  AgentTeamProfilePolicyValue,
 }
 
 export interface AgentTeamEffectiveProfileSource {
