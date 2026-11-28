@@ -1,0 +1,376 @@
+/**
+ * 77 / #250 — optional wrappers, application, waiting, failure and exit belong to
+ * the execution address and the exact Agent, while the saved intent stays one per
+ * Member.
+ *
+ * The Interface this slice freezes (77 §4.1) is declared below as a `Port` so the
+ * base commit answers with a *reading* rather than a missing-method `TypeError`:
+ * every cell fails on what it observed. `schedule` takes the captured owner, and
+ * the base implementation reads that object as a Member id — so nothing mounts,
+ * and the cells below report "B has no wrapper", not "schedule is missing".
+ *
+ * Observation discipline (77 §4.1): a green only counts when it comes from a real
+ * effect — `ctx.tools.get(name, agent)` identity, a real `tools.execute` result,
+ * an external body, or a real scope disposer. Private maps may locate an object;
+ * they may not decide the colour of a cell. Two readings that cannot carry a cell
+ * are recorded in the header instead:
+ *  - `application.kind` is a Member-level aggregate and reports `applied` for an
+ *    empty intent (77 §4.1, measured by @re2), so no cell here reads it.
+ *  - the catalog read face has no address input (`tool-selection.ts:63-65`), so
+ *    "only a non-origin address has an execution" still shows `pending`; that is
+ *    a recorded limit, not a cell.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { RemoteInvocation, PeerId, Principal } from '@deepseek-ai/dsh-typert-protocol'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import type { ScopeKey } from '@deepseek-ai/dsh-scope'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { agentTeamHostActor } from '../src/ledger.ts'
+import type { AgentTeamMemberId, AgentTeamToolChoice, AgentTeamToolSelectionVersion } from '../src/types.ts'
+import type { WorkspaceExecutionKey } from '../src/workspace-execution-owners.ts'
+import { bootMemberHarness, requestId, ScriptedAdapter, textResponse, type MemberBootResult } from './helpers/member-boot.ts'
+import { state as rowState } from './helpers/optional-row-state.mjs'
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap { 'optional-address-guest': { readonly kind: 'optional-address-guest' } }
+}
+
+/** The frozen runtime surface of 77 §4.1, declared so the base yields a reading. */
+interface MemberToolExecutionOwner {
+  readonly key: WorkspaceExecutionKey
+  readonly agent: Agent
+  current(): boolean
+}
+interface Port {
+  schedule(owner: MemberToolExecutionOwner): void
+  definitions(memberId: AgentTeamMemberId, agent: ScopeKey): ReadonlyMap<string, ToolDefinition>
+  selectionInstalled(memberId: AgentTeamMemberId, agent: ScopeKey): boolean
+  failureOf(memberId: AgentTeamMemberId): string | undefined
+  releaseExact(owner: MemberToolExecutionOwner): Promise<boolean>
+  releaseMember(memberId: AgentTeamMemberId): Promise<void>
+  close(): void
+  dispose(): Promise<void>
+}
+
+/** The Host seams this file holds open: ports that locate a live object, never read faces. */
+interface HostPort {
+  optionalToolExecutionOwner(key: WorkspaceExecutionKey): MemberToolExecutionOwner | undefined
+  executionOwners: {
+    lookup(key: WorkspaceExecutionKey): { readonly handle: { readonly agent: Agent } } | undefined
+    install(key: WorkspaceExecutionKey, handle: unknown): void
+    removeExact(key: WorkspaceExecutionKey, handle: unknown): boolean
+    entries(memberId?: AgentTeamMemberId): readonly { readonly key: WorkspaceExecutionKey }[]
+  }
+  requireLedger(): {
+    createExecutionBinding(request: {
+      requestId: string; actor: unknown; memberId: AgentTeamMemberId
+      workspaceId: WorkspaceId; sessionId: SessionId
+    }): Promise<{ readonly committed: boolean }>
+    executionBindingOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): unknown
+  }
+  ledger: { getMember(memberId: AgentTeamMemberId): { readonly state: string } | undefined }
+}
+
+const harnesses: MemberBootResult[] = []
+afterEach(async () => { for (const harness of harnesses.splice(0).reverse()) await harness.dispose() })
+
+const selectionVersion = (value: number): AgentTeamToolSelectionVersion => value as AgentTeamToolSelectionVersion
+
+function invocation(ctx: Context, principal: Principal): RemoteInvocation {
+  const signal = new AbortController().signal
+  return {
+    request: { namespace: 'agentTeam', method: 'submitMemberToolSelection', args: {} }, service: 'agentTeam', signal,
+    peer: { id: 'optional-address-peer' as PeerId, ctx, principal, signal, interactions: 'none', dispose: async () => {} },
+    async * uplink<In>() { yield* [] as In[] },
+  }
+}
+const human = (ctx: Context) => ctx.extend({ invocation: invocation(ctx, { kind: 'owner' }) }).agentTeam
+
+/**
+ * One Member created through the public Host entries, with a real Loader row that
+ * registers `optional_probe` — the only shape a catalog may offer.
+ */
+async function boot() {
+  const adapter = new ScriptedAdapter()
+  for (let index = 0; index < 6; index++) adapter.enqueue(textResponse('done'))
+  const harness = await bootMemberHarness(adapter)
+  harnesses.push(harness)
+  const added = await harness.ctx.agentTeam.addMember({
+    requestId: requestId('optional-address-member'), workspaceId: harness.workspaceId,
+    handle: 'address-member', description: '', presetId: 'team-member', projectRefs: [],
+  })
+  expect(added.status.availability).toBe('active')
+  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const memberId = added.status.member.memberId
+  rowState.calls.length = 0
+  rowState.probeMode = 'done'
+  await harness.ctx.loader.create({ id: 'optional-row', name: pathToFileURL(
+    new URL('./helpers/optional-row-fixture.mjs', import.meta.url).pathname).href } as never)
+  await harness.ctx.loader.await()
+  return { harness, adapter, agent, memberId, calls: rowState.calls, off: () => { harness.ctx.loader.remove('optional-row') } }
+}
+
+async function choose(ctx: Context, memberId: AgentTeamMemberId): Promise<AgentTeamToolChoice[]> {
+  const options = await human(ctx).memberToolOptions({ memberId })
+  const offered = options.options.find(option => option.name === 'optional_probe' && option.kind === 'selectable')
+  expect(offered?.kind).toBe('selectable')
+  if (offered?.kind !== 'selectable') throw new Error('fixture is not offered')
+  return [{ kind: 'grant', token: offered.token }]
+}
+
+/** Save `optional_probe` for this Member through the Human entry and wait for the real wrapper. */
+async function saveProbe(ctx: Context, memberId: AgentTeamMemberId, agent: Agent, version: number): Promise<void> {
+  const submitted = await human(ctx).submitMemberToolSelection({ requestId: requestId(`optional-save-${version}`),
+    memberId, expectedSelectionVersion: selectionVersion(version), intent: { kind: 'replace', selected: await choose(ctx, memberId) } })
+  expect(submitted.kind).toBe('accepted')
+  await vi.waitFor(() => {
+    expect(ctx.tools.get('optional_probe', agent), 'the wrapper arrived in this address').toBeDefined()
+  })
+}
+
+/**
+ * A second real participation with its own real Agent, its own active Binding and
+ * its own entry in the one live handle store. Every piece is an input this file
+ * asserts is what it claims to be before a cell leans on it.
+ */
+async function secondAddress(w: Awaited<ReturnType<typeof boot>>) {
+  const { harness, memberId } = w
+  const beta = WorkspaceId('workspace:optional-address-beta')
+  harness.workspaces.set(beta, { id: beta, path: join(harness.root, 'beta-checkout'), attachSession: async () => {} })
+  await harness.ctx.agentTeam.joinWorkspace({ requestId: requestId('optional-beta-join'), memberId, workspaceId: beta })
+  const second = await harness.ctx.agents.create({ sessionId: SessionId('session:optional-address-beta') })
+  await harness.ctx.agentPresets.mount(second.agent.ctx, 'team-member')
+  const host = harness.ctx.agentTeam as unknown as HostPort
+  const key: WorkspaceExecutionKey = { memberId, workspaceId: beta }
+  const bound = await host.requireLedger().createExecutionBinding({ requestId: requestId('optional-beta-bind'),
+    actor: agentTeamHostActor(), memberId, workspaceId: beta, sessionId: second.agent.session.id })
+  expect(bound.committed, 'B carries a real active Binding').toBe(true)
+  host.executionOwners.install(key, second)
+  return { host, key, second, agent: second.agent, dispose: () => second.dispose() }
+}
+
+const tools = (w: Awaited<ReturnType<typeof boot>>) => w.harness.ctx.agentTeam['optionalTools'] as unknown as Port
+
+/** Locator only: this file reaches a mount to *stub its scope disposer*, never to read a colour. */
+type DrainProbe = { scope: { dispose: () => Promise<void> } }
+const mountAt = (w: Awaited<ReturnType<typeof boot>>, key: WorkspaceExecutionKey): DrainProbe | undefined => {
+  const mounts = (w.harness.ctx.agentTeam['optionalTools'] as unknown as {
+    mounts: Map<WorkspaceExecutionKey | AgentTeamMemberId, DrainProbe>
+  }).mounts
+  // The frozen keying is the address; the base keys by Member. A locator answers
+  // both so the same stub reaches the same live mount on either tree.
+  return mounts.get(key) ?? mounts.get(key.memberId)
+}
+const originKeyOf = (w: Awaited<ReturnType<typeof boot>>): WorkspaceExecutionKey =>
+  ({ memberId: w.memberId, workspaceId: w.harness.workspaceId })
+const call = (ctx: Context, agent: Agent) => ctx.tools.execute({ callId: ToolCallId('optional-address-call'),
+  name: 'optional_probe', arguments: {}, agent, signal: new AbortController().signal })
+
+describe('Member optional tools per execution address', () => {
+  it('installs on the exact Agent of this address and the real call runs', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const wrapper = w.harness.ctx.tools.get('optional_probe', w.agent)
+      expect(wrapper, 'the wrapper is registered in this Agent scope').toBeDefined()
+      expect(wrapper, 'and it is not the global registration').not.toBe(w.harness.ctx.tools.get('optional_probe'))
+      expect((await call(w.harness.ctx, w.agent)).isError, 'the real call runs').toBe(false)
+      expect(w.calls).toHaveLength(1)
+    } finally { w.off() }
+  })
+
+  it('resolves an owner for the second address once that address holds a real handle', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const b = await secondAddress(w)
+      const ownerA = b.host.optionalToolExecutionOwner(originKeyOf(w))
+      const ownerB = b.host.optionalToolExecutionOwner(b.key)
+      expect(ownerA?.agent, 'the origin address answers its own Agent').toBe(w.agent)
+      expect(ownerB, 'the Host resolves an owner for the address it filed a handle under').toBeDefined()
+      expect(ownerB?.agent, 'and it is that address\'s Agent').toBe(b.agent)
+      expect(ownerB?.key, 'the owner carries the address it was captured for').toEqual(b.key)
+      expect(ownerB?.current(), 'a live handle with an active Binding is current').toBe(true)
+    } finally { w.off() }
+  })
+
+  it('keeps both addresses mounted and runs each one', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const b = await secondAddress(w)
+      const ownerB = b.host.optionalToolExecutionOwner(b.key)
+      expect(ownerB, 'B resolves an owner').toBeDefined()
+      tools(w).schedule(ownerB!)
+      await vi.waitFor(() => {
+        expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted its own wrapper').toBeDefined()
+      })
+      // A is the address nothing was asked to change: its wrapper and its body must
+      // survive B's installation untouched.
+      const wrapperA = w.harness.ctx.tools.get('optional_probe', w.agent)
+      expect(wrapperA, 'A keeps its wrapper while B mounts').toBeDefined()
+      expect((await call(w.harness.ctx, w.agent)).isError, 'A still runs its real body').toBe(false)
+      expect((await call(b.second.agent.ctx, b.agent)).isError, 'and B runs its own').toBe(false)
+      expect(w.calls, 'both bodies really executed').toHaveLength(2)
+    } finally { w.off() }
+  })
+
+  it('leaves A callable after a failure that belongs to B alone', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const b = await secondAddress(w)
+      const ownerB = b.host.optionalToolExecutionOwner(b.key)
+      expect(ownerB, 'B resolves an owner').toBeDefined()
+      tools(w).schedule(ownerB!)
+      await vi.waitFor(() => { expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted once').toBeDefined() })
+      // Address-local injection: the drain of B's *own* previous generation throws.
+      // On the base the catch writes the Member-level `unknown`, which is the slot
+      // `bindingCurrent` reads — so A's wrapper declares itself invalid.
+      const previousScope = mountAt(w, b.key)?.scope
+      let injected = false
+      if (previousScope !== undefined) {
+        previousScope.dispose = async () => {
+          injected = true
+          throw new Error('address-local drain fault')
+        }
+      }
+      // A second convergence for B with a new version reaches the drain.
+      await human(w.harness.ctx).submitMemberToolSelection({ requestId: requestId('optional-b-resave'),
+        memberId: w.memberId, expectedSelectionVersion: selectionVersion(2),
+        intent: { kind: 'replace', selected: await choose(w.harness.ctx, w.memberId) } })
+      tools(w).schedule(ownerB!)
+      await vi.waitFor(() => { expect(injected, 'the injected drain really ran').toBe(true) })
+      expect((await call(w.harness.ctx, w.agent)).isError, 'A is unaffected by a failure owned by B').toBe(false)
+      expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'A keeps its own wrapper').toBeDefined()
+    } finally { w.off() }
+  })
+
+  it('does not let a successful install on B erase the failure recorded for A', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      // A gets an address-local failure first: its own previous scope's drain throws
+      // while the next install drains it. An empty replace is what forces a real
+      // selection change (the same content would answer `unchanged` and never drain).
+      const previousA = mountAt(w, originKeyOf(w))
+      if (previousA !== undefined) previousA.scope.dispose = async () => { throw new Error('A drain fault') }
+      await human(w.harness.ctx).submitMemberToolSelection({ requestId: requestId('optional-a-resave'),
+        memberId: w.memberId, expectedSelectionVersion: selectionVersion(2),
+        intent: { kind: 'replace', selected: [] } })
+      await vi.waitFor(() => { expect(tools(w).failureOf(w.memberId), 'A records its own failure').toBeDefined() })
+      const recorded = tools(w).failureOf(w.memberId)
+      expect(recorded, 'and it is the fault this address hit').toContain('A drain fault')
+      // Then B installs successfully. Its success must not clear A's record.
+      const b = await secondAddress(w)
+      const ownerB = b.host.optionalToolExecutionOwner(b.key)
+      tools(w).schedule(ownerB!)
+      await vi.waitFor(() => { expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').toBeDefined() })
+      expect(tools(w).failureOf(w.memberId), 'A\'s failure text is still the recorded one').toBe(recorded)
+    } finally { w.off() }
+  })
+
+  it('hands the address to a successor generation and leaves the successor wrapper alone', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const host = w.harness.ctx.agentTeam as unknown as HostPort
+      const originKey = originKeyOf(w)
+      const predecessorHandle = host.executionOwners.lookup(originKey)!.handle
+      // A successor generation on the SAME address: same key, a different exact Agent.
+      const successor = await w.harness.ctx.agents.create({ sessionId: SessionId('session:optional-successor') })
+      await w.harness.ctx.agentPresets.mount(successor.agent.ctx, 'team-member')
+      const ledger = host.requireLedger() as unknown as {
+        executionBindingOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): { readonly currentSessionId: SessionId; readonly generation: number } | undefined
+        replaceExecutionBinding(request: Record<string, unknown>): Promise<{ readonly committed: boolean }>
+      }
+      const held = ledger.executionBindingOf(w.memberId, w.harness.workspaceId)!
+      expect((await ledger.replaceExecutionBinding({ requestId: requestId('optional-successor-bump'),
+        actor: agentTeamHostActor(), memberId: w.memberId, workspaceId: w.harness.workspaceId,
+        expectedSessionId: held.currentSessionId, expectedGeneration: held.generation,
+        sessionId: successor.agent.session.id })).committed, 'the Binding now names the successor Session').toBe(true)
+      host.executionOwners.removeExact(originKey, predecessorHandle)
+      host.executionOwners.install(originKey, successor)
+      const owner = host.optionalToolExecutionOwner(originKey)
+      expect(owner?.agent, 'the address now answers with the successor Agent').toBe(successor.agent)
+      tools(w).schedule(owner!)
+      await vi.waitFor(() => {
+        expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor mounted its own wrapper').toBeDefined()
+      })
+      expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'the predecessor registration left with its scope').toBeUndefined()
+      // A late release that names the retired generation must be a no-op, not a delete.
+      const released = await tools(w).releaseExact({ key: originKey, agent: w.agent, current: () => false })
+      expect(released, 'a release that no longer matches the live generation changes nothing').toBe(false)
+      expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor wrapper survives it').toBeDefined()
+      expect((await call(successor.agent.ctx, successor.agent)).isError, 'and still runs').toBe(false)
+    } finally { w.off() }
+  })
+
+  it('starts no body once this address no longer holds the Binding it captured', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      const host = w.harness.ctx.agentTeam as unknown as HostPort
+      const ledger = host.requireLedger() as unknown as {
+        executionBindingOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): { readonly currentSessionId: SessionId; readonly generation: number } | undefined
+        replaceExecutionBinding(request: Record<string, unknown>): Promise<{ readonly committed: boolean }>
+      }
+      const held = ledger.executionBindingOf(w.memberId, w.harness.workspaceId)!
+      expect((await ledger.replaceExecutionBinding({ requestId: requestId('optional-address-bump'),
+        actor: agentTeamHostActor(), memberId: w.memberId, workspaceId: w.harness.workspaceId,
+        expectedSessionId: held.currentSessionId, expectedGeneration: held.generation,
+        sessionId: held.currentSessionId })).committed, 'the same Session advanced its generation').toBe(true)
+      const denied = await call(w.harness.ctx, w.agent)
+      expect(denied.isError, 'the wrapper refuses the call').toBe(true)
+      expect(w.calls, 'and the original body never started').toHaveLength(0)
+    } finally { w.off() }
+  })
+
+  it('lets a body that legally started finish under the generation that started it', async () => {
+    const w = await boot()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      rowState.probeMode = 'held'
+      rowState.held = { started: () => started.resolve(), release }
+      const host = w.harness.ctx.agentTeam as unknown as HostPort
+      const inFlight = call(w.harness.ctx, w.agent)
+      await started.promise
+      // The Binding moves on while the accepted body is still running.
+      const ledger = host.requireLedger() as unknown as {
+        executionBindingOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): { readonly currentSessionId: SessionId; readonly generation: number } | undefined
+        replaceExecutionBinding(request: Record<string, unknown>): Promise<{ readonly committed: boolean }>
+      }
+      const held = ledger.executionBindingOf(w.memberId, w.harness.workspaceId)!
+      await ledger.replaceExecutionBinding({ requestId: requestId('optional-flight-bump'),
+        actor: agentTeamHostActor(), memberId: w.memberId, workspaceId: w.harness.workspaceId,
+        expectedSessionId: held.currentSessionId, expectedGeneration: held.generation, sessionId: held.currentSessionId })
+      release.resolve()
+      expect((await inFlight).isError, 'the accepted body still answers with its own result').toBe(false)
+      expect(w.calls, 'and it really ran to completion').toHaveLength(1)
+    } finally {
+      release.resolve()
+      rowState.probeMode = 'done'
+      rowState.held = { started: null, release: null }
+      w.off()
+    }
+  })
+
+  it('refuses a new optional body after close', async () => {
+    const w = await boot()
+    try {
+      await saveProbe(w.harness.ctx, w.memberId, w.agent, 1)
+      tools(w).close()
+      const denied = await call(w.harness.ctx, w.agent)
+      expect(denied.isError, 'a body started after close is refused').toBe(true)
+      expect(w.calls, 'and never runs').toHaveLength(0)
+    } finally { w.off() }
+  })
+})
