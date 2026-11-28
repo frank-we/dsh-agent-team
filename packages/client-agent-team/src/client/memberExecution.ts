@@ -49,11 +49,12 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
       }
       : { globalAvailability: status.member.state, availability: 'unavailable', presence: 'unavailable', openable: false }
   }
+  const diagnostic = scoped.diagnostic
   return {
     globalAvailability: status.member.state,
     availability: scoped.availability,
     presence: scoped.presence,
-    ...(scoped.diagnostic === undefined ? {} : { diagnostic: scoped.diagnostic }),
+    ...(diagnostic === undefined ? {} : { diagnostic }),
     ...(sessionId === undefined ? {} : { sessionId }),
     openable: scoped.availability === 'active' && sessionId !== undefined,
   }

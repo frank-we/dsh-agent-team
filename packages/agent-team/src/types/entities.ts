@@ -212,19 +212,11 @@ export interface AgentTeamClientMemberSession {
 }
 
 /** Browser-safe lifecycle projection. */
-/**
- * What one address may report about its own execution: the Workspace the facts were read in, whether that address has
- * started, and the state of the live execution it holds there. A projection, never an execution credential — the
- * Member's global lifecycle stays on the row's own `availability`, and no field here authorizes a request.
- */
 export interface AgentTeamClientExecutionStatus {
-  /** The Workspace these facts describe. A consumer must match it before using any other field. */
   readonly workspaceId: WorkspaceId
-  /** Whether this Workspace holds a Binding for the Member. `false` never means the Member runs nowhere. */
   readonly started: boolean
   readonly availability: 'not-started' | 'active' | 'suspended' | 'retired' | 'unavailable'
   readonly presence: 'available' | 'working' | 'error' | 'unavailable'
-  /** This address's own failure, under the execution key its producer observed; never another Workspace's. */
   readonly diagnostic?: AgentTeamMemberDiagnostic
 }
 
@@ -232,10 +224,6 @@ export interface AgentTeamClientMemberStatus extends Omit<AgentTeamAgentMemberSt
   readonly member: AgentTeamClientMember
   readonly workspaceIds: readonly WorkspaceId[]
   readonly sessions: readonly AgentTeamClientMemberSession[]
-  /**
-   * Present exactly when the request named a Workspace: the execution facts of that address. A global roster read
-   * omits it and keeps the origin aggregate, which is why absence must never be read as "not started".
-   */
   readonly execution?: AgentTeamClientExecutionStatus
 }
 

@@ -469,7 +469,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // where the next margin should come from, not another raise. Counting, traversal,
 // exclusions and citation rules are unchanged.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6230,
+  'packages/agent-team/src': 6176,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
   'scripts': 4276,
