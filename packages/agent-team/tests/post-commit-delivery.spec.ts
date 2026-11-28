@@ -310,6 +310,11 @@ describe('post-commit delivery', () => {
       inbox: { nextTurn: [], nextStep: [], remove: () => {} },
       steer: (message: UserMessage) => { seamCalls.push(message) },
       followup: (message: UserMessage) => { seamCalls.push(message) },
+      // The notification owner qualification reads the Agent's own fiber to ask
+      // whether its scope still runs; a hand-written Agent without one throws
+      // there and the owner is refused, so nothing is delivered. This seam is
+      // alive by construction.
+      ctx: { fiber: { assertActive: () => {} } },
     } as unknown as Agent
     const seamCalls: UserMessage[] = []
     originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seamAgent, dispose: async () => {} })
