@@ -137,6 +137,12 @@ export interface MemoryPluginWorld {
   bumpGeneration(agent: Agent): void
   /** Switch what `currentDirectory()` answers, for target recognition and the held window. */
   setCurrentDirectory(path: string): void
+  /**
+   * Make `processPathFromHostPath` answer `undefined` for exactly `hostPath`, delegating every other
+   * path to the real `FsLocal`. A real provider maps an absolute host path identically, so this is the
+   * only way to reach the plugin's "cannot map this root" branch; returns the restore function.
+   */
+  unmapHostPath(hostPath: string): () => void
   /** True when `path` resolves inside the Member's canonical root. */
   isInsideCanonical(path: string): boolean
   /** Install issue-37's protection on this exact Agent; returns the disposer the activation resource would hold. */
@@ -314,6 +320,14 @@ export async function memoryPluginWorld(options: {
       },
       setCurrentDirectory: path => {
         currentDirectory = path
+      },
+      unmapHostPath: hostPath => {
+        const provider = fs as unknown as { processPathFromHostPath: (value: string) => string | undefined }
+        const prior = provider.processPathFromHostPath.bind(provider)
+        provider.processPathFromHostPath = (value: string) => value === hostPath ? undefined : prior(value)
+        return () => {
+          provider.processPathFromHostPath = prior
+        }
       },
       isInsideCanonical: path => {
         const inside = (root: string): boolean => path === root || path.startsWith(`${root}/`)
