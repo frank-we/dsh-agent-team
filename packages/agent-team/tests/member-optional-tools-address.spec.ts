@@ -134,7 +134,7 @@ async function saveProbe(ctx: Context, memberId: AgentTeamMemberId, agent: Agent
   expect(submitted.kind).toBe('accepted')
   await vi.waitFor(() => {
     expect(ctx.tools.get('optional_probe', agent), 'the wrapper arrived in this address').not.toBe(before)
-  }, { timeout: 5000 })
+  }, { timeout: 3000 })
 }
 
 /**
@@ -153,7 +153,7 @@ async function save(ctx: Context, memberId: AgentTeamMemberId, selected: AgentTe
 async function waitGone(ctx: Context, agent: Agent, name: string, reference: unknown): Promise<void> {
   await vi.waitFor(() => {
     expect(ctx.tools.get(name, agent), `${name} left this Agent scope`).toBe(reference)
-  }, { timeout: 5000 })
+  }, { timeout: 3000 })
 }
 
 /**
@@ -235,10 +235,10 @@ describe('Member optional tools per execution address', () => {
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'the save reached B without an in-cell schedule')
           .toBeDefined()
-      }, { timeout: 5000 })
+      }, { timeout: 3000 })
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'and the origin address').toBeDefined()
-      }, { timeout: 5000 })
+      }, { timeout: 3000 })
       // A is the address nothing was asked to change: its wrapper and its body must
       // survive B's installation untouched.
       const wrapperA = w.harness.ctx.tools.get('optional_probe', w.agent)
@@ -261,7 +261,7 @@ describe('Member optional tools per execution address', () => {
       await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted once').not.toBe(baselineB)
-      }, { timeout: 5000 })
+      }, { timeout: 3000 })
       // Address-local injection: the drain of B's *own* previous generation throws.
       // On the base the catch writes the Member-level `unknown`, the slot
       // `bindingCurrent` reads — so A's wrapper would declare itself invalid.
@@ -271,7 +271,7 @@ describe('Member optional tools per execution address', () => {
       const clearedB = mountAt(w, b.agent)
       if (clearedB !== undefined) clearedB.scope.dispose = async () => { injected = true; throw new Error('address-local drain fault') }
       await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
-      await vi.waitFor(() => { expect(injected, 'the injected drain really ran').toBe(true) }, { timeout: 5000 })
+      await vi.waitFor(() => { expect(injected, 'the injected drain really ran').toBe(true) }, { timeout: 3000 })
       expect((await call(w.harness.ctx, w.agent)).isError, 'A is unaffected by a failure owned by B').toBe(false)
       expect(w.harness.ctx.tools.get('optional_probe', w.agent), 'A keeps its own wrapper').toBeDefined()
     } finally { w.off() }
@@ -290,7 +290,7 @@ describe('Member optional tools per execution address', () => {
         memberId: w.memberId, expectedSelectionVersion: selectionVersion(2),
         intent: { kind: 'replace', selected: [] } })
       expect(resave.kind, 'the empty save is a real selection change, so the next install drains').toBe('accepted')
-      await vi.waitFor(() => { expect(tools(w).failureOf(w.memberId), 'A records its own failure').toBeDefined() }, { timeout: 5000 })
+      await vi.waitFor(() => { expect(tools(w).failureOf(w.memberId), 'A records its own failure').toBeDefined() }, { timeout: 3000 })
       const recorded = tools(w).failureOf(w.memberId)
       expect(recorded, 'and it is the fault this address hit').toContain('A drain fault')
       // Then B installs successfully. Its success must not clear A's record.
@@ -302,7 +302,7 @@ describe('Member optional tools per execution address', () => {
       await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'the save reached B').not.toBe(baselineB)
-      }, { timeout: 5000 })
+      }, { timeout: 3000 })
       expect(tools(w).failureOf(w.memberId), 'A\'s failure text is still the recorded one').toBe(recorded)
     } finally { w.off() }
   })
@@ -335,10 +335,9 @@ describe('Member optional tools per execution address', () => {
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor mounted its own wrapper')
           .not.toBe(successorBaseline)
-      }, { timeout: 5000 })
+      }, { timeout: 3000 })
       expect((await call(w.harness.ctx, w.agent)).isError, 'the predecessor generation no longer serves the tool').toBe(true)
       // A late release that names the retired generation must be a no-op, not a delete.
-      const live = (tools(w) as unknown as { mounts: Map<string, { agent: unknown }> }).mounts
       const released = await tools(w).releaseExact({ key: originKey, agent: w.agent, current: () => false })
       expect(released, 'a release that no longer matches the live generation changes nothing').toBe(false)
       expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor wrapper survives it').toBeDefined()
@@ -410,7 +409,7 @@ describe('Member optional tools per execution address', () => {
       await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').not.toBe(baselineB)
-      }, { timeout: 5000 })
+      }, { timeout: 3000 })
       // One legally started body per address, both still running.
       rowState.probeMode = 'held'
       rowState.held = { started: () => { starts += 1; if (starts === 2) started.resolve() }, release }
@@ -448,7 +447,7 @@ describe('Member optional tools per execution address', () => {
       await save(w.harness.ctx, w.memberId, await choose(w.harness.ctx, w.memberId))
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', b.agent), 'B mounted').not.toBe(baselineB)
-      }, { timeout: 5000 })
+      }, { timeout: 3000 })
       // Hold the origin address inside its idle wait, then advance B's generation.
       // A job that re-reads the owner after the wait would adopt B's successor.
       const entered = Promise.withResolvers<void>()
