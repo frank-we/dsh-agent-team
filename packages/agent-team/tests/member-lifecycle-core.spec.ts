@@ -585,6 +585,50 @@ describe('Agent Team Member lifecycle', () => {
     expect(ctx.tools.schemas(rebuilt).length).toBeGreaterThan(0)
   })
 
+  it('holds the retired generation\u2019s guard until its Agent is disposed', async () => {
+    const { ctx, workspaceId, presets } = await realHarnessFastRelease()
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('hold-add'), workspaceId, handle: 'holder', description: '', presetId: 'team-member', projectRefs: [] })
+    const stale = ctx.agents.get(added.status.member.sessionId)!
+    const member = ctx.agentTeam.members().find(row => row.member.memberId === added.status.member.memberId)!.member
+    const key = { memberId: member.memberId, workspaceId }
+    const runtime = ctx.agentTeam['memberRuntime'] as unknown as {
+      applyMemberToolPolicy(c: Context, m: AgentTeamAgentMember, k: typeof key): unknown
+    }
+    runtime.applyMemberToolPolicy(stale.ctx, member, key)
+    // Registered after the policy, so the applied allow-list excludes it: only the guard can deny this call.
+    const body = vi.fn(async () => [{ type: 'text' as const, text: 'held foreign ran' }])
+    const disposeForeign = stale.ctx.tools.register(defineContentToolFixture({
+      name: 'held_foreign', description: 'foreign', parameters: {}, execute: body,
+    }))
+    // The rebuild the orphan control triggers is the only path that releases a generation\u2019s policy.
+    presets.orphaned.add(stale.ctx)
+    let entered!: () => void
+    const insideDispose = new Promise<void>(resolve => { entered = resolve })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const realMount = ctx.agentTeam['mountMemoryPlugin'].bind(ctx.agentTeam)
+    ctx.agentTeam['mountMemoryPlugin'] = (() => { entered(); return gate.then(() => realMount()) }) as typeof realMount
+    try {
+      const recovering = ctx.agentTeam.recoverMember({ requestId: requestId('hold-recover'), workspaceId, memberId: member.memberId })
+      await insideDispose
+      // The window: the handle is out of the index, the Agent is still running, and the rebuild has not finished
+      // stopping it. The guard must still be installed here — releasing it first would let a turn that is already
+      // executing call a tool the applied policy excludes.
+      const denied = await ctx.tools.execute({ signal: new AbortController().signal, agent: stale, name: 'held_foreign', arguments: {}, callId: ToolCallId('held-1') })
+      expect(denied.isError, 'the guard is still installed while the retired Agent is still alive').toBe(true)
+      expect(body, 'a tool outside the applied allow never runs inside the window').not.toHaveBeenCalled()
+      release()
+      await recovering
+    } finally {
+      ctx.agentTeam['mountMemoryPlugin'] = realMount
+      disposeForeign()
+    }
+    // After the release the retired generation is gone and its successor serves its own tools.
+    const successor = ctx.agents.get(added.status.member.sessionId)
+    expect(successor, 'the retired Agent is replaced by the rebuilt one').not.toBe(stale)
+    expect(ctx.tools.schemas(successor!).length, 'the successor serves a real tool surface').toBeGreaterThan(0)
+  })
+
   it('re-derives a Member\u2019s failed last turn when the Host restarts', async () => {
     // The runtime failure slot is process-local memory, so nothing of it
     // survives a restart. Its durable source is the Session log, and a
