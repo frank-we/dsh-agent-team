@@ -1,0 +1,109 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import Storage from '@deepseek-ai/dsh-storage'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import AgentTeam from '../src/index.ts'
+import * as agentTeamInvariant from '../src/invariant.ts'
+import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import type { AgentTeamMemberId } from '../src/types.ts'
+
+/**
+ * The read authority answers for the Member row it can see, not for a process-local copy of it.
+ * Every cell therefore drives a real `addMember` through the Host's own entry: a fixture that
+ * pre-loads the ledger at boot answers for a different projection, and one that activates the
+ * Member answers only after a refresh has already run — both would agree with a second store.
+ */
+const cleanups: Array<() => Promise<void>> = []
+const alpha = WorkspaceId('workspace:alpha')
+
+afterEach(async () => {
+  await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
+})
+
+async function harness(): Promise<Context> {
+  const ctx = new Context()
+  await ctx.plugin(Storage)
+  ctx.storage.backend.register('memory', new MemoryStorageBackend(new MemoryMediaPool()))
+  const facility = new DomainFacility(ctx, { backend: 'memory', routes: {} })
+  ctx.storage.mount('domain', facility)
+  ctx.provide('storageDomain', facility)
+  ctx.provide('workspaceRegistry', {
+    get: (id: WorkspaceId) => id === alpha ? { id, path: process.cwd(), attachSession: async () => {}, archiveSession: async () => {} } : undefined,
+    list: () => [{ id: alpha, path: process.cwd() }],
+    archiveSession: async () => {},
+  })
+  ctx.provide('agents', {
+    create: async () => { throw new Error('unused') },
+    resume: async () => { throw new Error('unused') },
+    currentInitiator: () => undefined,
+  })
+  ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
+  provideAgentPresetStub(ctx)
+  ctx.provide('tools', { schemas: () => [] })
+  ctx.provide('sessionPersistence', { list: async () => [], stat: async () => undefined })
+  provideQuietTokenMeter(ctx)
+  await ctx.plugin(agentTeamInvariant)
+  await ctx.plugin(SessionProjectionRegistry)
+  provideLoaderStub(ctx)
+  const fiber = await ctx.plugin(AgentTeam)
+  cleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })
+  return ctx
+}
+
+/** The Member row the members view reports for a handle: the id lives under `row.member`, not on the row. */
+async function rowOf(ctx: Context, handle: string) {
+  const rows = await ctx.agentTeam.membersForClient({ workspaceId: alpha })
+  const row = rows.find(candidate => candidate.member.handle === handle)
+  expect(row, `the members view must report '${handle}'`).toBeDefined()
+  return row!
+}
+
+describe('profile revision read authority', () => {
+  it('answers for a Member that was added but never activated, and says it is not live', async () => {
+    const ctx = await harness()
+    await ctx.agentTeam.addMember({
+      requestId: 'member-quiet' as never, workspaceId: alpha,
+      handle: 'quiet', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    const row = await rowOf(ctx, 'quiet')
+    // A live row would have gone through the removed refresh, so only an unavailable row proves
+    // the read stands on its own; the assertion is explicit rather than inferred from "not booted".
+    expect(row.availability).toBe('unavailable')
+
+    const revision = ctx.agentTeam.profileRevisionOf(row.member.memberId)
+    expect(revision).toBeDefined()
+    // The synthesis projects a Profile for this Member, so its identity is that Member's profile.
+    expect(revision?.profileId).toBe(`profile:${row.member.memberId}`)
+    expect(revision?.revisionId).toBeTruthy()
+  })
+
+  it('answers undefined for a Member this ledger never held', async () => {
+    const ctx = await harness()
+    expect(() => ctx.agentTeam.profileRevisionOf('member:nobody' as AgentTeamMemberId)).not.toThrow()
+    expect(ctx.agentTeam.profileRevisionOf('member:nobody' as AgentTeamMemberId)).toBeUndefined()
+  })
+
+  it('reads each Member through its own row, so a differing row gives a differing config', async () => {
+    const ctx = await harness()
+    // Two Members that differ only in a field the synthesis carries over: if the read answered from
+    // one shared copy, both would report the same config and this cell would stay green.
+    for (const [handle, presetId] of [['first', 'team-member'], ['second', 'other-preset']] as const) {
+      await ctx.agentTeam.addMember({
+        requestId: `member-${handle}` as never, workspaceId: alpha,
+        handle, description: '', presetId, projectRefs: [],
+      })
+    }
+    const first = await rowOf(ctx, 'first')
+    const second = await rowOf(ctx, 'second')
+    expect(first.member.memberId).not.toBe(second.member.memberId)
+    const firstRevision = ctx.agentTeam.profileRevisionOf(first.member.memberId)
+    const secondRevision = ctx.agentTeam.profileRevisionOf(second.member.memberId)
+    expect(firstRevision?.profileId).toBe(`profile:${first.member.memberId}`)
+    expect(secondRevision?.profileId).toBe(`profile:${second.member.memberId}`)
+    expect(firstRevision?.config.preset).toBe('team-member')
+    expect(secondRevision?.config.preset).toBe('other-preset')
+  })
+})
