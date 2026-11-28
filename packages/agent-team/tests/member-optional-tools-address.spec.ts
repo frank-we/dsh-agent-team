@@ -203,9 +203,9 @@ describe('Member optional tools per execution address', () => {
       const b = await secondAddress(w)
       const ownerA = b.host.optionalToolExecutionOwner(originKeyOf(w))
       const ownerB = b.host.optionalToolExecutionOwner(b.key)
-      expect(ownerA?.agent, 'the origin address answers its own Agent').toBe(w.agent)
+      expect(ownerA?.agent === w.agent, 'the origin address answers its own Agent').toBe(true)
       expect(ownerB, 'the Host resolves an owner for the address it filed a handle under').toBeDefined()
-      expect(ownerB?.agent, 'and it is that address\'s Agent').toBe(b.agent)
+      expect(ownerB?.agent === b.agent, 'and it is that address\'s Agent').toBe(true)
       expect(ownerB?.key, 'the owner carries the address it was captured for').toEqual(b.key)
       expect(ownerB?.current(), 'a live handle with an active Binding is current').toBe(true)
     } finally { w.off() }
@@ -316,7 +316,7 @@ describe('Member optional tools per execution address', () => {
       host.executionOwners.install(originKey, successor)
       const successorBaseline = w.harness.ctx.tools.get('optional_probe', successor.agent)
       const owner = host.optionalToolExecutionOwner(originKey)
-      expect(owner?.agent, 'the address now answers with the successor Agent').toBe(successor.agent)
+      expect(owner?.agent === successor.agent, 'the address now answers with the successor Agent').toBe(true)
       tools(w).schedule(owner!)
       await vi.waitFor(() => {
         expect(w.harness.ctx.tools.get('optional_probe', successor.agent), 'the successor mounted its own wrapper')
