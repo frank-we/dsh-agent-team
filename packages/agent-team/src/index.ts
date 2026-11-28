@@ -5896,6 +5896,9 @@ export default class AgentTeam extends TypertRemoteService {
     this.recovery.stopMember(member.memberId, 'session-disposed')
     this.diagnostics.clearMember(member.memberId)
     this.notifications.releaseMember(member.memberId)
+    // The ordinary clock is this Member's delivery-period state too: a
+    // Member-global exit clears every address's armed batch with its record.
+    this.ordinaryScheduler.forgetMember(member.memberId)
   }
 
   /**
