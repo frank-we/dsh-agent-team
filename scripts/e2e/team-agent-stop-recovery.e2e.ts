@@ -26,19 +26,14 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   }
   await addAgent('stopped-worker')
 
-  // Put the real Host into the stopped state the recovery path writes: the
-  // per-stage stop the flush/recovery-read failures record, on a Member that
-  // stays enabled and available.
+  // Put a real Host into the stopped state a failed flush records, on a Member
+  // that stays enabled and available: spend a real flush ticket, never write the
+  // storage directly — that proved the renderer, not the pipeline feeding it.
   const team = scaffold!.ctx.agentTeam
   const statuses = team.members() as unknown as ReadonlyArray<{
     member: { memberId: string; workspaceId: string; handle: string; state: string }
   }>
   const stopped = statuses.find(entry => entry.member.handle === 'stopped-worker')!
-  // Drive the stop through the same write path the Host uses: a real flush
-  // verification ticket on this address. Writing the record's storage directly
-  // (the previous form) wrote past that path, so the row could be made to show a
-  // stop the Host would never have produced — the fixture proved the renderer,
-  // not the pipeline that feeds it.
   const key = { memberId: stopped.member.memberId, workspaceId: stopped.member.workspaceId }
   const owner = team['notificationOwnerFor'](key as never)
   if (owner === undefined) throw new Error('the stopped-worker Member holds no qualified notification address to stop')

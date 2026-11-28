@@ -70,3 +70,43 @@ export function snapshotOf(team: AgentTeam, memberId: AgentTeamMemberId, workspa
 export function stopOf(team: AgentTeam, memberId: AgentTeamMemberId, workspaceId?: string) {
   return actualOf(team, memberId, workspaceId)?.stop
 }
+
+/**
+ * Write a specific standing through the door the product itself uses.
+ *
+ * §3.1 invariant 4: coverage is recorded by `beginDelivery`, never assigned. A
+ * cell that needs "this lane's last attempt answered exactly these facts" can
+ * therefore deliver a plan whose `delivered` IS that standing — the write then
+ * goes through the same path a real notice takes, and no test-only setter is
+ * needed. `attempts` rises by one, which is what a real delivery does.
+ */
+export function seedCoverage(
+  team: AgentTeam, memberId: AgentTeamMemberId, workspaceId: string, agent: Agent,
+  lane: 'timely' | 'ordinary', covered: string,
+): number | undefined {
+  const key: WorkspaceExecutionKey = { memberId, workspaceId: workspaceId as never }
+  const owner = (team as unknown as { notificationOwnerFor: (k: WorkspaceExecutionKey, a?: Agent) => unknown })
+    .notificationOwnerFor(key, agent)
+  if (owner === undefined) return undefined
+  const plan = { trigger: 'immediate' as const, signature: covered, delivered: covered, threads: [] as never[] }
+  return (team['notifications'].beginDelivery(owner as never, lane, plan as never, []))?.attempt
+}
+
+/**
+ * Leave no standing for one lane while KEEPING the attempt count.
+ *
+ * Invariant 4: `invalidate` drops the coverage (writes `''`, not "deletes the
+ * field") and keeps the attempt and the omission debt. That is exactly the
+ * "no standing, attempt preserved" state the old `delete(memberId)` manufactured
+ * — and unlike the deletion it is a state the contract actually defines.
+ */
+export function leaveNoCoverage(
+  team: AgentTeam, memberId: AgentTeamMemberId, workspaceId: string, agent: Agent,
+  lane: 'timely' | 'ordinary',
+): boolean {
+  const key: WorkspaceExecutionKey = { memberId, workspaceId: workspaceId as never }
+  const owner = (team as unknown as { notificationOwnerFor: (k: WorkspaceExecutionKey, a?: Agent) => unknown })
+    .notificationOwnerFor(key, agent)
+  if (owner === undefined) return false
+  return team['notifications'].invalidate(owner as never, lane)
+}

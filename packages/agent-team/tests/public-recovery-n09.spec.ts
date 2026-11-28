@@ -41,7 +41,7 @@ import { driveAdmittedBarrier, driveClaimRejectBarrier } from './helpers/n09-sce
 import { verifyRoutePaused, type RouteAttemptRow, type RoutePauseRow, type RoutePausedEvidence, type RoutePausedExpectation } from './helpers/n09-route-paused-verifier.ts'
 import { startHoldableMaintenance } from './helpers/n03-admission.ts'
 import { spawnScript, killWithSigkill, boundedWait, type SpawnedScript } from './helpers/n02-spawn.ts'
-import { attemptsOf, deliveryOf, snapshotOf, stopOf } from './helpers/notification-actual.ts'
+import { attemptsOf, deliveryOf, leaveNoCoverage, seedCoverage, snapshotOf, stopOf } from './helpers/notification-actual.ts'
 import type { AgentTeamMainTimelineEntry } from '../src/types/requests-results.ts'
 import type { AgentTeamThreadReadFact } from '../src/types/entities.ts'
 import { fileURLToPath } from 'node:url'
@@ -4042,10 +4042,11 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(rangeHeld(noticeSourceOf(currentNotice!), currentCount.refs, currentCount.sequences)).toBe(true)
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
 
-      // The stale-state injection is test-owned and labelled: put back the standing
-      // captured before the material moved, so this apply meets the OLD signature
-      // while the CURRENT plan is what the surface proves.
-      team.inboxNoticeDeliveries.set(memberId, standingBefore)
+      // Put the OLD standing back through a real delivery, not a map write: a plan
+      // whose `delivered` IS the coverage this lane held before the material moved.
+      // §3.1 invariant 4 — coverage is recorded by beginDelivery, never assigned.
+      expect(seedCoverage(team as never, memberId as never, workspaceId, agent, 'ordinary',
+        standingBefore.ordinary!.covered!), 'the old standing was re-recorded by a real delivery').toBeDefined()
       const rebasedBefore = laneAttemptOf(team, memberId, 'ordinary')
       const rebased = team.applyRecoveredCoverage(memberId, oldRead, lanes, agent)!
       expect(rebased.ordinary?.covered).toBe(plan.delivered)
@@ -4064,7 +4065,10 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
       // The same branch also answers with no standing at all: the attempt restarts
       // at 0 while the range is still the current one.
-      team.inboxNoticeDeliveries.delete(memberId)
+      // "No standing" is invariant 4's own state: invalidate drops the coverage and
+      // keeps the attempt — the field is written `''`, not removed.
+      expect(leaveNoCoverage(team as never, memberId as never, workspaceId, agent, 'ordinary'),
+        'the lane was invalidated, keeping its attempt').toBe(true)
       const withoutStandingBefore = laneAttemptOf(team, memberId, 'ordinary')
       const withoutStanding = team.applyRecoveredCoverage(memberId, oldRead, lanes, agent)!
       expect(withoutStanding.ordinary?.covered).toBe(plan.delivered)
@@ -4110,7 +4114,8 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(mentionRefs.every(ref => visibleTeamSurface(timelyAgent).some(entry => entry.messages
         .some(message => message.messageRef === ref)))).toBe(true)
       expect([...timelyAgent.inbox.nextStep, ...timelyAgent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
-      team.inboxNoticeDeliveries.set(timelyMemberId, timelyStanding)
+      expect(seedCoverage(team as never, timelyMemberId as never, workspaceId, timelyAgent, 'timely',
+        timelyStanding.timely!.covered!), 'the old timely standing was re-recorded by a real delivery').toBeDefined()
       const timelyRebasedBefore = laneAttemptOf(team, timelyMemberId, 'timely')
       const timelyRebased = team.applyRecoveredCoverage(timelyMemberId, timelyOldRead, timelyLanes, timelyAgent)!
       expect(timelyRebased.timely?.covered).toBe(timelyPlan.delivered)
