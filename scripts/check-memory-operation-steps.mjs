@@ -13,11 +13,11 @@
  *
  * SCOPE LIMITS, so the rule does not overreach:
  * - The whole `src/memory` tree is inspected, the frozen module by the step rule above and every
- *   other module by a narrower one; still not a whole-repository or arbitrary-JavaScript proof.
+ *   other module by a narrower one; not a whole-repository proof, and a handle a module wraps in a
+ *   method of its own is outside the shapes this check enumerates.
  * - Synchronous helpers (`contains`, `processPathFromHostPath`) start no effect and are not inspected.
- * - The exceptions below are named per method, never "any IO in this method": the canonical writer,
- *   the roots initialisation, the queue drain and the cleanup each have a real owner of their own and
- *   cannot be expressed as a step that is rejected after the effect committed.
+ * - The exceptions below are named per method: the canonical writer, the roots initialisation, the
+ *   queue drain and the cleanup each own their effects and cannot be expressed as a rejected step.
  *
  * Runs standalone: `npm run check:memory-steps` (also part of `npm test`); `--root <dir>` checks
  * another tree, which is how the fixture tests drive it.
@@ -396,15 +396,23 @@ const handsOutFileSystem = (expression) => {
 
 const localFileSystemNames = (file) => {
   const held = new Set()
+  const methods = new Set()
+  const onHandle = node => handsOutFileSystem(node) || (ts.isIdentifier(node) && held.has(node.text))
   const collect = (node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
+    if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
       const from = unwrap(node.initializer)
-      if (handsOutFileSystem(from) || (ts.isIdentifier(from) && held.has(from.text))) held.add(node.name.text)
+      if (ts.isIdentifier(node.name)) {
+        if (onHandle(from)) held.add(node.name.text)
+      } else if (ts.isObjectBindingPattern(node.name) && onHandle(from)) {
+        for (const element of node.name.elements) {
+          if (ts.isIdentifier(element.name)) methods.add(element.name.text)
+        }
+      }
     }
     ts.forEachChild(node, collect)
   }
   collect(file)
-  return held
+  return { held, methods }
 }
 
 const modulesUnder = async (directory) => {
@@ -430,7 +438,7 @@ const inspectForeign = (path, text) => {
     return
   }
   const effects = effectBindings(file)
-  const held = localFileSystemNames(file)
+  const { held, methods } = localFileSystemNames(file)
   const startsOutside = method =>
     `'${method}' is started outside the frozen module: a module beside it may pass a FileSystem along, it may not start an effect on one`
   const visit = (node) => {
@@ -449,6 +457,7 @@ const inspectForeign = (path, text) => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const imported = effects.named.get(node.expression.text)
       if (imported !== undefined) push(node, startsOutside(imported))
+      if (methods.has(node.expression.text)) push(node, startsOutside(node.expression.text))
     }
     ts.forEachChild(node, visit)
   }

@@ -393,6 +393,44 @@ ${anchor}`)
     expect(result.output).toContain("'readText' is started outside the frozen module")
   })
 
+  it('refuses a FileSystem method a module beside the frozen one destructures out of a handle', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    const { readText } = this.#fsNow()
+    return await readText(undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'await readText(undefined)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
+  it('refuses a destructured FileSystem method that is renamed on the way out', async () => {
+    await deliverPluginTree()
+    const anchor = '  #fsNow(): FileSystem {'
+    const runtime = await deliveredPlugin('runtime.ts')
+    expect(runtime.split(anchor)).toHaveLength(2)
+    const mutated = runtime.replace(anchor, `  async probe(): Promise<string> {
+    const { readText: r } = this.#fsNow()
+    return await r(undefined)
+  }
+
+${anchor}`)
+    await plugin('runtime.ts', mutated)
+    const line = lineOf(mutated, 'await r(undefined)')
+    const result = await check()
+    expect(result.code).toBe(1)
+    expect(result.output).toContain(`${pluginRelative('runtime.ts')}:${line}`)
+    expect(result.output).toContain("'r' is started outside the frozen module")
+  })
+
   it('refuses a FileSystem method a module beside the frozen one holds instead of calling', async () => {
     await deliverPluginTree()
     const anchor = '  #fsNow(): FileSystem {'
