@@ -106,4 +106,27 @@ describe('profile revision read authority', () => {
     expect(firstRevision?.config.preset).toBe('team-member')
     expect(secondRevision?.config.preset).toBe('other-preset')
   })
+
+  it('answers from the row that is there now, not from a copy taken earlier', async () => {
+    const ctx = await harness()
+    await ctx.agentTeam.addMember({
+      requestId: 'member-edit' as never, workspaceId: alpha,
+      handle: 'editable', description: '', presetId: 'team-member',
+      model: { provider: 'mock', model: 'one' }, projectRefs: [],
+    })
+    const row = await rowOf(ctx, 'editable')
+    const memberId = row.member.memberId
+    // The first read must already reflect the created row, so a later difference cannot be
+    // explained by "the first read was empty and only the second one worked".
+    expect(ctx.agentTeam.profileRevisionOf(memberId)?.config.model).toMatchObject({ model: 'one' })
+
+    // A durable edit through the Host's own entry. Nothing refreshes a copy any more, so the
+    // next read has to see the new row; a cached projection would still answer 'one'.
+    await ctx.agentTeam.updateMember({
+      requestId: 'member-edit-2' as never, memberId,
+      handle: 'editable', description: '', model: { provider: 'mock', model: 'two' },
+    })
+    expect(ctx.agentTeam.profileRevisionOf(memberId)?.config.model).toMatchObject({ model: 'two' })
+  })
+
 })
