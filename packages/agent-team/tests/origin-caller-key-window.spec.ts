@@ -38,7 +38,7 @@ interface HostInternals {
   executionHandleFor: (key: Key) => AgentHandle | undefined
   currentOriginBindingFor: (memberId: AgentTeamMemberId, actualSessionId: unknown, expected?: unknown) => unknown
   currentWorkspaceBindingFor: (memberId: AgentTeamMemberId, workspaceId: WorkspaceId, actualSessionId: unknown, expected?: unknown) => unknown
-  optionalToolExecutionOwner: (memberId: AgentTeamMemberId) => { readonly current: () => boolean } | undefined
+  optionalToolExecutionOwner: (key: { readonly memberId: AgentTeamMemberId; readonly workspaceId: WorkspaceId }) => { readonly current: () => boolean } | undefined
   runAcceptanceCompaction: (agent: Agent, memberId: AgentTeamMemberId, engine: unknown) => Promise<void>
   notifyMemberAtWake: (memberId: AgentTeamMemberId, agent: Agent, cause: unknown, sequenced: boolean) => Promise<void>
   wakeGateFor: (agent: Agent) => Promise<Error | undefined>
@@ -405,7 +405,11 @@ it('W4: the Held review qualifies with its caller coordinates instead of re-deri
   }
   let held: boolean | undefined
   try {
-    const owner = s.host.optionalToolExecutionOwner(s.memberId)
+    // The entry takes a WorkspaceExecutionKey, not a bare Member id: passing the
+    // id reaches `lookup` with `key.memberId === undefined` and answers nothing,
+    // so the premise would fail on a call shape rather than on the review under
+    // test. The origin address is the one this window holds.
+    const owner = s.host.optionalToolExecutionOwner(s.fixture.key)
     expect(owner !== undefined, 'the fixture Member really holds an origin owner').toBe(true)
     held = owner!.current()
   } finally {
