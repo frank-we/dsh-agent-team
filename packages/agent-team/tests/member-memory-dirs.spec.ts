@@ -85,7 +85,7 @@ describe('Agent Team Member private memory directory sanitization (issue #7)', (
     }
 
     const { MemberRuntime } = await import('../src/member-runtime.ts')
-    const runtime = new MemberRuntime({ ctx: ctx as never, liveMemberContext: () => { throw new Error('unused') }, runningAgents: new Set() })
+    const runtime = new MemberRuntime({ ctx: ctx as never, runningAgents: new Set() })
     await runtime.initializePrivateMemory(sanitized, legacyPath)
 
     if (legacyDirectoryExists) {
@@ -122,7 +122,7 @@ describe('Agent Team Member private memory directory sanitization (issue #7)', (
     const sanitized = join(process.env.DSH_HOME!, 'agent-team', 'members', memberId.replaceAll(':', '-'))
 
     const { MemberRuntime } = await import('../src/member-runtime.ts')
-    const runtime = new MemberRuntime({ ctx: ctx as never, liveMemberContext: () => { throw new Error('unused') }, runningAgents: new Set() })
+    const runtime = new MemberRuntime({ ctx: ctx as never, runningAgents: new Set() })
     await runtime.initializePrivateMemory(sanitized, legacyPath)
 
     // The foreign directory is untouched — not moved, and not copied either: a
@@ -137,7 +137,7 @@ describe('Agent Team Member private memory directory sanitization (issue #7)', (
   it('deletes recorded private memory only inside this DSH home', async () => {
     const { ctx, root, archived } = await realHarness()
     const { MemberRuntime } = await import('../src/member-runtime.ts')
-    const runtime = new MemberRuntime({ ctx: ctx as never, liveMemberContext: () => { throw new Error('unused') }, runningAgents: new Set() })
+    const runtime = new MemberRuntime({ ctx: ctx as never, runningAgents: new Set() })
 
     // A removal running under another DSH home must not delete the directory
     // the record names: that is the real Member's private memory, and this is
@@ -194,7 +194,7 @@ describe('Agent Team Member private memory directory sanitization (issue #7)', (
     }
 
     const { MemberRuntime } = await import('../src/member-runtime.ts')
-    const runtime = new MemberRuntime({ ctx: ctx as never, liveMemberContext: () => { throw new Error('unused') }, runningAgents: new Set() })
+    const runtime = new MemberRuntime({ ctx: ctx as never, runningAgents: new Set() })
     // No legacyPath argument: the ledger never recorded the twin.
     await runtime.initializePrivateMemory(sanitized)
 

@@ -40,6 +40,7 @@ import { AGENT_TEAM_HUMAN_MEMBER_ID, teamPresetScopeMismatchMessage } from '../s
 import { AGENT_TEAM_PLUGIN_ID } from '../src/context-source.ts'
 import { RECOVERY_DELAY_MS } from '../src/recovery.ts'
 import { AgentTeamLedger } from '../src/ledger.ts'
+import type { WorkspaceExecutionKey } from '../src/workspace-execution-owners.ts'
 import type { AgentTeamProjectRef, AgentTeamClaimRef, AgentTeamAgentMember, AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
 
 
@@ -584,6 +585,55 @@ describe('Agent Team Member lifecycle', () => {
     expect(ctx.tools.schemas(rebuilt).length).toBeGreaterThan(0)
   })
 
+  it('holds the retired generation\u2019s guard until its Agent is disposed', async () => {
+    const { ctx, workspaceId, presets } = await realHarnessFastRelease()
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('hold-add'), workspaceId, handle: 'holder', description: '', presetId: 'team-member', projectRefs: [] })
+    const stale = ctx.agents.get(added.status.member.sessionId)!
+    const member = ctx.agentTeam.members().find(row => row.member.memberId === added.status.member.memberId)!.member
+    const key = { memberId: member.memberId, workspaceId }
+    const runtime = ctx.agentTeam['memberRuntime'] as unknown as {
+      applyMemberToolPolicy(c: Context, m: AgentTeamAgentMember, k: typeof key): unknown
+    }
+    runtime.applyMemberToolPolicy(stale.ctx, member, key)
+    // Registered after the policy, so the applied allow-list excludes it: only the guard can deny this call.
+    const body = vi.fn(async () => [{ type: 'text' as const, text: 'held foreign ran' }])
+    const disposeForeign = stale.ctx.tools.register(defineContentToolFixture({
+      name: 'held_foreign', description: 'foreign', parameters: {}, execute: body,
+    }))
+    // The rebuild the orphan control triggers is the only path that releases a generation\u2019s policy.
+    presets.orphaned.add(stale.ctx)
+    let entered!: () => void
+    const insideDispose = new Promise<void>(resolve => { entered = resolve })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const realMount = ctx.agentTeam['mountMemoryPlugin'].bind(ctx.agentTeam)
+    ctx.agentTeam['mountMemoryPlugin'] = (() => { entered(); return gate.then(() => realMount()) }) as typeof realMount
+    let recovering: ReturnType<typeof ctx.agentTeam.recoverMember> | undefined
+    try {
+      recovering = ctx.agentTeam.recoverMember({ requestId: requestId('hold-recover'), workspaceId, memberId: member.memberId })
+      await insideDispose
+      // The window: the handle is out of the index, the Agent is still running, and the rebuild has not finished
+      // stopping it. The guard must still be installed here — releasing it first would let a turn that is already
+      // executing call a tool the applied policy excludes.
+      const denied = await ctx.tools.execute({ signal: new AbortController().signal, agent: stale, name: 'held_foreign', arguments: {}, callId: ToolCallId('held-1') })
+      expect(denied.isError, 'the guard is still installed while the retired Agent is still alive').toBe(true)
+      expect(body, 'a tool outside the applied allow never runs inside the window').not.toHaveBeenCalled()
+    } finally {
+      // A red above must not leave the rebuild parked on the gate: release it, let the recovery finish, and only
+      // then put the method back and drop the foreign tool it was registered on.
+      release()
+      await recovering?.catch(() => undefined)
+      ctx.agentTeam['mountMemoryPlugin'] = realMount
+      disposeForeign()
+    }
+    // After the release the retired generation is gone and its successor actually serves a legal tool.
+    const successor = ctx.agents.get(added.status.member.sessionId)
+    expect(successor, 'the rebuilt generation is live under the Member\u2019s Session').toBeDefined()
+    expect(successor, 'the retired Agent is replaced by the rebuilt one').not.toBe(stale)
+    const legal = await ctx.tools.execute({ signal: new AbortController().signal, agent: successor!, name: 'team_inbox', arguments: {}, callId: ToolCallId('held-2') })
+    expect(legal.isError, 'the successor serves its own legal tools').not.toBe(true)
+  })
+
   it('re-derives a Member\u2019s failed last turn when the Host restarts', async () => {
     // The runtime failure slot is process-local memory, so nothing of it
     // survives a restart. Its durable source is the Session log, and a
@@ -692,13 +742,16 @@ describe('Agent Team Member lifecycle', () => {
 
   it('registers the Member guard on the Agent whose scope the recorded registration does not name', async () => {
     const { ctx } = await realHarnessFastRelease()
-    const runtime = new MemberRuntime({ ctx, liveMemberContext: () => { throw new Error('no live session') }, runningAgents: new Set<SessionId>() })
+    // The Member-only live-context resolver is gone: `reapply` now eats the context its caller captured, so this
+    // cell's "no live session" precondition no longer exists as a dependency.
+    const runtime = new MemberRuntime({ ctx, runningAgents: new Set<SessionId>() })
     const member = Object.freeze({
       memberId: 'member:r5-residue' as AgentTeamMemberId,
       workspaceId: WorkspaceId('workspace:member-test'),
       sessionId: SessionId('r5-session'), handle: 'r5', description: '',
       presetId: 'team-member', privateMemoryPath: '/tmp/r5-residue', state: 'enabled' as const,
     }) as AgentTeamAgentMember
+    const key: WorkspaceExecutionKey = { memberId: member.memberId, workspaceId: member.workspaceId }
 
     // Two real Agent scopes on the same preset. The first is the scope whose
     // registration a still-standing record names; the second is the next scope
@@ -709,31 +762,33 @@ describe('Agent Team Member lifecycle', () => {
     await ctx.agentPresets.mount(second.agent.ctx, 'team-member')
     // The mount count is the observable half of the registration identity: a
     // re-enumeration re-registers the guard and the prompt filter, a reuse does not.
+    // The registration is its own step now (`mountMemberToolBindings` split into a pure enumeration plus this),
+    // so the counter goes on the step that actually registers the guard and the prompt filter.
     const mounts = { count: 0 }
-    const realMount = runtime['mountMemberToolBindings'].bind(runtime)
-    runtime['mountMemberToolBindings'] = ((agentCtx: Context, memberId: AgentTeamMemberId) => {
+    const realRegister = runtime['registerToolGuards'].bind(runtime)
+    runtime['registerToolGuards'] = ((...args: Parameters<typeof runtime['registerToolGuards']>) => {
       mounts.count += 1
-      return realMount(agentCtx, memberId)
-    }) as typeof runtime['mountMemberToolBindings']
+      return realRegister(...args)
+    }) as typeof runtime['registerToolGuards']
     try {
-      const firstScope = runtime.applyMemberToolPolicy(first.agent.ctx, member)
-      const secondScope = runtime.applyMemberToolPolicy(second.agent.ctx, member)
+      const firstScope = runtime.applyMemberToolPolicy(first.agent.ctx, member, key)
+      const secondScope = runtime.applyMemberToolPolicy(second.agent.ctx, member, key)
       expect(secondScope).not.toBe(firstScope)
       expect(mounts.count).toBe(2)
       // The current scope is reused, not re-enumerated: the identity check is not
       // a per-call remount.
-      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member)).toBe(secondScope)
+      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member, key)).toBe(secondScope)
       expect(mounts.count).toBe(2)
 
       // The identity-scoped cleanup: an older scope's cleanup never releases the
       // registration the current scope owns.
-      runtime.forgetToolPolicyInstalledIn(member.memberId, firstScope)
-      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member)).toBe(secondScope)
+      runtime.forgetToolPolicyInstalledIn(key, firstScope)
+      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member, key)).toBe(secondScope)
       expect(mounts.count).toBe(2)
       // The current scope's cleanup releases its own bookkeeping, so the next
       // apply on that same scope re-enumerates and re-registers.
-      runtime.forgetToolPolicyInstalledIn(member.memberId, secondScope)
-      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member)).toBe(secondScope)
+      runtime.forgetToolPolicyInstalledIn(key, secondScope)
+      expect(runtime.applyMemberToolPolicy(second.agent.ctx, member, key)).toBe(secondScope)
       expect(mounts.count).toBe(3)
 
       // The fresh scope carries its own execution guard and prompt filter, so a
@@ -779,7 +834,7 @@ describe('Agent Team Member lifecycle', () => {
         disposeForeign()
       }
     } finally {
-      runtime['mountMemberToolBindings'] = realMount
+      runtime['registerToolGuards'] = realRegister as typeof runtime['registerToolGuards']
       await first.dispose()
       await second.dispose()
     }

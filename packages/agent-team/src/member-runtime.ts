@@ -23,6 +23,7 @@ import type {
 import * as memberSkills from './member-skills.ts'
 import type { MemberSkillProviderMount } from './member-skills.ts'
 import { declarationDigestOf } from './tool-adoption-resolver.ts'
+import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import { synthesizeProfile } from './profile/profile-synthesis.ts'
 import type { AgentTeamProfileRevision } from './types/profile.ts'
 
@@ -74,8 +75,6 @@ export function memberMemoryDirectoryPath(member: Pick<AgentTeamAgentMember, 'me
 export interface MemberRuntimeDeps {
   /** Host context for agent events, tool schemas, and the workspace registry. */
   readonly ctx: Context
-  /** Resolve one Member's live agent context, or throw when it has none. */
-  readonly liveMemberContext: (memberId: AgentTeamMemberId) => Context
   /** Explicit optional definitions; absence keeps the baseline-only policy. */
   readonly optionalDefinitions?: (memberId: AgentTeamMemberId, scope: ScopeKey) => ReadonlyMap<string, ToolDefinition>
   readonly savedGrants?: (memberId: AgentTeamMemberId) => readonly { readonly name: string; readonly declarationDigest: string }[]
@@ -84,21 +83,28 @@ export interface MemberRuntimeDeps {
   readonly runningAgents: ReadonlySet<SessionId>
 }
 
-/** Per-Member runtime state: every map here is keyed by Member and released together with that Member. */
-export class MemberRuntime {
-  /** Per-Member tool restriction disposers: activation registers, disposal releases, edits swap at a turn boundary. */
-  private readonly memberRestrictions = new Map<AgentTeamMemberId, () => void>()
-  /** The allow-list enforced behind `memberRestrictions`: the rollback source when a swap fails, so a failed apply never leaves the Member less restricted. */
-  private readonly enforcedToolAllow = new Map<AgentTeamMemberId, readonly string[]>()
-  private readonly memberToolBindings = new Map<AgentTeamMemberId, ReadonlyMap<string, ToolDefinition>>()
-  /** Capability intent the live surface is known to reflect: presence is the proof, a stored `undefined` means applied with no capabilities. Never persisted; absent when unprovable, so an unknown surface re-applies. */
-  private readonly appliedCapabilities = new Map<AgentTeamMemberId, AgentTeamMemberCapabilities | undefined>()
+/** Everything one execution address owns. The guard and prompt closures capture this record, so a successor scope's allow-list never reaches the previous scope's decisions. */
+interface OwnedCapabilities {
+  readonly memberId: AgentTeamMemberId
+  readonly scope: ScopeKey | undefined
+  readonly bindings: ReadonlyMap<string, ToolDefinition>
+  restriction?: () => void
+  guards?: Array<() => void>
+  /** The allow-list enforced behind `restriction`: the rollback source when a swap fails, so a failed apply never leaves the address less restricted. */
+  allow?: readonly string[]
+  /** Capability intent the live surface is known to reflect: presence is the proof, and a stored `undefined` means applied with no capabilities. Never persisted; absent when unprovable, so an unknown surface re-applies. */
+  applied?: { readonly capabilities: AgentTeamMemberCapabilities | undefined }
   /** Capability warnings, recomputed at every activation and never persisted: stored ones would lie after a Host restart or a Harness upgrade that renames tools. */
-  private readonly capabilityWarnings = new Map<AgentTeamMemberId, readonly AgentTeamCapabilityWarning[]>()
-  /** Per-Member skill provider mounts. One entry holds the selection swap and the disposer, so a catalog re-filter and the unmount never disagree about which provider is live. */
-  private readonly skillProviderMounts = new Map<AgentTeamMemberId, MemberSkillProviderMount>()
-  /** The scope whose surface each Member's current tool-policy registration describes. A registration is only ever valid for the Agent scope that built it, so this identity — never a "was mounted" flag — decides both reuse and cleanup. */
-  private readonly toolPolicyScopes = new Map<AgentTeamMemberId, ScopeKey>()
+  warnings?: readonly AgentTeamCapabilityWarning[]
+  skillMount?: MemberSkillProviderMount
+}
+
+/** Index key for one address: the two values that name an execution, never an object identity — a caller's same-value copy is the same address. */
+const addressOf = (key: WorkspaceExecutionKey): string => JSON.stringify([key.memberId, key.workspaceId])
+
+export class MemberRuntime {
+  /** Capability state per execution address, released with its Member; the Member id rides in the record so a global exit can enumerate its addresses without decoding a key. */
+  private readonly capabilities = new Map<string, OwnedCapabilities>()
   private readonly profileRevisions = new Map<AgentTeamMemberId, AgentTeamProfileRevision>()
 
   constructor(private readonly deps: MemberRuntimeDeps) {}
@@ -117,31 +123,29 @@ export class MemberRuntime {
     return revision
   }
 
-  /** One Member's live capability warnings, if any; runtime-derived, never persisted. */
-  capabilityWarningsFor(memberId: AgentTeamMemberId): readonly AgentTeamCapabilityWarning[] | undefined {
-    return this.capabilityWarnings.get(memberId)
+  /** One address's live capability warnings, if any; runtime-derived, never persisted. */
+  capabilityWarningsFor(key: WorkspaceExecutionKey): readonly AgentTeamCapabilityWarning[] | undefined {
+    return this.capabilities.get(addressOf(key))?.warnings
   }
 
   /** Restrict every Member to its preset tools; a stored allow-list can only narrow them, retaining Team tools and `working_directory`. Returns the scope the live registration now describes, which is the identity a caller must present to have that registration cleaned up. */
-  applyMemberToolPolicy(agentCtx: Context, member: AgentTeamAgentMember): ScopeKey | undefined {
+  applyMemberToolPolicy(agentCtx: Context, member: AgentTeamAgentMember, key: WorkspaceExecutionKey): ScopeKey | undefined {
     this.refreshProfileRevision(member)
     const scope = scopeOf(agentCtx)
     // The cached bindings are a description of the surface of the scope that built them, and the execution guard and prompt filter are registered on that scope alone: bindings that outlived their own Agent (an activation that failed or rolled back after mounting them) must never be adopted by the next Agent, whose own scope would otherwise keep none of the Team's guards.
-    const cached = this.memberToolBindings.get(member.memberId)
-    const bindings = cached !== undefined && scope !== undefined && this.toolPolicyScopes.get(member.memberId) === scope
+    const cached = this.capabilities.get(addressOf(key))
+    const owned = cached !== undefined && scope !== undefined && cached.scope === scope
       ? cached
-      : this.mountMemberToolBindings(agentCtx, member.memberId)
-    if (scope !== undefined) this.toolPolicyScopes.set(member.memberId, scope)
+      : this.installCapabilities(agentCtx, key)
     const configured = member.capabilities?.tools?.allow
     // Drop unknown names instead of failing activation: a Harness upgrade renaming a tool must not make the Member unavailable. The warning carries the known-name digest for diagnosing drift.
-    const known = [...bindings.keys()]
+    const known = [...owned.bindings.keys()]
     const knownSet = new Set(known)
     const preUnified = member.toolSelection?.authority !== 'unified'
     const dropped = preUnified ? (configured ?? []).filter(name => !knownSet.has(name)) : []
-    this.setCapabilityWarnings(member.memberId, dropped.map(name => ({ name, knownNames: known })))
-    // The old capability allow-list is authoritative only before adoption. A
-    // unified Member's revocable preset rows arrive through optionalDefinitions
-    // from exact durable grants, while fixed Team/directory tools stay here.
+    this.setCapabilityWarnings(owned, dropped.map(name => ({ name, knownNames: known })))
+    // The old allow-list is authoritative only before adoption: a unified Member's revocable rows arrive
+    // through optionalDefinitions, while fixed Team/directory tools stay here.
     const allow = [...new Set([
       ...preUnified ? (configured ?? known).filter(name => knownSet.has(name)) : [],
       ...AGENT_TEAM_TOOL_NAMES,
@@ -150,12 +154,12 @@ export class MemberRuntime {
     ])]
     // `tools.restrict()` requires a scoped context and rejects names outside the inherited surface; either error fails only this Member's activation.
     const dispose = agentCtx.tools.restrict({ allow })
-    this.memberRestrictions.set(member.memberId, dispose)
-    this.enforcedToolAllow.set(member.memberId, Object.freeze([...allow]))
+    owned.restriction = dispose
+    owned.allow = Object.freeze([...allow])
     return scope
   }
 
-  private mountMemberToolBindings(agentCtx: Context, memberId: AgentTeamMemberId): ReadonlyMap<string, ToolDefinition> {
+  private memberToolBindingsOf(agentCtx: Context): ReadonlyMap<string, ToolDefinition> {
     const scope = scopeOf(agentCtx)
     const presetScope = scope === undefined ? undefined : scopeParentOf(scope)
     if (presetScope === undefined) throw new Error('Member tool policy requires a mounted preset scope')
@@ -169,20 +173,36 @@ export class MemberRuntime {
         bindings.set(name, definition)
       }
     }
-    this.memberToolBindings.set(memberId, bindings)
-    agentCtx.tools.guard(execution => {
-      if (execution.agent !== scope) return undefined
-      const optional = execution.agent === undefined ? undefined : this.deps.optionalDefinitions?.(memberId, execution.agent)
-      const definition = this.enforcedToolAllow.get(memberId)?.includes(execution.name)
-        ? bindings.get(execution.name) : optional?.get(execution.name)
-      if (definition === undefined) return `Tool "${execution.name}" is not declared for this Team Member`
-      if (tools.get(execution.name, scope) !== definition) return `Team Member tool replaced: ${execution.name}`
-      return undefined
-    })
-    agentCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
+    return bindings
+  }
+
+  private installCapabilities(agentCtx: Context, key: WorkspaceExecutionKey): OwnedCapabilities {
+    const owned: OwnedCapabilities = { memberId: key.memberId, scope: scopeOf(agentCtx), bindings: this.memberToolBindingsOf(agentCtx) }
+    this.registerToolGuards(agentCtx, owned)
+    this.capabilities.set(addressOf(key), owned)
+    return owned
+  }
+
+  private registerToolGuards(agentCtx: Context, owned: OwnedCapabilities): void {
+    const tools = this.deps.ctx.tools
+    const scope = owned.scope
+    const bindings = owned.bindings
+    const memberId = owned.memberId
+    const guards: Array<() => void> = []
+    try {
+      guards.push(agentCtx.tools.guard(execution => {
+        if (execution.agent !== scope) return undefined
+        const optional = execution.agent === undefined ? undefined : this.deps.optionalDefinitions?.(memberId, execution.agent)
+        const definition = owned.allow?.includes(execution.name)
+          ? bindings.get(execution.name) : optional?.get(execution.name)
+        if (definition === undefined) return `Tool "${execution.name}" is not declared for this Team Member`
+        if (tools.get(execution.name, scope) !== definition) return `Team Member tool replaced: ${execution.name}`
+        return undefined
+      }))
+      guards.push(agentCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
       if (context.scope !== scope) return next()
       const assembly = await next()
-      const allow = new Set(this.enforcedToolAllow.get(memberId))
+      const allow = new Set(owned.allow)
       for (const name of allow) {
         if (tools.get(name, scope) !== bindings.get(name)) throw new Error(`Team Member tool replaced: ${name}`)
       }
@@ -209,65 +229,82 @@ export class MemberRuntime {
           return declared
         }),
       }
-    })
-    return bindings
+      }))
+    } catch (error) {
+      // Only what this attempt acquired: a failed registration must not leave a guard behind.
+      for (const dispose of guards) dispose()
+      throw error
+    }
+    owned.guards = guards
   }
 
   /** Original preset names reserved against optional-tool replacement. */
-  baselineNames(memberId: AgentTeamMemberId): ReadonlySet<string> {
-    return new Set([...this.memberToolBindings.get(memberId)?.keys() ?? [], ...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
+  baselineNames(key: WorkspaceExecutionKey): ReadonlySet<string> {
+    return new Set([...(this.capabilities.get(addressOf(key))?.bindings.keys() ?? []), ...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
   }
 
   /** Whether the live surface is known to reflect exactly this capability intent; an absent record never matches. */
-  appliedCapabilitiesMatch(memberId: AgentTeamMemberId, capabilities: AgentTeamMemberCapabilities | undefined): boolean {
-    if (!this.appliedCapabilities.has(memberId)) return false
-    return isDeepStrictEqual(this.appliedCapabilities.get(memberId), capabilities)
+  appliedCapabilitiesMatch(key: WorkspaceExecutionKey, capabilities: AgentTeamMemberCapabilities | undefined): boolean {
+    const applied = this.capabilities.get(addressOf(key))?.applied
+    if (applied === undefined) return false
+    return isDeepStrictEqual(applied.capabilities, capabilities)
   }
 
-  /** Record the capability intent the live surface now reflects; callers invoke it only after every effect of the apply succeeded. */
-  recordAppliedCapabilities(memberId: AgentTeamMemberId, capabilities: AgentTeamMemberCapabilities | undefined): void {
-    this.appliedCapabilities.set(memberId, capabilities)
+  /** Record the capability intent the live surface now reflects; callers invoke it only after every effect of the apply succeeded. The input is copied into this address's own record, so a caller mutating its object cannot rewrite what was applied. */
+  recordAppliedCapabilities(key: WorkspaceExecutionKey, capabilities: AgentTeamMemberCapabilities | undefined): void {
+    this.ownCapabilities(key, undefined).applied = {
+      capabilities: capabilities === undefined ? undefined : deepCopyCapabilities(capabilities),
+    }
   }
 
-  /** Swaps a live Member's tool policy at a turn boundary: disposes the old restriction, applies the new one, and on failure restores the previous allow-list before rethrowing. */
-  reapplyMemberToolPolicy(member: AgentTeamAgentMember): void {
-    const agentCtx = this.deps.liveMemberContext(member.memberId)
-    const previousAllow = this.enforcedToolAllow.get(member.memberId)
-    this.releaseMemberToolPolicy(member.memberId)
+  /** Swaps a live Member's tool policy at a turn boundary: disposes the old restriction, applies the new one, and on failure restores the previous allow-list before rethrowing. The context is the one the caller captured with its handle: looking a live one up after an await would apply the edit to whichever generation holds the address by then. */
+  reapplyMemberToolPolicy(member: AgentTeamAgentMember, key: WorkspaceExecutionKey, agentCtx: Context): void {
+    const previousAllow = this.capabilities.get(addressOf(key))?.allow
+    this.releaseMemberToolPolicy(key)
     try {
-      this.applyMemberToolPolicy(agentCtx, member)
+      this.applyMemberToolPolicy(agentCtx, member, key)
     } catch (error) {
-      if (previousAllow !== undefined) this.restoreEnforcedToolAllow(member, agentCtx, previousAllow)
+      if (previousAllow !== undefined) this.restoreEnforcedToolAllow(key, agentCtx, previousAllow)
       throw error
     }
   }
 
   /** Puts the previous allow-list back after a failed swap. Warnings are deliberately not restored: they describe the stored configuration's divergence, and the accepted edit is stored even though its apply failed. If the failure precedes derivation (schemas throws), warnings stay empty; the next apply or activation re-derives them. */
-  private restoreEnforcedToolAllow(member: AgentTeamAgentMember, agentCtx: Context, previousAllow: readonly string[]): void {
+  private restoreEnforcedToolAllow(key: WorkspaceExecutionKey, agentCtx: Context, previousAllow: readonly string[]): void {
     try {
       const dispose = agentCtx.tools.restrict({ allow: [...previousAllow] })
-      this.memberRestrictions.set(member.memberId, dispose)
-      this.enforcedToolAllow.set(member.memberId, previousAllow)
+      const owned = this.capabilities.get(addressOf(key))
+      if (owned === undefined) {
+        dispose()
+        return
+      }
+      owned.restriction = dispose
+      owned.allow = previousAllow
     } catch (restore) {
-      this.deps.ctx.logger.warn(`agent-team: failed to restore the previous tool restriction for member '${member.memberId}' after a failed apply: ${restore instanceof Error ? restore.message : String(restore)}`)
+      this.deps.ctx.logger.warn(`agent-team: failed to restore the previous tool restriction for member '${key.memberId}' after a failed apply: ${restore instanceof Error ? restore.message : String(restore)}`)
     }
   }
 
-  /** Release one Member's restriction disposer and warning state; safe to call twice. */
-  releaseMemberToolPolicy(memberId: AgentTeamMemberId): void {
-    const dispose = this.memberRestrictions.get(memberId)
+  /** Release one address's restriction disposer and recorded facts; the record stays so an exact cleanup can still compare the scope it installed into. Safe to call twice. */
+  private releaseMemberToolPolicy(key: WorkspaceExecutionKey): void {
+    const owned = this.capabilities.get(addressOf(key))
+    if (owned !== undefined) this.releaseOwned(owned)
+  }
+
+  private releaseOwned(owned: OwnedCapabilities): void {
+    const dispose = owned.restriction
     if (dispose !== undefined) {
-      this.memberRestrictions.delete(memberId)
+      delete owned.restriction
       dispose()
     }
-    this.enforcedToolAllow.delete(memberId)
-    this.capabilityWarnings.delete(memberId)
-    this.appliedCapabilities.delete(memberId)
+    delete owned.allow
+    delete owned.warnings
+    delete owned.applied
   }
 
-  private setCapabilityWarnings(memberId: AgentTeamMemberId, warnings: readonly AgentTeamCapabilityWarning[]): void {
-    if (warnings.length === 0) this.capabilityWarnings.delete(memberId)
-    else this.capabilityWarnings.set(memberId, Object.freeze([...warnings]))
+  private setCapabilityWarnings(owned: OwnedCapabilities, warnings: readonly AgentTeamCapabilityWarning[]): void {
+    if (warnings.length === 0) delete owned.warnings
+    else owned.warnings = Object.freeze([...warnings])
   }
 
   /** Outstanding boundary waits, held so Host shutdown can release them all. */
@@ -310,6 +347,7 @@ export class MemberRuntime {
     member: AgentTeamAgentMember,
     agentCtx: Context,
     initialSelection: readonly string[] | undefined,
+    key: WorkspaceExecutionKey,
   ): void {
     const mount = memberSkills.mountMemberSkillProvider(agentCtx, {
       skillsDirectory: join(memberMemoryDirectoryPath(member), 'skills'),
@@ -317,12 +355,12 @@ export class MemberRuntime {
       initialSelection,
     })
     if (mount === undefined) return
-    this.skillProviderMounts.set(member.memberId, mount)
+    this.ownCapabilities(key, scopeOf(agentCtx)).skillMount = mount
   }
 
-  /** Live-apply a capability edit to a mounted provider; a no-op when this Member has none. */
-  swapSkillSelection(memberId: AgentTeamMemberId, allow: readonly string[] | undefined): void {
-    this.skillProviderMounts.get(memberId)?.swap(allow)
+  /** Live-apply a capability edit to a mounted provider; a no-op when this address has none. */
+  swapSkillSelection(key: WorkspaceExecutionKey, allow: readonly string[] | undefined): void {
+    this.capabilities.get(addressOf(key))?.skillMount?.swap(allow)
   }
 
   /**
@@ -365,40 +403,49 @@ export class MemberRuntime {
     if (failures.length > 0) throw new AggregateError(failures, `failed to clean up removed Member '${member.memberId}'`)
   }
 
-  /** Forget one Member's tool-policy registration, but only when that registration was installed into this very scope: a successor that already published its own registration on another scope keeps it. Called by an activation cleaning up after itself, so a later Agent never finds the identity of an earlier, disposed one. */
-  forgetToolPolicyInstalledIn(memberId: AgentTeamMemberId, scope: ScopeKey | undefined): void {
+  /** Forget one address's tool-policy registration, but only when that registration was installed into this very scope: a successor that already published its own registration on another scope keeps it. Called by an activation cleaning up after itself, so a later Agent never finds the identity of an earlier, disposed one. */
+  forgetToolPolicyInstalledIn(key: WorkspaceExecutionKey, scope: ScopeKey | undefined): void {
     if (scope === undefined) return
-    if (this.toolPolicyScopes.get(memberId) !== scope) return
-    this.forgetMember(memberId)
+    const address = addressOf(key)
+    const owned = this.capabilities.get(address)
+    if (owned === undefined || owned.scope !== scope) return
+    this.forgetCapabilities(address, owned)
   }
 
-  /** Drop one Member's transient selection/disposer state after its handle is gone; safe to call twice. */
+  /** Drop every capability address one Member owns after its handles are gone; safe to call twice. */
   forgetMember(memberId: AgentTeamMemberId): void {
-    const mount = this.skillProviderMounts.get(memberId)
+    for (const [address, owned] of [...this.capabilities]) {
+      if (owned.memberId === memberId) this.forgetCapabilities(address, owned)
+    }
+  }
+
+  /** One record's own exit: release its real seams first, then drop the record so no index entry outlives them. */
+  private forgetCapabilities(address: string, owned: OwnedCapabilities): void {
+    // A record that leaves the index stops answering for a surface its successor owns, so its guard and
+    // prompt go with it; a re-apply on the same scope only resets facts and keeps them.
+    for (const dispose of owned.guards ?? []) dispose()
+    delete owned.guards
+    const mount = owned.skillMount
     if (mount !== undefined) {
-      this.skillProviderMounts.delete(memberId)
+      delete owned.skillMount
       mount.dispose()
     }
-    this.releaseMemberToolPolicy(memberId)
-    this.memberToolBindings.delete(memberId)
-    this.toolPolicyScopes.delete(memberId)
+    this.releaseOwned(owned)
+    this.capabilities.delete(address)
   }
 
-    /** Every Member id any per-Member map holds, so a release path cannot miss one only a single map knows. */
-  private trackedMemberIds(): readonly AgentTeamMemberId[] {
-    return [...new Set([
-      ...this.memberRestrictions.keys(),
-      ...this.enforcedToolAllow.keys(),
-      ...this.memberToolBindings.keys(),
-      ...this.appliedCapabilities.keys(),
-      ...this.capabilityWarnings.keys(),
-      ...this.skillProviderMounts.keys(),
-    ])]
+  private ownCapabilities(key: WorkspaceExecutionKey, scope: ScopeKey | undefined): OwnedCapabilities {
+    const address = addressOf(key)
+    const existing = this.capabilities.get(address)
+    if (existing !== undefined) return existing
+    const created: OwnedCapabilities = { memberId: key.memberId, scope, bindings: new Map() }
+    this.capabilities.set(address, created)
+    return created
   }
 
-  /** Dispose every registered per-Member seam; service shutdown only. */
+  /** Dispose every registered per-address seam; service shutdown only. */
   disposeAll(): void {
-    for (const memberId of this.trackedMemberIds()) this.forgetMember(memberId)
+    for (const [address, owned] of [...this.capabilities]) this.forgetCapabilities(address, owned)
   }
 }
 
