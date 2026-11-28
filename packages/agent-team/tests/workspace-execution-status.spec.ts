@@ -5,6 +5,9 @@
  * a real Agent; the private stores below only *install* inputs, never decide a colour. The two facts that make this
  * measurable at all: A's live Agent is the same Member row as B's, and B's address has no Agent of its own until one is
  * installed. So a cell that passes while A's state leaks into B is a cell that would have passed before the change.
+ *
+ * The projection's own rules live in docs/architecture/client-and-remote.md ("Client data and presentation
+ * boundary"); `workspace-execution-status.ts` is their implementation, and this file is what pins them.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { join } from 'node:path'
