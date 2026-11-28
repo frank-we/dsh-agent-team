@@ -96,7 +96,7 @@ describe('profile application', () => {
     const alphaAgent = agentOf('alpha')
     const betaAgent = agentOf('beta')
     const applications = new ProfileApplications(desiredPort(), installer({
-      tools: agent => (agent === betaAgent
+      tools: context => (context.agent === betaAgent
         ? { state: 'failed', detail: 'registry refused the wrapper' }
         : { state: 'applied' }),
     }))

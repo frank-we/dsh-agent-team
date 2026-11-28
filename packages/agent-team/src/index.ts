@@ -2789,15 +2789,48 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private profileInstallerForAddress(): AgentTeamProfileInstaller {
-    const unwired = (field: string): AgentTeamProfileInstallOutcome => Object.freeze({
-      state: 'failed',
-      detail: `no ${field} installer is wired at this address yet, so nothing was installed`,
-    })
     return {
-      model: () => unwired('model'),
-      skills: () => unwired('skills'),
-      tools: () => unwired('tools'),
-      preset: () => unwired('preset'),
+      model: (context, model) => {
+        const selection = this.executionModels.read(context.key, context.agent)?.selection
+        if (selection === undefined) {
+          return Object.freeze({ state: 'failed', detail: 'this address has no live model selection to read' })
+        }
+        if (model.kind === 'inherit-host-default') {
+          return Object.freeze({ state: 'failed', detail: 'an inherited model is not an installed one' })
+        }
+        const target = { provider: model.provider, model: model.model, ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort }) }
+        return isDeepStrictEqual(selection.current, target)
+          ? Object.freeze({ state: 'applied' })
+          : Object.freeze({
+            state: 'failed',
+            detail: `the live selection '${String(selection.current?.provider)}/${String(selection.current?.model)}' does not reflect '${model.provider}/${model.model}'`,
+          })
+      },
+      skills: () => Object.freeze({
+        state: 'failed',
+        detail: 'this address exposes no read surface for its mounted skill selection, so the allow list cannot be proven installed',
+      }),
+      tools: (context, tools) => {
+        if (tools.kind === 'unrestricted') {
+          return Object.freeze({ state: 'failed', detail: 'an unrestricted tool set is not an installed one' })
+        }
+        const visible = new Set(this.ctx.tools.schemas(context.agent).map(schema => schema.name))
+        const missing = tools.allow.filter(name => !visible.has(name))
+        return missing.length === 0
+          ? Object.freeze({ state: 'applied' })
+          : Object.freeze({ state: 'failed', detail: `these configured tools are not visible at this address: ${missing.join(', ')}` })
+      },
+      preset: (context, preset) => {
+        const member = this.requireLedger().getMember(context.key.memberId)
+        if (member === undefined) return Object.freeze({ state: 'failed', detail: 'the Member row is gone' })
+        return member.presetId === preset
+          ? Object.freeze({ state: 'applied' })
+          : Object.freeze({
+            state: 'pending',
+            pendingReason: 'requires-generation-replacement' as const,
+            detail: `this execution carries preset '${member.presetId}', so '${preset}' needs a replaced generation`,
+          })
+      },
     }
   }
 

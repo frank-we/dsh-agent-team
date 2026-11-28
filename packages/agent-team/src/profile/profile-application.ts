@@ -26,11 +26,16 @@ export interface AgentTeamProfileInstallOutcome {
   readonly failureCode?: AgentTeamProfileApplyFailureCode
 }
 
+export interface AgentTeamProfileInstallContext {
+  readonly key: WorkspaceExecutionKey
+  readonly agent: Agent
+}
+
 export interface AgentTeamProfileInstaller {
-  model(agent: Agent, model: AgentTeamAgentProfileModel): AgentTeamProfileInstallOutcome
-  skills(agent: Agent, skills: AgentTeamProfileAllowList): AgentTeamProfileInstallOutcome
-  tools(agent: Agent, tools: AgentTeamProfileAllowList): AgentTeamProfileInstallOutcome
-  preset(agent: Agent, preset: string): AgentTeamProfileInstallOutcome
+  model(context: AgentTeamProfileInstallContext, model: AgentTeamAgentProfileModel): AgentTeamProfileInstallOutcome
+  skills(context: AgentTeamProfileInstallContext, skills: AgentTeamProfileAllowList): AgentTeamProfileInstallOutcome
+  tools(context: AgentTeamProfileInstallContext, tools: AgentTeamProfileAllowList): AgentTeamProfileInstallOutcome
+  preset(context: AgentTeamProfileInstallContext, preset: string): AgentTeamProfileInstallOutcome
 }
 
 export interface AgentTeamProfileDesiredPort {
@@ -178,7 +183,7 @@ export class ProfileApplications implements AgentTeamProfileApplications {
     const installed = new Map<AgentTeamProfileFieldName, AgentTeamProfileInstallOutcome>()
     for (const field of INSTALLABLE) {
       if (!configured.has(field)) continue
-      installed.set(field, this.installOne(field, capture.agent, effective.config))
+      installed.set(field, this.installOne(field, { key: capture.key, agent: capture.agent }, effective.config))
     }
     const reason = pendingReasonOf(installed)
     const record: ApplicationRecord = {
@@ -209,14 +214,14 @@ export class ProfileApplications implements AgentTeamProfileApplications {
 
   private installOne(
     field: typeof INSTALLABLE[number],
-    agent: Agent,
+    context: AgentTeamProfileInstallContext,
     config: AgentTeamAgentProfileConfig,
   ): AgentTeamProfileInstallOutcome {
     switch (field) {
-      case 'model': return this.installer.model(agent, config.model)
-      case 'skills': return this.installer.skills(agent, config.skills)
-      case 'tools': return this.installer.tools(agent, config.tools)
-      case 'preset': return this.installer.preset(agent, config.preset)
+      case 'model': return this.installer.model(context, config.model)
+      case 'skills': return this.installer.skills(context, config.skills)
+      case 'tools': return this.installer.tools(context, config.tools)
+      case 'preset': return this.installer.preset(context, config.preset)
     }
   }
 
