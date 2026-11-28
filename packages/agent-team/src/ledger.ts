@@ -337,14 +337,22 @@ export interface AgentTeamAuthorizedLeaveWorkspaceRequest extends AgentTeamLeave
   readonly actor: AgentTeamHumanActor
 }
 
+export interface AgentTeamLedgerCall {
+  assertCurrent(): void
+  factsVisible(facts: readonly AgentTeamThreadReadFact[], thread: AgentTeamThreadRef): boolean
+  mainEntriesVisible(entries: readonly AgentTeamMainTimelineEntry[], project: AgentTeamProjectRef): boolean
+}
+
 export interface AgentTeamAuthorizedPostMainMessageRequest extends AgentTeamPostMainMessageRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
   readonly resolvedAttachments?: readonly AgentTeamMessageAttachment[] | undefined
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedStartThreadRequest extends AgentTeamStartThreadRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
   readonly resolvedAttachments?: readonly AgentTeamMessageAttachment[] | undefined
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedMainStreamReadRequest extends AgentTeamMainStreamReadRequest {
@@ -355,27 +363,33 @@ export interface AgentTeamAuthorizedReplyRequest extends AgentTeamReplyRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
   /** Metadata the Host resolved from the attachment cache before the append. */
   readonly resolvedAttachments?: readonly AgentTeamMessageAttachment[] | undefined
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedClaimRequest extends AgentTeamClaimRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedTaskRequest extends AgentTeamTaskRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedTransferTaskRequest extends AgentTeamTransferTaskRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedPromoteThreadRequest extends AgentTeamPromoteThreadRequest {
   /** A Member actor is judged against the rules version: only Project owners may promote from version 2, and nobody but the Human before. */
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedThreadAttentionRequest extends AgentTeamThreadAttentionRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedThreadReadRequest extends AgentTeamThreadReadRequest {
@@ -424,6 +438,7 @@ export interface AgentTeamAuthorizedSubmitMemberModelTargetRequest extends Agent
 
 export interface AgentTeamAuthorizedDmRequest extends AgentTeamDmRequest {
   readonly actor: AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
 }
 
 export interface AgentTeamAuthorizedGrantMemberManagementRequest extends AgentTeamGrantMemberManagementRequest {
@@ -2556,7 +2571,7 @@ export class AgentTeamLedger {
         return this.resolved(this.replyResult(existing, v2 ? [] : this.undeliverableRecipients(actor, thread.threadRef, recipients)))
       }
       this.assertMentionTargets(project, recipients)
-      const deferred = this.deferredThreadWrite(actor.memberId, task, thread, request.baseRevision)
+      const deferred = this.deferredThreadWrite(actor.memberId, task, thread, request.baseRevision, request.call)
       if (deferred !== undefined) return this.resolved(deferred)
       if (task?.resolution === 'closed') throw new Error(`Task '${task.taskRef}' is closed; reopen it before replying`)
       // An Agent cannot invite into an existing Thread, so a body mention the
@@ -2586,7 +2601,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.replyResult(operation, undelivered))
-    })
+    }, request.call)
   }
 
   /**
@@ -2611,7 +2626,7 @@ export class AgentTeamLedger {
       this.requireProjectMemberActor(actor, project.projectRef)
       this.assertMentionTargets(project, recipients)
       const unread = this.mainUnreadFrom(this.state, actor.memberId, project.projectRef)
-      if (unread.length > 0 && !this.areMainEntriesVisible?.(actor.memberId,
+      if (unread.length > 0 && !this.mainEntriesVisibleFor(request.call, actor.memberId,
         this.mainEntries(unread.map(item => item.source), unread), project.projectRef)) {
         return this.resolved(this.mainUnreadRequired(project.projectRef, unread))
       }
@@ -2630,7 +2645,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.mainPostResult(operation))
-    })
+    }, request.call)
   }
 
   /**
@@ -2760,7 +2775,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.startThreadResult(operation))
-    })
+    }, request.call)
   }
 
   /** One page of a Project's Main stream, oldest first, with the reader's own standing. Never writes. */
@@ -2883,7 +2898,7 @@ export class AgentTeamLedger {
       const { task: existingTask, thread, projectRef } = this.threadContextForActor(request.actor, request.workspaceId, request)
       if (v2) this.requireProjectOwnerActor(request.actor, projectRef)
       if (existingTask !== undefined) throw new Error(`Thread '${thread.threadRef}' already has Task '${existingTask.taskRef}'`)
-      const deferred = this.deferredThreadWrite(request.actor.memberId, undefined, thread, request.baseRevision)
+      const deferred = this.deferredThreadWrite(request.actor.memberId, undefined, thread, request.baseRevision, request.call)
       if (deferred !== undefined) return this.resolved(deferred)
       const sequence = this.nextSequence()
       const base = this.operationBase(request, sequence)
@@ -2907,7 +2922,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.promotionResult(operation))
-    })
+    }, request.call)
   }
 
   changeClaim(request: AgentTeamAuthorizedClaimRequest): Promise<AgentTeamLedgerResult<AgentTeamClaimResult>> {
@@ -2919,7 +2934,7 @@ export class AgentTeamLedger {
       }
       const actor = this.assertActorForWorkspace(request.actor, request.workspaceId)
       const { task, thread } = this.threadForActor(actor, request.workspaceId, request.taskRef)
-      const deferred = this.deferredThreadWrite(actor.memberId, task, thread, request.baseRevision)
+      const deferred = this.deferredThreadWrite(actor.memberId, task, thread, request.baseRevision, request.call)
       if (deferred !== undefined) return this.resolved(deferred)
       if (task.resolution !== 'open') throw new Error(`Task '${task.taskRef}' is ${task.status}; reopen it before changing Claims`)
       if (actor.kind !== 'member') throw new Error('Human cannot change an Agent Claim')
@@ -2973,7 +2988,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.claimResult(operation))
-    })
+    }, request.call)
   }
 
   transferTask(request: AgentTeamAuthorizedTransferTaskRequest): Promise<AgentTeamLedgerResult<AgentTeamTransferTaskResult>> {
@@ -2993,7 +3008,7 @@ export class AgentTeamLedger {
       }
       const target = this.resolveAccountable(task.projectRef, actor, request.target)
       if (target === task.accountable) throw new Error(`Task '${task.taskRef}' is already accountable to '${target}'`)
-      const deferred = this.deferredThreadWrite(actor.memberId, task, thread, request.baseRevision)
+      const deferred = this.deferredThreadWrite(actor.memberId, task, thread, request.baseRevision, request.call)
       if (deferred !== undefined) return this.resolved(deferred)
       const sequence = this.nextSequence()
       const nextTask: AgentTeamTask = Object.freeze({ ...task, accountable: target })
@@ -3017,7 +3032,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.transferTaskResult(operation))
-    })
+    }, request.call)
   }
 
   changeTask(request: AgentTeamAuthorizedTaskRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskResult>> {
@@ -3040,7 +3055,7 @@ export class AgentTeamLedger {
         }
       }
       if (request.action === 'reopen' && !this.accountableIsValidFrom(this.state, task)) throw new Error(`The previous accountable is no longer a Project owner (accountable_target_invalid) — ${recoveryFor('accountable_target_invalid').sentence({ taskRef: task.taskRef })}`)
-      const deferred = this.deferredThreadWrite(request.actor.memberId, task, thread, request.baseRevision)
+      const deferred = this.deferredThreadWrite(request.actor.memberId, task, thread, request.baseRevision, request.call)
       if (deferred !== undefined) return this.resolved(deferred)
       if (request.action === 'accept' && task.resolution !== 'open') throw new Error(`Task '${task.taskRef}' is already ${task.resolution}`)
       if (request.action === 'close' && task.resolution === 'closed') throw new Error(`Task '${task.taskRef}' is already closed`)
@@ -3235,7 +3250,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.attentionResult(operation))
-    })
+    }, request.call)
   }
 
   /**
@@ -3317,7 +3332,7 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.dmResult(operation))
-    })
+    }, request.call)
   }
 
   /**
@@ -7781,9 +7796,9 @@ export class AgentTeamLedger {
    * advance, no marker consumed — it only declines to refuse this one write,
    * so the durable "has this been read" answer stays exactly what it was.
    */
-  private deferredThreadWrite(actorMemberId: AgentTeamMemberId, task: AgentTeamTask | undefined, thread: AgentTeamThread, baseRevision: number): AgentTeamUnreadRequired | AgentTeamStaleRevision | undefined {
+  private deferredThreadWrite(actorMemberId: AgentTeamMemberId, task: AgentTeamTask | undefined, thread: AgentTeamThread, baseRevision: number, call?: AgentTeamLedgerCall | undefined): AgentTeamUnreadRequired | AgentTeamStaleRevision | undefined {
     const unread = this.unreadFor(actorMemberId, thread.threadRef)
-    if (unread.length > 0 && !this.visibleSurfaceExempts(actorMemberId, unread, thread.threadRef)) return this.unreadRequired(task, thread, unread)
+    if (unread.length > 0 && !this.factsVisibleFor(call, actorMemberId, unread, thread.threadRef)) return this.unreadRequired(task, thread, unread)
     if (baseRevision !== thread.revision) return this.staleRevision(actorMemberId, task, thread, baseRevision)
     return undefined
   }
@@ -7798,6 +7813,16 @@ export class AgentTeamLedger {
     const probe = this.areFactsVisible
     if (probe === undefined) return false
     return probe(memberId, unread, threadRef)
+  }
+
+  private factsVisibleFor(call: AgentTeamLedgerCall | undefined, memberId: AgentTeamMemberId, unread: readonly AgentTeamThreadReadFact[], threadRef: AgentTeamThreadRef): boolean {
+    if (call !== undefined) return call.factsVisible(unread, threadRef)
+    return this.visibleSurfaceExempts(memberId, unread, threadRef)
+  }
+
+  private mainEntriesVisibleFor(call: AgentTeamLedgerCall | undefined, memberId: AgentTeamMemberId, entries: readonly AgentTeamMainTimelineEntry[], projectRef: AgentTeamProjectRef): boolean {
+    if (call !== undefined) return call.mainEntriesVisible(entries, projectRef)
+    return this.areMainEntriesVisible?.(memberId, entries, projectRef) ?? false
   }
 
   /** Commit projections shared by the Message-sent and Thread-replied results. */
@@ -9125,8 +9150,11 @@ export class AgentTeamLedger {
     return { ...operation, data: { ...data, anchor: stamp(data.anchor), facts } }
   }
 
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.operationTail.then(operation)
+  private enqueue<T>(operation: () => Promise<T>, call?: AgentTeamLedgerCall | undefined): Promise<T> {
+    const result = this.operationTail.then(() => {
+      call?.assertCurrent()
+      return operation()
+    })
     this.operationTail = result.then(() => {}, () => {})
     return result
   }
