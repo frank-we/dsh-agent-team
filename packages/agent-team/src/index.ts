@@ -30,6 +30,7 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-token-meter'
 import type {} from '@deepseek-ai/dsh-tools'
 import { MemberOptionalTools, type MemberToolExecutionOwner } from './member-optional-tools.ts'
+import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
 import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
@@ -693,10 +694,8 @@ export default class AgentTeam extends TypertRemoteService {
   private ledger?: AgentTeamLedger
   private readonly executionOwners = new WorkspaceExecutionOwners()
   private readonly memoryHost: HostMemoryDelegation
-  /** Live selection refs let model edits take effect without disposing the Session. */
-  private readonly modelSelections = new Map<AgentTeamMemberId, ModelSelectionRef>()
-  /** Per-Member route admission state: frozen turn routes, pause diagnostics, and route proofs (M05). */
-  private readonly routeAdmissions = new Map<AgentTeamMemberId, MemberRouteAdmissionState>()
+  /** The model refs each live execution owns, by address; see execution-models.ts. */
+  private readonly executionModels = new ExecutionModels()
   /**
    * The in-flight route-writer chains: an admission's settle → flush → ledger
    * association, tracked so a dispose waits for them instead of racing a late
@@ -1405,8 +1404,7 @@ export default class AgentTeam extends TypertRemoteService {
         await this.toolSourceInitialization?.catch(() => {})
         await this.toolSourcePool.dispose()
         this.optionalForbidden.clear()
-        this.modelSelections.clear()
-        this.routeAdmissions.clear()
+        this.executionModels.disposeAll()
         this.memberRuntime.disposeAll()
         this.diagnostics.clearAll()
         this.runningAgents.clear()
@@ -1698,8 +1696,10 @@ export default class AgentTeam extends TypertRemoteService {
         actor: agentTeamHumanActor(),
       })
       if (result.committed && (result.value.kind === 'accepted' || result.value.kind === 'unchanged')) {
-        this.writeModelEcho(member.memberId, selection)
         const current = this.requireLedger().getMember(member.memberId)
+        const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
+        const actualAgent = key === undefined ? undefined : this.executionHandleFor(key)?.agent
+        if (key !== undefined) this.writeModelEcho(key, actualAgent, selection)
         if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
       }
       if (result.committed && result.value.kind === 'accepted') this.emitCommitted(result.value.operationReceipt)
@@ -2407,8 +2407,7 @@ export default class AgentTeam extends TypertRemoteService {
     // successor, and removing "whatever this Member holds now" would release the object
     // that just replaced the one this call retired.
     this.removeExecutionHandleExact(key, active)
-    this.modelSelections.delete(memberId)
-    this.routeAdmissions.delete(memberId)
+    this.executionModels.forgetExact(key, active.agent)
     await this.optionalTools.release(memberId)
     this.memberRuntime.forgetToolPolicyInstalledIn(key, retiredPolicyScope)
     this.diagnostics.clear(key, 'activation')
@@ -2650,7 +2649,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (active !== undefined) {
         effect = 'already-applied'
         if (!isDeepStrictEqual(previous?.model ?? undefined, current.model ?? undefined)) {
-          const selection = this.modelSelections.get(request.memberId)
+          const selection = this.executionModels.read(requestKey, active.agent)?.selection
           if (selection === undefined) throw new Error(`Agent Member '${current.handle}' has no live model selection`)
           selection.current = current.model ?? this.ctx.agentDefaultModel.currentSelection()
           effect = 'applied'
@@ -2767,26 +2766,27 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Read one Member's model target projection. Everything but the durable
-   * target facts derives here: the echo from the Member's live Session
-   * binding, the application from the admission's verified states, and
-   * `lastActual` from the durable header of the last real ordinary request.
+   * Read one Member's model target projection for the Workspace the request names:
+   * target and version stay Member-wide, the actuals come from that address alone.
    */
   @Remote('memberModelTarget')
   memberModelTarget(request: AgentTeamMemberModelTargetRequest): AgentTeamMemberModelTargetResult {
     this.requireWorkspace(request.workspaceId)
     const ledger = this.requireLedger()
-    const member = ledger.getMember(request.memberId)
-    if (member === undefined) throw new Error(`unknown Agent Member '${request.memberId}'`)
+    if (ledger.getMember(request.memberId) === undefined) throw new Error(`unknown Agent Member '${request.memberId}'`)
     const { target, targetVersion } = ledger.modelTargetOf(request.memberId)
-    return Object.freeze({
+    const key = { memberId: request.memberId, workspaceId: request.workspaceId }
+    const binding = ledger.executionBindingOf(request.memberId, request.workspaceId)
+    return this.executionModels.project(key, {
       target,
       targetVersion,
-      echo: this.deriveModelEcho(request.memberId, target),
-      application: this.deriveModelApplication(request.memberId, target),
-      // The durable header of the last real ordinary request — never the
-      // assembled snapshot, which proves nothing about what actually went out.
-      lastActual: this.routeAdmissions.get(request.memberId)?.lastActual() ?? null,
+      targetAcceptedSequence: this.targetAcceptedSequenceOf(request.memberId),
+      // The Host resolves the actual Agent: only its origin address may execute,
+      // and an unmounted or replaced handle is no actual execution.
+      actualAgent: this.executionHandleFor(key)?.agent,
+      // This address's own active Binding, never the Member's compatible Session.
+      currentSessionId: binding?.state === 'active' ? binding.currentSessionId : undefined,
+      attempts: this.routeAttemptViews(key),
     })
   }
 
@@ -2844,14 +2844,17 @@ export default class AgentTeam extends TypertRemoteService {
         // commit without also observing the echo it produced. An unchanged
         // answer writes the same value: an explicit resubmission heals a
         // missed echo without moving the version.
-        this.writeModelEcho(request.memberId, request.model)
+        // One capture for the echo and the pause refresh: re-resolving after the
+        // await would follow a Member that moved generation in the meantime.
         const current = this.requireLedger().getMember(request.memberId)
+        const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
+        const actualAgent = key === undefined ? undefined : this.executionHandleFor(key)?.agent
+        if (key !== undefined) this.writeModelEcho(key, actualAgent, request.model)
         if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
         // The accepted target can supersede a pause: the gate re-decides from the medium.
-        const admission = this.routeAdmissions.get(request.memberId)
+        const admission = key === undefined ? undefined : this.executionModels.read(key, actualAgent)?.admission
         if (admission !== undefined) {
           await admission.refreshPause()
-          const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
           // A released pause must leave the mirror too, and the client hears it once.
           if (admission.paused() === undefined
             && key !== undefined
@@ -2932,13 +2935,14 @@ export default class AgentTeam extends TypertRemoteService {
     const outcome = await this.enqueueLifecycle(request.targetMemberId, async () => {
       const result = await this.requireLedger().submitManagedMemberUpdate({ ...request, actor, defaultRoute })
       if (result.committed && (result.value.kind === 'accepted' || result.value.kind === 'unchanged')) {
-        this.writeModelEcho(request.targetMemberId, result.value.target)
         const current = this.requireLedger().getMember(request.targetMemberId)
+        const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
+        const actualAgent = key === undefined ? undefined : this.executionHandleFor(key)?.agent
+        if (key !== undefined) this.writeModelEcho(key, actualAgent, result.value.target)
         if (current !== undefined) this.memberRuntime.refreshProfileRevision(current)
-        const admission = this.routeAdmissions.get(request.targetMemberId)
+        const admission = key === undefined ? undefined : this.executionModels.read(key, actualAgent)?.admission
         if (admission !== undefined) {
           await admission.refreshPause()
-          const key = current === undefined ? undefined : { memberId: current.memberId, workspaceId: current.workspaceId }
           if (admission.paused() === undefined
             && key !== undefined
             && this.diagnostics.clear(key, 'routePause')
@@ -2958,86 +2962,14 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Write the accepted target's echo onto the Member's live Session selection —
-   * the same live apply a config-path model edit performs, with no model
-   * request. A Member without a live binding skips it: its echo stays pending
-   * and rebuilds from durable facts at the next activation. The write itself
-   * cannot fail; the read derives `echo failed` from a selection the echo never
-   * reached, which a refused write leaves behind.
+   * Write the echo onto this address's live selection — the same live apply a
+   * config-path edit performs, with no model request. No execution here skips it
+   * and the echo stays pending; the write cannot fail.
    */
-  private writeModelEcho(memberId: AgentTeamMemberId, target: AgentTeamMemberModelIntent): void {
-    const selection = this.modelSelections.get(memberId)
+  private writeModelEcho(key: WorkspaceExecutionKey, actualAgent: Agent | undefined, target: AgentTeamMemberModelIntent): void {
+    const selection = this.executionModels.read(key, actualAgent)?.selection
     if (selection === undefined) return
     selection.current = target ?? this.ctx.agentDefaultModel.currentSelection()
-  }
-
-  /**
-   * Derive the echo of an accepted target onto the Member's current Session
-   * binding. Always from the newest accepted target: no live binding means the
-   * echo is not knowable yet (`pending`, rebuilt at activation), and a live
-   * binding whose selection does not reflect the target means the echo
-   * definitively failed — the target stays saved either way.
-   */
-  private deriveModelEcho(memberId: AgentTeamMemberId, target: AgentTeamMemberModelIntent): AgentTeamMemberModelEchoState {
-    if (target === null) return Object.freeze({ kind: 'confirmed' })
-    const selection = this.modelSelections.get(memberId)
-    if (selection?.current === undefined) return Object.freeze({ kind: 'pending' })
-    if (isDeepStrictEqual(selection.current, target)) return Object.freeze({ kind: 'confirmed' })
-    return Object.freeze({
-      kind: 'failed',
-      code: 'selection-echo-refused',
-      detail: `session selection '${selection.current.provider}/${selection.current.model}' does not reflect the accepted target '${target.provider}/${target.model}'`,
-    })
-  }
-
-  /**
-   * Derive how an accepted target has been applied. Only a real ordinary
-   * request proves `applied`: the durable request header the request appended
-   * must carry the target's route and the admission's frozen version. A
-   * migration running right now is `preparing`; a paused migration or failed
-   * preparation is `paused` with its diagnostic. An echo or a selection read
-   * never proves anything.
-   */
-  private deriveModelApplication(memberId: AgentTeamMemberId, target: AgentTeamMemberModelIntent): AgentTeamMemberModelApplicationState {
-    // Preparing and paused are live admission states of the current session —
-    // they outrank the target shape: a `null` target (an unpin) must not
-    // present a preparing migration or a paused failure as a clean idle.
-    // Both re-derive from the ledger fold, so a restart or a generation swap
-    // reads the durable facts instead of whatever the last process held.
-    const admission = this.routeAdmissions.get(memberId)
-    const member = this.requireLedger().getMember(memberId)
-    const fold = this.routeAttemptViews(memberId)
-    // A live gate is the authority: it proves no pause, the fold's older one is history.
-    const paused = admission === undefined
-      ? AgentTeam.coldPause(fold, this.requireLedger().modelTargetOf(memberId).targetVersion, this.targetAcceptedSequenceOf(memberId))
-      : admission.paused()
-    if (paused !== undefined) {
-      return Object.freeze({ kind: 'paused', code: 'preparation-failed', detail: paused.detail, effectState: paused.effectState })
-    }
-    if (admission?.preparing() === true) return Object.freeze({ kind: 'preparing' })
-    // A prepared migration the fold never closed is a crash window, not an
-    // idle Member: its effect may have partially run, so the projection stops
-    // instead of admitting a normal that could double it.
-    if (member !== undefined) {
-      const unresolved = deriveUnresolvedMigration(fold, member.sessionId)
-      if (unresolved !== undefined) {
-        return Object.freeze({
-          kind: 'paused', code: 'commit-uncertain', effectState: 'unknown',
-          detail: `the route admission '${unresolved.attempt.attemptId}' was prepared and never closed; its commit outcome cannot be proven, so the Session stays stopped for explicit recovery`,
-        })
-      }
-    }
-    if (target === null) return Object.freeze({ kind: 'idle' })
-    // The proof is the durable association of a request that really ran under
-    // the accepted version, re-derived from the ledger fold and that request's
-    // own Session events — never a live assembled snapshot, which a cold boot
-    // has not rebuilt and which a poke can fake anyway.
-    const provenVersion = admission?.appliedVersion()
-    const provenRoute = admission?.lastActual() ?? null
-    return provenVersion !== undefined && provenVersion === this.requireLedger().modelTargetOf(memberId).targetVersion
-      && provenRoute !== null && isDeepStrictEqual(provenRoute, target)
-      ? Object.freeze({ kind: 'applied' })
-      : Object.freeze({ kind: 'pending' })
   }
 
   /**
@@ -4781,8 +4713,7 @@ export default class AgentTeam extends TypertRemoteService {
     // Declared beside `created` because the catch below owes each of them a
     // decision: what this activation captured, installed and mounted is exactly
     // what a failure or a withdrawn lease may clear (§18.11).
-    let selected: ModelSelectionRef | undefined
-    let setupAdmission: MemberRouteAdmissionState | undefined
+    let setupModels: ExecutionModelRefs | undefined
     // The scope this activation installed its tool policy into, once it had: the
     // identity the catch below owes a cleanup decision to. A boolean "capabilities
     // mounted" cannot tell whose registration is still standing, so the scope does.
@@ -4834,7 +4765,6 @@ export default class AgentTeam extends TypertRemoteService {
       const selection = member.model ?? this.ctx.agentDefaultModel.currentSelection()
       const agentOptions = { provider: selection.provider, model: selection.model }
       const selectionRef: ModelSelectionRef = { current: selection, assembled: undefined }
-      selected = selectionRef
       // The activation lease this setup runs under (§18.11): revocable by the
       // durable facts this activation captured — the Host still accepting, the
       // Member still enabled, and the ledger binding still this exact Session.
@@ -4944,7 +4874,7 @@ export default class AgentTeam extends TypertRemoteService {
           sessionBinding: () => this.activationSourceSession(member.memberId, source),
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
           targetAcceptedSequence: () => this.targetAcceptedSequenceOf(member.memberId),
-          attempts: () => this.routeAttemptViews(member.memberId),
+          attempts: () => this.routeAttemptViews(key),
           records: this.routeAttemptRecords(member.memberId, member.workspaceId),
           // One seam for the original medium, so every proof the gate runs reads
           // the same stored bytes: the live commit, the cold claim and a reused
@@ -4991,8 +4921,8 @@ export default class AgentTeam extends TypertRemoteService {
         // log: a durable pause survives it (the fresh gate starts paused and
         // the projection mirrors the durable diagnostic), and a clean log
         // starts clean — no unverified resume, no inherited RAM state.
-        setupAdmission = admission
-        this.routeAdmissions.set(member.memberId, admission)
+        // The record this activation owns: cleanup clears exactly this Agent's refs.
+        setupModels = this.executionModels.install(key, agent, { admission })
         // Every writer a live predecessor started has settled before the cold
         // reconciliation reads the fold: a still-prepared attempt is then a
         // crash window, never a writer that has not landed yet.
@@ -5005,7 +4935,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its route writers drained')
         await admission.reconcile()
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its cold claims reconciled')
-        const durablePause = derivePausedFact(this.routeAttemptViews(member.memberId))?.detail
+        const durablePause = derivePausedFact(this.routeAttemptViews(key))?.detail
         if (durablePause !== undefined) {
           this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail: durablePause })
         } else {
@@ -5055,7 +4985,7 @@ export default class AgentTeam extends TypertRemoteService {
       // (§18.11). A bare `return` would strand a published Agent.
       if (!activationHeld()) {
         await this.disposeWithWakeGuard(created)
-        this.abandonActivation(key, member, created, setupAdmission, selected, toolPolicyScope)
+        this.abandonActivation(key, member, created, setupModels, toolPolicyScope)
         return
       }
       this.memberRuntime.mountMemberSkillProvider(member, created.agent.ctx, member.capabilities?.skills?.allow, key)
@@ -5072,13 +5002,13 @@ export default class AgentTeam extends TypertRemoteService {
         // itself owns rather than leaving an unpublished handle in the registry
         // for a successor to trip over (§18.11).
         await this.disposeWithWakeGuard(created)
-        this.abandonActivation(key, member, created, setupAdmission, selected, toolPolicyScope)
+        this.abandonActivation(key, member, created, setupModels, toolPolicyScope)
         return
       }
       if (source.kind === 'intent') await adoptOrigin(source.intent)
       if (!activationHeld()) {
         await this.disposeWithWakeGuard(created)
-        this.abandonActivation(key, member, created, setupAdmission, selected, toolPolicyScope)
+        this.abandonActivation(key, member, created, setupModels, toolPolicyScope)
         return
       }
       const step = this.originTransitionOf(member.memberId, member.workspaceId, source)
@@ -5092,7 +5022,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
       this.optionalTools.schedule(member.memberId)
       this.memberIdle.status(member.memberId, created.agent.status, Date.now())
-      this.modelSelections.set(member.memberId, selectionRef)
+      this.executionModels.install(key, created.agent, { selection: selectionRef })
       this.diagnostics.clear(key, 'activation')
       this.diagnostics.clear(key, 'preTurnCancellation')
       this.diagnostics.clear(key, 'capabilityApply')
@@ -5160,7 +5090,7 @@ export default class AgentTeam extends TypertRemoteService {
       // The cleanup clears this activation's own instances only: a successor
       // that already published its gate, its selection or its capability mount
       // is a different owner, and clearing it would strand the live one.
-      this.abandonActivation(key, member, created, setupAdmission, selected, toolPolicyScope)
+      this.abandonActivation(key, member, created, setupModels, toolPolicyScope)
       // The awaited cleanup can outlive this activation's ownership: re-decide
       // on the facts as they are NOW (durable binding, this Host, the exact
       // Agent created; a same-name handle is not identity) so an older failure
@@ -5190,15 +5120,12 @@ export default class AgentTeam extends TypertRemoteService {
     key: WorkspaceExecutionKey,
     member: AgentTeamAgentMember,
     created: AgentHandle | undefined,
-    setupAdmission: MemberRouteAdmissionState | undefined,
-    selected: ModelSelectionRef | undefined,
+    setupModels: ExecutionModelRefs | undefined,
     toolPolicyScope: ScopeKey | undefined,
   ): void {
     if (created !== undefined) this.removeExecutionHandleExact(key, created)
-    if (setupAdmission !== undefined && this.routeAdmissions.get(member.memberId) === setupAdmission) {
-      this.routeAdmissions.delete(member.memberId)
-    }
-    if (selected !== undefined && this.modelSelections.get(member.memberId) === selected) this.modelSelections.delete(member.memberId)
+    // The record names its own Agent; a successor installed here keeps its refs.
+    if (setupModels !== undefined) this.executionModels.forgetExact(key, setupModels.agent)
     this.memberRuntime.forgetToolPolicyInstalledIn(key, toolPolicyScope)
   }
 
@@ -5216,8 +5143,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (stale !== undefined) {
         const stalePolicyScope = scopeOf(stale.agent.ctx)
         this.removeExecutionHandleExact(key, stale)
-        this.modelSelections.delete(memberId)
-        this.routeAdmissions.delete(memberId)
+        this.executionModels.forgetExact(key, stale.agent)
         await this.optionalTools.release(memberId)
         // The composition-loss diagnostic is stale once the rebuild starts; a later activation must not resurface it.
         this.emitMemberPresenceChanged(member)
@@ -5389,20 +5315,6 @@ export default class AgentTeam extends TypertRemoteService {
     return this.reminderEvaluationTail
   }
 
-  /** The gate's read of every route attempt the ledger fold derives, in the shape the gate consumes. */
-  /** The durable pause a reader without a live gate reports: `unverified`, claiming nothing about the request. */
-  private static coldPause(
-    attempts: readonly import('./member-route-admission.ts').MemberRouteAttemptView[],
-    targetVersion: number,
-    targetAcceptedSequence: number | undefined,
-  ): MemberRoutePause | undefined {
-    const fact = derivePausedFact(attempts)
-    if (fact === undefined) return undefined
-    // The live gate's ordered verdict; a cold reader with no order keeps the pause.
-    if (pauseSuperseded(fact, targetVersion, targetAcceptedSequence, false)) return undefined
-    return { detail: fact.detail, effectState: fact.dispatched === false ? 'none' : 'unverified' }
-  }
-
   /** The ledger sequence of the Member's accepted target, or undefined when it cannot be read. */
   private targetAcceptedSequenceOf(memberId: AgentTeamMemberId): number | undefined {
     const { receipt } = this.requireLedger().modelTargetOf(memberId)
@@ -5413,10 +5325,11 @@ export default class AgentTeam extends TypertRemoteService {
     return this.requireLedger().getOperation(operationId)?.sequence
   }
 
-  private routeAttemptViews(memberId: AgentTeamMemberId): readonly import('./member-route-admission.ts').MemberRouteAttemptView[] {
+  /** The route attempts the ledger recorded for this one address; a Member-wide fold would lend another Workspace's history. */
+  private routeAttemptViews(key: WorkspaceExecutionKey): readonly import('./member-route-admission.ts').MemberRouteAttemptView[] {
     const views: import('./member-route-admission.ts').MemberRouteAttemptView[] = []
     for (const view of this.requireLedger().routeAttemptStates().values()) {
-      if (view.attempt.memberId !== memberId) continue
+      if (view.attempt.memberId !== key.memberId || view.workspaceId !== key.workspaceId) continue
       views.push({
         attempt: {
           attemptId: view.attempt.attemptId, sessionId: view.attempt.sessionId,
@@ -6400,8 +6313,7 @@ export default class AgentTeam extends TypertRemoteService {
         () => this.disposeWithWakeGuard(entry.handle))
       this.executionOwners.removeExact(entry.key, entry.handle)
     }
-    this.modelSelections.delete(memberId)
-    this.routeAdmissions.delete(memberId)
+    this.executionModels.forgetMember(memberId)
     await this.optionalTools.release(memberId)
     this.memberRuntime.forgetMember(memberId)
     this.memberIdle.forget(memberId)
