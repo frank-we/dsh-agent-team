@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AgentTeamAgentProfileConfig,
   AgentTeamAgentProfileConfigDiff,
@@ -125,7 +126,9 @@ export function applyDiff(
 
 export function isJsonSafe(value: unknown): boolean {
   try {
-    return JSON.stringify(JSON.parse(JSON.stringify(value))) === JSON.stringify(value)
+    const encoded: unknown = JSON.stringify(value)
+    if (typeof encoded !== 'string') return false
+    return isDeepStrictEqual(JSON.parse(encoded), value)
   } catch {
     return false
   }

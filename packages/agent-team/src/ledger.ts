@@ -244,6 +244,15 @@ import type {
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
+import type {
+  AgentTeamAgentProfile, AgentTeamAgentProfileConfig, AgentTeamMemberDesiredProfile,
+  AgentTeamProfileId, AgentTeamProfileOrigin, AgentTeamProfileRevision, AgentTeamProfileRevisionId,
+  AgentTeamSetMemberDesiredProfileRequest, AgentTeamSetMemberDesiredProfileResult,
+  AgentTeamSubmitAgentProfileRequest, AgentTeamSubmitAgentProfileResult,
+  AgentTeamSubmitMemberProfileRequest, AgentTeamSubmitMemberProfileResult,
+} from './types/profile.ts'
+import { applyDiff, normalizeConfig } from './profile/agent-profile-config.ts'
+import { synthesizeProfile } from './profile/profile-synthesis.ts'
 import { executionTransitionFrom, originBootstrapIntentFrom } from './binding/execution-history-reads.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { resolveBodyMentions } from './mentions.ts'
@@ -318,6 +327,18 @@ export interface AgentTeamAuthorizedAddMemberRequest extends AgentTeamAddMemberR
 }
 
 export interface AgentTeamAuthorizedSetMemberStateRequest extends AgentTeamSetMemberStateRequest {
+  readonly actor: AgentTeamHumanActor
+}
+
+export interface AgentTeamAuthorizedSubmitAgentProfileRequest extends AgentTeamSubmitAgentProfileRequest {
+  readonly actor: AgentTeamHumanActor
+}
+
+export interface AgentTeamAuthorizedSubmitMemberProfileRequest extends AgentTeamSubmitMemberProfileRequest {
+  readonly actor: AgentTeamHumanActor
+}
+
+export interface AgentTeamAuthorizedSetMemberDesiredProfileRequest extends AgentTeamSetMemberDesiredProfileRequest {
   readonly actor: AgentTeamHumanActor
 }
 
@@ -525,6 +546,9 @@ interface Projection {
   /** Member ↔ Workspace participation relation: the Workspace authorization set, seeded by member-added with the Member's default Workspace. */
   readonly participations: Map<AgentTeamMemberId, Set<WorkspaceId>>
   readonly executionBindings: Map<string, AgentTeamWorkspaceExecutionBinding>
+  readonly agentProfiles: Map<AgentTeamProfileId, AgentTeamAgentProfile>
+  readonly agentProfileRevisions: Map<AgentTeamProfileRevisionId, AgentTeamProfileRevision>
+  readonly desiredProfiles: Map<AgentTeamMemberId, AgentTeamMemberDesiredProfile>
   readonly bindingRecycles: Map<string, AgentTeamMemberBindingRecycledOperation>
   readonly memberships: Map<AgentTeamProjectRef, Set<AgentTeamMemberId>>
   readonly claims: Map<AgentTeamClaimRef, AgentTeamClaim>
@@ -688,7 +712,8 @@ function emptyProjection(): Projection {
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
     mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
     controlFacts: new Map(), controlFactsByMember: new Map(),
-    modelTargetVersions: new Map(), modelTargetReceipts: new Map(), managementGrants: new Map(), routeAttempts: new Map() }
+    modelTargetVersions: new Map(), modelTargetReceipts: new Map(), managementGrants: new Map(), routeAttempts: new Map(),
+    agentProfiles: new Map(), agentProfileRevisions: new Map(), desiredProfiles: new Map() }
 }
 
 /** Exhaustiveness guard for the closed operation union: adding a kind must update every dispatch. */
@@ -1283,6 +1308,119 @@ export class AgentTeamLedger {
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.memberResult(operation))
+    })
+  }
+
+  submitAgentProfile(request: AgentTeamAuthorizedSubmitAgentProfileRequest): Promise<AgentTeamLedgerResult<AgentTeamSubmitAgentProfileResult>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) return this.resolved(this.profileReplayOutcome(existing, request))
+      if (!this.hasHumanAuthority(request.actor)) return this.committed({ kind: 'rejected' as const, reason: 'unauthorized' as const })
+      let normalized: AgentTeamAgentProfileConfig
+      try { normalized = normalizeConfig(request.config) }
+      catch { return this.committed({ kind: 'rejected' as const, reason: 'invalid-request' as const }) }
+      if (normalized.preset.trim() === '') return this.committed({ kind: 'rejected' as const, reason: 'preset-unavailable' as const })
+      if (request.name.trim() === '') return this.committed({ kind: 'rejected' as const, reason: 'invalid-request' as const })
+      if (request.profileId !== undefined && request.profileId.startsWith('profile:member:')) {
+        return this.committed({ kind: 'rejected' as const, reason: 'reserved-profile' as const })
+      }
+      const prior = request.profileId === undefined ? undefined : this.state.agentProfiles.get(request.profileId)
+      if (request.profileId !== undefined && prior === undefined) {
+        return this.committed({ kind: 'rejected' as const, reason: 'profile-unavailable' as const })
+      }
+      if (request.expectedVersion !== (prior?.headVersion ?? 0)) {
+        if (prior === undefined) return this.committed({ kind: 'rejected' as const, reason: 'profile-unavailable' as const })
+        return this.committed({ kind: 'conflict' as const, profile: prior, headVersion: prior.headVersion })
+      }
+      const head = prior === undefined ? undefined : this.state.agentProfileRevisions.get(prior.headRevisionId)
+      if (head !== undefined && head.name === request.name && isDeepStrictEqual(head.config, normalized)) {
+        return this.committed({ kind: 'unchanged' as const, profile: prior!, revision: head })
+      }
+      const revision = this.mintProfileRevision(prior?.profileId ?? `profile:${randomUUID()}` as AgentTeamProfileId,
+        (prior?.headVersion ?? 0) + 1, request.name, normalized, { kind: 'authored' })
+      const profile = this.mintProfileHead(revision, prior)
+      const operation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()),
+        kind: (prior === undefined ? 'team/agent-profile-created' : 'team/agent-profile-revised') as 'team/agent-profile-created',
+        data: Object.freeze({ profile, revision }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({ kind: 'accepted' as const, profile, revision, receipt: this.receipt(operation) })
+    })
+  }
+
+  submitMemberProfile(request: AgentTeamAuthorizedSubmitMemberProfileRequest): Promise<AgentTeamLedgerResult<AgentTeamSubmitMemberProfileResult>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) return this.resolved(this.memberProfileReplayOutcome(existing, request))
+      if (!this.hasHumanAuthority(request.actor)) return this.committed({ kind: 'rejected' as const, reason: 'unauthorized' as const })
+      const member = this.state.members.get(request.memberId)
+      if (member === undefined || member.state !== 'enabled') {
+        return this.committed({ kind: 'rejected' as const, reason: 'member-unavailable' as const })
+      }
+      const source = this.state.agentProfileRevisions.get(request.sourceRevisionId)
+      if (source === undefined || source.profileId.startsWith('profile:member:')) {
+        return this.committed({ kind: 'rejected' as const, reason: 'revision-unavailable' as const })
+      }
+      const profileId = `profile:${request.memberId}` as AgentTeamProfileId
+      const prior = this.state.agentProfiles.get(profileId)
+      if (request.expectedVersion !== (prior?.headVersion ?? 0)) {
+        return this.committed({ kind: 'conflict' as const, profile: prior, headVersion: prior?.headVersion ?? 0 })
+      }
+      const config = applyDiff(source.config, request.diff)
+      const name = request.name ?? source.name
+      const head = prior === undefined ? undefined : this.state.agentProfileRevisions.get(prior.headRevisionId)
+      if (head !== undefined && head.name === name && isDeepStrictEqual(head.config, config)) {
+        return this.committed({ kind: 'unchanged' as const, profile: prior!, revision: head })
+      }
+      const revision = this.mintProfileRevision(profileId, (prior?.headVersion ?? 0) + 1, name, config,
+        { kind: 'member-local', memberId: request.memberId, sourceRevisionId: request.sourceRevisionId, diff: request.diff })
+      const profile = this.mintProfileHead(revision, prior)
+      const adoption = prior === undefined ? this.legacyAdoptionFor(member) : undefined
+      const desired = this.mintDesired(request.memberId, revision.revisionId, this.state.desiredProfiles.get(request.memberId))
+      const operation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()),
+        kind: 'team/member-profile-adopted' as const,
+        data: Object.freeze({ profile, revision, desired, ...(adoption === undefined ? {} : { adoption }) }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({ kind: 'accepted' as const, profile, revision, receipt: this.receipt(operation) })
+    })
+  }
+
+  setMemberDesiredProfile(request: AgentTeamAuthorizedSetMemberDesiredProfileRequest): Promise<AgentTeamLedgerResult<AgentTeamSetMemberDesiredProfileResult>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) return this.resolved(this.desiredReplayOutcome(existing, request))
+      if (!this.hasHumanAuthority(request.actor)) return this.committed({ kind: 'rejected' as const, reason: 'unauthorized' as const })
+      const member = this.state.members.get(request.memberId)
+      if (member === undefined || member.state !== 'enabled') {
+        return this.committed({ kind: 'rejected' as const, reason: 'member-unavailable' as const })
+      }
+      const source = this.state.agentProfileRevisions.get(request.revisionId)
+      const personalId = `profile:${request.memberId}`
+      if (source === undefined || (source.profileId.startsWith('profile:member:') && source.profileId !== personalId)) {
+        return this.committed({ kind: 'rejected' as const, reason: 'revision-unavailable' as const })
+      }
+      const prior = this.state.desiredProfiles.get(request.memberId)
+      if (request.expectedDesiredVersion !== (prior?.version ?? 0)) {
+        return this.committed({ kind: 'conflict' as const, desired: prior })
+      }
+      if (prior !== undefined && prior.revisionId === request.revisionId) {
+        return this.committed({ kind: 'unchanged' as const, desired: prior })
+      }
+      const adoption = this.state.agentProfiles.has(personalId as AgentTeamProfileId) ? undefined : this.legacyAdoptionFor(member)
+      const desired = this.mintDesired(request.memberId, request.revisionId, prior)
+      const operation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()),
+        kind: 'team/member-desired-profile-set' as const,
+        data: Object.freeze({ desired, ...(adoption === undefined ? {} : { adoption }) }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed({ kind: 'accepted' as const, desired, receipt: this.receipt(operation) })
     })
   }
 
@@ -4380,6 +4518,32 @@ export class AgentTeamLedger {
   }
 
   /** Scopes whose projections one committed operation invalidates; undefined wakes every waiter. */
+  agentProfiles(): readonly AgentTeamAgentProfile[] {
+    return Object.freeze([...this.state.agentProfiles.values()])
+  }
+
+  agentProfileRevisionsOf(profileId: AgentTeamProfileId): readonly AgentTeamProfileRevision[] {
+    return Object.freeze([...this.state.agentProfileRevisions.values()]
+      .filter(revision => revision.profileId === profileId)
+      .sort((left, right) => left.version - right.version))
+  }
+
+  profileRevisionOf(revisionId: AgentTeamProfileRevisionId): AgentTeamProfileRevision | undefined {
+    return this.state.agentProfileRevisions.get(revisionId)
+  }
+
+  profileOf(profileId: AgentTeamProfileId): AgentTeamAgentProfile | undefined {
+    return this.state.agentProfiles.get(profileId)
+  }
+
+  desiredProfileOf(memberId: AgentTeamMemberId): AgentTeamMemberDesiredProfile | undefined {
+    return this.state.desiredProfiles.get(memberId)
+  }
+
+  operationCount(): number {
+    return this.state.ordered.length
+  }
+
   changeScopesOf(operation: AgentTeamOperation): readonly AgentTeamChangeScope[] | undefined {
     switch (operation.kind) {
       case 'team/initialized':
@@ -4520,6 +4684,11 @@ export class AgentTeamLedger {
           operation.data.tasks,
           operation.data.transfers,
         )
+      case 'team/agent-profile-created':
+      case 'team/agent-profile-revised':
+      case 'team/member-desired-profile-set':
+      case 'team/member-profile-adopted':
+        return []
       default:
         return assertUnhandledKind(operation)
     }
@@ -4631,6 +4800,10 @@ export class AgentTeamLedger {
       case 'team/member-management-granted':
       case 'team/member-management-revoked':
       case 'team/member-managed-model-updated':
+      case 'team/agent-profile-created':
+      case 'team/agent-profile-revised':
+      case 'team/member-desired-profile-set':
+      case 'team/member-profile-adopted':
         return []
       default:
         return assertUnhandledKind(operation)
@@ -5625,6 +5798,45 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/agent-profile-created' || operation.kind === 'team/agent-profile-revised') {
+      const { profile, revision } = operation.data
+      if (operation.actor.kind !== 'human') throw new Error('invalid Agent Profile authoring authority')
+      const prior = projection.agentProfiles.get(profile.profileId)
+      if (revision.version !== (prior?.headVersion ?? 0) + 1 || revision.profileId !== profile.profileId
+        || profile.headVersion !== revision.version || profile.headRevisionId !== revision.revisionId) {
+        throw new Error('invalid Agent Profile revision')
+      }
+      if (projection.agentProfileRevisions.has(revision.revisionId)) throw new Error('repeated Agent Profile revision')
+      return
+    }
+    if (operation.kind === 'team/member-desired-profile-set') {
+      const { desired, adoption } = operation.data
+      if (operation.actor.kind !== 'human') throw new Error('invalid Member desired authority')
+      if (!projection.members.has(desired.memberId)) throw new Error('invalid Member desired target')
+      if (desired.version !== (projection.desiredProfiles.get(desired.memberId)?.version ?? 0) + 1) {
+        throw new Error('invalid Member desired version')
+      }
+      if (adoption !== undefined && projection.agentProfiles.has(adoption.profile.profileId)) {
+        throw new Error('adoption of an existing Agent Profile')
+      }
+      return
+    }
+    if (operation.kind === 'team/member-profile-adopted') {
+      const { profile, revision, desired, adoption } = operation.data
+      if (operation.actor.kind !== 'human') throw new Error('invalid Member personalization authority')
+      if (!projection.members.has(desired.memberId)) throw new Error('invalid Member personalization target')
+      const prior = projection.agentProfiles.get(profile.profileId)
+      if (revision.version !== (prior?.headVersion ?? 0) + 1 || profile.headRevisionId !== revision.revisionId) {
+        throw new Error('invalid Member personalization revision')
+      }
+      if (desired.version !== (projection.desiredProfiles.get(desired.memberId)?.version ?? 0) + 1) {
+        throw new Error('invalid Member personalization desired version')
+      }
+      if (adoption !== undefined && projection.agentProfiles.has(adoption.profile.profileId)) {
+        throw new Error('adoption of an existing Agent Profile')
+      }
+      return
+    }
     assertUnhandledKind(operation)
   }
 
@@ -6317,6 +6529,32 @@ export class AgentTeamLedger {
         targetSessionId: binding.currentSessionId,
         ...(inputFromSeq === undefined ? {} : { inputFromSeq }),
       })
+      return
+    }
+    if (operation.kind === 'team/agent-profile-created' || operation.kind === 'team/agent-profile-revised') {
+      const { profile, revision } = operation.data
+      target.agentProfiles.set(profile.profileId, profile)
+      target.agentProfileRevisions.set(revision.revisionId, revision)
+      return
+    }
+    if (operation.kind === 'team/member-desired-profile-set') {
+      const { desired, adoption } = operation.data
+      if (adoption !== undefined) {
+        target.agentProfiles.set(adoption.profile.profileId, adoption.profile)
+        target.agentProfileRevisions.set(adoption.revision.revisionId, adoption.revision)
+      }
+      target.desiredProfiles.set(desired.memberId, desired)
+      return
+    }
+    if (operation.kind === 'team/member-profile-adopted') {
+      const { profile, revision, desired, adoption } = operation.data
+      if (adoption !== undefined) {
+        target.agentProfiles.set(adoption.profile.profileId, adoption.profile)
+        target.agentProfileRevisions.set(adoption.revision.revisionId, adoption.revision)
+      }
+      target.agentProfiles.set(profile.profileId, profile)
+      target.agentProfileRevisions.set(revision.revisionId, revision)
+      target.desiredProfiles.set(desired.memberId, desired)
       return
     }
     assertUnhandledKind(operation)
@@ -8868,6 +9106,84 @@ export class AgentTeamLedger {
       earlierFactCount: prepared.earlierFactCount,
       ...(prepared.attention === undefined ? {} : { attention: prepared.attention }),
       consumedDirectMarkers: prepared.inbox.directMarkers.removed, reminders: prepared.reminders })
+  }
+
+  private hasHumanAuthority(actor: AgentTeamActor): boolean {
+    const initialization = this.initialization()
+    return actor.kind === 'human' && actor.memberId === initialization.data.humanMemberId
+  }
+
+  private mintProfileRevision(profileId: AgentTeamProfileId, version: number, name: string,
+    config: AgentTeamAgentProfileConfig, origin: AgentTeamProfileOrigin): AgentTeamProfileRevision {
+    return Object.freeze({
+      revisionId: `profile-revision:${randomUUID()}` as AgentTeamProfileRevisionId,
+      profileId, version, name, config, origin,
+      createdAt: this.createOccurredAt(), createdBy: 'human' as const,
+    })
+  }
+
+  private mintProfileHead(revision: AgentTeamProfileRevision, prior: AgentTeamAgentProfile | undefined): AgentTeamAgentProfile {
+    return Object.freeze({
+      profileId: revision.profileId, name: revision.name,
+      headRevisionId: revision.revisionId, headVersion: revision.version,
+      createdAt: prior?.createdAt ?? revision.createdAt, createdBy: 'human' as const,
+    })
+  }
+
+  private mintDesired(memberId: AgentTeamMemberId, revisionId: AgentTeamProfileRevisionId,
+    prior: AgentTeamMemberDesiredProfile | undefined): AgentTeamMemberDesiredProfile {
+    return Object.freeze({ memberId, revisionId, version: (prior?.version ?? 0) + 1, updatedAt: this.createOccurredAt() })
+  }
+
+  private legacyAdoptionFor(member: AgentTeamAgentMember): { readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision } {
+    const synthesized = synthesizeProfile({
+      memberId: member.memberId, presetId: member.presetId, handle: member.handle,
+      ...(member.model === undefined ? {} : { model: member.model }),
+      ...(member.capabilities === undefined ? {} : { capabilities: member.capabilities }),
+    })
+    return Object.freeze({
+      profile: Object.freeze({
+        profileId: synthesized.profileId, name: synthesized.name,
+        headRevisionId: synthesized.revisionId, headVersion: synthesized.version,
+        createdAt: synthesized.createdAt, createdBy: 'human' as const,
+      }),
+      revision: synthesized,
+    })
+  }
+
+  private profileReplayOutcome(existing: AgentTeamOperation, request: AgentTeamAuthorizedSubmitAgentProfileRequest): AgentTeamSubmitAgentProfileResult {
+    if (existing.kind !== 'team/agent-profile-created' && existing.kind !== 'team/agent-profile-revised') {
+      return { kind: 'rejected', reason: 'invalid-request' }
+    }
+    const { profile, revision } = existing.data
+    let normalized: AgentTeamAgentProfileConfig | undefined
+    try { normalized = normalizeConfig(request.config) } catch { normalized = undefined }
+    const same = normalized !== undefined && revision.name === request.name
+      && isDeepStrictEqual(revision.config, normalized)
+      && (request.profileId === undefined || request.profileId === profile.profileId)
+    if (!same) return { kind: 'conflict', profile, headVersion: profile.headVersion }
+    return { kind: 'accepted', profile, revision, receipt: this.receipt(existing) }
+  }
+
+  private memberProfileReplayOutcome(existing: AgentTeamOperation, request: AgentTeamAuthorizedSubmitMemberProfileRequest): AgentTeamSubmitMemberProfileResult {
+    if (existing.kind !== 'team/member-profile-adopted') return { kind: 'rejected', reason: 'invalid-request' }
+    const { profile, revision, desired } = existing.data
+    const same = desired.memberId === request.memberId
+      && request.sourceRevisionId === (revision.origin.kind === 'member-local' ? revision.origin.sourceRevisionId : undefined)
+      && (request.name === undefined || request.name === revision.name)
+    if (!same) return { kind: 'conflict', profile, headVersion: profile.headVersion }
+    return { kind: 'accepted', profile, revision, receipt: this.receipt(existing) }
+  }
+
+  private desiredReplayOutcome(existing: AgentTeamOperation, request: AgentTeamAuthorizedSetMemberDesiredProfileRequest): AgentTeamSetMemberDesiredProfileResult {
+    if (existing.kind !== 'team/member-desired-profile-set' && existing.kind !== 'team/member-profile-adopted') {
+      return { kind: 'rejected', reason: 'invalid-request' }
+    }
+    const desired = existing.data.desired
+    if (desired.memberId !== request.memberId || desired.revisionId !== request.revisionId) {
+      return { kind: 'conflict', desired }
+    }
+    return { kind: 'accepted', desired, receipt: this.receipt(existing) }
   }
 
   private receipt(operation: AgentTeamOperation): AgentTeamOperationReceipt {
