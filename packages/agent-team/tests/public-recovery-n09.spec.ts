@@ -4555,9 +4555,11 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const expected = team.inboxDeliveryPlan([aMaterial], [])
       expect(expected.delivered).not.toBe('')
       const unreadBefore = ctx.agentTeam.inboxForAgent(agent, { workspaceId }).totalUnreadCount
-      const attemptBeforeApply = (team as unknown as { deliveryAttempts: Map<string, { ordinary?: number }> })
-        attemptsOf(team as never, memberId as never)?.ordinary ?? 0
+      // The seed IS a real delivery, so it spends one attempt: the baseline this
+      // cell compares against has to be taken after it, or the assertion would be
+      // measuring the seed rather than the apply under test.
       seedStanding(team as never, memberId as never, workspaceId, agent, standing)
+      const attemptBeforeApply = attemptsOf(team as never, memberId as never)?.ordinary ?? 0
       const state = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(state.ordinary?.covered).toBe(expected.delivered)
       // The projection is the runtime's counter, and this apply never advances it.
@@ -4894,9 +4896,10 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
         // the lane's verified state may stand: the notice awaits delivery, the
         // card is not thereby presented.
         const pendingStanding = snapshotOf(team as never, memberId as never)?.delivery
-        const attemptBefore = pendingStanding?.ordinary?.attempt
         const pendingLanes = splitInboxLanes(team.requireLedger().notificationSnapshot(memberId) as never)
-        team.inboxNoticeDeliveries.set(memberId, pendingStanding!)
+        seedStanding(team as never, memberId as never, workspaceId, agent, pendingStanding)
+        // Taken after the seed for the same reason: the seed spends an attempt.
+        const attemptBefore = attemptsOf(team as never, memberId as never)?.ordinary
         const pendingState = team.applyRecoveredCoverage(memberId, pendingRead, pendingLanes, agent)!
         expect(pendingState.ordinary?.covered).not.toBe('')
         expect(noticeBindingOf([...agent.inbox.nextStep, ...agent.inbox.nextTurn]
@@ -4905,7 +4908,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
         // Withdrawing the pending removes the only evidence: the same read no
         // longer keeps the lane, and nothing is re-inserted.
         agent.inbox.remove(pendingNotice.id)
-        team.inboxNoticeDeliveries.set(memberId, pendingStanding!)
+        seedStanding(team as never, memberId as never, workspaceId, agent, pendingStanding)
         expect(team.applyRecoveredCoverage(memberId, pendingRead, pendingLanes, agent)?.ordinary?.covered ?? '').toBe('')
         expect([...agent.inbox.nextStep, ...agent.inbox.nextTurn].filter(isInboxNotice)).toHaveLength(0)
         expect((team as unknown as { matchDurablePending: (r: unknown, a: unknown, l: string) => readonly { messageId: string }[] })
