@@ -5,6 +5,7 @@ import type {
   AgentTeamProfileRevisionId,
 } from '../types/profile.ts'
 import type { AgentTeamEffectiveProfile } from '../types/effective-profile.ts'
+import type { AgentTeamWorkspaceExecutionBinding } from '../types/binding.ts'
 import type {
   AgentTeamProfileActual, AgentTeamProfileApplicationState, AgentTeamProfileApplyFailureCode,
   AgentTeamProfileApplications, AgentTeamProfileExecutionCapture, AgentTeamProfileFieldActual,
@@ -253,4 +254,55 @@ export class ProfileApplications implements AgentTeamProfileApplications {
       fields: record.fields,
     })
   }
+}
+
+export interface AgentTeamProfileCaptureFacts {
+  readonly accepting: boolean
+  readonly participation: boolean
+  readonly liveAgent: Agent | undefined
+  readonly bindingStillCurrent: boolean
+  readonly retiring: boolean
+  readonly scopeActive: boolean
+}
+
+export function captureStillAnswers(
+  agent: Agent,
+  facts: AgentTeamProfileCaptureFacts,
+): boolean {
+  return facts.accepting
+    && facts.participation
+    && facts.liveAgent === agent
+    && facts.bindingStillCurrent
+    && !facts.retiring
+    && facts.scopeActive
+}
+
+export interface AgentTeamProfileCaptureSources {
+  readonly key: WorkspaceExecutionKey
+  readonly agent: Agent
+  readonly binding: AgentTeamWorkspaceExecutionBinding
+  readonly accepting: () => boolean
+  readonly participation: () => boolean
+  readonly liveAgent: () => Agent | undefined
+  readonly bindingStillCurrent: () => boolean
+  readonly retiring: () => boolean
+  readonly scopeActive: () => boolean
+}
+
+export function captureFrom(sources: AgentTeamProfileCaptureSources): AgentTeamProfileExecutionCapture {
+  return Object.freeze({
+    key: sources.key,
+    agent: sources.agent,
+    binding: sources.binding,
+    accepting: sources.accepting(),
+    participation: sources.participation(),
+    current: () => captureStillAnswers(sources.agent, {
+      accepting: sources.accepting(),
+      participation: sources.participation(),
+      liveAgent: sources.liveAgent(),
+      bindingStillCurrent: sources.bindingStillCurrent(),
+      retiring: sources.retiring(),
+      scopeActive: sources.scopeActive(),
+    }),
+  })
 }

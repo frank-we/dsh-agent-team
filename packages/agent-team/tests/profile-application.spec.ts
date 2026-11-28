@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { ProfileApplications } from '../src/profile/profile-application.ts'
+import { ProfileApplications, captureFrom } from '../src/profile/profile-application.ts'
 import type {
   AgentTeamProfileInstaller, AgentTeamProfileInstallOutcome, AgentTeamProfileDesiredPort,
 } from '../src/profile/profile-application.ts'
@@ -185,5 +185,93 @@ describe('profile application', () => {
     const actual = await applications.apply(captureOf(alpha, alphaAgent), { kind: 'rejected', reason: 'invalid-config' })
     expect(actual.application).toMatchObject({ kind: 'failed' })
     expect(actual.fields).toStrictEqual([])
+  })
+})
+
+describe('profile execution capture', () => {
+  const sources = (overrides: Partial<Parameters<typeof captureFrom>[0]> = {}) => {
+    const facts = {
+      accepting: true,
+      participation: true,
+      liveAgent: undefined as Agent | undefined,
+      bindingStillCurrent: true,
+      retiring: false,
+      scopeActive: true,
+    }
+    const agent = agentOf('capture')
+    facts.liveAgent = agent
+    return {
+      facts,
+      agent,
+      sources: {
+        key: { memberId, workspaceId: alpha },
+        agent,
+        binding: {
+          memberId, workspaceId: alpha, currentSessionId: 'capture-session' as never,
+          generation: 1, state: 'active' as const,
+        },
+        accepting: () => facts.accepting,
+        participation: () => facts.participation,
+        liveAgent: () => facts.liveAgent,
+        bindingStillCurrent: () => facts.bindingStillCurrent,
+        retiring: () => facts.retiring,
+        scopeActive: () => facts.scopeActive,
+        ...overrides,
+      },
+    }
+  }
+
+  it('answers current while all six conditions still hold', () => {
+    const { sources: built } = sources()
+    expect(captureFrom(built).current()).toBe(true)
+  })
+
+  const failures: ReadonlyArray<readonly [string, Partial<Record<'accepting' | 'participation' | 'liveAgent' | 'bindingStillCurrent' | 'retiring' | 'scopeActive', unknown>>]> = [
+    ['accepting', { accepting: false }],
+    ['participation', { participation: false }],
+    ['the exact Agent', { liveAgent: undefined }],
+    ['the binding', { bindingStillCurrent: false }],
+    ['retirement', { retiring: true }],
+    ['the scope', { scopeActive: false }],
+  ]
+  for (const [condition, broken] of failures) {
+    it(`stops answering when ${condition} no longer holds`, () => {
+      const { sources: built, facts } = sources()
+      const capture = captureFrom(built)
+      expect(capture.current()).toBe(true)
+      Object.assign(facts, broken)
+      expect(capture.current()).toBe(false)
+    })
+  }
+
+  it('re-reads on every use instead of answering from the moment it was captured', () => {
+    const { sources: built, facts } = sources()
+    const capture = captureFrom(built)
+    expect(capture.current()).toBe(true)
+    expect(capture.current()).toBe(true)
+    facts.scopeActive = false
+    expect(capture.current()).toBe(false)
+    facts.scopeActive = true
+    expect(capture.current()).toBe(true)
+  })
+
+  it('installs nothing and leaves the input unchanged when the capture stopped answering', async () => {
+    const { sources: built, facts } = sources()
+    const capture = captureFrom(built)
+    let calls = 0
+    const applications = new ProfileApplications(desiredPort(), installer({
+      model: () => { calls += 1; return { state: 'applied' } },
+      skills: () => { calls += 1; return { state: 'applied' } },
+      tools: () => { calls += 1; return { state: 'applied' } },
+      preset: () => { calls += 1; return { state: 'applied' } },
+    }))
+    const effective = effectiveOf(baseConfig)
+    const before = structuredClone(effective)
+    facts.retiring = true
+    const actual = await applications.apply(capture, effective)
+    expect(actual.application).toMatchObject({ kind: 'failed' })
+    expect(actual.fields).toStrictEqual([])
+    expect(calls).toBe(0)
+    expect(effective).toStrictEqual(before)
   })
 })
