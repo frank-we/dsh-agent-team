@@ -46,6 +46,7 @@ import type {
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
 import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
+import type { AgentTeamLedgerCall } from './ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
 import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
@@ -686,6 +687,7 @@ const unqualifiedExecution = 'Agent no longer holds the current execution Bindin
 interface TeamMessageCall {
   readonly actor: AgentTeamMemberActor
   readonly assertCurrent: () => void
+  readonly call: AgentTeamLedgerCall
 }
 
 export default class AgentTeam extends TypertRemoteService {
@@ -3468,21 +3470,21 @@ export default class AgentTeam extends TypertRemoteService {
   /** Agent-only start of a discussion or Task Thread; Project owners only. */
   async startThreadForAgent(agent: Agent, request: AgentTeamStartThreadRequest): Promise<AgentTeamStartThreadResult> {
     const call = this.messageCall(agent, request.workspaceId)
-    return this.startThreadAs(call.actor, request, call.assertCurrent)
+    return this.startThreadAs(call.actor, request, call.call)
   }
 
   /** Agent-only Main stream Message. */
   async postMainMessageForAgent(agent: Agent, request: AgentTeamPostMainMessageRequest): Promise<AgentTeamPostMainMessageResult> {
     const call = this.messageCall(agent, request.workspaceId)
-    return this.postMainMessageAs(call.actor, request, call.assertCurrent)
+    return this.postMainMessageAs(call.actor, request, call.call)
   }
 
   /** Agent-only Main stream read; a read with nothing to acknowledge commits nothing. */
   async readMainStreamForAgent(agent: Agent, request: AgentTeamMainStreamReadRequest,
     select?: (read: AgentTeamMainStreamReadResult & { readonly visibleMessageRefs: readonly AgentTeamMessageRef[]; readonly visibleActivityRefs: readonly AgentTeamActivityRef[] }) => number,
   ): Promise<AgentTeamMainStreamReadResult & { readonly visibleMessageRefs: readonly AgentTeamMessageRef[]; readonly visibleActivityRefs: readonly AgentTeamActivityRef[] }> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().readMainStream({ ...request, actor }, select === undefined ? undefined
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().readMainStream({ ...request, actor, call }, select === undefined ? undefined
       : preview => select(this.mainReadContext(agent, actor, request, preview)))
     if (result.committed && result.value.receipt !== undefined) this.emitCommitted(result.value.receipt)
     return this.mainReadContext(agent, actor, request, result.value)
@@ -3512,6 +3514,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   mainStreamHistoryForAgent(agent: Agent, request: AgentTeamMainStreamHistoryRequest): AgentTeamMainStreamHistory {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().mainStreamHistory(actor, request)
@@ -3520,7 +3523,7 @@ export default class AgentTeam extends TypertRemoteService {
   /** Agent-only existing-Thread reply. */
   async replyForAgent(agent: Agent, request: AgentTeamReplyRequest): Promise<AgentTeamReplyResult> {
     const call = this.messageCall(agent, request.workspaceId)
-    return this.replyAs(call.actor, request, call.assertCurrent)
+    return this.replyAs(call.actor, request, call.call)
   }
 
   /** Read one Message back verbatim, for the reader that has to answer it. */
@@ -3530,13 +3533,14 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Agent-only personal Attention change. */
   async changeAttentionForAgent(agent: Agent, request: AgentTeamThreadAttentionRequest): Promise<AgentTeamThreadAttentionResult | AgentTeamMainAttentionResult> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().changeAttention({ ...request, actor })
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().changeAttention({ ...request, actor, call })
     if (result.committed) this.emitCommitted(result.value.receipt)
     return result.value
   }
 
   attentionStatusForAgent(agent: Agent, request: { workspaceId: AgentTeamViewRequest['workspaceId']; threadRef?: AgentTeamThreadAttentionRequest['threadRef'] | undefined; taskRef?: AgentTeamTask['taskRef'] | undefined }): AgentTeamThreadAttentionStatus {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().attentionStatus(actor, request)
@@ -3544,6 +3548,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** The Agent's own Main stream Attention on one Project, answered without writing. */
   mainAttentionStatusForAgent(agent: Agent, request: { workspaceId: AgentTeamViewRequest['workspaceId']; projectRef: AgentTeamProjectRef }): AgentTeamMainAttentionStatus {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().mainAttentionStatus(actor, request)
@@ -3551,42 +3556,44 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Agent-only Claim mutation. */
   async changeClaimForAgent(agent: Agent, request: AgentTeamClaimRequest): Promise<AgentTeamClaimResult> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().changeClaim({ ...request, actor })
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().changeClaim({ ...request, actor, call })
     this.emitCommittedOutcome(result)
     return result.value
   }
 
   listClaimsForAgent(agent: Agent, request: { workspaceId: AgentTeamViewRequest['workspaceId']; taskRef: AgentTeamTask['taskRef'] }): AgentTeamClaimList {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.requireLedger().listClaims(actor, request)
   }
 
   async promoteThreadForAgent(agent: Agent, request: AgentTeamPromoteThreadRequest): Promise<AgentTeamPromoteThreadResult> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().promoteThread({ ...request, actor })
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().promoteThread({ ...request, actor, call })
     this.emitCommittedOutcome(result)
     return result.value
   }
 
   /** Agent-only Task resolution: accept (in_review, never self-executed), close, reopen. */
   async changeTaskForAgent(agent: Agent, request: AgentTeamTaskRequest): Promise<AgentTeamTaskResult> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().changeTask({ ...request, actor })
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().changeTask({ ...request, actor, call })
     this.emitCommittedOutcome(result)
     return result.value
   }
 
   /** Agent-only accountability transfer to another Project owner or the Human. */
   async transferTaskForAgent(agent: Agent, request: AgentTeamTransferTaskRequest): Promise<AgentTeamTransferTaskResult> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().transferTask({ ...request, actor })
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().transferTask({ ...request, actor, call })
     this.emitCommittedOutcome(result)
     return result.value
   }
 
   taskBoardForAgent(agent: Agent, request: Omit<AgentTeamTaskBoardRequest, 'workspaceId'> & { readonly workspaceId?: WorkspaceId }): AgentTeamTaskBoard {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     if (request.workspaceId === undefined) return this.requireLedger().memberTaskBoard(actor, request)
     this.requireAgentWorkspace(actor, request.workspaceId)
@@ -3594,6 +3601,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   inboxForAgent(agent: Agent, request: { readonly workspaceId?: WorkspaceId; readonly limit?: number }): AgentTeamInbox {
+    this.requireCurrentExecution(agent)
     this.scheduleTaskReminderEvaluation()
     const actor = this.memberActor(agent)
     if (request.workspaceId === undefined) return this.requireLedger().memberInbox(actor, request)
@@ -3607,6 +3615,7 @@ export default class AgentTeam extends TypertRemoteService {
    * never by looking at this listing.
    */
   controlInboxForAgent(agent: Agent, request: AgentTeamControlInboxRequest = {}): AgentTeamControlInbox {
+    this.requireCurrentExecution(agent)
     return this.requireLedger().memberControlInbox(this.memberActor(agent), request)
   }
 
@@ -3619,8 +3628,8 @@ export default class AgentTeam extends TypertRemoteService {
    */
   async readControlFactForAgent(agent: Agent, request: AgentTeamControlReadRequest,
     select?: (preview: AgentTeamControlReadResult) => boolean): Promise<AgentTeamLedgerResult<AgentTeamControlReadResult>> {
-    const actor = this.memberActor(agent)
-    const result = await this.requireLedger().readControlFact({ ...request, actor }, select)
+    const { actor, call } = this.controlReadCall(agent)
+    const result = await this.requireLedger().readControlFact({ ...request, actor, call }, select)
     if (result.committed) this.emitCommitted(result.value.receipt!)
     return result
   }
@@ -3628,8 +3637,8 @@ export default class AgentTeam extends TypertRemoteService {
   async readThreadForAgent(agent: Agent, request: AgentTeamThreadReadRequest,
     select?: (read: AgentTeamThreadReadResult & { readonly visibleMessageRefs: readonly AgentTeamMessageRef[]; readonly visibleActivityRefs: readonly AgentTeamActivityRef[] }) => number,
   ): Promise<AgentTeamThreadReadResult & { readonly visibleMessageRefs: readonly AgentTeamMessageRef[]; readonly visibleActivityRefs: readonly AgentTeamActivityRef[] }> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().readThread({ ...request, actor }, select === undefined ? undefined
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().readThread({ ...request, actor, call }, select === undefined ? undefined
       : preview => select(this.threadReadContext(agent, actor, request, preview)))
     const receipt = result.committed ? result.value.receipt : undefined
     if (receipt !== undefined) this.emitCommitted(receipt)
@@ -3750,8 +3759,8 @@ export default class AgentTeam extends TypertRemoteService {
    * The commit is the durable fact; a missing handle or failed wake returns a structured delivery error while the DM stays durable for recovery.
    */
   async dmForAgent(agent: Agent, request: AgentTeamDmRequest): Promise<AgentTeamDmResult> {
-    const actor = this.memberCall(agent, request.workspaceId)
-    const result = await this.requireLedger().sendDm({ ...request, actor })
+    const { actor, call } = this.memberCallWith(agent, request.workspaceId)
+    const result = await this.requireLedger().sendDm({ ...request, actor, call })
     if (!result.committed) return result.value
     this.emitCommitted(result.value.receipt)
     const recipient = result.value.recipient
@@ -3792,6 +3801,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   threadHistoryForAgent(agent: Agent, request: AgentTeamThreadHistoryRequest): AgentTeamThreadHistory {
+    this.requireCurrentExecution(agent)
     const actor = this.memberActor(agent)
     this.requireAgentWorkspace(actor, request.workspaceId)
     const history = this.requireLedger().threadHistory(actor, request)
@@ -3844,6 +3854,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Agent-only bounded discovery projection; participation list carries registry titles when known. */
   viewForAgent(agent: Agent, request: AgentTeamViewRequest): AgentTeamView {
+    this.requireCurrentExecution(agent)
     const member = this.memberForAgent(agent)
     if (member === undefined) throw new Error('Agent is not an active Team Member')
     if (!this.requireLedger().participatesIn(member.memberId, request.workspaceId)) throw new Error('Member cannot view another Workspace')
@@ -4638,16 +4649,17 @@ export default class AgentTeam extends TypertRemoteService {
   >(
     actor: AgentTeamHumanActor | AgentTeamMemberActor,
     request: Req,
-    commit: (authorized: Req & { readonly actor: AgentTeamHumanActor | AgentTeamMemberActor; readonly body: string; readonly resolvedAttachments?: readonly AgentTeamMessageAttachment[] }) => Promise<{ readonly committed: boolean; readonly value: Res }>,
-    assertCurrent?: () => void,
+    commit: (authorized: Req & { readonly actor: AgentTeamHumanActor | AgentTeamMemberActor; readonly body: string; readonly resolvedAttachments?: readonly AgentTeamMessageAttachment[]; readonly call?: AgentTeamLedgerCall | undefined }) => Promise<{ readonly committed: boolean; readonly value: Res }>,
+    call?: AgentTeamLedgerCall | undefined,
   ): Promise<Res> {
     try {
       const metadata = await this.resolveMessageAttachments(request)
-      assertCurrent?.()
+      call?.assertCurrent()
       const result = await commit({
         ...request, body: this.appendAttachmentLines(request.body, metadata),
         ...(metadata.length === 0 ? {} : { resolvedAttachments: metadata }),
         actor,
+        ...(call === undefined ? {} : { call }),
       })
       this.emitCommittedOutcome(result)
       return result.value
@@ -4657,12 +4669,12 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  private startThreadAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamStartThreadRequest, assertCurrent?: () => void): Promise<AgentTeamStartThreadResult> {
-    return this.commitMessageAs(actor, request, authorized => this.requireLedger().startThread(authorized), assertCurrent)
+  private startThreadAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamStartThreadRequest, call?: AgentTeamLedgerCall | undefined): Promise<AgentTeamStartThreadResult> {
+    return this.commitMessageAs(actor, request, authorized => this.requireLedger().startThread(authorized), call)
   }
 
-  private postMainMessageAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamPostMainMessageRequest, assertCurrent?: () => void): Promise<AgentTeamPostMainMessageResult> {
-    return this.commitMessageAs(actor, request, authorized => this.requireLedger().postMainMessage(authorized), assertCurrent)
+  private postMainMessageAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamPostMainMessageRequest, call?: AgentTeamLedgerCall | undefined): Promise<AgentTeamPostMainMessageResult> {
+    return this.commitMessageAs(actor, request, authorized => this.requireLedger().postMainMessage(authorized), call)
   }
 
   private async readMainStreamAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamMainStreamReadRequest): Promise<AgentTeamMainStreamReadResult> {
@@ -4677,8 +4689,8 @@ export default class AgentTeam extends TypertRemoteService {
     return this.requireLedger().readMessage(actor, request)
   }
 
-  private replyAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamReplyRequest, assertCurrent?: () => void): Promise<AgentTeamReplyResult> {
-    return this.commitMessageAs(actor, request, authorized => this.requireLedger().reply(authorized), assertCurrent)
+  private replyAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamReplyRequest, call?: AgentTeamLedgerCall | undefined): Promise<AgentTeamReplyResult> {
+    return this.commitMessageAs(actor, request, authorized => this.requireLedger().reply(authorized), call)
   }
 
   /**
@@ -4720,23 +4732,97 @@ export default class AgentTeam extends TypertRemoteService {
     const expected = this.currentWorkspaceBindingFor(entry.key.memberId, entry.key.workspaceId, agent.session.id)
     if (expected === undefined) throw new Error(unqualifiedExecution)
     const { key, handle } = entry
+    const surface = (): ReturnType<typeof visibleTeamSurface> => visibleTeamSurface(agent)
+    const assertCurrent = (): void => {
+      this.requireAccepting()
+      this.requireWorkspace(workspaceId)
+      const current = this.executionOwners.forAgent(agent)
+      if (current === undefined) throw new Error('Agent is not an active Team Member')
+      if (current.key.memberId !== key.memberId || current.key.workspaceId !== key.workspaceId || current.handle !== handle) {
+        throw new Error(unqualifiedExecution)
+      }
+      this.requireCurrentExecution(agent)
+      if (this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, expected) === undefined) {
+        throw new Error(unqualifiedExecution)
+      }
+      this.requireAgentWorkspace(actor, workspaceId)
+    }
     return {
       actor,
-      assertCurrent: () => {
-        this.requireAccepting()
-        this.requireWorkspace(workspaceId)
-        const current = this.executionOwners.forAgent(agent)
-        if (current === undefined) throw new Error('Agent is not an active Team Member')
-        if (current.key.memberId !== key.memberId || current.key.workspaceId !== key.workspaceId || current.handle !== handle) {
-          throw new Error(unqualifiedExecution)
-        }
-        this.requireCurrentExecution(agent)
-        if (this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, expected) === undefined) {
-          throw new Error(unqualifiedExecution)
-        }
-        this.requireAgentWorkspace(actor, workspaceId)
+      assertCurrent,
+      call: {
+        assertCurrent,
+        factsVisible: (facts, thread) => {
+          const entries = surface()
+          return facts.every(fact => isFactOnSurface(entries, fact, thread))
+        },
+        mainEntriesVisible: (entries, projectRef) => {
+          const visible = surface()
+          return entries.every(entry => isMainEntryOnSurface(visible, entry, projectRef))
+        },
       },
     }
+  }
+
+  private memberCallWith(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId']): { readonly actor: AgentTeamMemberActor; readonly call: AgentTeamLedgerCall } {
+    const actor = this.memberCall(agent, workspaceId)
+    const entry = this.executionOwners.forAgent(agent)
+    if (entry === undefined) throw new Error('Agent is not an active Team Member')
+    const { key, handle } = entry
+    const expected = this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id)
+    if (expected === undefined) throw new Error(unqualifiedExecution)
+    return { actor, call: this.capturedCall(agent, workspaceId, actor, () => {
+      const current = this.executionOwners.forAgent(agent)
+      if (current === undefined) throw new Error('Agent is not an active Team Member')
+      if (current.key.memberId !== key.memberId || current.key.workspaceId !== key.workspaceId || current.handle !== handle) {
+        throw new Error(unqualifiedExecution)
+      }
+      this.requireCurrentExecution(agent)
+      if (this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, expected) === undefined) {
+        throw new Error(unqualifiedExecution)
+      }
+      this.requireAgentWorkspace(actor, workspaceId)
+    }) }
+  }
+
+  private capturedCall(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId'] | undefined, actor: AgentTeamMemberActor, assertCurrent: () => void): AgentTeamLedgerCall {
+    const surface = (): ReturnType<typeof visibleTeamSurface> => visibleTeamSurface(agent)
+    return {
+      assertCurrent: () => {
+        this.requireAccepting()
+        if (workspaceId !== undefined) this.requireWorkspace(workspaceId)
+        assertCurrent()
+      },
+      factsVisible: (facts, thread) => {
+        const entries = surface()
+        return facts.every(fact => isFactOnSurface(entries, fact, thread))
+      },
+      mainEntriesVisible: (entries, projectRef) => {
+        const visible = surface()
+        return entries.every(entry => isMainEntryOnSurface(visible, entry, projectRef))
+      },
+    }
+  }
+
+  private controlReadCall(agent: Agent): { readonly actor: AgentTeamMemberActor; readonly call: AgentTeamLedgerCall } {
+    const actor = this.memberActor(agent)
+    this.requireCurrentExecution(agent)
+    const entry = this.executionOwners.forAgent(agent)
+    if (entry === undefined) throw new Error('Agent is not an active Team Member')
+    const { key, handle } = entry
+    const expected = this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id)
+    if (expected === undefined) throw new Error(unqualifiedExecution)
+    return { actor, call: this.capturedCall(agent, undefined, actor, () => {
+      const current = this.executionOwners.forAgent(agent)
+      if (current === undefined) throw new Error('Agent is not an active Team Member')
+      if (current.key.memberId !== key.memberId || current.key.workspaceId !== key.workspaceId || current.handle !== handle) {
+        throw new Error(unqualifiedExecution)
+      }
+      this.requireCurrentExecution(agent)
+      if (this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, expected) === undefined) {
+        throw new Error(unqualifiedExecution)
+      }
+    }) }
   }
 
   /** Fence one Member call: accepting Host, the current execution Binding of the entry holding this Agent, matching Workspace participation. */

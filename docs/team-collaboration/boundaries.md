@@ -55,3 +55,6 @@ The Member's working directory is not a preset row: Harness mounts `working_dire
 The persona states the private-space physical facts (the injected absolute paths, never cwd-relative ones, the memory/notes discipline, and the reusable-assets boundary). It says nothing about managing context: the preset's engine compacts and the Host swaps a generation, so there is no instruction a Member could act on. Anything worth keeping across a generation belongs in private memory while the work happens, not in a farewell before it.
 
 All skill craft — what deserves to be a skill, directory-form layout, writing quality, credentials — lives in the bundled `member-skill-manager` meta skill, whose description routes skill-management work to itself. Loading any skill stays the Member's own judgment per task.
+
+## Caller capture and the queue window
+One Agent call captures its own execution once: the exact entry, its handle, and the full expected Binding. That captured value rides the authorized request into the ledger's existing queue, and the queue callback re-reads current authority before its first durable write, so a call whose execution changed while it waited starts no writer. A call that already began writing settles by its real result. The unread exemption answers for that captured call alone, never for another execution site of the same Member.
