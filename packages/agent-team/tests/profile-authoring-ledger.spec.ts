@@ -6,11 +6,21 @@
  * (`agentProfiles` / `agentProfileRevisionsOf` / `profileRevisionOf` /
  * `desiredProfileOf`) plus the record count that proves "no write happened".
  *
- * Two must-red items of #76 §10.1 are deliberately NOT cells here:
+ * Three must-red items of #76 §10.1 are deliberately NOT cells here — all three
+ * are unreachable rather than untested, and the difference has to stay on the
+ * record: an absent cell means "no cell", never "verified".
+ *
  * `Member 直接编辑` is refused by the request type (`actor: AgentTeamHumanActor`),
  * so a ledger cell could only reach it through a cast — the green would be the
- * cast's, not a caller's; and `空或未注册的 preset` beyond the empty string needs
- * the preset registry, which lives on the Host surface, not the ledger.
+ * cast's, not a caller's. `空或未注册的 preset` beyond the empty string needs the
+ * preset registry, which lives on the Host surface, not the ledger. And the
+ * ledger's own `hasHumanAuthority` guard is unreachable too: the Host builds
+ * `agentTeamHumanActor()` itself (`index.ts` submit entries) and hands it to the
+ * ledger, so no caller can present a non-human actor and the denial branch is
+ * dead from the public face — proving it needs a cast, which again proves the
+ * cast. Deleting all three guards leaves these cells green, and that is the
+ * honest reading, not a missing cell: see #251 ⑥'s five-knife run, where the
+ * `Human 治理` row was the only one that stayed green.
  */
 import { describe, expect, it } from 'vitest'
 import { addLedgerMember, agentTeamHumanActor, harness, ledgerAtBoot, requestId } from './helpers/host-harness.ts'
