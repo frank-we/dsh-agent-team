@@ -5203,7 +5203,9 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(standing.ordinary?.covered ?? '').not.toBe('')
       expect(standing.timely?.covered ?? '').not.toBe('')
       const coveredBefore = standing.ordinary!.covered
-      const timelyBefore = { covered: standing.timely!.covered, attempt: standing.timely!.attempt }
+      // The attempt half is captured AFTER the seed below (the seed is a real delivery
+      // on both lanes and spends one attempt each); only the coverage is pre-seed.
+      const timelyCoveredBefore = standing.timely!.covered
       // A real new ordinary fact, whose notice is actually admitted and then failed by
       // this test's own Adapter: no completed turn consumes it, which is the unknown window.
       const requestsBefore = adapter.requests.length
@@ -5259,6 +5261,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // The seed is a real delivery and spends one attempt: the baseline this cell
       // compares against is taken AFTER it, or it measures the seed instead of the apply.
       const attemptBeforeRebuild = attemptsOf(team as never, memberId as never)?.ordinary ?? 0
+      const timelyAttemptBefore = attemptsOf(team as never, memberId as never)?.timely ?? 0
       const full = team.applyRecoveredCoverage(memberId, read, lanes, agent)!
       expect(full.ordinary?.covered).toBe(plan.delivered)
       // The projection is the runtime's counter, and this rebuild never advances it.
@@ -5267,8 +5270,8 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       expect(full.ordinary?.undelivered).toEqual([])
       expect(full.ordinary?.undeliveredMain).toEqual([])
       expect(full.timely?.covered ?? '').not.toBe('')
-      expect(full.timely?.covered).toBe(timelyBefore.covered)
-      expect(full.timely?.attempt).toBe(timelyBefore.attempt)
+      expect(full.timely?.covered).toBe(timelyCoveredBefore)
+      expect(full.timely?.attempt).toBe(timelyAttemptBefore)
       // The product carries A's and B's current count lines inside ONE notice here, so no
       // public crop can remove only B while leaving A whole. The current surface is replaced
       // and A's own real line, binding and bodies are bound back in one product-shaped notice:
