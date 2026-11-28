@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkspaceExecutionKey } from '../workspace-execution-owners.ts'
 import type {
@@ -351,4 +352,81 @@ export function admitDispatch(
     return { kind: 'denied', reason: 'revocation-unenforceable', detail: `'${axis}' is revoked and nothing at this address can enforce it` }
   }
   return { kind: 'denied', reason: 'revoked', detail: `'${axis}' is revoked for this address` }
+}
+
+export interface AgentTeamProfileInstallReadings {
+  readonly modelSelection: (context: AgentTeamProfileInstallContext) => { readonly current: unknown } | undefined
+  readonly visibleToolNames: (context: AgentTeamProfileInstallContext) => readonly string[]
+  readonly memberPresetId: (memberId: AgentTeamProfileInstallContext['key']['memberId']) => string | undefined
+  readonly skillSelection?: (context: AgentTeamProfileInstallContext) => readonly string[] | undefined
+}
+
+function sameModelSelection(current: unknown, model: AgentTeamAgentProfileModel): boolean {
+  if (model.kind !== 'pinned') return false
+  const target = {
+    provider: model.provider,
+    model: model.model,
+    ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort }),
+  }
+  return isDeepStrictEqual(current, target)
+}
+
+export function profileInstallerFrom(readings: AgentTeamProfileInstallReadings): AgentTeamProfileInstaller {
+  return {
+    model: (context, model) => {
+      const selection = readings.modelSelection(context)
+      if (selection === undefined) {
+        return Object.freeze({ state: 'failed', detail: 'this address has no live model selection to read' })
+      }
+      if (model.kind === 'inherit-host-default') {
+        return Object.freeze({ state: 'failed', detail: 'an inherited model is not an installed one' })
+      }
+      return sameModelSelection(selection.current, model)
+        ? Object.freeze({ state: 'applied' })
+        : Object.freeze({
+          state: 'failed',
+          detail: 'the live selection does not reflect the configured provider and model',
+        })
+    },
+    skills: (context, skills) => {
+      if (readings.skillSelection === undefined) {
+        return Object.freeze({
+          state: 'failed',
+          detail: 'this address exposes no read surface for its mounted skill selection, so the allow list cannot be proven installed',
+        })
+      }
+      if (skills.kind !== 'limited') {
+        return Object.freeze({ state: 'failed', detail: 'an unrestricted skill set is not an installed one' })
+      }
+      const selected = readings.skillSelection(context)
+      if (selected === undefined) {
+        return Object.freeze({ state: 'failed', detail: 'this address mounts no skill selection at all' })
+      }
+      const configured = [...skills.allow].sort()
+      return isDeepStrictEqual([...selected].sort(), configured)
+        ? Object.freeze({ state: 'applied' })
+        : Object.freeze({ state: 'failed', detail: 'the mounted skill selection is not the configured allow list' })
+    },
+    tools: (context, tools) => {
+      if (tools.kind !== 'limited') {
+        return Object.freeze({ state: 'failed', detail: 'an unrestricted tool set is not an installed one' })
+      }
+      const visible = new Set(readings.visibleToolNames(context))
+      const missing = tools.allow.filter(name => !visible.has(name))
+      return missing.length === 0
+        ? Object.freeze({ state: 'applied' })
+        : Object.freeze({ state: 'failed', detail: `these configured tools are not visible at this address: ${missing.join(', ')}` })
+    },
+    preset: (context, preset) => {
+      const held = readings.memberPresetId(context.key.memberId)
+      if (held === undefined) return Object.freeze({ state: 'failed', detail: 'the Member row is gone' })
+      return held === preset
+        ? Object.freeze({ state: 'applied' })
+        : Object.freeze({
+          state: 'pending',
+          pendingReason: 'requires-generation-replacement' as const,
+          detail: `this execution carries preset '${held}', so '${preset}' needs a replaced generation`,
+        })
+    },
+  }
 }

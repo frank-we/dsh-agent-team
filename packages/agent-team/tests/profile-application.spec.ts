@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { ProfileApplications, admitDispatch, captureFrom } from '../src/profile/profile-application.ts'
+import { ProfileApplications, admitDispatch, captureFrom, profileInstallerFrom } from '../src/profile/profile-application.ts'
 import type {
   AgentTeamProfileCeilingFacts, AgentTeamProfileDispatchRequest,
   AgentTeamProfileDesiredPort, AgentTeamProfileInstaller, AgentTeamProfileInstallOutcome,
+  AgentTeamProfileInstallReadings,
 } from '../src/profile/profile-application.ts'
 import type { AgentTeamProfileExecutionCapture } from '../src/types/profile-application.ts'
 import type { AgentTeamAgentProfileConfig } from '../src/types/profile.ts'
@@ -329,5 +330,65 @@ describe('profile dispatch ceiling', () => {
     const noAxis: AgentTeamProfileDispatchRequest = { startedBeforeCeiling: false }
     expect(admitDispatch(ceiling({ revoked: { shell: true, fileWrite: false, network: false } }), noAxis))
       .toStrictEqual({ kind: 'admitted' })
+  })
+})
+
+describe('profile install readings', () => {
+  const context = { key: { memberId, workspaceId: alpha }, agent: agentOf('install') }
+  const pinned = { kind: 'pinned' as const, provider: 'p', model: 'm' }
+  const readings = (overrides: Partial<AgentTeamProfileInstallReadings> = {}): AgentTeamProfileInstallReadings => ({
+    modelSelection: () => ({ current: { provider: 'p', model: 'm' } }),
+    visibleToolNames: () => ['team_task', 'team_message'],
+    memberPresetId: () => 'team-member',
+    ...overrides,
+  })
+
+  it('reports a pinned model applied only when the live selection is deep-equal to it', () => {
+    expect(profileInstallerFrom(readings()).model(context, pinned)).toStrictEqual({ state: 'applied' })
+    const drifted = profileInstallerFrom(readings({
+      modelSelection: () => ({ current: { provider: 'p', model: 'other' } }),
+    }))
+    expect(drifted.model(context, pinned)).toMatchObject({ state: 'failed' })
+  })
+
+  it('refuses to call an inherited model installed, and says that is what it is', () => {
+    const outcome = profileInstallerFrom(readings()).model(context, { kind: 'inherit-host-default' })
+    expect(outcome).toMatchObject({ state: 'failed' })
+    expect(outcome.detail).toContain('inherited model')
+  })
+
+  it('reports an address that carries no live selection as failed instead of applied', () => {
+    const outcome = profileInstallerFrom(readings({ modelSelection: () => undefined })).model(context, pinned)
+    expect(outcome).toMatchObject({ state: 'failed' })
+  })
+
+  it('reports tools applied only when every configured name is visible at this address', () => {
+    const tools = { kind: 'limited' as const, allow: ['team_task'] }
+    expect(profileInstallerFrom(readings()).tools(context, tools)).toStrictEqual({ state: 'applied' })
+    const hidden = profileInstallerFrom(readings({ visibleToolNames: () => ['team_message'] }))
+    const outcome = hidden.tools(context, tools)
+    expect(outcome).toMatchObject({ state: 'failed' })
+    expect(outcome.detail).toContain('team_task')
+  })
+
+  it('reports a preset this generation does not carry as awaiting a replaced generation', () => {
+    const outcome = profileInstallerFrom(readings({ memberPresetId: () => 'another-preset' }))
+      .preset(context, 'team-member')
+    expect(outcome).toMatchObject({ state: 'pending', pendingReason: 'requires-generation-replacement' })
+  })
+
+  it('names the missing read surface instead of pretending a skill selection is installed', () => {
+    const outcome = profileInstallerFrom(readings())
+      .skills(context, { kind: 'limited', allow: ['memory'] })
+    expect(outcome).toMatchObject({ state: 'failed' })
+    expect(outcome.detail).toContain('no read surface')
+  })
+
+  it('compares the mounted skill selection once a read surface exists', () => {
+    const skills = { kind: 'limited' as const, allow: ['memory', 'office'] }
+    const matching = profileInstallerFrom(readings({ skillSelection: () => ['office', 'memory'] }))
+    expect(matching.skills(context, skills)).toStrictEqual({ state: 'applied' })
+    const drifted = profileInstallerFrom(readings({ skillSelection: () => ['memory'] }))
+    expect(drifted.skills(context, skills)).toMatchObject({ state: 'failed' })
   })
 })
