@@ -255,6 +255,15 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     availability: presence === 'unavailable' ? 'unavailable' : 'active',
     presence,
     ...(diagnostic === undefined ? {} : { diagnostic }),
+    // The Host answers a Workspace read with the address's own projection; the fixture stands in for that answer so
+    // every existing journey keeps its meaning.
+    execution: {
+      workspaceId,
+      started: true,
+      availability: presence === 'unavailable' ? 'unavailable' as const : 'active' as const,
+      presence,
+      ...(diagnostic === undefined ? {} : { diagnostic }),
+    },
   })
   let memberRows = [
     status('member:builder', 'w1', 'builder', 'available'),

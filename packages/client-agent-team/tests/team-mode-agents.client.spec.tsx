@@ -479,31 +479,35 @@ describe('Team agent surfaces', () => {
     await b.runtime.dispose()
   })
 
-  it('keeps the member-level failure visible in a Workspace that has no Session', async () => {
+  it('shows a genuinely global state in a Workspace with no Session, and never another address\u2019s failure', async () => {
+    // The old example leaned on the origin aggregate to paint A's runtime failure onto B. That aggregate is exactly
+    // what this card removes, so the case is kept with its two halves separated: a real global state still reaches B,
+    // and a failure that belongs to A never does.
+    const suspended = (b: Awaited<ReturnType<typeof runtimeWithTeam>>) => ({
+      ...b.status('member:builder', 'w1', 'builder', 'unavailable'),
+      member: { ...b.status('member:builder', 'w1', 'builder', 'unavailable').member, state: 'suspended' as const },
+      availability: 'suspended' as const,
+      workspaceIds: ['w1', 'w2'],
+    })
+    const beta = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    beta.members.mockImplementation(async () => ({ ok: true, value: [suspended(beta)] }))
+    expect(await beta.view.findByText('builder')).toBeTruthy()
+    // The global state is named here, and the row offers no Session it does not have.
+    expect(beta.view.getByRole('img', { name: /暂停|不可用/ })).toBeTruthy()
+    expect(beta.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
+    await beta.runtime.dispose()
+
+    // A's own runtime failure, read from B: the row must not borrow it, and B must not claim A's Session.
     const failing = (b: Awaited<ReturnType<typeof runtimeWithTeam>>) => ({
       ...b.status('member:builder', 'w1', 'builder', 'error', { class: 'runtime', detail: 'model failed' }),
       workspaceIds: ['w1', 'w2'],
     })
-    // B: participating, no Session there, and the Member itself is failing.
-    const beta = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
-    beta.members.mockImplementation(async () => ({ ok: true, value: [failing(beta)] }))
-    expect(await beta.view.findByText('builder')).toBeTruthy()
-    expect(beta.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
-    // The failure outranks the missing Session, and it is named: the row must not read as merely "not started".
-    expect(beta.view.getByRole('img', { name: /model failed/ }).getAttribute('aria-label')).toContain('错误')
-    // The action that helps stays reachable, so the symptom and its remedy are on the same row.
-    fireEvent.click(beta.view.getByRole('button', { name: 'builder 的操作' }))
-    expect(await within(document.body).findByRole('menuitem', { name: '恢复' })).toBeTruthy()
-    fireEvent.keyDown(document, { key: 'Escape' })
-    const betaLabel = beta.view.getByRole('img', { name: /model failed/ }).getAttribute('aria-label')
-    await beta.runtime.dispose()
-    // A: the same status, with a Session. The label must match, which proves both rows read one source.
-    const alpha = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
-    alpha.members.mockImplementation(async () => ({ ok: true, value: [failing(alpha)] }))
-    expect(await alpha.view.findByText('builder')).toBeTruthy()
-    expect(alpha.view.queryByText('尚未在此 Workspace 开始')).toBeNull()
-    expect(alpha.view.getByRole('img', { name: /model failed/ }).getAttribute('aria-label')).toBe(betaLabel)
-    await alpha.runtime.dispose()
+    const elsewhere = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    elsewhere.members.mockImplementation(async () => ({ ok: true, value: [failing(elsewhere)] }))
+    expect(await elsewhere.view.findByText('builder')).toBeTruthy()
+    expect(elsewhere.view.queryByRole('img', { name: /model failed/ }), 'B never borrows A\u2019s failure').toBeNull()
+    expect(elsewhere.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
+    await elsewhere.runtime.dispose()
   })
 
   it('names where a failure happened only when the projection can prove it', async () => {

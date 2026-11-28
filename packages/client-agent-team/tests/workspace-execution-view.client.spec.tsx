@@ -8,7 +8,7 @@
  * It is kept because the projection must not break it.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { runtimeWithTeam } from './harness.tsx'
 
@@ -78,6 +78,31 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
     await b.runtime.dispose()
   })
 
+  it('judges a recovery by this address after the refresh, not by the result\u2019s aggregate', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    const broken = {
+      ...b.status('member:builder', 'w1', 'builder', 'unavailable', { class: 'preset-composition', detail: 'preset missing' }),
+      workspaceIds: ['w1', 'w2'],
+      execution: {
+        workspaceId: 'w2' as const, started: true, availability: 'unavailable' as const, presence: 'unavailable' as const,
+        diagnostic: { class: 'preset-composition' as const, detail: 'preset missing' },
+      },
+    }
+    b.members.mockImplementation(async () => ({ ok: true, value: [broken] }))
+    // The Host's recovery answer names the Member's origin state, which is healthy; only the refreshed address says
+    // otherwise. A row that judged by the result would stay silent while this address is still down.
+    b.recoverMember.mockResolvedValueOnce({
+      ok: true,
+      value: { status: { ...b.status('member:builder', 'w1', 'builder', 'available'), availability: 'active' as const } },
+    } as never)
+    await b.view.findByText('builder')
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
+    const alert = await b.view.findByRole('alert')
+    expect(alert.textContent).toContain('重启已执行，成员仍不可用')
+    await b.runtime.dispose()
+  })
+
   it('keeps the not-started shape: no Session, no open action, still readable', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
     b.members.mockImplementation(async () => ({
@@ -85,9 +110,9 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
       value: [{
         ...b.status('member:builder', 'w1', 'builder', 'available'),
         workspaceIds: ['w1', 'w2'],
-        execution: { workspaceId: 'w2', started: false, availability: 'not-started' as const, presence: 'unavailable' as const },
+        execution: { workspaceId: 'w2' as const, started: false, availability: 'not-started' as const, presence: 'unavailable' as const },
         sessions: [{ workspaceId: 'w1', sessionId: 'session:builder-in-alpha', state: 'active' as const, started: true }],
-      }],
+      }] as never,
     }))
     expect(await b.view.findByText('尚未在此 Workspace 开始')).toBeTruthy()
     expect(b.view.queryByRole('button', { name: '打开 builder 的会话' })).toBeNull()

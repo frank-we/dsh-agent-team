@@ -36,18 +36,9 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
   }
   const scoped = status.execution?.workspaceId === workspaceId ? status.execution : undefined
   if (scoped === undefined) {
-    // No projection at all is the global catalog read, which still speaks in the aggregate's words; a projection naming
-    // another Workspace is this address having no answer, which is not the same thing.
-    return status.execution === undefined
-      ? {
-        globalAvailability: status.member.state,
-        availability: status.availability === 'active' ? 'active' : 'unavailable',
-        presence: status.presence,
-        ...(status.diagnostic === undefined ? {} : { diagnostic: status.diagnostic }),
-        ...(sessionId === undefined ? {} : { sessionId }),
-        openable: status.availability === 'active' && sessionId !== undefined,
-      }
-      : { globalAvailability: status.member.state, availability: 'unavailable', presence: 'unavailable', openable: false }
+    // A Workspace read must answer for its own address: a missing or foreign projection is this address having no
+    // answer, never a licence to speak in the origin aggregate's words.
+    return { globalAvailability: status.member.state, availability: 'unavailable', presence: 'unavailable', openable: false }
   }
   const diagnostic = scoped.diagnostic
   return {
@@ -65,4 +56,19 @@ function globalAvailabilityOf(state: AgentTeamClientMemberStatus['member']['stat
   if (state === 'suspended') return 'suspended'
   if (state === 'archived') return 'retired'
   return 'unavailable'
+}
+
+/**
+ * The same composition for a read that never named a Workspace (the global catalog): there is no address to speak from,
+ * so the aggregate's own words stand and nothing here may be opened as a Session in a Workspace.
+ */
+export function memberCatalogView(status: AgentTeamClientMemberStatus): MemberExecutionView {
+  const lifecycle = status.member.state !== 'enabled' ? globalAvailabilityOf(status.member.state) : 'active'
+  return {
+    globalAvailability: status.member.state,
+    availability: status.member.state !== 'enabled' ? lifecycle : status.availability === 'active' ? 'active' : 'unavailable',
+    presence: status.member.state !== 'enabled' ? 'unavailable' : status.presence,
+    ...(status.diagnostic === undefined ? {} : { diagnostic: status.diagnostic }),
+    openable: false,
+  }
 }

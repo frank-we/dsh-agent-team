@@ -9,6 +9,7 @@ import type {
   AgentTeamResolveTaskRefsRequest, AgentTeamResolveTaskRefsResult, AgentTeamResolveThreadRefsRequest, AgentTeamResolveThreadRefsResult,
   AgentTeamTaskRef, AgentTeamThreadRef,
 } from '@contexera/dsh-agent-team/types'
+import { memberExecutionView } from './memberExecution.ts'
 
 /** Navigation facts for one branded Task ref, resolved once per session. */
 export interface ResolvedTaskRef {
@@ -312,16 +313,15 @@ export const rosterMember = (
   }
   const hit = uniqueByPrefix(members, status => status.member.memberId, memberRef)
   if (hit === undefined) return undefined
-  // A Workspace with no Session has nothing to open, so the chip stays plain text rather than a dead link.
-  const sessionId = hit.sessions.find(session => session.workspaceId === workspaceId)?.sessionId
-  // A projection that names another Workspace is not this chip's answer; a roster read that carries none (the global
-  // catalog) keeps the origin aggregate it was loaded with.
-  const scoped = hit.execution === undefined || hit.execution.workspaceId === workspaceId ? hit.execution : undefined
-  const openable = hit.availability === 'active' && (scoped === undefined || scoped.availability === 'active') && sessionId !== undefined
+  // A Workspace with no Session has nothing to open, so the chip stays plain text rather than a dead link. The
+  // openability is the row's own rule, not a second copy of it: the chip and the row must not disagree about one Member.
+  const view = memberExecutionView(hit, workspaceId)
+  const sessionId = view.sessionId
+  const openable = view.openable
   return {
     memberId: hit.member.memberId,
     handle: hit.member.handle.replace(/^@/, ''),
-    ...(openable ? { sessionId } : {}),
+    ...(openable && sessionId !== undefined ? { sessionId } : {}),
     openable,
   }
 }

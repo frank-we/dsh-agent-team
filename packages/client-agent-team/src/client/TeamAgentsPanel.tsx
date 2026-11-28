@@ -176,6 +176,8 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
 
   const loadedRef = useRef(false)
   const mountedRef = useRef(false)
+  /** The roster the last successful refresh installed, for a row that must read this address after its own action. */
+  const installedRoster = useRef<readonly AgentTeamClientMemberStatus[]>([])
   const refresh = useCallback(async () => {
     if (!loadedRef.current) setLoading(true)
     const result = await loadMembers({ workspaceId })
@@ -187,6 +189,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
       followRollover(next)
       setError(undefined)
       loadedRef.current = true
+      installedRoster.current = next
     } else {
       setError(result.error.message)
     }
@@ -329,7 +332,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         <div className={css.agentList}>
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberToolOptions={memberToolOptions} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} t={t} />
+              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberToolOptions={memberToolOptions} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} refreshedRoster={() => installedRoster.current} t={t} />
             </SortableRow>
           ))}
         </div>
@@ -344,7 +347,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   )
 }
 
-function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
+function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoster, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly status: AgentTeamClientMemberStatus
@@ -365,6 +368,8 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly openMemberSession: TeamSidebarProps['openMemberSession']
   readonly onUpdated: () => Promise<void> | void
+  /** The roster as installed by the last refresh: read after an action settles, never the row's pre-action snapshot. */
+  readonly refreshedRoster: () => readonly AgentTeamClientMemberStatus[]
   readonly t: TeamSidebarProps['t']
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -434,14 +439,18 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
         setRowAlert(t('restartFailed', { message: result.error.message }))
         return
       }
-      if (result.value.status.availability === 'unavailable') {
-        setRowAlert(t('restartStillUnavailable', { diagnostic: diagnosticText(result.value.status) || t('statusUnavailable') }))
+      // The result confirms the request only: whether this address recovered is read from the projection the refresh
+      // installed, never from the result's origin aggregate and never from the row's pre-recovery snapshot.
+      const after = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
+      const afterView = after === undefined ? undefined : memberExecutionView(after, workspaceId)
+      if (afterView !== undefined && afterView.availability === 'unavailable') {
+        setRowAlert(t('restartStillUnavailable', { diagnostic: diagnosticText(afterView) || t('statusUnavailable') }))
         return
       }
       setRowAlert(undefined)
       // A page opened while the Member was down predates the live Session;
       // re-selecting is a no-op when already bound and rebinds when stale.
-      if (current === true && view.openable && view.sessionId !== undefined) openMemberSession(view.sessionId)
+      if (current === true && afterView?.openable === true && afterView.sessionId !== undefined) openMemberSession(afterView.sessionId)
     } catch (cause) {
       setRowAlert(t('restartFailed', { message: cause instanceof Error ? cause.message : String(cause) }))
     }
