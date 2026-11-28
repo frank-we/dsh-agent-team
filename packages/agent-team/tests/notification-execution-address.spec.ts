@@ -63,6 +63,8 @@ interface Actual {
 }
 
 interface Ticket {
+  readonly sequence: number
+  readResult(read: unknown): unknown
   current(): boolean
   confirm(): boolean
   fail(detail: StageDetail): boolean
@@ -76,6 +78,7 @@ interface Module {
   invalidate(owner: Owner, lane?: 'timely' | 'ordinary'): boolean
   read(key: WorkspaceExecutionKey, agent: Agent | undefined): Actual | undefined
   beginVerification(owner: Owner, stage: 'flush' | 'recovery-read', lane?: 'timely' | 'ordinary'): Ticket | undefined
+  restore(owner: Owner, read: unknown, mode: 'startup' | 'operator', lanes?: unknown): boolean
   releaseExact(key: WorkspaceExecutionKey, agent: Agent): boolean
   releaseMember(memberId: AgentTeamMemberId): void
 }
@@ -558,6 +561,77 @@ it('a retired generation leaves no record for either Agent', async () => {
   expect(notifications.read(w.keyA, w.agentB)?.attempts.timely,
     'and the successor inherits no attempt').toBeUndefined()
   expect(notifications.read(w.keyA, w.agentB)?.delivery, 'nor any coverage').toBeUndefined()
+})
+
+/**
+ * Gap from @qa (#256, ⑤): the OTHER half of "a read is the record's current one".
+ * The 13 migrated cells only exercise半① (material moved, no new ticket ⇒ the ticket
+ * still rebases). 半② — a ticket superseded by a NEWER one is refused — had no cell,
+ * so deleting the guard would leave everything green while the contract opened.
+ *
+ * EVIDENCE LEVEL, stated because it is weaker than the rest of this file: the read
+ * object is a TEST LITERAL handed to `readResult`, not a product of the real reader.
+ * That is the Module's own seam (`beginVerification('recovery-read')` +
+ * `readResult`), which is a different path from the Host wrapper
+ * `recoverNotificationBookkeeping` (it signs its own ticket, so a caller cannot pair
+ * it with a ticket of their own). Whether a literal read is the "hand-made
+ * authorizable DTO" invariant 8 forbids is a ruling, not a test question — recorded
+ * here so the cell is not read as equivalent to a real-request cell.
+ *
+ * Knife, per the scenario's actual values (not per guard count):
+ *  - ② (newer ticket, no readResult): deleting only the `|| read.epoch !== record.epoch`
+ *    half of `:469` reddens it — `read.agent` is the same, so that half evaluates
+ *    false and cannot cover.
+ *  - ③ (both issued): `:467` rejects first, and `:469`'s epoch would cover a
+ *    `:467`-only deletion — so it takes deleting BOTH lines to redden. This cell
+ *    therefore guards "two redundant guards must not both disappear", not one guard.
+ *  - ① is a REVERSE guard: nothing to delete, its knife is a tightening. It is the
+ *    only cell holding 半①, so it must never be deleted as redundant.
+ */
+it('a superseded read ticket cannot restore: the record only takes its current issue', async () => {
+  const w = await twoAddresses()
+  const notifications = moduleOf(w.team)
+  notifications.install(w.keyA, w.agentA)
+  const ownerA = ownerFor(w.team, w.keyA, w.agentA)
+  const lanes = splitInboxLanes(w.team['notificationMaterialFor'](w.keyA))
+  const recover = (w.team as unknown as {
+    recoverNotificationBookkeeping(m: unknown, a: Agent, audience: 'operator'): Promise<{ kind: string }>
+  }).recoverNotificationBookkeeping.bind(w.team)
+  const member = w.ledger.getMember(w.memberId)!
+  // Every owned read here comes from the REAL reader: it signs its own ticket and its
+  // own `readResult`, so nothing in this cell is a hand-made authorizable value.
+  // The Host entry returns the OWNED read itself — the value the record's own ticket
+  // issued — so every read here is produced by the real reader, never by the test.
+  const realRead = async (): Promise<unknown> => {
+    const read = await recover(member, w.agentA, 'operator')
+    expect(read, 'the reader confirmed and issued').not.toBe('superseded')
+    expect((read as { kind?: string }).kind, 'the reader really confirmed').toBe('confirmed')
+    return read
+  }
+
+  // ① REVERSE GUARD — with no newer ticket the current read still restores (半①).
+  // Its knife is a tightening, never a deletion: it is the only cell holding 半①.
+  const first = await realRead()
+  expect(first, 'the real reader issued an owned read').toBeDefined()
+  expect(notifications.restore(ownerA, first, 'operator', lanes),
+    'the current read still restores').toBe(true)
+
+  // ② A newer ticket ALONE supersedes: issuing advances the epoch (`:421`) before any
+  // readResult, so `:469` refuses the older read. The ticket is ended so it does not
+  // linger in `inFlight` and colour the next assertion.
+  const second = await realRead()
+  notifications.beginVerification(ownerA, 'recovery-read')!.end()
+  expect(notifications.restore(ownerA, second, 'operator', lanes),
+    'a newer ticket alone refuses the older read').toBe(false)
+
+  // ③ A newer ISSUED read supersedes too: its own readResult replaces `record.issued`,
+  // so `:467` refuses the older read even though both came from the real reader.
+  const third = await realRead()
+  const fourth = await realRead()
+  expect(notifications.restore(ownerA, third, 'operator', lanes),
+    'a newer issued read refuses the older one').toBe(false)
+  expect(notifications.restore(ownerA, fourth, 'operator', lanes),
+    'the newest read still restores').toBe(true)
 })
 
 it('a read answers only for its own key value and exact Agent', async () => {
