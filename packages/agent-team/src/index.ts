@@ -4670,7 +4670,6 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  /** One non-message Agent call: the same capture the message entries carry, so a queued write is still this call's when it starts. */
   private memberCallWith(agent: Agent, workspaceId: AgentTeamViewRequest['workspaceId']): { readonly actor: AgentTeamMemberActor; readonly call: AgentTeamLedgerCall } {
     const actor = this.memberCall(agent, workspaceId)
     const entry = this.executionOwners.forAgent(agent)
