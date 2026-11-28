@@ -103,6 +103,34 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
     await b.runtime.dispose()
   })
 
+  it('clears the alert when the refreshed address really recovered', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    const down = {
+      ...b.status('member:builder', 'w1', 'builder', 'unavailable', { class: 'preset-composition', detail: 'preset missing' }),
+      workspaceIds: ['w1', 'w2'],
+      sessions: [{ workspaceId: 'w2', sessionId: 'session:builder-in-beta', state: 'active' as const, started: true }],
+      execution: {
+        workspaceId: 'w2' as const, started: true, availability: 'unavailable' as const, presence: 'unavailable' as const,
+        diagnostic: { class: 'preset-composition' as const, detail: 'preset missing' },
+      },
+    }
+    const healed = { ...down, execution: { workspaceId: 'w2' as const, started: true, availability: 'active' as const, presence: 'available' as const } }
+    // The row starts down; the refresh that follows the recovery installs the healed address. Reading the row's
+    // pre-recovery snapshot would keep the alert and keep the action refused, which is this cell's other direction.
+    let refreshed = false
+    b.members.mockImplementation(async () => ({ ok: true, value: [refreshed ? healed : down] as never }))
+    b.recoverMember.mockImplementationOnce(async () => {
+      refreshed = true
+      return { ok: true, value: { status: b.status('member:builder', 'w1', 'builder', 'available') } } as never
+    })
+    await b.view.findByText('builder')
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
+    await waitFor(() => { expect(b.view.getByRole('button', { name: '打开 builder 的会话' }).hasAttribute('disabled')).toBe(false) })
+    expect(b.view.queryByRole('alert'), 'a recovered address owes no alert').toBeNull()
+    await b.runtime.dispose()
+  })
+
   it('keeps the not-started shape: no Session, no open action, still readable', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
     b.members.mockImplementation(async () => ({
