@@ -365,18 +365,36 @@ describe('post-commit delivery', () => {
     const omittedRef = omittedBySource[0]!
     const omittedBody = bodies.get(omittedRef)
     if (omittedBody === undefined) throw new Error('the omitted ref names a fact in the material')
-    // The prefix the durable log would hold: one splice that inserted that very
-    // notice. `spliceShape` requires a string id and a `source` `noticeBindingOf`
-    // can read, and a pending notice already counts as settled
-    // (`notification-recovery.ts:284`).
+    // The prefix the durable log would hold for this notice: one splice that
+    // inserted it, the notice admitted as the Session's own user message, the
+    // request evidence proving a request was assembled after that admission, and
+    // the completed end of that same turn. `spliceShape` requires a string id and
+    // a `source` `noticeBindingOf` can read; admission needs the `user/message`
+    // the loop appended; settlement needs that turn's own completed end. A
+    // queued-but-never-admitted notice is the pending shape instead, and this
+    // cell must not dress that shape up as presented.
     const settleEvents = (() => {
       let seq = 0
       const at = (type: string, data: unknown): unknown => ({ type, seq: seq++, time: 0, data })
-      return [at('agent/inbox/spliced', {
-        target: 'next-turn', start: 0, removedCount: 0,
-        inserted: [{ id: queuedNotice.id, source: queuedNotice.source }],
-      })]
+      return [
+        at('turn/start', { turn: 1 }),
+        at('agent/inbox/spliced', {
+          target: 'next-turn', start: 0, removedCount: 0,
+          inserted: [{ id: queuedNotice.id, source: queuedNotice.source }],
+        }),
+        at('user/message', { content: queuedNotice.content, source: queuedNotice.source, role: 'user', id: queuedNotice.id }),
+        at('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'notice acknowledged' }] } }),
+        at('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+      ]
     })()
+    // The same notice on the Agent's own surface. The premise this cell asks about
+    // — "that body is already in the context" — is true only if the body was ever
+    // put there. A replayed log alone leaves the surface empty, and the product
+    // would then be answering a question about input it never received.
+    seamAgent.session.append('user/message', createUserMessage({
+      content: queuedNotice.content,
+      source: queuedNotice.source,
+    }), { surfaceOp: 'append' })
     // The read runs only against a composed capability with a stable identity;
     // without it the read answers `superseded` before ever opening the prefix.
     const persistenceWithOpen = ctx.get('sessionPersistence') as {
@@ -405,15 +423,23 @@ describe('post-commit delivery', () => {
     // Evidence level: Module (the test reader Adapter over a replayed log), not a
     // real hard restart.
     expect(seamCalls).toHaveLength(1)
-    const restarted = (seamCalls[0]!.source as unknown as { teamFacts?: { factRefs?: readonly string[]; omissions?: readonly string[] } }).teamFacts
-    const presentedAgain = restarted?.factRefs ?? []
     // The debt the source left out is presented again: the restart re-presents it
     // instead of treating it as answered. This is the contract's whole point, and
     // it is where the cell is red today: the trusted read verifies, its coverage
     // is recovered, and the notice still renders the same window and drops the
     // same fact — coverage reaches the batch bookkeeping but never the render.
     expect(JSON.stringify(seamCalls[0])).toContain(omittedBody)
-    expect(presentedAgain.filter(ref => renderedBySource.includes(ref))).toStrictEqual([])
+    // A presented fact stands down as a body, not as an identity: F14's own
+    // contract lets an identity line repeat, so the observable this cell may
+    // assert is the text — no body the trusted source already presented comes
+    // back in full. Asserting "the two ref sets may not intersect" made a
+    // legitimate identity line a failure, which is why it is replaced here.
+    const rederived = JSON.stringify(seamCalls[0])
+    const presentedBodies = renderedBySource
+      .map(ref => bodies.get(ref))
+      .filter((body): body is string => body !== undefined)
+    if (presentedBodies.length === 0) throw new Error('the trusted notice rendered at least one body')
+    for (const body of presentedBodies) expect(rederived).not.toContain(body)
     // Unread is untouched: a queued notice is delivery intent, not a read, so the
     // fact stays owed in the ledger.
     expect(JSON.stringify(ledger.notificationSnapshot(member.memberId as never))).toContain(omittedRef)
