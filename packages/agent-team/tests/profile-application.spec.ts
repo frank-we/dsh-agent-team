@@ -7,6 +7,7 @@ import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.
 import AgentTeam from '../src/index.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
 import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
+import { bootMemberHarness, type MemberBootResult } from './helpers/member-boot.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { ProfileApplications, admitDispatch, captureFrom, profileInstallerFrom } from '../src/profile/profile-application.ts'
@@ -25,6 +26,9 @@ import type { AgentTeamMemberId, AgentTeamProfileRevisionId } from '../src/types
  * they both desire. Every cell here asks what one address measured, never what the revision said:
  * a checker that only ever returned `applied` would look identical to one that works.
  */
+const booted: MemberBootResult[] = []
+afterEach(async () => { for (const harness of booted.splice(0).reverse()) await harness.dispose() })
+
 const memberId = 'member-1' as AgentTeamMemberId
 const alpha = 'workspace-alpha' as WorkspaceId
 const beta = 'workspace-beta' as WorkspaceId
@@ -437,54 +441,44 @@ describe('profile install readings', () => {
   })
 })
 
-const harnessCleanups: Array<() => Promise<void>> = []
-afterEach(async () => { await Promise.all(harnessCleanups.splice(0).map(cleanup => cleanup())) })
-
-async function plainHarness(): Promise<{ readonly ctx: Context }> {
-  const ctx = new Context()
-  await ctx.plugin(Storage)
-  ctx.storage.backend.register('memory', new MemoryStorageBackend(new MemoryMediaPool()))
-  const facility = new DomainFacility(ctx, { backend: 'memory', routes: {} })
-  ctx.storage.mount('domain', facility)
-  ctx.provide('storageDomain', facility)
-  ctx.provide('workspaceRegistry', {
-    get: (id: WorkspaceId) => id === alpha ? { id, path: process.cwd(), attachSession: async () => {}, archiveSession: async () => {} } : undefined,
-    list: () => [{ id: alpha, path: process.cwd() }],
-    archiveSession: async () => {},
-  })
-  ctx.provide('agents', {
-    create: async () => { throw new Error('unused') },
-    resume: async () => { throw new Error('unused') },
-    currentInitiator: () => undefined,
-  })
-  ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
-  provideAgentPresetStub(ctx)
-  ctx.provide('tools', { schemas: () => [] })
-  ctx.provide('sessionPersistence', { list: async () => [], stat: async () => undefined })
-  provideQuietTokenMeter(ctx)
-  await ctx.plugin(agentTeamInvariant)
-  await ctx.plugin(SessionProjectionRegistry)
-  provideLoaderStub(ctx)
-  const fiber = await ctx.plugin(AgentTeam)
-  harnessCleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })
-  return { ctx }
-}
-
 describe('profile actual over the typed boundary', () => {
-  // The Remote answers a question about one address, so its authorization is part of the answer:
-  // a request naming a Workspace this Member has no address in must not be served from another one.
+  // The Remote answers about one address, so its authorization is part of the answer. These cells
+  // need a harness that really activates the Member: a plain Context whose `agents.create` throws
+  // leaves the Member created but never activated, and then a throw here would describe the stub
+  // rather than the product.
   const beta = 'workspace:beta' as WorkspaceId
 
-  it('refuses a Workspace this Member has no address in, before it tries to answer', async () => {
-    const { ctx } = await plainHarness()
-    // The gate must answer independently of the domain: a foreign Workspace is refused even when
-    // the Member has no Profile fact to serve, so the two answers cannot be confused for each other.
-    expect(() => ctx.agentTeam.memberProfileActualForClient({ memberId, workspaceId: beta }))
+  it('answers for a real Member and refuses a Workspace that Member has no address in', async () => {
+    const harness = await bootMemberHarness()
+    booted.push(harness)
+    const workspaceId = harness.workspaceId
+    await harness.ctx.agentTeam.addMember({
+      requestId: 'boundary-member' as never, workspaceId,
+      handle: 'boundary', description: '', presetId: 'team-member', projectRefs: [],
+    })
+    const rows = await harness.ctx.agentTeam.membersForClient({ workspaceId })
+    const real = rows[0]!.member.memberId
+
+    // Activation is what makes the legacy projection readable, so this also pins that the Remote
+    // can actually answer: without it the cell would only prove the fixture refused to activate.
+    const answered = harness.ctx.agentTeam.memberProfileActualForClient({ memberId: real, workspaceId })
+    expect(answered.key).toStrictEqual({ memberId: real, workspaceId })
+    expect(answered.desired.source).toBe('legacy-synthesis')
+    expect(answered.application).toMatchObject({ kind: 'pending', reason: 'no-live-execution' })
+
+    // The gate answers before the domain does: a Workspace this Member has no address in is
+    // refused outright, so its absence cannot be read as "this address has nothing to report".
+    expect(() => harness.ctx.agentTeam.memberProfileActualForClient({ memberId: real, workspaceId: beta }))
       .toThrow(/unknown Workspace/i)
-    // The same request against a Workspace that exists gets past the gate and stops later, on the
-    // domain fact — which is a different error, and the only one this address can honestly give.
-    expect(() => ctx.agentTeam.memberProfileActualForClient({ memberId, workspaceId: alpha }))
-      .toThrow(/Profile fact/i)
+  })
+
+  it('refuses an id this ledger never held, which is not the same as an unactivated Member', async () => {
+    const harness = await bootMemberHarness()
+    booted.push(harness)
+    // No row at all: the read has nothing to project from. This is the only case that throws, and
+    // it is a different fact from "the Member exists but this process never activated it".
+    expect(() => harness.ctx.agentTeam.memberProfileActualForClient({
+      memberId: 'member:never-existed' as AgentTeamMemberId, workspaceId: harness.workspaceId,
+    })).toThrow(/Profile fact/i)
   })
 })
-
