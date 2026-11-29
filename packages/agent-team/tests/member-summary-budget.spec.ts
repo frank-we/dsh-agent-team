@@ -1,0 +1,98 @@
+import { Context } from '@deepseek-ai/cordis'
+import { installModelSelection, type Agent, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createUserMessage, LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import { afterEach, describe, expect, it } from 'vitest'
+import MemberCompactionEngine from '../src/member-compaction-engine.ts'
+import { DEFAULT_MEMBER_COMPACTION, installMemberCompaction, MEMBER_SUMMARY_TOKENS, type MemberCompactionConfig } from '../src/member-compaction.ts'
+
+/** `mid` holds a normal request but not a whole-history summary; `large` holds both. */
+const WINDOWS: Record<string, number> = { large: 2_000_000, mid: 96_000 }
+
+class WindowAdapter extends LlmAdapter {
+  readonly requests: GenerateOptions[] = []
+  readonly summaries: GenerateOptions[] = []
+  outputLimit = 128_000
+  summary = 'Durable checkpoint: continue the requested work.'
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({ provider, id: model, name: model,
+      context: { contextWindow: WINDOWS[model] ?? 2_000_000 }, defaultMaxTokens: this.outputLimit })
+  }
+
+  override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const summarizing = options.purpose === 'compaction'
+    if (summarizing) this.summaries.push(options)
+    else this.requests.push(options)
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: summarizing ? this.summary : 'Acknowledged.' } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+/** The envelope a summary request actually carries: its messages, tool surface, and its own output cap. */
+const envelopeOf = (options: GenerateOptions): number => {
+  const text = options.messages.flatMap(message => message.content.flatMap(block =>
+    block.type === 'text' ? [block.text] : [])).join('')
+  return Math.ceil(text.length / 4) + (options.tools?.length ?? 0) + (options.maxTokens ?? 0)
+}
+
+const contexts: Context[] = []
+afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
+
+async function fixture(model: string, settings: MemberCompactionConfig = { ...DEFAULT_MEMBER_COMPACTION }): Promise<{
+  ctx: Context; agent: Agent; adapter: WindowAdapter; engine: MemberCompactionEngine; selection: ModelSelectionRef;
+}> {
+  const ctx = new Context()
+  contexts.push(ctx)
+  await mountAgentLoopTestDependencies(ctx)
+  await ctx.plugin(TokenMeter)
+  const adapter = new WindowAdapter()
+  ctx.llm.registerAdapter(['budget-test'], adapter)
+  ctx.provide('agentTeam', { config: { memberCompaction: { get: () => settings } } } as never)
+  await ctx.plugin(MemberCompactionEngine, { maxTokens: MEMBER_SUMMARY_TOKENS })
+  const engine = ctx.get('compaction') as MemberCompactionEngine
+  const harness = await mountAgentLoopTestHarness(ctx)
+  const agent = await harness.create(SessionId(`summary-budget-${model}`), { provider: 'budget-test', model })
+  const selection: ModelSelectionRef = { current: { provider: 'budget-test', model }, assembled: undefined }
+  installModelSelection(agent.ctx, selection)
+  installMemberCompaction(agent.ctx, agent, () => settings, () => engine, () => false)
+  return { ctx, agent, adapter, engine, selection }
+}
+
+async function send(agent: Agent, tokens: number): Promise<void> {
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'e'.repeat(tokens * 4) }] }))
+  await agent.whenIdle()
+}
+
+describe('a compaction summary must fit the route it is sent on', () => {
+  // The policy is enabled after the history already grew: a Member whose budget
+  // was off (or raised) carries a surface the ordinary threshold never bounded,
+  // which is the only way an ordinary summary can outgrow the route it runs on.
+  it('sends a summary that fits the window by shrinking the range, not the cap', async () => {
+    const settings: { enabled: boolean; tokens: number } = { enabled: false, tokens: 256_000 }
+    const { agent, adapter } = await fixture('mid', settings as MemberCompactionConfig)
+    await send(agent, 70_000)
+    await send(agent, 70_000)
+    settings.enabled = true
+    await send(agent, 1_000)
+    expect(envelopeOf(adapter.summaries[0]!)).toBeLessThanOrEqual(WINDOWS.mid!)
+    expect(adapter.summaries[0]!.maxTokens).toBe(MEMBER_SUMMARY_TOKENS)
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'compaction/end').length).toBeGreaterThan(0)
+    expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('completed')
+  })
+
+  it('sends no summary at all when no range can both fit and cover the overflow', async () => {
+    const settings: { enabled: boolean; tokens: number } = { enabled: false, tokens: 256_000 }
+    const { agent, adapter } = await fixture('mid', settings as MemberCompactionConfig)
+    await send(agent, 78_000)
+    await send(agent, 78_000)
+    settings.enabled = true
+    await send(agent, 1_000)
+    expect(adapter.summaries).toHaveLength(0)
+    expect(agent.inbox.nextTurn).toHaveLength(1)
+    expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
+  })
+})
