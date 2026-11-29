@@ -394,25 +394,94 @@ const handsOutFileSystem = (expression) => {
     && node.arguments[0].text === 'fs'
 }
 
-const localFileSystemNames = (file) => {
-  const held = new Set()
-  const methods = new Set()
-  const onHandle = node => handsOutFileSystem(node) || (ts.isIdentifier(node) && held.has(node.text))
-  const collect = (node) => {
-    if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
-      const from = unwrap(node.initializer)
-      if (ts.isIdentifier(node.name)) {
-        if (onHandle(from)) held.add(node.name.text)
-      } else if (ts.isObjectBindingPattern(node.name) && onHandle(from)) {
-        for (const element of node.name.elements) {
-          if (ts.isIdentifier(element.name)) methods.add(element.name.text)
+const isScopeNode = node =>
+  ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)
+  || ts.isFunctionLike(node) || ts.isCatchClause(node)
+
+const bindingsInScope = (scope) => {
+  const found = []
+  if (ts.isCatchClause(scope)) {
+    const declaration = scope.variableDeclaration
+    if (declaration !== undefined && ts.isIdentifier(declaration.name)) {
+      found.push({ name: declaration.name.text, declaration })
+    }
+    return found
+  }
+  if (ts.isFunctionLike(scope)) {
+    for (const parameter of scope.parameters) {
+      if (ts.isIdentifier(parameter.name)) found.push({ name: parameter.name.text })
+    }
+  }
+  for (const statement of scope.statements ?? []) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name)) {
+        found.push({ name: declaration.name.text, declaration })
+      } else if (ts.isObjectBindingPattern(declaration.name)) {
+        for (const element of declaration.name.elements) {
+          if (ts.isIdentifier(element.name)) {
+            found.push({ name: element.name.text, declaration, element })
+          }
         }
       }
     }
-    ts.forEachChild(node, collect)
   }
-  collect(file)
-  return { held, methods }
+  return found
+}
+
+const resolveBinding = (identifier) => {
+  const name = identifier.text
+  let current = identifier.parent
+  while (current !== undefined) {
+    if (isScopeNode(current)) {
+      let winner
+      for (const entry of bindingsInScope(current)) {
+        if (entry.name !== name) continue
+        if (entry.declaration === undefined) {
+          winner = entry
+          continue
+        }
+        if (entry.declaration.getStart() < identifier.getStart()) {
+          if (winner === undefined || winner.declaration === undefined
+            || winner.declaration.getStart() < entry.declaration.getStart()) winner = entry
+        }
+      }
+      if (winner !== undefined) return winner
+    }
+    current = current.parent
+  }
+  return undefined
+}
+
+const handleBindings = new Map()
+const methodBindings = new Map()
+
+const bindingHandsOutFileSystem = (entry) => {
+  if (entry?.declaration === undefined) return false
+  const initializer = entry.declaration.initializer
+  if (initializer === undefined) return false
+  const from = unwrap(initializer)
+  if (handsOutFileSystem(from)) return true
+  return ts.isIdentifier(from) && readsHandle(from)
+}
+
+const readsHandle = (identifier) => {
+  const known = handleBindings.get(identifier)
+  if (known !== undefined) return known
+  handleBindings.set(identifier, false)
+  const answer = bindingHandsOutFileSystem(resolveBinding(identifier))
+  handleBindings.set(identifier, answer)
+  return answer
+}
+
+const readsHandleMethod = (identifier) => {
+  const known = methodBindings.get(identifier)
+  if (known !== undefined) return known
+  methodBindings.set(identifier, false)
+  const entry = resolveBinding(identifier)
+  const answer = entry?.element !== undefined && bindingHandsOutFileSystem(entry)
+  methodBindings.set(identifier, answer)
+  return answer
 }
 
 const modulesUnder = async (directory) => {
@@ -438,7 +507,6 @@ const inspectForeign = (path, text) => {
     return
   }
   const effects = effectBindings(file)
-  const { held, methods } = localFileSystemNames(file)
   const startsOutside = method =>
     `'${method}' is started outside the frozen module: a module beside it may pass a FileSystem along, it may not start an effect on one`
   const visit = (node) => {
@@ -447,7 +515,7 @@ const inspectForeign = (path, text) => {
       const isCallee = parent !== undefined && ts.isCallExpression(parent) && parent.expression === node
       const onHandle = handsOutFileSystem(node.expression)
         || (ts.isIdentifier(node.expression)
-          && (held.has(node.expression.text) || effects.namespaces.has(node.expression.text)))
+          && (readsHandle(node.expression) || effects.namespaces.has(node.expression.text)))
       if (onHandle) {
         push(node, isCallee
           ? startsOutside(privateText(node.name))
@@ -457,7 +525,7 @@ const inspectForeign = (path, text) => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const imported = effects.named.get(node.expression.text)
       if (imported !== undefined) push(node, startsOutside(imported))
-      if (methods.has(node.expression.text)) push(node, startsOutside(node.expression.text))
+      if (readsHandleMethod(node.expression)) push(node, startsOutside(node.expression.text))
     }
     ts.forEachChild(node, visit)
   }
