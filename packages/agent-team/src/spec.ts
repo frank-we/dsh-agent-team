@@ -668,6 +668,12 @@ const profileAdoptionSchema = z.object({
   profile: agentProfileSchema,
   revision: profileRevisionSchema,
 }).strict()
+const desiredProfileProjectionSchema = z.object({
+  model: z.union([modelSelectionSchema, z.null()]),
+  capabilities: memberCapabilitiesSchema.optional(),
+  targetVersion: targetVersionSchema,
+  receipt: receiptRefSchema.optional(),
+}).strict()
 
 /** Closed Agent Team operation union before occurrence stamping. */
 const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
@@ -687,7 +693,11 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     ...operationBase,
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-desired-profile-set'),
-    data: z.object({ desired: desiredProfileSchema, adoption: profileAdoptionSchema.optional() }).strict(),
+    data: z.object({
+      desired: desiredProfileSchema,
+      adoption: profileAdoptionSchema.optional(),
+      projection: desiredProfileProjectionSchema.optional(),
+    }).strict(),
   }).strict(),
   z.object({
     ...operationBase,

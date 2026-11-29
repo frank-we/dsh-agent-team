@@ -30,6 +30,9 @@ import type {
   AgentTeamManagementGrant,
   AgentTeamManagementGrantRef,
   AgentTeamManagedModelUpdateIntent,
+  AgentTeamMemberCapabilities,
+  AgentTeamMemberModelIntent,
+  AgentTeamTargetVersion,
 } from "./entities.ts"
 import type { AgentTeamWorkspaceExecutionBinding } from "./binding.ts"
 import type {
@@ -48,11 +51,19 @@ export interface AgentTeamProfileRevisedOperation extends AgentTeamOperationBase
   readonly data: { readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
 }
 
+export interface AgentTeamMemberDesiredProfileProjection {
+  readonly model: AgentTeamMemberModelIntent
+  readonly capabilities?: AgentTeamMemberCapabilities | undefined
+  readonly targetVersion: AgentTeamTargetVersion
+  readonly receipt?: AgentTeamReceiptRef | undefined
+}
+
 export interface AgentTeamMemberDesiredProfileSetOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-desired-profile-set'
   readonly data: {
     readonly desired: AgentTeamMemberDesiredProfile
     readonly adoption?: { readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
+    readonly projection?: AgentTeamMemberDesiredProfileProjection
   }
 }
 
