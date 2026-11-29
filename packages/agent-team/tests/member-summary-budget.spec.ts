@@ -102,12 +102,21 @@ describe('the budget slot keeps its place in the roster projection', () => {
 describe('a compaction summary must fit the route it is sent on', () => {
   // ③b: the summary's own output cap is the fixed component that cannot shrink
   // with the range, so no range can ever fit — the stop must name that, not a range.
-  it('sends no summary when the output cap alone already exceeds the window', async () => {
-    const { agent, adapter } = await fixture('tiny', { ...DEFAULT_MEMBER_COMPACTION }, 32_768)
+  it('refuses a summary whose own output cap already exceeds the window, as a typed refusal', async () => {
+    const { ctx, agent, adapter } = await fixture('tiny', { ...DEFAULT_MEMBER_COMPACTION }, 32_768)
+    const failures: { code?: string }[] = []
+    ctx.on('agent/error', event => { failures.push(event.error as { code?: string }) })
     for (let turn = 0; turn < 6; turn += 1) await send(agent, 1_500)
+    // Both halves are needed: "no summary was sent" and "the refusal was the typed one".
+    // A silent no-op also sends nothing, and `turn/end` flattens any non-LlmError to UNKNOWN.
     expect(adapter.summaries).toHaveLength(0)
+    expect(failures.map(failure => failure.code)).toContain('MEMBER_SUMMARY_BUDGET')
+    // The durable face flattens any non-LlmError to UNKNOWN, so it is the live face
+    // that carries the typed code; asserting both pins which one says what.
+    const reason = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason
+    expect(reason?.kind).toBe('error')
+    expect(reason !== undefined && 'error' in reason ? reason.error.code : undefined).toBe('UNKNOWN')
     expect(agent.inbox.nextTurn.length).toBeGreaterThan(0)
-    expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
   })
 
   it('does not let one address\'s refusal latch block another address', async () => {
