@@ -126,12 +126,13 @@ describe('profile ceiling facts', () => {
 describe('profile dispatch axis', () => {
   it('maps the declared tool names and leaves anything else without an axis', () => {
     expect(profileDispatchAxisOf('bash')).toBe('shell')
+    expect(profileDispatchAxisOf('pwsh')).toBe('shell')
+    expect(profileDispatchAxisOf('run_code')).toBe('shell')
     expect(profileDispatchAxisOf('write')).toBe('fileWrite')
     expect(profileDispatchAxisOf('web_fetch')).toBe('network')
     expect(profileDispatchAxisOf('team_dm')).toBeUndefined()
     expect(profileDispatchAxisOf('terminal')).toBeUndefined()
     expect(profileDispatchAxisOf('working_directory')).toBeUndefined()
-    expect(profileDispatchAxisOf('run_code')).toBeUndefined()
   })
 })
 
