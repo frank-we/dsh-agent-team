@@ -29,7 +29,7 @@ export interface AgentTeamProfileCeilingSources {
   readonly memberEnabled: () => boolean
   readonly participating: () => boolean
   readonly bindingCurrent: () => boolean
-    readonly revision: () => AgentTeamProfileRevision | undefined
+  readonly revision: () => AgentTeamProfileRevision | undefined
 }
 
 export function profileCeilingFacts(sources: AgentTeamProfileCeilingSources): AgentTeamProfileCeilingFacts {
