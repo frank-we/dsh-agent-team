@@ -104,6 +104,82 @@ const STEP_BODY = `  async #step<T>(owner: MemoryFileOwner, start: () => Promise
   }`
 const STEP_WRITE = '      await this.#step(owner, () => this.#fs.writeText(copyTarget, read.content ?? \'\'))'
 
+/**
+ * A short name is not an identity: one module may hold a FileSystem under `fs` and an unrelated `fs`
+ * beside it. The gate resolves each use to the binding it actually reads, so the pair below is the
+ * control that a file-level name set fails, and the four below it are the shapes that must stay refused.
+ */
+const probe = async (body: string): Promise<{ code: number; output: string }> => {
+  await plugin('scope.ts', body)
+  return check()
+}
+
+const HANDLE_CLASS = (members: string): string => `export class Probe {
+  readonly #ctx: { get(name: string): unknown } | undefined
+  #fsNow(): { readText(path: string): Promise<string> } {
+    return { readText: async (path: string) => path }
+  }
+${members}
+}
+`
+
+describe('memory operation step scope resolution', () => {
+  it('accepts an unrelated local that happens to share the handle name', async () => {
+    const result = await probe(HANDLE_CLASS(`  held(): void {
+    const fs = this.#ctx?.get('fs')
+    void fs
+  }
+  unrelated(): void {
+    const fs = { readText: (path: string): string => path }
+    fs.readText('x')
+  }`))
+    expect(result.code).toBe(0)
+  })
+
+  it('refuses a call on a binding that really is a handle', async () => {
+    const result = await probe(HANDLE_CLASS(`  run(): void {
+    const h = this.#fsNow()
+    void h.readText('x')
+  }`))
+    expect(result.code).toBe(1)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+
+  it('refuses both destructured forms of a handle method', async () => {
+    const named = await probe(HANDLE_CLASS(`  run(): void {
+    const { readText } = this.#fsNow()
+    void readText('x')
+  }`))
+    expect(named.code).toBe(1)
+    expect(named.output).toContain("'readText' is started outside the frozen module")
+    const renamed = await probe(HANDLE_CLASS(`  run(): void {
+    const { readText: r } = this.#fsNow()
+    void r('x')
+  }`))
+    expect(renamed.code).toBe(1)
+    expect(renamed.output).toContain("'r' is started outside the frozen module")
+  })
+
+  it('refuses a method taken out of a handle before it is called', async () => {
+    const result = await probe(HANDLE_CLASS(`  run(): void {
+    const purge = this.#fsNow().readText
+    void purge
+  }`))
+    expect(result.code).toBe(1)
+    expect(result.output).toContain("'readText' is taken out of its FileSystem")
+  })
+
+  it('refuses a handle that is passed through one more binding', async () => {
+    const result = await probe(HANDLE_CLASS(`  run(): void {
+    const handle = this.#fsNow()
+    const { readText } = handle
+    void readText('x')
+  }`))
+    expect(result.code).toBe(1)
+    expect(result.output).toContain("'readText' is started outside the frozen module")
+  })
+})
+
 describe('memory operation step check', () => {
   it('accepts the delivered module', async () => {
     const result = await check()

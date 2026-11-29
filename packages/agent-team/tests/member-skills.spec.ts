@@ -8,6 +8,7 @@ import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../src/index.ts'
+import { mountMemberSkillProvider } from '../src/member-skills.ts'
 import type { AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
 import { mountTeamMemberHost, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 
@@ -211,6 +212,46 @@ describe('Agent Team member-private skills', () => {
       capabilities: null,
     })
     expect(await catalogNames(ctx, agent)).toEqual(['alpha', 'beta', 'member-memory-manager', 'member-skill-manager', 'team-domain-model'])
+  })
+
+  it('reports the allow list its mounted provider filters by, and nothing once disposed', async () => {
+    const { ctx, workspaceId } = await memberSkillsHarness()
+    const member = await addMember(ctx, workspaceId, 'probe')
+    const agent = liveAgent(ctx, member.sessionId)
+    const mount = mountMemberSkillProvider(agent.ctx, {
+      skillsDirectory: join(member.privateMemoryPath, 'skills-probe'),
+      bundledSkillsDirectory: undefined,
+      initialSelection: ['alpha'],
+    })
+    expect(mount?.selection()).toEqual(['alpha'])
+    mount?.swap(['beta'])
+    expect(mount?.selection()).toEqual(['beta'])
+    // A copied probe would pass even when `selection()` hands out the live
+    // array, so the readonly view is widened instead of copied.
+    const probe = mount?.selection() as string[] | undefined
+    probe?.push('gamma')
+    expect(mount?.selection()).toEqual(['beta'])
+    mount?.dispose()
+    expect(mount?.selection()).toBeUndefined()
+  })
+
+  it('answers a key only through its own scope, not through a sibling Member', async () => {
+    const { ctx, workspaceId } = await memberSkillsHarness()
+    const owner = await addMember(ctx, workspaceId, 'scoped')
+    const sibling = await addMember(ctx, workspaceId, 'outside')
+    const ownerAgent = liveAgent(ctx, owner.sessionId)
+    const siblingAgent = liveAgent(ctx, sibling.sessionId)
+    await ctx.agentTeam.updateMember({
+      requestId: requestId('scoped-allow'), memberId: owner.memberId, handle: 'scoped', description: 'Skills member',
+      capabilities: { skills: { allow: ['alpha'] } },
+    })
+    const key = { memberId: owner.memberId, workspaceId }
+    const runtime = ctx.agentTeam['memberRuntime'] as unknown as {
+      skillSelectionOf(k: typeof key, agent: Agent): readonly string[] | undefined
+    }
+    expect(runtime.skillSelectionOf(key, ownerAgent)).toEqual(['alpha'])
+    // Same key, foreign scope: the address record is not the sibling's to read.
+    expect(runtime.skillSelectionOf(key, siblingAgent)).toBeUndefined()
   })
 
   it('provisions skills/ on activation and removes it with the Member', async () => {

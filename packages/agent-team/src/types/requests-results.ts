@@ -1511,3 +1511,8 @@ export type AgentTeamSetMemberDesiredProfileWireResult =
   | { readonly kind: 'unchanged'; readonly desired: AgentTeamMemberDesiredProfile }
   | { readonly kind: 'conflict'; readonly desired: AgentTeamMemberDesiredProfile | null }
   | { readonly kind: 'rejected'; readonly reason: AgentTeamMemberDesiredProfileRejection }
+
+export interface AgentTeamMemberProfileActualRequest {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+}
