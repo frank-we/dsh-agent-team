@@ -115,10 +115,29 @@ describe('the roster reports each Workspace its own execution', () => {
     expect(stopped.diagnostic).toMatchObject({ class: 'notification-stopped' })
     expect(['available', 'working'], 'a stopped notice path is not a failing Member').toContain(stopped.presence)
     expect(stopped.availability).toBe('active')
+    // The other direction: B has no stop of its own, so a stop filed at A must not colour B's row.
+    expect(w.readIn(w.beta)!.execution?.diagnostic, "A's stop is not B's diagnosis").toBeUndefined()
     // The positive control: the same address with a real runtime failure does read red, so the cell above is not
     // "presence is always healthy" — it is the stop branch being the one that keeps it healthy.
     w.host.diagnostics.set({ memberId: w.memberId, workspaceId: w.origin }, 'runtime', 'A_RUNTIME_TOKEN')
     expect(w.readIn(w.origin)!.execution).toMatchObject({ presence: 'error', diagnostic: { class: 'runtime' } })
+  })
+
+  it('reads the stop at the address that owns it, and never lends it to another', async () => {
+    const w = await world()
+    const realB = await installSecondAddress(w)
+    // The Host files a stop under the exact Agent's own address, so a stop at B belongs to B alone. This is the cell
+    // the origin-only branch could not pass: while the read was gated on the Member's origin, B's own stopped notice
+    // path was invisible on B's own row — the projection answered a question nobody asked and skipped the one asked.
+    await stopNoticePath(w, realB.agent)
+    const inB = w.readIn(w.beta)!.execution!
+    expect(inB.diagnostic, 'B reads the stop it owns').toMatchObject({ class: 'notification-stopped' })
+    expect(['available', 'working'], 'a stopped notice path is not a failing Member').toContain(inB.presence)
+    // A ran the whole time and was never stopped: lending would surface here as A inheriting B's diagnosis.
+    const inA = w.readIn(w.origin)!.execution!
+    expect(inA.diagnostic, "B's stop is not A's diagnosis").toBeUndefined()
+    expect(inA.availability).toBe('active')
+    await realB.dispose()
   })
 
   it('reports a Member that is suspended globally as suspended in every address', async () => {
@@ -127,6 +146,36 @@ describe('the roster reports each Workspace its own execution', () => {
     expect(w.readIn(w.origin)!.execution).toMatchObject({ availability: 'suspended', presence: 'unavailable' })
     expect(w.readIn(w.beta)!.execution).toMatchObject({ availability: 'suspended', presence: 'unavailable' })
   })
+
+  /**
+   * Files a stop at the exact Agent's own address through the owner the Host derives for that address, and no store is
+   * poked directly. The filing is the store's own write for a failed delivery: an owner that answers for this address
+   * and this Agent only, a verification opened on it, and its failure recorded. The whole-stage review the origin cell
+   * uses is NOT reusable here — `executionHandleFor` answers only for a Member's origin address, so a review asked on
+   * any other address returns `superseded` before it ever files. That is a fact about the Host, not about the
+   * projection: a stop at B is still filed at B, and this cell asks whether the row reads it.
+   */
+  async function stopNoticePath(w: Awaited<ReturnType<typeof world>>, agent: Agent): Promise<void> {
+    const source = w.host as unknown as {
+      executionOwners: { forAgent(agent: Agent): { readonly key: WorkspaceExecutionKey } | undefined }
+      notifications: {
+        install(key: WorkspaceExecutionKey, agent: Agent): void
+        beginVerification(owner: unknown, stage: 'flush'): { fail(detail: { readonly detail: string; readonly occurredAt: string }): boolean } | undefined
+      }
+      notificationOwnerFor(key: WorkspaceExecutionKey, agent: Agent): unknown
+    }
+    // The record is the one the Host files when this address activates: a stop answers for a generation that exists,
+    // so a cell that skipped it would be filing against a notice path nobody had ever raised.
+    const key = source.executionOwners.forAgent(agent)?.key
+    if (key === undefined) throw new Error('the address under test has no installed handle')
+    source.notifications.install(key, agent)
+    const owner = source.notificationOwnerFor(key, agent)
+    if (owner === undefined) throw new Error('the address under test is not a qualified notification owner')
+    const verification = source.notifications.beginVerification(owner, 'flush')
+    if (verification === undefined) throw new Error('the store refused to open a verification for this address')
+    expect(verification.fail({ detail: 'the address keeps its own colour', occurredAt: new Date().toISOString() }),
+      'the stop lands on the address it was filed for').toBe(true)
+  }
 
   /** A real Agent of B's own, its own active Binding, and its own entry in the one live handle store. */
   async function installSecondAddress(w: Awaited<ReturnType<typeof world>>) {

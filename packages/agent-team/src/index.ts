@@ -1601,7 +1601,7 @@ export default class AgentTeam extends TypertRemoteService {
       actualStatus: actual?.status,
       rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
       diagnostics: this.diagnostics.read(key),
-      noticeStop: workspaceId === ledger.getMember(memberId)?.workspaceId ? this.noticeStopTextOf(key) : undefined,
+      noticeStop: this.noticeStopTextOf(key),
     })
   }
 
