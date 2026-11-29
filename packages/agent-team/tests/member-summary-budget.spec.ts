@@ -4,6 +4,8 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deep
 import { createUserMessage, LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import { ExecutionDiagnostics } from '../src/execution-diagnostics.ts'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it } from 'vitest'
 import MemberCompactionEngine from '../src/member-compaction-engine.ts'
 import { DEFAULT_MEMBER_COMPACTION, installMemberCompaction, MEMBER_SUMMARY_TOKENS, type MemberCompactionConfig, type MemberPruneOutcome } from '../src/member-compaction.ts'
@@ -81,6 +83,21 @@ async function secondAgent(ctx: Context, harness: { create: (id: SessionId, opti
   installMemberCompaction(agent.ctx, agent, () => settings, () => engine, () => false)
   return agent
 }
+
+describe('the budget slot keeps its place in the roster projection', () => {
+  it('reports a failed prune ahead of a turn cancellation, and clears on a reclaim', () => {
+    const diagnostics = new ExecutionDiagnostics()
+    const key = { memberId: 'm-1' as never, workspaceId: WorkspaceId('w-1') }
+    const cancelled = { class: 'runtime' as const, detail: 'turn cancelled' }
+    diagnostics.set(key, 'preTurnCancellation', cancelled)
+    expect(diagnostics.read(key)?.compactionBudget).toBeUndefined()
+    diagnostics.set(key, 'compactionBudget', { class: 'runtime', detail: 'prune failed' })
+    expect(diagnostics.read(key)?.compactionBudget?.detail).toBe('prune failed')
+    diagnostics.clear(key, 'compactionBudget')
+    expect(diagnostics.read(key)?.compactionBudget).toBeUndefined()
+    expect(diagnostics.read(key)?.preTurnCancellation?.detail).toBe('turn cancelled')
+  })
+})
 
 describe('a compaction summary must fit the route it is sent on', () => {
   // The policy is enabled after the history already grew: a Member whose budget

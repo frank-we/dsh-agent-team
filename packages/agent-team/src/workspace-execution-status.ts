@@ -71,6 +71,9 @@ function localDiagnosticOf(diagnostics: ExecutionDiagnosticSlots | undefined) {
   if (diagnostics === undefined) return undefined
   if (diagnostics.runtime !== undefined) return Object.freeze({ class: 'runtime' as const, detail: diagnostics.runtime })
   if (diagnostics.routePause !== undefined) return diagnostics.routePause
+  // A budget stop is this address's compaction giving up, which an operator can
+  // act on before a turn-level cancellation.
+  if (diagnostics.compactionBudget !== undefined) return diagnostics.compactionBudget
   if (diagnostics.preTurnCancellation !== undefined) return diagnostics.preTurnCancellation
   if (diagnostics.capabilityApply !== undefined) return diagnostics.capabilityApply
   return undefined

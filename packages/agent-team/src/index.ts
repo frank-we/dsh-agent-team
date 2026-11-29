@@ -79,7 +79,7 @@ import { createCheckpointContinuationMessage } from './context-codec.ts'
 import { TeamContextManagement, type TeamTransitionPlan } from './team-context-management.ts'
 import { decideWakeRecycle, type WakeRecycleConfig, type WakeRecyclePlan } from './wake-recycle.ts'
 import { createAcceptanceReminder, planAcceptanceContext } from './acceptance-context.ts'
-import { installMemberCompaction, type MemberCompactionConfig } from './member-compaction.ts'
+import { installMemberCompaction, type MemberCompactionConfig, type MemberPruneOutcome } from './member-compaction.ts'
 import {
   activationLeaseHeld,
   derivePausedFact,
@@ -4663,6 +4663,9 @@ export default class AgentTeam extends TypertRemoteService {
         installMemberCompaction(
           agentCtx, agent, () => this.memberCompactionConfig(),
           () => this.compactionEngineFor(agent), () => this.retiringAgents.has(agent),
+          // The thin per-address delegation: the policy reports what the prune did,
+          // and this address's own slot carries it to the roster.
+          outcome => this.recordCompactionBudget(key, agent, outcome),
         )
         // The admission gate reads the ledger at request time, so a mid-turn
         // target change is seen by the version re-reads instead of a stale copy.
@@ -5064,6 +5067,7 @@ export default class AgentTeam extends TypertRemoteService {
     // projection surfaces the diagnostic, and the admission gate stops new
     // normal until explicit recovery or a generation swap.
     if (failures?.routePause !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.routePause })
+    if (failures?.compactionBudget !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.compactionBudget })
     if (failures?.preTurnCancellation !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.preTurnCancellation })
     // A failed apply outranks the plain success row but not a live runtime
     // error: the Member runs, yet its stored configuration is ahead of the
@@ -5122,6 +5126,19 @@ export default class AgentTeam extends TypertRemoteService {
    * Route one activation failure to its diagnostic class: preset composition failures by error class, session failures by the seam's typed classification,
    * everything else as an unclassified activation failure.
    */
+  /** Only a failed prune is a user-visible obstacle; the three quiet outcomes would turn a healthy Member red. */
+  private recordCompactionBudget(key: WorkspaceExecutionKey, agent: Agent, outcome: MemberPruneOutcome): void {
+    if (outcome !== 'failed') {
+      this.diagnostics.clear(key, 'compactionBudget')
+      return
+    }
+    this.diagnostics.set(key, 'compactionBudget', {
+      class: 'runtime',
+      detail: 'the tool-result prune failed on this address; the summary ran without its saving',
+      sessionId: agent.session.id,
+    })
+  }
+
   private activationDiagnosticOf(error: unknown, sessionId: SessionId): AgentTeamMemberDiagnostic {
     if (error instanceof PresetCompositionError) return { class: 'preset-composition' as const, detail: error.message }
     const failure = error instanceof StoredSessionReadError ? error.failure : sessionFailureOf(error, sessionId)

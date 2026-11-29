@@ -2,7 +2,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamMemberDiagnostic, AgentTeamMemberId } from './types.ts'
 import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 
-export type ExecutionDiagnosticSlot = 'activation' | 'runtime' | 'preTurnCancellation' | 'capabilityApply' | 'routePause'
+export type ExecutionDiagnosticSlot = 'activation' | 'runtime' | 'preTurnCancellation' | 'capabilityApply' | 'routePause' | 'compactionBudget'
 
 export interface ExecutionDiagnosticSlots {
   readonly activation?: AgentTeamMemberDiagnostic
@@ -10,6 +10,7 @@ export interface ExecutionDiagnosticSlots {
   readonly preTurnCancellation?: AgentTeamMemberDiagnostic
   readonly capabilityApply?: AgentTeamMemberDiagnostic
   readonly routePause?: AgentTeamMemberDiagnostic
+  readonly compactionBudget?: AgentTeamMemberDiagnostic
 }
 
 type MutableSlots = { -readonly [K in keyof ExecutionDiagnosticSlots]: ExecutionDiagnosticSlots[K] }
