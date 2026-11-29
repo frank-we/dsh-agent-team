@@ -94,6 +94,20 @@ describe('a compaction summary must fit the route it is sent on', () => {
     expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
   })
 
+  it('does not attempt the same refused summary again until the surface or an explicit recovery changes', async () => {
+    const { agent, engine } = await fixture('tiny', { ...DEFAULT_MEMBER_COMPACTION }, 32_768)
+    for (let turn = 0; turn < 6; turn += 1) await send(agent, 1_500)
+    const attempts = agent.session.snapshotEvents().filter(event => event.type === 'compaction/start').length
+    expect(attempts).toBeGreaterThan(0)
+    await send(agent, 1_500)
+    await send(agent, 1_500)
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'compaction/start')).toHaveLength(attempts)
+    // An explicit recovery is not the automatic loop: it re-evaluates the same surface.
+    await expect(engine.compactNow(agent, new AbortController().signal)).rejects.toThrow()
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'compaction/start').length)
+      .toBeGreaterThan(attempts)
+  })
+
   it('sends no summary at all when no range can both fit and cover the overflow', async () => {
     const settings: { enabled: boolean; tokens: number } = { enabled: false, tokens: 256_000 }
     const { agent, adapter } = await fixture('mid', settings as MemberCompactionConfig)

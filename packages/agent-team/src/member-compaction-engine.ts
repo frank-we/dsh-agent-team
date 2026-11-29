@@ -95,6 +95,9 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
   /** Whether this engine is currently metering one ordinary summary; one admission scope per engine. */
   private summarizeArmed = false
 
+  /** The surface/route/cap an ordinary summary last proved infeasible, so one unchanged input is not re-attempted. */
+  private summaryRefusal: string | undefined
+
   override compactIfNeeded(agent: Agent, trigger: CompactionTrigger, signal: AbortSignal): Promise<CompactionResult | null> {
     if (trigger === 'pressure' && this.ctx.get('agentTeam')?.config.memberCompaction.get().enabled === true) {
       return Promise.resolve(null)
@@ -190,12 +193,32 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
 
   /** Overflow compaction: the parent's full-range attempt, then a bounded retry on a smaller range. */
   private async compactOverflowWithinBudget(agent: Agent, signal: AbortSignal): Promise<CompactionResult | null> {
+    const signature = this.refusalSignature(agent)
+    if (this.summaryRefusal !== undefined && this.summaryRefusal === signature) {
+      throw new Error('agent-team: this surface, route and output cap already refused an ordinary summary once; the input stays queued for explicit recovery or a real surface/route change instead of another identical attempt')
+    }
     try {
-      return await super.compactIfNeeded(agent, 'context-overflow', signal)
+      const result = await super.compactIfNeeded(agent, 'context-overflow', signal)
+      this.summaryRefusal = undefined
+      return result
     } catch (error) {
       if (!(error instanceof MemberSummaryBudgetError)) throw error
-      return this.shrinkOverflow(agent, error, signal)
+      try {
+        const result = await this.shrinkOverflow(agent, error, signal)
+        this.summaryRefusal = undefined
+        return result
+      } catch (stop) {
+        this.summaryRefusal = signature
+        throw stop
+      }
     }
+  }
+
+  /** The identity of "the same unchanged input": one session, one surface tail, one route and one cap. */
+  private refusalSignature(agent: Agent): string {
+    const nodes = agent.session.surface.nodes
+    const config = agent.session.requestHeader()?.config
+    return `${agent.session.id}|${nodes[nodes.length - 1] ?? 0}|${config?.provider ?? ''}/${config?.model ?? ''}|${this.config.maxTokens}`
   }
 
   /** Retry on smaller ranges: `selectCompactableRange` keeps a priced tail, so a larger tail yields a smaller summarized range. */
