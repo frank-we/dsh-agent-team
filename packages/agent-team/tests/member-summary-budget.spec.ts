@@ -123,6 +123,21 @@ describe('a compaction summary must fit the route it is sent on', () => {
     expect(other.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('completed')
   })
 
+  it('does not let a second address evict the first one\'s refusal memory', async () => {
+    const tight: MemberCompactionConfig = { enabled: true, tokens: 256_000 }
+    const { ctx, agent, adapter, engine, harness } = await fixture('tiny', tight, 32_768)
+    for (let turn = 0; turn < 6; turn += 1) await send(agent, 1_500)
+    const mine = (): number => agent.session.snapshotEvents().filter(event => event.type === 'compaction/start').length
+    const first = mine()
+    expect(first).toBeGreaterThan(0)
+    const other = await secondAgent(ctx, harness, engine, 'tiny', tight)
+    for (let turn = 0; turn < 6; turn += 1) await send(other, 1_500)
+    expect(mine()).toBe(first)
+    await send(agent, 1_500)
+    expect(mine()).toBe(first)
+    expect(adapter.summaries).toHaveLength(0)
+  })
+
   it('keeps the original surface when the summary truncates instead of replacing it', async () => {
     const { agent, adapter } = await fixture('large', { enabled: true, tokens: 100_000 })
     await send(agent, 70_000)
