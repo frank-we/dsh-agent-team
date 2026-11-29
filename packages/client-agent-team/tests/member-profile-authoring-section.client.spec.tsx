@@ -39,10 +39,11 @@ const profile: AgentTeamAgentProfile = {
   createdBy: 'human',
 }
 
+/** The revision the edit starts from is older than the head, so the fence's source is observable. */
 const revision: AgentTeamProfileRevision = {
   revisionId: 'rev-4' as never,
   profileId: 'profile-1' as never,
-  version: 4,
+  version: 3,
   name: '审阅者',
   config: {
     persona: 'p',
@@ -70,18 +71,20 @@ const actual = (fields: AgentTeamProfileActual['fields']): AgentTeamProfileActua
   fields,
 })
 
-function remote(options: { readonly submit?: 'rejected' | 'closed' } = {}): ProfileAuthoringRemote {
+interface RecordedCall { readonly name: string; readonly request?: unknown }
+
+function remote(options: { readonly submit?: 'rejected' | 'closed' } = {}, calls: RecordedCall[] = []): ProfileAuthoringRemote {
   return {
     agentProfiles: async () => ok({ profiles: [profile] }),
     agentProfileRevisions: async () => ok({ kind: 'found', profile, revisions: [revision] }),
     memberDesiredProfile: async () => ok(desired),
     memberProfileActual: async () => ok(actual([{ field: 'model', state: 'applied' }, { field: 'tools', state: 'not-enforced' }])),
     members: async () => ok([{ member: { memberId: 'm-a' as never, sessionId: 's-1' as never, workspaceId, handle: '@worker', description: '', presetId: 'team-member', state: 'enabled' }, availability: 'active', presence: 'available', capabilityState: 'applied', workspaceIds: [workspaceId], sessions: [] }] as never),
-    submitAgentProfile: async () => options.submit === 'closed'
+    submitAgentProfile: async (request) => { calls.push({ name: 'submitAgentProfile', request }); return options.submit === 'closed'
       ? ({ ok: false, error: { message: 'carrier closed' } } as never)
-      : ok({ kind: 'rejected', reason: 'preset-unavailable' }),
+      : ok({ kind: 'rejected', reason: 'preset-unavailable' }) },
     submitMemberProfile: async () => ok({ kind: 'rejected', reason: 'member-unavailable' }),
-    setMemberDesiredProfile: async () => ok({ kind: 'unchanged', desired: { memberId: 'm-a' as never, revisionId: 'rev-4' as never, version: 4, updatedAt: '2026-11-29T01:00:00.000Z' } }),
+    setMemberDesiredProfile: async (request) => { calls.push({ name: 'setMemberDesiredProfile', request }); return ok({ kind: 'unchanged', desired: { memberId: 'm-a' as never, revisionId: 'rev-4' as never, version: 4, updatedAt: '2026-11-29T01:00:00.000Z' } }) },
   }
 }
 
@@ -149,5 +152,39 @@ describe('a refused save is never shown as a save', () => {
     await waitFor(() => { expect(view.getByText(zh.profileRecoveryFailed)).toBeTruthy() })
     expect(view.queryByText(zh.profileSavedNotApplied)).toBeNull()
     expect(view.queryByText(zh.profileRejected)).toBeNull()
+  })
+})
+
+describe('the page calls the Host with the fence the read reported', () => {
+  it('submits an edit with the head version from the read, never a local counter', async () => {
+    const calls: RecordedCall[] = []
+    const service = new ProfileAuthoringService(remote({}, calls), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringEdit }))
+    await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringPersona)).toBeTruthy() })
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringPersona), { target: { value: '改过的人设' } })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringSave }))
+    await waitFor(() => { expect(calls.some(call => call.name === 'submitAgentProfile')).toBe(true) })
+    const request = calls.find(call => call.name === 'submitAgentProfile')!.request as { expectedVersion: number; profileId: string; config: { persona: string } }
+    expect(request.expectedVersion).toBe(4)
+    expect(request.profileId).toBe('profile-1')
+    expect(request.config.persona).toBe('改过的人设')
+  })
+
+  it('selects a revision through the Host with the desired version from the read', async () => {
+    const calls: RecordedCall[] = []
+    const service = new ProfileAuthoringService(remote({}, calls), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringEdit }))
+    await waitFor(() => { expect(view.getByText(zh.profileAuthoringRevisions)).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: '@worker' }))
+    await waitFor(() => { expect(view.getAllByRole('button', { name: zh.profileAuthoringSelect }).length).toBeGreaterThan(0) })
+    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringSelect })[0]!)
+    await waitFor(() => { expect(calls.some(call => call.name === 'setMemberDesiredProfile')).toBe(true) })
+    const request = calls.find(call => call.name === 'setMemberDesiredProfile')!.request as { expectedDesiredVersion: number; revisionId: string }
+    expect(request.expectedDesiredVersion).toBe(4)
+    expect(request.revisionId).toBe('rev-4')
   })
 })

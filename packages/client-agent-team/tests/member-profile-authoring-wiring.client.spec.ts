@@ -88,7 +88,9 @@ async function bench() {
     'sidebar.panellist': { kind: 'list', scope: 'root' },
   } } as never, root)
   slots.register({ name: 'sidebar.workspaces', priority: 0 }, root)
-  // The settings shell's own seat declares the section list it renders; a Team page registers into it.
+  // The settings shell's own seat declares the section list it renders; a Team page registers into it. This line
+  // mirrors `dsh-client-ui-settings-general/lib/client.js` verbatim: if the shipped declaration changes its kind,
+  // this bench keeps passing on a stale shape, so the two must move together.
   slots.register({ name: 'sidebar.settings', priority: 0, children: { 'settings.section': { kind: 'list', scope: 'root' } } } as never, root)
   slots.register({ name: 'main', key: 'conversation', priority: 0, children: { 'main.conversation': { kind: 'single', scope: 'session-maybe' } } } as never, root)
   slots.register({ name: 'main.conversation', priority: 0, children: {
