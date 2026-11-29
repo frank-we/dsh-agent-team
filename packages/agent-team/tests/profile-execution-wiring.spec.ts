@@ -12,7 +12,10 @@ import {
   profileDispatchAxisOf,
   type AgentTeamProfileCeilingSources,
 } from '../src/profile/profile-execution-wiring.ts'
+import { ProfileApplications, captureFrom } from '../src/profile/profile-application.ts'
 import type { AgentTeamProfileCeilingFacts } from '../src/profile/profile-application.ts'
+import type { AgentTeamEffectiveProfile } from '../src/types/effective-profile.ts'
+import type { AgentTeamProfileExecutionCapture } from '../src/types/profile-application.ts'
 import type { AgentTeamAgentProfileConfig, AgentTeamProfileRevision } from '../src/types/profile.ts'
 import type { AgentTeamMemberId, AgentTeamProfileRevisionId } from '../src/types.ts'
 
@@ -91,6 +94,58 @@ const ceilingOf = (overrides: Partial<AgentTeamProfileCeilingFacts> = {}): Agent
 })
 
 const allow = async (): Promise<PreToolDecision> => ({ kind: 'allow' })
+
+const effectiveOf = (config: AgentTeamAgentProfileConfig): AgentTeamEffectiveProfile => ({
+  kind: 'resolved', revisionId, config, narrowing: [],
+})
+
+const captureOf = (workspaceId: string, agent: Agent): AgentTeamProfileExecutionCapture => captureFrom({
+  key: { memberId, workspaceId: workspaceId as never },
+  agent,
+  binding: {
+    memberId, workspaceId: workspaceId as never, currentSessionId: `${workspaceId}-session` as never,
+    generation: 1, state: 'active',
+  },
+  accepting: () => true,
+  participation: () => true,
+  liveAgent: () => agent,
+  bindingStillCurrent: () => true,
+  retiring: () => false,
+  scopeActive: () => true,
+})
+
+const applied = () => ({ state: 'applied' as const })
+
+const bootedApplications = (): ProfileApplications => new ProfileApplications(
+  { desiredFor: () => ({ revisionId, source: 'durable' as const }) },
+  { model: applied, skills: applied, tools: applied, preset: applied },
+)
+
+describe('profile application exact release', () => {
+  it('releases only the address whose generation exited', async () => {
+    const applications = bootedApplications()
+    const alpha = { id: 'alpha' } as unknown as Agent
+    const beta = { id: 'beta' } as unknown as Agent
+    await applications.apply(captureOf('workspace-alpha', alpha), effectiveOf(baseConfig()))
+    await applications.apply(captureOf('workspace-beta', beta), effectiveOf(baseConfig()))
+    applications.releaseExact(captureOf('workspace-alpha', alpha))
+    expect(applications.read({ memberId, workspaceId: 'workspace-alpha' as never }, alpha).application)
+      .toMatchObject({ kind: 'pending', reason: 'no-live-execution' })
+    expect(applications.read({ memberId, workspaceId: 'workspace-beta' as never }, beta).application.kind).toBe('applied')
+  })
+
+  it('leaves a successor its own record when the previous generation exits late', async () => {
+    const applications = bootedApplications()
+    const first = { id: 'first' } as unknown as Agent
+    const successor = { id: 'successor' } as unknown as Agent
+    await applications.apply(captureOf('workspace-alpha', first), effectiveOf(baseConfig()))
+    await applications.apply(captureOf('workspace-alpha', successor), effectiveOf(baseConfig()))
+    applications.releaseExact(captureOf('workspace-alpha', first))
+    expect(applications.read({ memberId, workspaceId: 'workspace-alpha' as never }, successor).application.kind).toBe('applied')
+    expect(applications.read({ memberId, workspaceId: 'workspace-alpha' as never }, first).application)
+      .toMatchObject({ kind: 'pending' })
+  })
+})
 
 describe('profile ceiling facts', () => {
   it('revokes the axis a resolved Effective Profile marks revoked', () => {

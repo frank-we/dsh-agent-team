@@ -47,6 +47,7 @@ import type {
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
 import { ProfileApplications, captureFrom, profileInstallerFrom, type AgentTeamProfileInstaller } from './profile/profile-application.ts'
+import type { AgentTeamProfileExecutionCapture } from './types/profile-application.ts'
 import { resolveEffectiveProfile } from './profile/effective-profile.ts'
 import { installProfileApplication, installProfileDispatchCeiling, profileCeilingFacts } from './profile/profile-execution-wiring.ts'
 import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
@@ -2219,6 +2220,8 @@ export default class AgentTeam extends TypertRemoteService {
     this.removeExecutionHandleExact(key, active)
     this.executionModels.forgetExact(key, active.agent)
     this.notifications.releaseExact(key, active.agent)
+    const profileCapture = this.profileCaptureFor(key, active.agent)
+    if (profileCapture !== undefined) this.profileApplications.releaseExact(profileCapture)
     await this.optionalTools.releaseExact(this.optionalToolOwnerOf(key, active.agent))
     this.memberRuntime.forgetToolPolicyInstalledIn(key, retiredPolicyScope)
     this.diagnostics.clear(key, 'activation')
@@ -5219,11 +5222,11 @@ export default class AgentTeam extends TypertRemoteService {
     installProfileDispatchCeiling(agent, { ceiling: () => profileCeilingFacts(sources) })
   }
 
-  private installProfileApplication(key: WorkspaceExecutionKey, agent: Agent): void {
+  private profileCaptureFor(key: WorkspaceExecutionKey, agent: Agent): AgentTeamProfileExecutionCapture | undefined {
     const ledger = this.requireLedger()
     const binding = ledger.executionBindingOf(key.memberId, key.workspaceId)
-    if (binding === undefined) return
-    const sources = {
+    if (binding === undefined) return undefined
+    return captureFrom({
       key,
       agent,
       binding,
@@ -5240,14 +5243,20 @@ export default class AgentTeam extends TypertRemoteService {
           return false
         }
       },
-    }
+    })
+  }
+
+  private installProfileApplication(key: WorkspaceExecutionKey, agent: Agent): void {
+    const ledger = this.requireLedger()
     installProfileApplication(agent, {
       applyForTurn: async () => {
         const desired = ledger.desiredProfileOf(key.memberId)
         if (desired === undefined) return
         const revision = ledger.profileRevisionOf(desired.revisionId)
         if (revision === undefined) return
-        await this.profileApplications.apply(captureFrom(sources), resolveEffectiveProfile({
+        const capture = this.profileCaptureFor(key, agent)
+        if (capture === undefined) return
+        await this.profileApplications.apply(capture, resolveEffectiveProfile({
           revision: { revisionId: revision.revisionId, config: revision.config },
           policies: { host: {} },
         }))
