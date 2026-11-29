@@ -19,6 +19,14 @@ import { alpha, beta, harness, ledgerAtBoot, storedPool, type TeamHarness } from
  */
 const boot = async (): Promise<TeamHarness> => harness(storedPool(lifecycleScopeLedger.records), [alpha, beta])
 
+/**
+ * Operations this build writes while booting over a captured table: a Member that joined a
+ * Workspace the run does not register loses that participation, and a Member with no adopted tool
+ * selection gets one. Both are bookkeeping the capture predates, not the fold re-deriving a
+ * binding. Any other appended kind fails the cell until it is named here on purpose.
+ */
+const BOOT_BOOKKEEPING: readonly string[] = ['team/member-workspace-left', 'team/member-tool-adopted']
+
 describe('the lifecycle replay fixture', () => {
   it('replays every captured operation unchanged and appends no binding operation', async () => {
     const test = await boot()
@@ -33,12 +41,15 @@ describe('the lifecycle replay fixture', () => {
         // defaulting a state, re-deriving a generation — would keep the key and change the record.
         expect(replayed.get(key), `the replay changed captured operation ${key}`).toEqual(captured)
       }
-      // The build legitimately writes its own bookkeeping on boot (a tool-selection adoption for a
-      // Member that holds none). A *binding* operation appearing here is the failure this cell
-      // exists for: a back-filled suspension, a repair, a re-committed transition.
-      const appended = [...replayed.entries()].filter(([key]) => !lifecycleScopeLedger.records.some(([captured]) => captured === key))
-      expect(appended.filter(([, record]) => record.kind.startsWith('team/member-binding-'))).toEqual([])
-      expect(appended.filter(([, record]) => record.kind === 'team/member-suspended' || record.kind === 'team/member-resumed')).toEqual([])
+      // An explicit allowlist, not a kind prefix: the build writes bookkeeping of its own on boot,
+      // and that set grows. Naming what may appear means a new boot write fails here loudly and is
+      // admitted by editing this constant, instead of slipping in under a prefix the cell never
+      // excluded.
+      const appended = [...replayed.entries()]
+        .filter(([key]) => !lifecycleScopeLedger.records.some(([captured]) => captured === key))
+        .map(([, record]) => record.kind)
+        .filter(kind => !BOOT_BOOKKEEPING.includes(kind))
+      expect(appended).toEqual([])
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
