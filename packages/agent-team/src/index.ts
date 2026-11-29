@@ -653,12 +653,12 @@ export default class AgentTeam extends TypertRemoteService {
   })
   private readonly contextManagement = new TeamContextManagement({
     memberForAgent: agent => this.executionMemberForAgent(agent),
-    projectionForMember: (memberId, sessionId) => {
-      const handle = this.executionHandleOfMember(memberId)
+    projectionForKey: (key, sessionId) => {
+      const handle = this.executionHandleAt(key)
       if (handle === undefined || handle.agent.session.id !== sessionId) return undefined
       return this.ctx.sessionProjections.stateOf(handle.agent.session, CONTEXT_CONTINUITY_PROJECTION_KEY)
     },
-    executeTransition: (memberId, plan) => this.executeMemberTransition(memberId, plan),
+    executeTransition: (key, plan) => this.executeMemberTransition(key.memberId, plan),
     messages: {
       continuation: checkpointRef => createCheckpointContinuationMessage(checkpointRef),
     },
@@ -849,7 +849,7 @@ export default class AgentTeam extends TypertRemoteService {
     const plan = await this.planWakeForMember(member, agent)
     if (plan.action !== 'recycle') return undefined
     this.ctx.logger.info(`agent-team: waking ${this.memberScope(member.memberId, agent.id)} swaps its cold generation: idle ${plan.idleMs}ms over ${plan.thresholds.idleMs}ms, context ${plan.contextTokens} over ${plan.thresholds.minContextTokens}`)
-    await this.contextManagement.requestRecycle(member.memberId, { ...member, sessionId: agent.session.id })
+    await this.contextManagement.requestRecycle(memberKey, { ...member, sessionId: agent.session.id })
     if (this.executionHandleFor(memberKey) !== undefined) return undefined
     return new Error('the generation swap did not finish; the recorded Session transition is finished by the next wake or by Member recovery')
   }
@@ -857,10 +857,12 @@ export default class AgentTeam extends TypertRemoteService {
   private async wakeGateFor(agent: Agent): Promise<Error | undefined> {
     const member = this.memberForAgent(agent)
     if (member === undefined || agent.status !== 'idle') return undefined
-    if (this.contextManagement.isTransitioning(member.memberId)) {
-      const memberKey = { memberId: member.memberId, workspaceId: member.workspaceId }
-      await this.contextManagement.whenSettled(member.memberId)
-      return this.executionHandleFor(memberKey) !== undefined ? undefined : new Error('the Member is changing generation and the swap has not finished; the message stays durable in its Inbox')
+    // The address this Agent executes in, not the Member's durable row (which
+    // always names the origin): a second address must not wait on a lock it never took.
+    const key = this.executionOwners.forAgent(agent)?.key ?? { memberId: member.memberId, workspaceId: member.workspaceId }
+    if (this.contextManagement.isTransitioning(key)) {
+      await this.contextManagement.whenSettled(key)
+      return this.executionHandleAt(key) !== undefined ? undefined : new Error('the Member is changing generation and the swap has not finished; the message stays durable in its Inbox')
     }
     return this.recycleColdGeneration(member, agent)
   }
@@ -1076,7 +1078,7 @@ export default class AgentTeam extends TypertRemoteService {
         // A Member that failed and now starts work again rederives its durable
         // Inbox as it enters recovery — N08's zero-push governs ordinary
         // running edges, not this failure-recovery reissue.
-        if (!this.contextManagement.isTransitioning(member.memberId)) {
+        if (!this.contextManagement.isTransitioning(source)) {
           this.notifyMember(agent, { kind: 'running', ...(recovered || preTurnRecovered ? { recoveryReissue: true as const } : {}) })
         }
       }
@@ -2211,6 +2213,11 @@ export default class AgentTeam extends TypertRemoteService {
     return origin !== undefined && origin.workspaceId === key.workspaceId ? this.executionOwners.lookup(key)?.handle : undefined
   }
 
+  /** The live handle filed under this exact address, whatever Workspace it names: a swap runs for the address its caller holds, while `executionHandleFor` answers only the origin one. */
+  private executionHandleAt(key: WorkspaceExecutionKey): AgentHandle | undefined {
+    return this.executionOwners.lookup(key)?.handle
+  }
+
   /**
    * Drop the entry only while it still holds this exact handle, and report whether it did.
    *
@@ -2319,15 +2326,17 @@ export default class AgentTeam extends TypertRemoteService {
    * The Team Inbox is rederived, never copied; there is no handoff envelope, because a successor told it received one performs the handoff instead of reading its memory.
    */
   private async executeMemberTransition(memberId: AgentTeamMemberId, plan: TeamTransitionPlan): Promise<void> {
+    // The address the plan was prepared for: a swap callback never infers it from
+    // the Member's origin row.
+    const key = { memberId, workspaceId: plan.workspaceId }
     await this.enqueueLifecycle(memberId, async () => {
       this.requireAccepting()
       const stored = this.requireLedger().getMember(memberId)
       if (stored === undefined || stored.state !== 'enabled') throw new Error(`Agent Member '${memberId}' cannot recycle: not enabled`)
-      const bound = this.requireLedger().executionBindingOf(memberId, stored.workspaceId)
-      if (bound === undefined || bound.state !== 'active') throw new Error(`Agent Member '${stored.handle}' holds no active Binding to recycle in Workspace '${stored.workspaceId}'`)
+      const bound = this.requireLedger().executionBindingOf(memberId, key.workspaceId)
+      if (bound === undefined || bound.state !== 'active') throw new Error(`Agent Member '${stored.handle}' holds no active Binding to recycle in Workspace '${key.workspaceId}'`)
       if (bound.currentSessionId !== plan.previousSessionId) throw new Error(`Agent Member '${stored.handle}' is no longer bound to the recycled Session`)
-      const key = { memberId, workspaceId: stored.workspaceId }
-      const active = this.executionHandleFor(key)
+      const active = this.executionHandleAt(key)
       if (active !== undefined) {
         // Public idle status also includes maintenance; whenIdle waits for both.
         await this.waitLogged('wait-turn', { label: stored.handle, sessionId: bound.currentSessionId },
@@ -2344,13 +2353,13 @@ export default class AgentTeam extends TypertRemoteService {
         if (blockingJobs.length > 0) {
           throw new Error(`the context recycle is refused: this Member now owns jobs that would not survive the switch (${blockingJobs.join(', ')})`)
         }
-        if (!isDeepStrictEqual(this.requireLedger().executionBindingOf(memberId, stored.workspaceId), bound)) {
+        if (!isDeepStrictEqual(this.requireLedger().executionBindingOf(memberId, key.workspaceId), bound)) {
           throw new Error(`Agent Member '${stored.handle}' lost the Binding it waited on before the recycle committed`)
         }
       }
       const commit = (inputFromSeq?: SessionLogOffset) => this.requireLedger().recycleExecutionBinding({
         requestId: plan.requestId,
-        workspaceId: stored.workspaceId,
+        workspaceId: key.workspaceId,
         memberId,
         expectedSessionId: bound.currentSessionId,
         expectedGeneration: bound.generation,
@@ -2367,13 +2376,13 @@ export default class AgentTeam extends TypertRemoteService {
         return result
       })
       this.emitCommitted(recycled.value.receipt)
-      const committed = this.requireLedger().executionBindingOf(memberId, stored.workspaceId)
+      const committed = this.requireLedger().executionBindingOf(memberId, key.workspaceId)
       if (committed === undefined || committed.state !== 'active' || committed.currentSessionId !== plan.newSessionId) {
         throw new Error(`Agent Member '${stored.handle}' committed a Binding whose active target is not its successor`)
       }
       if (active === undefined) await this.archiveRetiredSession(plan.previousSessionId)
-      else await this.retireMemberGeneration({ memberId, workspaceId: stored.workspaceId }, active, plan.previousSessionId)
-      if (!isDeepStrictEqual(this.requireLedger().executionBindingOf(memberId, stored.workspaceId), committed)) {
+      else await this.retireMemberGeneration({ memberId, workspaceId: key.workspaceId }, active, plan.previousSessionId)
+      if (!isDeepStrictEqual(this.requireLedger().executionBindingOf(memberId, key.workspaceId), committed)) {
         throw new Error(`Agent Member '${stored.handle}' lost the Binding its retire completed for`)
       }
       // Linear succession: the new Session's lineage parent is the one it
@@ -4598,7 +4607,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (!sourceHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its wake plan was priced')
         if (plan.action === 'recycle') {
           this.ctx.logger.info(`agent-team: activating ${this.memberScope(member.memberId, activationSessionId)} swaps its cold generation: idle ${plan.idleMs}ms over ${plan.thresholds.idleMs}ms, context ${plan.contextTokens} over ${plan.thresholds.minContextTokens}`)
-          await this.contextManagement.requestRecycle(member.memberId, execution)
+          await this.contextManagement.requestRecycle(key, execution)
           return
         }
       }
@@ -4885,9 +4894,9 @@ export default class AgentTeam extends TypertRemoteService {
           created.agent.session.ownEvents(),
           { sessionId: created.agent.session.id, inheritedEventCount },
         )
-        if (state.pending !== null) this.contextManagement.recoverPendingTransition(member.memberId, created.agent, activationSessionId)
+        if (state.pending !== null) this.contextManagement.recoverPendingTransition(key, created.agent, activationSessionId)
         // A restart between a checkpoint's durable result and its quiet follow-up delivery repairs exactly once.
-        this.contextManagement.repairContinuations(created.agent, state)
+        this.contextManagement.repairContinuations(key, created.agent, state)
         // Carried input redelivery binds to the committed transition target (this Session), so a crash after the binding flipped still replays here.
         recoveryCarried = await this.replayCarriedInput(member.memberId, step, created.agent, generationStarted, activationHeld)
         // A fresh process starts with empty delivery bookkeeping; without the
@@ -5405,19 +5414,21 @@ export default class AgentTeam extends TypertRemoteService {
     // notice it would deliver.
     const durable = this.originExecutionKeyFor(key.memberId)
     if (durable === undefined || durable.workspaceId !== key.workspaceId) return
-    void this.finishRecordedTransitionThenNotify(key.memberId, cause)
+    void this.finishRecordedTransitionThenNotify(key, cause)
   }
 
   private repairRecycledBindingTransition(binding: AgentTeamWorkspaceExecutionBinding): void {
     const effect = this.enteredMemberChains.run(new Set<AgentTeamMemberId>(), async () => {
-      await this.contextManagement.whenSettled(binding.memberId)
-      await this.finishRecordedTransitionThenNotify(binding.memberId, undefined, binding)
+      const key = { memberId: binding.memberId, workspaceId: binding.workspaceId }
+      await this.contextManagement.whenSettled(key)
+      await this.finishRecordedTransitionThenNotify(key, undefined, binding)
     })
     this.trackRecoveryEffect(binding.memberId, effect)
   }
 
-  private async finishRecordedTransitionThenNotify(memberId: AgentTeamMemberId, cause?: NotificationCause, expectedBinding?: AgentTeamWorkspaceExecutionBinding): Promise<void> {
-    if (!this.accepting || this.contextManagement.isTransitioning(memberId)) return
+  private async finishRecordedTransitionThenNotify(key: WorkspaceExecutionKey, cause?: NotificationCause, expectedBinding?: AgentTeamWorkspaceExecutionBinding): Promise<void> {
+    const memberId = key.memberId
+    if (!this.accepting || this.contextManagement.isTransitioning(key)) return
     let finished = false
     try {
       finished = await this.enqueueLifecycle(memberId, async () => {
@@ -5425,7 +5436,7 @@ export default class AgentTeam extends TypertRemoteService {
         if (member === undefined || member.state !== 'enabled' || this.executionHandleOfMember(memberId) !== undefined) return false
         // The swap that owns this Member is still running: its own activation
         // is the effect this would duplicate.
-        if (this.contextManagement.isTransitioning(memberId)) return false
+        if (this.contextManagement.isTransitioning(key)) return false
         if (this.activationStepOf(memberId) === undefined) return false
         if (expectedBinding !== undefined && !isDeepStrictEqual(this.requireLedger().executionBindingOf(memberId, expectedBinding.workspaceId), expectedBinding)) return false
         await this.finishMemberTransition(memberId)
@@ -5558,15 +5569,18 @@ export default class AgentTeam extends TypertRemoteService {
       return
     }
     const events = agent.status === 'idle' ? logEventsOf(agent) : undefined
-    const atWake = agent.status === 'idle' && (this.contextManagement.isTransitioning(member.memberId)
-      || this.cheapWakePlan(events).action === 'measure-context')
+    // The swap that matters here is the one at this Agent's own address: another
+    // address of the Member may be swapping while this one still delivers.
+    const here = this.executionOwners.forAgent(agent)?.key
+    const swapping = here !== undefined && this.contextManagement.isTransitioning(here)
+    const atWake = agent.status === 'idle' && (swapping || this.cheapWakePlan(events).action === 'measure-context')
     if (atWake) {
       void this.notifyMemberAtWake(member.memberId, agent, cause, sequenced)
       return
     }
     // A swap already in flight delivers nothing into the Session it retires:
     // the successor's rederived Inbox carries these same durable facts.
-    if (this.contextManagement.isTransitioning(member.memberId)) return
+    if (swapping) return
     this.deliverInboxNotice(agent, member, cause, sequenced)
   }
 
@@ -5756,7 +5770,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.debug(`agent-team: ordinary release skipped for ${scope} via ${via}: the Member is ${member.state}`)
       return
     }
-    if (!this.accepting || this.contextManagement.isTransitioning(memberId)) {
+    if (!this.accepting || this.contextManagement.isTransitioning(key)) {
       this.ctx.logger.debug(`agent-team: ordinary release skipped for ${scope} via ${via}: ${this.accepting ? 'a session transition is in flight' : 'the Host is shutting down'}; the armed batch waits for the next qualified boundary`)
       return
     }

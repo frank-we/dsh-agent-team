@@ -6,6 +6,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentTeamMemberId, AgentTeamProjectRef } from '../src/types.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
+import type { WorkspaceExecutionKey } from '../src/workspace-execution-owners.ts'
 import { agentTeamHumanActor } from './helpers/host-harness.ts'
 import { bootMemberHarness, ScriptedAdapter, textResponse, requestId } from './helpers/member-harness.ts'
 import type { MemberBootResult } from './helpers/member-harness.ts'
@@ -519,10 +520,10 @@ describe('origin binding self-heal, no restart and no second event', () => {
     s.harness.ctx.on('agent-team/committed', ({ receipt }) => {
       if (s.ledger.getOperation(receipt.operationId)?.kind === 'team/member-binding-recycled') committedBinding = true
     })
-    vi.spyOn(s.team['contextManagement'], 'whenSettled').mockImplementation(async (memberId: AgentTeamMemberId) => {
+    vi.spyOn(s.team['contextManagement'], 'whenSettled').mockImplementation(async (key: WorkspaceExecutionKey) => {
       // Only the repair's own wait is parked: the wake gate's wait, which runs
       // before the commit, must still see the real answer.
-      if (!committedBinding) return whenSettled(memberId)
+      if (!committedBinding) return whenSettled(key)
       parkEntered.resolve()
       await parkRelease.promise
     })

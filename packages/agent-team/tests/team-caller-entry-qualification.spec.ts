@@ -60,6 +60,7 @@ afterEach(async () => {
 })
 
 interface TransitionPlan {
+  readonly workspaceId: WorkspaceId
   readonly previousSessionId: SessionIdBrand
   readonly newSessionId: SessionIdBrand
   readonly requestId: AgentTeamRequestId
@@ -184,6 +185,7 @@ describe('E3 Team caller entry qualification', () => {
     let windowedWrote = false
     let instrument = ''
     const transition = w.host.executeMemberTransition(w.memberId, {
+      workspaceId: w.workspaceId,
       previousSessionId: bindingBefore.currentSessionId,
       newSessionId: successorSessionId,
       requestId: 'agent-team:re-235:e1' as AgentTeamRequestId,
@@ -344,6 +346,7 @@ describe('E3 Team caller entry qualification', () => {
     let residueWrote = false
     let instrument = ''
     const transition = w.host.executeMemberTransition(w.memberId, {
+      workspaceId: w.workspaceId,
       previousSessionId: binding.currentSessionId,
       newSessionId: successorSessionId,
       requestId: 'agent-team:re-235:e4' as AgentTeamRequestId,

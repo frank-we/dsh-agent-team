@@ -1687,21 +1687,6 @@ export function installRouteAdmission(
   })
 
   /**
-   * Cold reconciliation (§13.4-3 / §15.2-5): a dead process may have left the
-   * durable Session events ahead of the ledger record that claims them. Every
-   * fact a claim needs is durable, so the claim is completed here — never by
-   * re-sending a model call — and an unprovable outcome pauses the Session, with
-   * the prepared record as the guard.
-   *
-   * This path has no request payload, so it owns its lifecycle checks instead of
-   * borrowing a live one (§18.10): the activation runs while the Member is still
-   * enabled and bound to exactly this Agent and Session, and a read, a proof or a
-   * write that settles after the Member was suspended, disabled, or re-bound
-   * writes nothing and rejects nothing — the next activation reconciles again.
-   * The live `retired()` judgment is deliberately not used here: during Host
-   * setup the handle is not mounted yet, and a fresh boot is not a retirement.
-   */
-  /**
    * The activation lease this gate's cold reconciliation (and the Host setup that
    * calls it) runs under (§18.10/§18.11): revocable by durable facts — the Host
    * stopped accepting, the Member is no longer enabled, or the ledger's binding
