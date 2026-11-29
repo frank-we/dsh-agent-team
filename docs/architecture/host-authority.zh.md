@@ -36,13 +36,15 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - 该 transition 的现行写入方是 `team/member-binding-recycled`。`team/member-session-renewed`、`team/member-session-rolled-over`、`team/member-session-recycled` 只作 replay：从已有 ledger 读取，不再有写入方产生它们。
 - origin Execution Binding 是独立的 ledger 事实：`team/member-binding-created`、`-replaced`、`-retired`、`-recycled` 记录它；一次 recycle 在同一次提交里同时推进 Member 投影与其 Session transition。Host 只经 ledger 读写该 Binding：进程内不再存在 Binding 存储，也就没有需要同步的第二权威。已有持久 Session 但无 Binding 的介质，首次启动为每个 Member 追加一次 adopt，不会追加第二次。
 - 已提交的 recycle 只补一次，且只在该次换代没有留下 live handle 时补：这条修复边仅由 recycle 提交调度，绝不并入通用的 affected-Member 派生，所以正常成功的换代仍只有它自己那一条 transition 通知。
-- 通知投递与恢复读取／flush 确认的资格读 origin Binding，不读 Member 兼容的 Session 字段：exact Agent 仍是 live handle、Member 为 enabled、其 origin Binding 在真实 Session 上 active；两个 await helper 都在等待前捕获该 Binding，并在等待后要求同一值。
+- 通知投递、恢复读取／flush 确认与每次通知的暂停状态都归 **Agent 自己所占的执行地址**（Member × Workspace 的 key 加该 exact Agent），既不读 Member 兼容的 Session 字段，也不替另一个地址读 origin：exact Agent 必须是该 key 下的 live handle、Member 在该址 enabled 且参与、其完整 Binding 在真实 Session 上 active；两个 await helper 都在等待前捕获该 Binding，并在等待后要求同一值。
 - 该资格由一次读取决定：`src/workspace-execution-qualification.ts` 的 `currentWorkspaceBindingFor` 是只接收 readonly 事实的纯函数，Host 按调用者显式指名的 Workspace key 从 ledger 填入这些事实。
 - 只有 Member 为 enabled、该 Workspace 的 Binding 在真实 Session 上 active、且调用者捕获了预期时存下的整条 Binding 仍与之相等，才返回该 Binding。其余情形（含旧一代 generation）一律 `undefined`，不抛新的产品错误。
-- Host 保留同名的 private 读口，`currentOriginBindingFor` 作为具名 origin Adapter 存活：先解析 `Member.workspaceId` 再委托，因此激活、普通输入、恢复与已存工具仍只对 origin Workspace 取得资格——这是一次读取，不是第二个执行现场。
+- Host 保留同名的 private 读口，`currentOriginBindingFor` 作为具名 origin Adapter 存活：先解析 `Member.workspaceId` 再委托，因此激活、普通输入、恢复与已存工具仍只对 origin Workspace 取得资格——这是一次读取，不是第二个执行现场。它**不是**通知读口：通知、暂停与可信读取一律按各自 Agent 所占的地址经 `notificationOwnerFor` 取资格。
+- 一个 Member 的两个 Workspace 各按自己的条件作答；没有执行的地址保留自己的债务，不借另一个地址。
+- **凡按 Member id 解析执行地址的 helper（含上文这个 origin Adapter）只回答 origin 地址**；它们都不为通知、暂停或可信读取取资格——要问 `notificationOwnerFor` 里该 Agent 所占的那个地址。
 - 经 `memberCall` 入场的 Member 调用在开始前同步取得资格：exact Agent 必须是登记在其 origin key 下的那个 handle，且该 origin Binding 在该 Session 上 active。在已加入的 Workspace 里协作的 Member 仍能写入；第二个执行现场、origin Binding 已不再指名的 Session、retiring 残留与已退出的 scope 一律不开始新的调用；该拒绝是与「身份未知」不同的错误。不经 `memberCall` 解析 actor 的入口各按自己的规则，同一 Session 上推进的 generation 与任何跨 await 的窗口都在本 fence 之外。
 - 三个 Member 消息入口各自多一道检查：它们在附件准备之前捕获 exact entry 与其完整 Binding，准备返回后再要求两者仍然成立，因此窗口内任一者被换掉都不会开始新的 Message、Thread 或 reply。捕获到新 generation 的新调用仍会提交，Human 消息路径不携 Member 资格。
-- 操作员恢复与自动 wake 各自只解析一个 owner——真实 Agent 加它完整的 active origin Binding——并让它贯穿 stored-prefix 读取、flush、flush 后的新读取、coverage 应用与最终 continuation。操作员路径在 Member 的 lifecycle callback 内解析，因此排队过的这一轮从 callback 运行时的当前 owner 开始；自动路径在原 wake 执行时解析。
+- 操作员恢复与自动 wake 各自只解析一个 owner——真实 Agent 加它在所占地址上完整的 active Binding——并让它贯穿 stored-prefix 读取、flush、flush 后的新读取、coverage 应用与最终 continuation。操作员路径在 Member 的 lifecycle callback 内按**请求点名的 Workspace** 解析，因此排队过的这一轮从 callback 运行时的当前 owner 开始；自动路径在原 wake 执行时解析。
 - 每个 await 都回到这个 owner 上复核：Session 或 generation 一旦移动，就在任何 coverage、continuation、scheduler 消费或 notice 之前结束本轮，绝不把这个意图交给后来恰好存在的 handle；自动 wake 找不到这样的 owner 时，按 coordinator 原本结束 episode 的 wake 失败上报。
 - execution-transition 读出口只为它仍能担保的那个世代作答。存在新式 recycle 记录时，要求该记录的 Session 与 generation 同时等于当前 active Binding，两者一旦不一致就绝不回落到更早的历史。没有新式记录时，只在 Member 的 origin Workspace、只在 Binding 仍是该 origin 的首次 adopt（generation 1）、且**记录自己陈述的 target** 正是当前 Binding 所持 Session 时，才恢复已存的 `renewed`／`rolled-over`／`recycled` transition——因此一次普通的 replace 或 retire 会让旧 cutoff 失效，而不是把它重放进后来的世代。cutoff 保持各自 kind 原本记录的形状（缺失、0、正整数），且该读取不追加任何记录。
 - Host 的激活、恢复与 carried input 路径读的就是该 Interface，而不是 Member 行：激活目标是 Binding 的当前 Session，跑着别的 Session 的既有 handle 会被退役并重新激活，context coordinator 也用同一个目标构造 rollover 计划。普通替换不记录 transition，恢复因此以「退役并重新激活」完成，而不是造出 parent 或 cutoff；retire 或之后的替换会让已退役的步骤失效，不复借到后来的世代。
@@ -57,7 +59,7 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 
 - ledger append 之后剩下的是 delivery 效果：commit listeners、Client change invalidation、participation notice。每个受影响的 Member 还会收到一次 wake。每一项都经过同一条边界：普通失败只记日志，不让操作本身失败，调用方仍收到 committed result。
 - 通知读取只在一次同步 read set 内共享 Thread/Main 未读材料，文本渲染复用本次 delivery plan，不跨 commit 缓存。`running` 边沿先从当前未读事实重新派生，再判断是否已经覆盖；读取之后不能仅凭上一条通知的 coverage 作此判断。
-- 一次提交影响至少 8 个身份时，通知 effect 延迟到 durable commit 和 Client invalidation 之后执行。同一 Member 按序处理；后续小批次遇到未完成队列时也加入，不能插队。不同 Member 独立调度。关闭时跳过尚未开始的 effect，activation 再从持久未读事实派生。队列排空只表示派发结束，不代表 Agent 已读取或回复通知。
+- 一次提交影响至少 8 个身份时，通知 effect 延迟到 durable commit 和 Client invalidation 之后执行。同一 Member 按序处理；后续小批次遇到未完成队列时也加入，不能插队。不同 Member 独立调度。队列排的是**派发这一转**，从不排一次投递：effect 一旦运行便是同步的，因此一个地址的通知或 flush 从不等待另一个地址。关闭时跳过尚未开始的 effect，activation 再从持久未读事实派生。队列排空只表示派发结束，不代表 Agent 已读取或回复通知。
 - 同步执行的 invariant divergence 仍会让调用方收到 reject；延迟通知中的 divergence 因 commit 已经返回，只记 error 级日志。失败的 Inbox wake 停止该 Member 的自动重试：停止写明所处阶段（队列写入、持久性确认、恢复证据读取），该 lane 的 covered 被丢弃，facts 保持待偿。activation 或 transition 重跑失败阶段，只有该阶段成功才清除停止。DM 保留显式的 recorded-but-not-delivered 错误。
 
 ## 哪些操作会唤醒 Member，以及成员卡住时怎么选

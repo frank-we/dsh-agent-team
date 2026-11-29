@@ -13,7 +13,9 @@ import AgentTeam from '../src/index.ts'
 import { agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import * as agentTeamInvariant from '../src/invariant.ts'
 import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
+import { actualOf, deliveryOf, snapshotOf, stopOf } from './helpers/notification-actual.ts'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
+import { NOTIFICATION_BODY_MAX_CHARACTERS } from '../src/surface-visibility.ts'
 import { planInboxDelivery } from '../src/inbox-delivery.ts'
 import { deliveryBatchId } from '../src/notification-lanes.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -166,7 +168,6 @@ describe('post-commit delivery', () => {
       threadRef: sent.thread.threadRef, body: `@${member.handle} following up`, baseRevision: sent.thread.revision })
     expect(second.kind).toBe('committed')
     if (second.kind !== 'committed') return
-    console.log('PCD stops', JSON.stringify([...ctx.agentTeam['notificationStops'].entries()].map(([id, stop]) => ({ id, stages: stop.stages }))))
     expect(state.calls).toHaveLength(0)
     const stopped = lines(debug).find(line => line.includes('automatic notification retry is stopped'))
     expect(stopped).toBeDefined()
@@ -233,8 +234,8 @@ describe('post-commit delivery', () => {
     expect(await ordinary).toBe('confirmed')
     gates[0]!.resolve(false)
     expect(await timely).toBe('stopped')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(true)
-    const detail = JSON.stringify(team.notificationStops.get(member.memberId as never))
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(true)
+    const detail = JSON.stringify(snapshotOf(team as never, member.memberId as never as never)?.stop)
     expect(detail).toContain('no durability listener')
 
     // The timely lane's own re-verification clears it.
@@ -242,7 +243,7 @@ describe('post-commit delivery', () => {
     await new Promise(resolve => setTimeout(resolve, 5))
     gates[2]!.resolve(true)
     expect(await retry).toBe('confirmed')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(false)
   })
 
   it('a late stored-read failure never rebuilds a stop a newer read already cleared', async () => {
@@ -288,15 +289,15 @@ describe('post-commit delivery', () => {
     }
     const first = await team.recoverNotificationBookkeeping(member, agent)
     expect(typeof first === 'object' && first.kind).toBe('blocked')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(true)
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(true)
     const older = team.recoverNotificationBookkeeping(member, agent) // hangs on the second read
     await new Promise(resolve => setTimeout(resolve, 5))
     const newer = team.recoverNotificationBookkeeping(member, agent)
     expect((await newer as { kind: string }).kind).toBe('confirmed')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(false)
     answers[0]!({ ok: false, failure: { kind: 'corrupt', sessionId: agent.id, detail: 'late failure' } })
     expect(await older).toBe('superseded')
-    expect(team.notificationStops.has(member.memberId as never)).toBe(false)
+    expect((stopOf(team as never, member.memberId as never as never) !== undefined)).toBe(false)
   })
 
   it('re-seeds the trusted source omission debt as undelivered, so a restart re-presents the debt instead of covering it', async () => {
@@ -310,6 +311,11 @@ describe('post-commit delivery', () => {
       inbox: { nextTurn: [], nextStep: [], remove: () => {} },
       steer: (message: UserMessage) => { seamCalls.push(message) },
       followup: (message: UserMessage) => { seamCalls.push(message) },
+      // The notification owner qualification reads the Agent's own fiber to ask
+      // whether its scope still runs; a hand-written Agent without one throws
+      // there and the owner is refused, so nothing is delivered. This seam is
+      // alive by construction.
+      ctx: { fiber: { assertActive: () => {} } },
     } as unknown as Agent
     const seamCalls: UserMessage[] = []
     originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seamAgent, dispose: async () => {} })
@@ -317,34 +323,126 @@ describe('post-commit delivery', () => {
       projectRef: project.project.projectRef, body: `@${member.handle} first mention` })
     if (started.kind !== 'committed') throw new Error('the anchor mention did not commit')
     const threadRef = started.thread.threadRef
-    // A second unread mention on the same Thread: the material now holds both
-    // facts, while the trusted notice rendered only the first.
+    // The notice renders at most eight Thread scopes; a ninth owes its fact and is
+    // recorded as an omission. That is the product's own way of producing "the batch
+    // answers everything, the source names only what it could render" — the shape
+    // this cell needs, reached by rendering rather than by writing storage.
+    for (let index = 0; index < 8; index += 1) {
+      const extra = await ctx.agentTeam.startThread({ requestId: requestId(`debt-extra-${index}`), workspaceId: alpha,
+        projectRef: project.project.projectRef, kind: 'discussion', body: `@${member.handle} extra mention ${index}` })
+      if (extra.kind !== 'committed') throw new Error('an extra mention did not commit')
+    }
+    // A restart begins with an EMPTY record, so the notice the trusted prefix
+    // holds was planned against empty bookkeeping. This process has been
+    // delivering since the first mention, and `invalidate` is not enough: it
+    // clears `covered` but keeps `undelivered`, and that leftover alone makes
+    // the recorded batch digest unrecomputable. Dropping the record and
+    // re-installing this exact Agent is the Module's own way to that state —
+    // the premise, never the outcome this cell measures.
+    const address = ctx.agentTeam['executionOwners'].forAgent(seamAgent)!.key
+    if (!ctx.agentTeam['notifications'].releaseExact(address, seamAgent)) throw new Error('this exact Agent holds the address')
+    ctx.agentTeam['notifications'].install(address, seamAgent)
     const replied = await ctx.agentTeam.reply({ requestId: requestId('debt-second'), workspaceId: alpha,
       threadRef, body: `@${member.handle} second mention`, baseRevision: started.thread.revision })
     if (replied.kind !== 'committed') throw new Error('the second mention did not commit')
-    // The batch the trusted prefix would attest: both mentions present in the
-    // material, while the notice rendered only the first (the second is the
-    // omission debt the source records by leaving it out of `factRefs`).
     const ledger = ctx.agentTeam['ledger']!
     const material = ledger.notificationSnapshot(member.memberId as never)
-    const lanes = splitInboxLanes({ threads: material.threads as never, main: material.main as never })
-    const plan = planInboxDelivery({
-      threads: lanes.timely.threads as never,
-      main: lanes.timely.main.map(({ project: mainProject, entries }: { project: { projectRef: string }; entries: readonly unknown[] }) => ({ projectRef: mainProject.projectRef as never, entries: entries as never })),
-      covered: undefined,
+    const bodies = new Map<string, string>()
+    for (const item of material.threads as never as { facts: { fact: { message?: { messageRef: string; body: string } } }[] }[]) {
+      for (const entry of item.facts) {
+        const message = entry.fact.message
+        if (message !== undefined) bodies.set(message.messageRef, message.body)
+      }
+    }
+    // What the product itself recorded as the debt: the notice it queued names the
+    // facts it could render and leaves exactly one out. That ref — not a body this
+    // cell picked — is what a restart owes.
+    const queuedNotice = seamCalls[seamCalls.length - 1]!
+    const queuedFacts = (queuedNotice.source as unknown as { teamFacts?: { factRefs?: readonly string[]; omissions?: readonly string[] } }).teamFacts
+    const renderedBySource = queuedFacts?.factRefs ?? []
+    const omittedBySource = queuedFacts?.omissions ?? []
+    if (omittedBySource.length !== 1) throw new Error(`the trusted notice leaves exactly one fact out, not ${omittedBySource.length}`)
+    const omittedRef = omittedBySource[0]!
+    const omittedBody = bodies.get(omittedRef)
+    if (omittedBody === undefined) throw new Error('the omitted ref names a fact in the material')
+    // The prefix the durable log would hold for this notice: one splice that
+    // inserted it, the notice admitted as the Session's own user message, the
+    // request evidence proving a request was assembled after that admission, and
+    // the completed end of that same turn. `spliceShape` requires a string id and
+    // a `source` `noticeBindingOf` can read; admission needs the `user/message`
+    // the loop appended; settlement needs that turn's own completed end. A
+    // queued-but-never-admitted notice is the pending shape instead, and this
+    // cell must not dress that shape up as presented.
+    const settleEvents = (() => {
+      let seq = 0
+      const at = (type: string, data: unknown): unknown => ({ type, seq: seq++, time: 0, data })
+      return [
+        at('turn/start', { turn: 1 }),
+        at('agent/inbox/spliced', {
+          target: 'next-turn', start: 0, removedCount: 0,
+          inserted: [{ id: queuedNotice.id, source: queuedNotice.source }],
+        }),
+        at('user/message', { content: queuedNotice.content, source: queuedNotice.source, role: 'user', id: queuedNotice.id }),
+        at('assistant/message', { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'notice acknowledged' }] } }),
+        at('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+      ]
+    })()
+    // The same notice on the Agent's own surface. The premise this cell asks about
+    // — "that body is already in the context" — is true only if the body was ever
+    // put there. A replayed log alone leaves the surface empty, and the product
+    // would then be answering a question about input it never received.
+    seamAgent.session.append('user/message', createUserMessage({
+      content: queuedNotice.content,
+      source: queuedNotice.source,
+    }), { surfaceOp: 'append' })
+    // The read runs only against a composed capability with a stable identity;
+    // without it the read answers `superseded` before ever opening the prefix.
+    const persistenceWithOpen = ctx.get('sessionPersistence') as {
+      list: () => Promise<unknown>
+      identity?: symbol
+      open?: (sessionId: unknown, mode: string) => Promise<unknown>
+    }
+    persistenceWithOpen.identity = Symbol('test persistence capability')
+    persistenceWithOpen.open = async () => ({
+      header: { sessionId: seamAgent.session.id, parentSession: undefined },
+      inheritedEventCount: 0,
+      read: async () => ({ events: settleEvents }),
+      close: async () => {},
     })
-    const batch = deliveryBatchId(plan.delivered)
-    const firstRef = (seamCalls[0]!.source as unknown as { teamFacts?: { factRefs?: readonly string[] } }).teamFacts?.factRefs ?? []
-    ctx.agentTeam['recoveredNotificationBatches'].set(member.memberId, { timely: batch })
-    ctx.agentTeam['recoveredNotificationSources'].set(member.memberId, {
-      timely: { lane: 'timely', batch, hintCutoff: started.thread.revision, factRefs: [...firstRef], omissions: [] },
-    })
-    // The re-derivation: the second mention is debt, so the restart presents
-    // it instead of standing the whole plan down.
+    // The restart is two product calls, exactly as the activation makes it: the
+    // recovery stages the trusted read, and the activation that follows plans and
+    // queues the notice. Staging alone delivers nothing.
+    // The durable row, not `members()`: the row projection asks the preset stub
+    // for `composedPreset`, which this light fixture does not provide.
+    const durableRow = ledger.getMember(member.memberId)
+    if (durableRow === undefined) throw new Error('the Member row is durable')
     seamCalls.length = 0
-    ctx.agentTeam['notifyMember'](seamAgent, { kind: 'activation', previousSessionId: seamAgent.id })
+    const staged = await ctx.agentTeam['recoverNotificationBookkeeping'](durableRow, seamAgent, 'startup')
+    expect(typeof staged === 'string' ? staged : staged.kind).toBe('confirmed')
+    ctx.agentTeam['notifyMember'](seamAgent, { kind: 'activation' })
+    // Evidence level: Module (the test reader Adapter over a replayed log), not a
+    // real hard restart.
     expect(seamCalls).toHaveLength(1)
-    expect(JSON.stringify(seamCalls[0])).toContain('second mention')
+    // The debt the source left out is presented again: the restart re-presents it
+    // instead of treating it as answered. This is the contract's whole point, and
+    // it is where the cell is red today: the trusted read verifies, its coverage
+    // is recovered, and the notice still renders the same window and drops the
+    // same fact — coverage reaches the batch bookkeeping but never the render.
+    expect(JSON.stringify(seamCalls[0])).toContain(omittedBody)
+    // A presented fact stands down as a body, not as an identity: F14's own
+    // contract lets an identity line repeat, so the observable this cell may
+    // assert is the text — no body the trusted source already presented comes
+    // back in full. Asserting "the two ref sets may not intersect" made a
+    // legitimate identity line a failure, which is why it is replaced here.
+    const rederived = JSON.stringify(seamCalls[0])
+    const presentedBodies = renderedBySource
+      .map(ref => bodies.get(ref))
+      .filter((body): body is string => body !== undefined)
+    if (presentedBodies.length === 0) throw new Error('the trusted notice rendered at least one body')
+    for (const body of presentedBodies) expect(rederived).not.toContain(body)
+    // Unread is untouched: a queued notice is delivery intent, not a read, so the
+    // fact stays owed in the ledger.
+    expect(JSON.stringify(ledger.notificationSnapshot(member.memberId as never))).toContain(omittedRef)
   })
 
   it('retries a failed wake over ordinary Thread unread alone, which no marker explains', async () => {
@@ -455,8 +553,13 @@ describe('post-commit delivery', () => {
     const retired = members[0]!
     const replacement = wakeSeam()
     replacement.state.fail = false
+    // The Host's own order: the outgoing session's release happens with its
+    // disposal, and the successor's record is published with its activation. This
+    // cell has to mirror that order — releasing AFTER installing would wipe the
+    // record it just created, and the successor would read "no record for this
+    // address" for a reason the product never produces.
+    team['notifications'].releaseMember(retired.member.memberId)
     originExecutionFixture(team, retired.member.memberId).inject({ agent: replacement.agent, dispose: async () => {} })
-    team['clearMemberNotificationState'](retired.member.memberId)
     team['notifyMember'](replacement.agent, { kind: 'activation', previousSessionId: retired.agent.id })
     await vi.waitFor(() => expect(team['notificationEffectTails'].size).toBe(0))
     expect(retired.state.calls).toHaveLength(0)
@@ -489,7 +592,7 @@ describe('post-commit delivery', () => {
     }
     const delivered = state.calls.length
     expect(delivered).toBe(9)
-    const delivery = ctx.agentTeam['inboxNoticeDeliveries'].get(member.memberId)
+    const delivery = deliveryOf(ctx.agentTeam, member.memberId)
     expect(delivery?.timely?.covered).not.toBe('')
     expect(delivery?.timely?.undelivered.length).toBeGreaterThan(0)
 
@@ -519,11 +622,11 @@ describe('post-commit delivery', () => {
     expect(snapshot).toEqual({ threads: ledger.notificationFacts(member.memberId), main: ledger.mainNotificationFacts(member.memberId) })
     expect(ledger['notificationReadSet']).toBeUndefined()
     const plan = team['inboxDeliveryPlan'](snapshot.threads, snapshot.main)
-    const delivery = structuredClone(team['inboxNoticeDeliveries'].get(member.memberId))
+    const delivery = structuredClone(deliveryOf(team, member.memberId))
     const planned = team['notificationText'](agent, snapshot.threads, member.memberId, snapshot.main, plan)
     expect(planned).toEqual(team['notificationText'](agent, snapshot.threads, member.memberId, snapshot.main))
     expect(planned.undelivered.length).toBeGreaterThan(0)
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)).toEqual(delivery)
+    expect(deliveryOf(team, member.memberId)).toEqual(delivery)
 
     const facts = vi.spyOn(ledger, 'notificationFacts').mockImplementationOnce(() => { throw new Error('snapshot failure') })
     expect(() => ledger.notificationSnapshot(member.memberId)).toThrow('snapshot failure')
@@ -553,17 +656,17 @@ describe('post-commit delivery', () => {
     capture(agent)
     const checkpoints: unknown[] = []
     const checkpoint = (label: string): void => {
-      const delivery = team['inboxNoticeDeliveries'].get(member.memberId)
+      const delivery = deliveryOf(team, member.memberId)
       checkpoints.push({ label, events: structuredClone(events), delivery: structuredClone(delivery) })
     }
     for (let index = 0; index < 9; index += 1) await team.startThread({ kind: 'discussion', requestId: requestId(`equivalence-thread-${index}`), workspaceId: alpha,
       projectRef: project.project.projectRef, body: `@${member.handle} item ${index}` })
     checkpoint('truncated')
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)?.timely?.undelivered.length).toBeGreaterThan(0)
+    expect(deliveryOf(team, member.memberId)?.timely?.undelivered.length).toBeGreaterThan(0)
     seam.state.fail = true
     await team.postMainMessage({ requestId: requestId('equivalence-failure'), workspaceId: alpha,
       projectRef: project.project.projectRef, body: `@${member.handle} main update` })
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)?.timely?.covered).toBe('')
+    expect(deliveryOf(team, member.memberId)?.timely?.covered).toBe('')
     checkpoint('steer-failure')
     seam.state.fail = false
     // A stopped Member's automatic retry is off: a running edge stands down,
@@ -589,11 +692,11 @@ describe('post-commit delivery', () => {
     checkpoint('replacement-activation')
     const first = team['ledger']!.notificationFacts(member.memberId)[0]!.item.thread
     await team.readThreadForAgent(agent, { requestId: requestId('equivalence-read'), workspaceId: alpha, threadRef: first.threadRef })
-    const attemptsBeforeRunning = team['inboxNoticeDeliveries'].get(member.memberId)!.timely!.attempt
+    const attemptsBeforeRunning = deliveryOf(team, member.memberId)!.timely!.attempt
     const eventsBeforeRunning = events.length
     team['notifyMember'](agent, { kind: 'running' })
     checkpoint('read-then-running')
-    expect(team['inboxNoticeDeliveries'].get(member.memberId)!.timely!.attempt).toBe(attemptsBeforeRunning + 1)
+    expect(deliveryOf(team, member.memberId)!.timely!.attempt).toBe(attemptsBeforeRunning + 1)
     expect(events).toHaveLength(eventsBeforeRunning + 1)
     expect(events.length).toBeGreaterThan(before)
     const carried = createUserMessage({ content: [{ type: 'text', text: 'Carried user input' }], source: { kind: 'user' } })
