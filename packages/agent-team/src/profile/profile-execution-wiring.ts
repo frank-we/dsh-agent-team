@@ -13,8 +13,6 @@ const AXES: readonly AgentTeamProfilePermissionAxis[] = ['shell', 'fileWrite', '
 
 const AXIS_BY_TOOL_NAME: Readonly<Record<string, AgentTeamProfileDispatchAxis>> = Object.freeze({
   bash: 'shell',
-  shell: 'shell',
-  terminal: 'shell',
   write: 'fileWrite',
   edit: 'fileWrite',
   web_fetch: 'network',

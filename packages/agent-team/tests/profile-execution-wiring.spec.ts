@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
 import type { PreToolDecision } from '@deepseek-ai/dsh-tools'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { mountTeamMemberHost } from './helpers/team-host-fixture.ts'
 import {
   installProfileDispatchCeiling,
   profileCeilingFacts,
@@ -125,6 +129,7 @@ describe('profile dispatch axis', () => {
     expect(profileDispatchAxisOf('write')).toBe('fileWrite')
     expect(profileDispatchAxisOf('web_fetch')).toBe('network')
     expect(profileDispatchAxisOf('team_dm')).toBeUndefined()
+    expect(profileDispatchAxisOf('terminal')).toBeUndefined()
   })
 })
 
@@ -180,5 +185,33 @@ describe('profile dispatch ceiling installation', () => {
     expect(await (pre[0] as PreHandler)({ name: 'bash', arguments: {} }, allow)).toMatchObject({ kind: 'allow' })
     revoked = true
     expect(await (pre[0] as PreHandler)({ name: 'bash', arguments: {} }, allow)).toMatchObject({ kind: 'deny' })
+  })
+})
+
+describe('profile dispatch ceiling on a real tools runtime', () => {
+  const cleanups: Array<() => Promise<void>> = []
+  afterAll(async () => { await Promise.all(cleanups.splice(0).map(cleanup => cleanup())) })
+
+  it('denies a real dispatch on a revoked axis and admits the other address', async () => {
+    const host = await mountTeamMemberHost({ cleanups, presetPlugins: [] })
+    const first = await host.ctx.agents.create({ sessionId: SessionId('s3-ceiling-first') })
+    const second = await host.ctx.agents.create({ sessionId: SessionId('s3-ceiling-second') })
+    for (const created of [first, second]) {
+      created.agent.ctx.tools.register(defineContentToolFixture({
+        name: 'bash', description: 'shell fixture', parameters: {}, execute: async () => [],
+      }))
+    }
+    let revoked = false
+    installProfileDispatchCeiling(first.agent, { ceiling: () => ceilingOf({ revoked: { shell: revoked, fileWrite: false, network: false } }) })
+    installProfileDispatchCeiling(second.agent, { ceiling: () => ceilingOf() })
+    const call = (agent: Agent, callId: string) => ({
+      signal: new AbortController().signal, agent, name: 'bash', arguments: {}, callId: ToolCallId(callId),
+    })
+    expect((await host.ctx.tools.execute(call(first.agent, 's3-allowed'))).isError).not.toBe(true)
+    revoked = true
+    const denied = await host.ctx.tools.execute(call(first.agent, 's3-revoked'))
+    expect(denied.isError).toBe(true)
+    expect(JSON.stringify(denied)).toContain("'shell' is revoked")
+    expect((await host.ctx.tools.execute(call(second.agent, 's3-other'))).isError).not.toBe(true)
   })
 })
