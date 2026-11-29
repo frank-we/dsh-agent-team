@@ -255,7 +255,7 @@ export class ProfileApplications implements AgentTeamProfileApplications {
       : deriveApplicationVerdict(record.revisionId, record.fields, record.pendingReason)
     return Object.freeze({
       key: Object.freeze({ memberId: record.key.memberId, workspaceId: record.key.workspaceId }),
-      desired: Object.freeze({ revisionId: record.revisionId, source: record.source }),
+      desired: Object.freeze(this.desired.desiredFor(record.key)),
       application,
       fields: record.fields,
     })

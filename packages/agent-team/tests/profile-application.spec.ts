@@ -1,4 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import Storage from '@deepseek-ai/dsh-storage'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import AgentTeam from '../src/index.ts'
+import * as agentTeamInvariant from '../src/invariant.ts'
+import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { ProfileApplications, admitDispatch, captureFrom, profileInstallerFrom } from '../src/profile/profile-application.ts'
@@ -391,4 +399,92 @@ describe('profile install readings', () => {
     const drifted = profileInstallerFrom(readings({ skillSelection: () => ['memory'] }))
     expect(drifted.skills(context, skills)).toMatchObject({ state: 'failed' })
   })
+
+  it('reports the desired that is current now while keeping the revision actually applied', async () => {
+    // The port moves after the apply: desired must follow it, while the application still names the
+    // revision the address really installed. One value cannot answer both questions.
+    let current: AgentTeamProfileRevisionId = revisionId
+    const moving: AgentTeamProfileDesiredPort = {
+      desiredFor: () => ({ revisionId: current, source: 'durable' as const }),
+    }
+    const applications = new ProfileApplications(moving, installer())
+    const agent = agentOf('mover')
+    const applied = await applications.apply(captureOf(alpha, agent), effectiveOf(baseConfig))
+    expect(applied.desired.revisionId).toBe(revisionId)
+    expect(applied.application).toMatchObject({ kind: 'applied', revisionId })
+
+    const moved = 'profile-revision:r3' as AgentTeamProfileRevisionId
+    current = moved
+    const after = applications.read({ memberId, workspaceId: alpha }, agent)
+    expect(after.desired.revisionId).toBe(moved)
+    // The address still runs the revision it installed; saying otherwise would claim an effect
+    // this address never had.
+    expect(after.application).toMatchObject({ kind: 'applied', revisionId })
+  })
+
+  it('names the one field that failed and still reports the fields that did install', async () => {
+    const applications = new ProfileApplications(desiredPort(), installer({
+      tools: () => ({ state: 'failed', detail: 'registry refused the wrapper' }),
+    }))
+    const actual = await applications.apply(captureOf(alpha, agentOf('partial')), effectiveOf(baseConfig))
+    expect(actual.application).toMatchObject({ kind: 'failed', code: 'capability-apply-failed' })
+    const states = Object.fromEntries(actual.fields.map(field => [field.field, field.state]))
+    expect(states.tools).toBe('failed')
+    // A blanket failure would hide which field is the problem and would also deny the ones that
+    // did install: both are things the reader needs in order to act.
+    for (const installed of ['model', 'skills', 'preset']) expect(states[installed]).toBe('applied')
+    expect(actual.application.kind === 'failed' ? actual.application.detail : '').toContain('tools')
+  })
 })
+
+const harnessCleanups: Array<() => Promise<void>> = []
+afterEach(async () => { await Promise.all(harnessCleanups.splice(0).map(cleanup => cleanup())) })
+
+async function plainHarness(): Promise<{ readonly ctx: Context }> {
+  const ctx = new Context()
+  await ctx.plugin(Storage)
+  ctx.storage.backend.register('memory', new MemoryStorageBackend(new MemoryMediaPool()))
+  const facility = new DomainFacility(ctx, { backend: 'memory', routes: {} })
+  ctx.storage.mount('domain', facility)
+  ctx.provide('storageDomain', facility)
+  ctx.provide('workspaceRegistry', {
+    get: (id: WorkspaceId) => id === alpha ? { id, path: process.cwd(), attachSession: async () => {}, archiveSession: async () => {} } : undefined,
+    list: () => [{ id: alpha, path: process.cwd() }],
+    archiveSession: async () => {},
+  })
+  ctx.provide('agents', {
+    create: async () => { throw new Error('unused') },
+    resume: async () => { throw new Error('unused') },
+    currentInitiator: () => undefined,
+  })
+  ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'mock', model: 'mock' }) })
+  provideAgentPresetStub(ctx)
+  ctx.provide('tools', { schemas: () => [] })
+  ctx.provide('sessionPersistence', { list: async () => [], stat: async () => undefined })
+  provideQuietTokenMeter(ctx)
+  await ctx.plugin(agentTeamInvariant)
+  await ctx.plugin(SessionProjectionRegistry)
+  provideLoaderStub(ctx)
+  const fiber = await ctx.plugin(AgentTeam)
+  harnessCleanups.push(async () => { await fiber.dispose(); await facility.closeAll() })
+  return { ctx }
+}
+
+describe('profile actual over the typed boundary', () => {
+  // The Remote answers a question about one address, so its authorization is part of the answer:
+  // a request naming a Workspace this Member has no address in must not be served from another one.
+  const beta = 'workspace:beta' as WorkspaceId
+
+  it('refuses a Workspace this Member has no address in, before it tries to answer', async () => {
+    const { ctx } = await plainHarness()
+    // The gate must answer independently of the domain: a foreign Workspace is refused even when
+    // the Member has no Profile fact to serve, so the two answers cannot be confused for each other.
+    expect(() => ctx.agentTeam.memberProfileActualForClient({ memberId, workspaceId: beta }))
+      .toThrow(/unknown Workspace/i)
+    // The same request against a Workspace that exists gets past the gate and stops later, on the
+    // domain fact — which is a different error, and the only one this address can honestly give.
+    expect(() => ctx.agentTeam.memberProfileActualForClient({ memberId, workspaceId: alpha }))
+      .toThrow(/Profile fact/i)
+  })
+})
+
