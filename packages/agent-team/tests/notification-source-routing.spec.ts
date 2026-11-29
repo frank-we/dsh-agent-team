@@ -20,6 +20,7 @@ import { agentTeamHumanActor } from '../src/ledger.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-boot.ts'
 import type { MemberBootResult } from './helpers/member-boot.ts'
 import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
+import { attemptsOf, deliveryOf } from './helpers/notification-actual.ts'
 import type { AgentTeamProjectRef } from '../src/types.ts'
 
 const boots: MemberBootResult[] = []
@@ -99,9 +100,11 @@ async function world() {
       .find(item => item.thread.threadRef === sent.threadRef)?.directCount
 
   const binding = () => ledger.executionBindingOf(memberId, harness.workspaceId)
+  // The same two facts through the Module's own record for this exact address.
+  // `read` answers for the (key, Agent) pair, so the helper resolves both.
   const counters = () => structuredClone({
-    attempts: team['deliveryAttempts'].get(memberId),
-    coverage: team['inboxNoticeDeliveries'].get(memberId),
+    attempts: attemptsOf(team, memberId),
+    coverage: deliveryOf(team, memberId),
   })
   return {
     harness, team, ledger, host, adapter, origin, memberId, beta, alphaRef, betaRef,
