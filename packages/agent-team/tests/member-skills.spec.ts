@@ -235,6 +235,25 @@ describe('Agent Team member-private skills', () => {
     expect(mount?.selection()).toBeUndefined()
   })
 
+  it('answers a key only through its own scope, not through a sibling Member', async () => {
+    const { ctx, workspaceId } = await memberSkillsHarness()
+    const owner = await addMember(ctx, workspaceId, 'scoped')
+    const sibling = await addMember(ctx, workspaceId, 'outside')
+    const ownerAgent = liveAgent(ctx, owner.sessionId)
+    const siblingAgent = liveAgent(ctx, sibling.sessionId)
+    await ctx.agentTeam.updateMember({
+      requestId: requestId('scoped-allow'), memberId: owner.memberId, handle: 'scoped', description: 'Skills member',
+      capabilities: { skills: { allow: ['alpha'] } },
+    })
+    const key = { memberId: owner.memberId, workspaceId }
+    const runtime = ctx.agentTeam['memberRuntime'] as unknown as {
+      skillSelectionOf(k: typeof key, agent: Agent): readonly string[] | undefined
+    }
+    expect(runtime.skillSelectionOf(key, ownerAgent)).toEqual(['alpha'])
+    // Same key, foreign scope: the address record is not the sibling's to read.
+    expect(runtime.skillSelectionOf(key, siblingAgent)).toBeUndefined()
+  })
+
   it('provisions skills/ on activation and removes it with the Member', async () => {
     const { ctx, workspaceId } = await memberSkillsHarness()
     const member = await addMember(ctx, workspaceId, 'shortlived')
