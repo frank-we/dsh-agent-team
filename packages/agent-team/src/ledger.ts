@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -189,6 +190,7 @@ import type {
   AgentTeamUpdateProjectResult,
   AgentTeamUpdateMemberRequest,
   AgentTeamMemberModelTargetSubmittedOperation,
+  AgentTeamMemberDesiredProfileProjection,
   AgentTeamMemberManagementGrantedOperation,
   AgentTeamMemberManagementRevokedOperation,
   AgentTeamMemberManagedModelUpdatedOperation,
@@ -840,6 +842,15 @@ function freezeCapabilities(capabilities: AgentTeamMemberCapabilities | undefine
   }
 }
 
+function memberWithProjection(prior: AgentTeamAgentMember, projection: AgentTeamMemberDesiredProfileProjection): AgentTeamAgentMember {
+  const { model: _priorModel, capabilities: _priorCapabilities, ...priorWithoutOverlays } = prior
+  return Object.freeze({
+    ...priorWithoutOverlays,
+    ...(projection.model === null ? {} : { model: Object.freeze({ ...projection.model }) }),
+    ...freezeCapabilities(projection.capabilities),
+  })
+}
+
 /** The model target a Member record carries: its durable selection, or `null` for Host-default inheritance. */
 function modelTargetOf(member: AgentTeamAgentMember): AgentTeamMemberModelIntent {
   return member.model ?? null
@@ -1431,11 +1442,16 @@ export class AgentTeamLedger {
         return this.committed({ kind: 'unchanged' as const, desired: prior })
       }
       const adoption = this.state.agentProfiles.has(personalId as AgentTeamProfileId) ? undefined : this.legacyAdoptionFor(member)
+      const base = this.operationBase(request, this.nextSequence())
       const desired = this.mintDesired(request.memberId, request.revisionId, prior)
       const operation = Object.freeze({
-        ...this.operationBase(request, this.nextSequence()),
+        ...base,
         kind: 'team/member-desired-profile-set' as const,
-        data: Object.freeze({ desired, ...(adoption === undefined ? {} : { adoption }) }),
+        data: Object.freeze({
+          desired,
+          projection: this.desiredProfileProjection(member, source, base.operationId),
+          ...(adoption === undefined ? {} : { adoption }),
+        }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -1507,6 +1523,31 @@ export class AgentTeamLedger {
     return Object.freeze({
       ...priorWithoutModel,
       ...(model === null ? {} : { model: Object.freeze({ ...model }) }),
+    })
+  }
+
+  private desiredProfileProjection(member: AgentTeamAgentMember, revision: AgentTeamProfileRevision, operationId: AgentTeamOperationId): AgentTeamMemberDesiredProfileProjection {
+    const config = revision.config
+    const model: AgentTeamMemberModelIntent = config.model.kind === 'inherit-host-default' ? null : Object.freeze({
+      provider: config.model.provider,
+      model: config.model.model,
+      ...(config.model.reasoningEffort === undefined ? {} : { reasoningEffort: config.model.reasoningEffort as ReasoningEffortId }),
+    })
+    const skills = config.skills.kind === 'unrestricted' ? undefined : Object.freeze({ allow: Object.freeze([...config.skills.allow]) })
+    const priorTools = member.capabilities?.tools
+    const tools = priorTools === undefined ? undefined : Object.freeze({ allow: Object.freeze([...(priorTools.allow ?? [])]) })
+    const named = config.tools.kind === 'unrestricted' ? undefined : config.tools.allow
+    const toolsAgree = named === undefined || isDeepStrictEqual([...named].sort(), [...(priorTools?.allow ?? [])].sort())
+    const changed = !isDeepStrictEqual(modelTargetOf(member), model)
+    const receipt = changed ? modelTargetReceiptOf(operationId) : this.state.modelTargetReceipts.get(member.memberId)
+    return Object.freeze({
+      model,
+      ...(tools === undefined && skills === undefined
+        ? {}
+        : { capabilities: Object.freeze({ ...(tools === undefined ? {} : { tools }), ...(skills === undefined ? {} : { skills }) }) }),
+      targetVersion: ((this.state.modelTargetVersions.get(member.memberId) ?? 0) + (changed ? 1 : 0)) as AgentTeamTargetVersion,
+      tools: toolsAgree ? 'unchanged' : 'held-by-tool-selection',
+      ...(receipt === undefined ? {} : { receipt }),
     })
   }
 
@@ -6565,12 +6606,20 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-desired-profile-set') {
-      const { desired, adoption } = operation.data
+      const { desired, adoption, projection } = operation.data
       if (adoption !== undefined) {
         target.agentProfiles.set(adoption.profile.profileId, adoption.profile)
         target.agentProfileRevisions.set(adoption.revision.revisionId, adoption.revision)
       }
       target.desiredProfiles.set(desired.memberId, desired)
+      if (projection !== undefined) {
+        const member = target.members.get(desired.memberId)
+        if (member === undefined) throw new Error(`a desired-profile projection names Agent Member '${desired.memberId}', which this ledger has no row for`)
+        target.members.set(desired.memberId, memberWithProjection(member, projection))
+        target.modelTargetVersions.set(desired.memberId, projection.targetVersion)
+        if (projection.receipt === undefined) target.modelTargetReceipts.delete(desired.memberId)
+        else target.modelTargetReceipts.set(desired.memberId, projection.receipt)
+      }
       return
     }
     if (operation.kind === 'team/member-profile-adopted') {
