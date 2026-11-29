@@ -16,6 +16,8 @@ class WindowAdapter extends LlmAdapter {
   readonly summaries: GenerateOptions[] = []
   outputLimit = 128_000
   summary = 'Durable checkpoint: continue the requested work.'
+  /** When set, a compaction request ends this way instead of producing a summary. */
+  summaryFinish: 'max-tokens' | undefined
 
   override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     return Promise.resolve({ provider, id: model, name: model,
@@ -28,6 +30,10 @@ class WindowAdapter extends LlmAdapter {
     else this.requests.push(options)
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'block-end', index: 0, block: { type: 'text', text: summarizing ? this.summary : 'Acknowledged.' } }
+    if (summarizing && this.summaryFinish === 'max-tokens') {
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+      return
+    }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
@@ -91,6 +97,19 @@ describe('a compaction summary must fit the route it is sent on', () => {
     for (let turn = 0; turn < 6; turn += 1) await send(agent, 1_500)
     expect(adapter.summaries).toHaveLength(0)
     expect(agent.inbox.nextTurn.length).toBeGreaterThan(0)
+    expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
+  })
+
+  it('keeps the original surface when the summary truncates instead of replacing it', async () => {
+    const { agent, adapter } = await fixture('large', { enabled: true, tokens: 100_000 })
+    await send(agent, 70_000)
+    adapter.summaryFinish = 'max-tokens'
+    await send(agent, 40_000)
+    const checkpoints = agent.session.snapshotEvents().filter(event => event.type === 'user/message'
+      && JSON.stringify(event.data.content).includes('compacted-summary'))
+    expect(checkpoints).toHaveLength(0)
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'compaction/end')
+      .every(event => event.data.error !== undefined)).toBe(true)
     expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
   })
 
