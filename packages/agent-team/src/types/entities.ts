@@ -212,10 +212,19 @@ export interface AgentTeamClientMemberSession {
 }
 
 /** Browser-safe lifecycle projection. */
+export interface AgentTeamClientExecutionStatus {
+  readonly workspaceId: WorkspaceId
+  readonly started: boolean
+  readonly availability: 'not-started' | 'active' | 'suspended' | 'retired' | 'unavailable'
+  readonly presence: 'available' | 'working' | 'error' | 'unavailable'
+  readonly diagnostic?: AgentTeamMemberDiagnostic
+}
+
 export interface AgentTeamClientMemberStatus extends Omit<AgentTeamAgentMemberStatus, 'member'> {
   readonly member: AgentTeamClientMember
   readonly workspaceIds: readonly WorkspaceId[]
   readonly sessions: readonly AgentTeamClientMemberSession[]
+  readonly execution?: AgentTeamClientExecutionStatus
 }
 
 /** Human roster: omit Workspace to select from the global Member catalog. */

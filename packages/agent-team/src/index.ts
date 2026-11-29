@@ -58,6 +58,7 @@ import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset
 import { ToolSourcePool } from './tool-source-pool.ts'
 import { WorkspaceExecutionOwners, type WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import { ExecutionDiagnostics, type ExecutionDiagnosticSlots } from './execution-diagnostics.ts'
+import { projectWorkspaceExecution } from './workspace-execution-status.ts'
 import { TEAM_TOOL_SOURCE_ROWS } from './tool-source-rows.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
 import { HostMemoryDelegation, createHostMemoryQualification } from './memory-host/delegation.ts'
@@ -148,6 +149,7 @@ import type {
   AgentTeamControlReadResult,
   AgentTeamClaimResult,
   AgentTeamClientMemberSession,
+  AgentTeamClientExecutionStatus,
   AgentTeamClientMemberStatus,
   AgentTeamAttachmentId,
   AgentTeamModelSelection,
@@ -1586,8 +1588,41 @@ export default class AgentTeam extends TypertRemoteService {
       .filter(status => request.workspaceId === undefined || ledger.participatesIn(status.member.memberId, request.workspaceId))
       .map(({ member: { privateMemoryPath: _privateMemoryPath, ...member }, ...status }) => {
         const workspaceIds = ledger.workspacesOf(member.memberId)
-        return Object.freeze({ ...status, member: Object.freeze(member), workspaceIds, sessions: this.memberSessionsOf(member.memberId, workspaceIds) })
+        const execution = request.workspaceId === undefined ? undefined : this.executionStatusFor(member.memberId, request.workspaceId)
+        return Object.freeze({
+          ...status,
+          member: Object.freeze(member),
+          workspaceIds,
+          sessions: this.memberSessionsOf(member.memberId, workspaceIds),
+          ...(execution === undefined ? {} : { execution }),
+        })
       })
+  }
+
+  private executionStatusFor(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): AgentTeamClientExecutionStatus {
+    const key: WorkspaceExecutionKey = { memberId, workspaceId }
+    const ledger = this.requireLedger()
+    const binding = ledger.executionBindingOf(memberId, workspaceId)
+    const actual = this.actualExecutionAgentAt(key)
+    const held = this.executionOwners.lookup(key)?.handle
+    return projectWorkspaceExecution({
+      workspaceId,
+      memberState: ledger.getMember(memberId)?.state ?? 'inactive',
+      binding,
+      actualStatus: actual?.status,
+      rollover: binding?.state === 'active' && actual === undefined && held !== undefined && held.agent.session.id !== binding.currentSessionId,
+      diagnostics: this.diagnostics.read(key),
+      noticeStop: this.noticeStopTextOf(key),
+    })
+  }
+
+  private noticeStopTextOf(key: WorkspaceExecutionKey): string | undefined {
+    const stop = this.notifications.read(key, this.executionOwners.lookup(key)?.handle.agent)?.stop
+    if (stop === undefined) return undefined
+    const text = (Object.entries(stop.stages) as Array<[NotificationStopStage, NotificationStopStageDetail | undefined]>)
+      .filter(([, detail]) => detail !== undefined)
+      .map(([stage, detail]) => `${stage}: ${detail!.detail}`).join(' | ')
+    return text === '' ? undefined : text
   }
 
   private memberSessionsOf(memberId: AgentTeamMemberId, workspaceIds: readonly WorkspaceId[]): readonly AgentTeamClientMemberSession[] {
@@ -2194,6 +2229,20 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private actualExecutionAgent(key: WorkspaceExecutionKey): Agent | undefined {
     const handle = this.executionHandleFor(key)
+    if (handle === undefined || this.retiringAgents.has(handle.agent)) return undefined
+    if (this.requireLedger().getMember(key.memberId)?.state !== 'enabled') return undefined
+    try {
+      handle.agent.ctx.fiber.assertActive()
+    } catch {
+      return undefined
+    }
+    return this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, handle.agent.session.id) === undefined
+      ? undefined
+      : handle.agent
+  }
+
+  private actualExecutionAgentAt(key: WorkspaceExecutionKey): Agent | undefined {
+    const handle = this.executionOwners.lookup(key)?.handle
     if (handle === undefined || this.retiringAgents.has(handle.agent)) return undefined
     if (this.requireLedger().getMember(key.memberId)?.state !== 'enabled') return undefined
     try {

@@ -3,16 +3,19 @@ import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AgentTeamClientMemberStatus } from '@contexera/dsh-agent-team/types'
 import type { TeamSidebarProps } from './slots.ts'
 import { memberHue } from './team-formatters.ts'
-import { presenceDotState, presenceLabel } from './TeamPresenceDot.tsx'
+import { presenceDotState, presenceLabel, type PresenceFacts } from './TeamPresenceDot.tsx'
 import { TeamStateDot } from './TeamStateDot.tsx'
 import css from './sidebar.module.css'
 
-export function TeamMemberAvatar({ status, t }: {
+export function TeamMemberAvatar({ status, presence, t }: {
   readonly status: AgentTeamClientMemberStatus
+  /** The reading Workspace's own presence facts; absent only where the surface has no address to speak from. */
+  readonly presence?: PresenceFacts | undefined
   readonly t: TeamSidebarProps['t']
 }) {
-  const label = presenceLabel(status, t)
-  const state = presenceDotState(status.presence)
+  const facts = presence ?? status
+  const label = presenceLabel(facts, t)
+  const state = presenceDotState(facts.presence)
   return (
     <Tooltip label={label} delayMs={300}>
       <span

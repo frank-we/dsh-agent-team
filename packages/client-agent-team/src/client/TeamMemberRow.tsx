@@ -2,6 +2,7 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AgentTeamClientMemberStatus } from '@contexera/dsh-agent-team/types'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamMemberAvatar } from './TeamMemberAvatar.tsx'
+import type { PresenceFacts } from './TeamPresenceDot.tsx'
 import css from './member-row.module.css'
 
 export interface TeamMemberAction {
@@ -16,8 +17,10 @@ export interface TeamMemberAction {
  * The one place a Member's identity is drawn, so identity, tone and truncation cannot drift between surfaces. A fragment, not a
  * row: each surface owns its row element and grid and places this in the first two tracks. The handle spelling is the surface's call.
  */
-export function TeamMemberIdentity({ status, name, className, note, t }: {
+export function TeamMemberIdentity({ status, presence, name, className, note, t }: {
   readonly status: AgentTeamClientMemberStatus
+  /** The reading Workspace's own presence facts, so the dot and the label describe the address this row draws. */
+  readonly presence?: PresenceFacts | undefined
   readonly name?: string | undefined
   readonly className?: string | undefined
   /**
@@ -29,7 +32,7 @@ export function TeamMemberIdentity({ status, name, className, note, t }: {
   readonly t: TeamSidebarProps['t']
 }) {
   return <>
-    <TeamMemberAvatar status={status} t={t} />
+    <TeamMemberAvatar status={status} {...(presence === undefined ? {} : { presence })} t={t} />
     <span className={className === undefined ? css.copy : `${css.copy} ${className}`}>
       <strong>{name ?? `@${status.member.handle.replace(/^@/, '')}`}</strong>
       <small>{status.member.description}</small>

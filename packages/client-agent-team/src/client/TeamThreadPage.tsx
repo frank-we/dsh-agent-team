@@ -17,6 +17,7 @@ import type { TeamConversationProps } from './slots.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import { TeamComposer } from './TeamComposer.tsx'
 import { diagnosticText, TeamPresenceDot } from './TeamPresenceDot.tsx'
+import { memberExecutionView } from './memberExecution.ts'
 import { TeamMessage } from './TeamMessage.tsx'
 import { firstSentence, formatActivity, formatRiskClass, formatTaskStatus, plainGist, taskStatusDot } from './team-formatters.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
@@ -588,7 +589,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
       {risks.length > 0 && <section className={threadCss.riskSection} aria-label={t('runtimeRisk')}>
         <h2>{t('runtimeRisk')}</h2>
         {risks.map(({ claim, status, label, sentenceKey, reason, full }) => <p className={threadCss.riskRow} key={claim.claimRef}>
-          <TeamPresenceDot status={status} t={t} />
+          <TeamPresenceDot status={memberExecutionView(status, workspaceId)} t={t} />
           <span title={full}><strong className={threadCss.riskClass}>{label}</strong> · {t(sentenceKey, { member: status.member.handle })} — {reason}</span>
         </p>)}
       </section>}

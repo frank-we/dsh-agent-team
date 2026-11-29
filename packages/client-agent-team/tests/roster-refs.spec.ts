@@ -38,6 +38,13 @@ function status(memberId: string, handle: string, availability: AgentTeamClientM
     presence: 'available',
     workspaceIds: [workspaceId],
     sessions: [{ workspaceId, sessionId: `session-${handle}` as unknown as SessionId, state: 'active', started: true }],
+    // A Workspace read answers with the address's own projection; the chip reads openability from it.
+    execution: {
+      workspaceId,
+      started: true,
+      availability: availability === 'active' ? 'active' : 'unavailable',
+      presence: 'available',
+    },
   }
 }
 
@@ -99,19 +106,22 @@ describe('rosterMember', () => {
   it('opens the Session of the Workspace being read, never another Workspace\u2019s', () => {
     const beta = 'workspace:00000000-0000-4000-8000-0000000000bb' as WorkspaceId
     const memberId = 'member:6e8a5b10-df16-4ec0-943a-63738010953f' as AgentTeamMemberId
+    const inAlpha = status(memberId, 'tars', 'active')
     const spanning = [{
-      ...status(memberId, 'tars', 'active'),
+      ...inAlpha,
       workspaceIds: [workspaceId, beta],
       sessions: [
         { workspaceId, sessionId: 'session-tars-in-alpha' as unknown as SessionId, state: 'active' as const, started: true },
         { workspaceId: beta, sessionId: 'session-tars-in-beta' as unknown as SessionId, state: 'active' as const, started: true },
       ],
     }]
+    // The same Member read in each address carries that address's projection, as the Host answers it.
+    const readIn = (workspace: WorkspaceId) => [{ ...spanning[0]!, execution: { ...inAlpha.execution!, workspaceId: workspace } }]
     // Each Workspace's body links to its own conversation.
-    expect(rosterMember(spanning, humanMemberId, 'Human', memberId, workspaceId)?.sessionId).toBe('session-tars-in-alpha')
-    expect(rosterMember(spanning, humanMemberId, 'Human', memberId, beta)?.sessionId).toBe('session-tars-in-beta')
+    expect(rosterMember(readIn(workspaceId), humanMemberId, 'Human', memberId, workspaceId)?.sessionId).toBe('session-tars-in-alpha')
+    expect(rosterMember(readIn(beta), humanMemberId, 'Human', memberId, beta)?.sessionId).toBe('session-tars-in-beta')
     // A Workspace with no Session keeps the chip as plain text instead of linking into another Workspace.
-    const alphaOnly = [{ ...spanning[0]!, sessions: spanning[0]!.sessions.slice(0, 1) }]
+    const alphaOnly = [{ ...readIn(beta)[0]!, sessions: spanning[0]!.sessions.slice(0, 1) }]
     expect(rosterMember(alphaOnly, humanMemberId, 'Human', memberId, beta)).toEqual({
       memberId, handle: 'tars', openable: false,
     })

@@ -12,6 +12,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlusOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamPresenceDot } from './TeamPresenceDot.tsx'
+import { memberExecutionView } from './memberExecution.ts'
 import { MultiMenuField } from './multi-menu-field.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
 import { moveSidebarItem, useSidebarOrder } from './sidebar-order.ts'
@@ -200,7 +201,7 @@ export function TeamProjectsPanel(props: TeamProjectsPanelProps) {
                 id: status.member.memberId,
                 label: status.member.handle,
                 ...(status.presence === 'unavailable' ? { disabled: true, hint: t('memberUnavailableReason') } : {}),
-                icon: <TeamPresenceDot status={status} t={t} />,
+                icon: <TeamPresenceDot status={memberExecutionView(status, workspaceId)} t={t} />,
               })),
             ]}
             selected={[...selected]}

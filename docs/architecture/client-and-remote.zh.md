@@ -76,6 +76,7 @@ UI work 的边界如下：
 
   Agent Inbox 仍由 Host 持有，并通过 `team_inbox` 提供。
 - Member 工具编辑器通过生成的 Remote 直接调用 `memberToolOptions` 和 `submitMemberToolSelection`，不进入 query 缓存：选择 token 属于当前 Host 实例。Workspace 变更通知触发重读；token 与再确认意图只留在对话框草稿，不进浏览器持久存储。授权见 [Host authority](host-authority.zh.md#member-capabilities-与-skills)，交互见[组件合同](../frontend-design/components.zh.md#member-工具编辑器)。
+- 指定 Workspace 的 roster 读取为每个 Member 带上该地址的 `execution`；全局目录读取不带它，保留 Member 的 origin aggregate。Client 只在一个共享 view helper 里合成两者，Agent 行与引用 chip 共用：Member 自身 lifecycle state 决定身份与全局动作，该地址的投影决定状态点、失败行与它的 Session 能否打开，而指向另一个 Workspace 的投影按「本址没有答案」处理，不回退到 aggregate。因此打开与恢复发送正在绘制的 Workspace，换代只在 seat 所属地址自报 active 后跟随一次。
 - Sidebar row order（Projects/Agents）是每个 browser 的 Human presentation preference，保存在 `localStorage`。加载时折叠到 Remote default order 上。保留的 refs 保持顺序，移除的 refs 丢弃，新的 refs 追加。它从不成为 ledger fact。Whole-row native drag 复用 Harness list interaction model。它是 Team-owned rows 唯一的重排控件。
 - 嵌入的 Team Member Session 使用未修改的 shipped composer。Team 不注册任何成员会话的 composer 表面。它不接管 seat，没有 trigger sources，没有 dock 提示条。rc.1 把 trigger-menu overlay 移进了 `conversation.composer.bar` 的 children。接管者会一并继承渲染义务，并使 overlay 悬空。Team 自有的命令/成员引用入口相对 shipped 词汇表不再有不可替代的价值，因此一并移除。普通会话与 Member Session 共享同一 composer 与词汇表。
 - 有对应能力时复用 public Harness primitives 和 `--dsw-*` theme tokens。
