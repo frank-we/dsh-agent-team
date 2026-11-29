@@ -131,6 +131,7 @@ describe('profile dispatch axis', () => {
     expect(profileDispatchAxisOf('team_dm')).toBeUndefined()
     expect(profileDispatchAxisOf('terminal')).toBeUndefined()
     expect(profileDispatchAxisOf('working_directory')).toBeUndefined()
+    expect(profileDispatchAxisOf('run_code')).toBeUndefined()
   })
 })
 
