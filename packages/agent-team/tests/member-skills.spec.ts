@@ -226,7 +226,10 @@ describe('Agent Team member-private skills', () => {
     expect(mount?.selection()).toEqual(['alpha'])
     mount?.swap(['beta'])
     expect(mount?.selection()).toEqual(['beta'])
-    mount?.selection()?.push('gamma')
+    // A copied probe would pass even when `selection()` hands out the live
+    // array, so the readonly view is widened instead of copied.
+    const probe = mount?.selection() as string[] | undefined
+    probe?.push('gamma')
     expect(mount?.selection()).toEqual(['beta'])
     mount?.dispose()
     expect(mount?.selection()).toBeUndefined()
