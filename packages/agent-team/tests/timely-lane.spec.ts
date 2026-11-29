@@ -8,6 +8,7 @@ import { cleanups, GatedAdapter, realHarness, ScriptedAdapter, textResponse, req
 import type { AgentTeamMemberId, AgentTeamProjectRef, AgentTeamRequestId } from '../src/types.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
+import { deliveryOf } from './helpers/notification-actual.ts'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -365,7 +366,7 @@ describe('timely classification journeys', () => {
     if (ordinary.kind !== 'committed') throw new Error('ordinary reply failed')
     // Running Member, mid-turn: nothing is queued and no lane delivery state
     // exists — armed is deferred intent, never a covered answer.
-    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary).toBeUndefined()
+    expect(deliveryOf(ctx.agentTeam, memberId)?.ordinary).toBeUndefined()
     expect(ordinaryArmedSince(ctx.agentTeam, memberId, workspaceId)).toBeDefined()
     const mention = await ctx.agentTeam.reply({ requestId: requestId('mention'), workspaceId,
       threadRef: started.thread.threadRef, body: `@builder the mirror signed the wrong artifact`, baseRevision: ordinary.thread.revision })
@@ -388,7 +389,7 @@ describe('timely classification journeys', () => {
     const rederived = JSON.stringify(adapter.requests[2]!.messages)
     expect(rederived).toContain(`Thread ${started.thread.threadRef}: 1 unread update`)
     expect(rederived).toContain('"lane":"ordinary"')
-    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary?.attempt).toBe(1)
+    expect(deliveryOf(ctx.agentTeam, memberId)?.ordinary?.attempt).toBe(1)
   })
 
   it('binds the delivery contract onto the notice surface for recovery rederivation (T16)', async () => {
@@ -440,6 +441,11 @@ describe('the pending-notice race over a scripted inbox', () => {
       inbox,
       steer: wake,
       followup: wake,
+      // The notification owner qualification reads the Agent's own fiber to ask
+      // whether its scope still runs; a hand-written Agent without one throws
+      // there, and the owner is refused — a fixture gap that looks exactly like
+      // a closed delivery gate. This seam is alive by construction.
+      ctx: { fiber: { assertActive: () => {} } },
     } as unknown as Agent
     return { agent, calls, inbox }
   }
@@ -468,7 +474,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     expect(JSON.stringify(seam.calls[1])).toContain('FIRST-FACT')
     expect(JSON.stringify(seam.calls[1])).toContain('SECOND-FACT')
     // The lane's attempt rose over the same Member, never a second operation.
-    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(member.memberId)?.timely?.attempt).toBe(2)
+    expect(deliveryOf(ctx.agentTeam, member.memberId)?.timely?.attempt).toBe(2)
     expect(ctx.agentTeam.validateLedger()).toBeUndefined()
   })
 
@@ -507,8 +513,8 @@ describe('the pending-notice race over a scripted inbox', () => {
     expect(JSON.stringify(seam.calls[1])).toContain('SECOND-FACT')
     expect(seam.inbox.nextStep.some(message => message.id === claimed.id)).toBe(false)
     // The claimed ordinary lane keeps its coverage; the timely lane delivered once.
-    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(member.memberId)?.ordinary?.covered).not.toBe('')
-    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(member.memberId)?.timely?.attempt).toBe(1)
+    expect(deliveryOf(ctx.agentTeam, member.memberId)?.ordinary?.covered).not.toBe('')
+    expect(deliveryOf(ctx.agentTeam, member.memberId)?.timely?.attempt).toBe(1)
     expect(ctx.agentTeam.validateLedger()).toBeUndefined()
   })
 
@@ -541,7 +547,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     expect(adapter.requests).toHaveLength(1)
     expect(queuedNotices()).toBe(noticesBeforeStorm)
     expect(ordinaryArmedSince(ctx.agentTeam, memberId, workspaceId)).toBeDefined()
-    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary).toBeUndefined()
+    expect(deliveryOf(ctx.agentTeam, memberId)?.ordinary).toBeUndefined()
 
     // One timely mention rides the same storm thread: it delivers at the next
     // pre-step without carrying any ordinary route or count from the storm.
@@ -566,7 +572,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     expect(releaseRequest).toContain('Team Inbox has unread work')
     expect(releaseRequest).toContain(`Thread ${started.thread.threadRef}: 1000 unread updates`)
     expect(releaseRequest).toContain('"lane":"ordinary"')
-    expect(ctx.agentTeam['inboxNoticeDeliveries'].get(memberId)?.ordinary?.attempt).toBe(1)
+    expect(deliveryOf(ctx.agentTeam, memberId)?.ordinary?.attempt).toBe(1)
     // The storm's durable unread debt survived intact for the Member's own
     // read: the 1,000 storm updates plus the two mentions stay unread there.
     expect(ctx.agentTeam.inboxForAgent(agent, { workspaceId }).items

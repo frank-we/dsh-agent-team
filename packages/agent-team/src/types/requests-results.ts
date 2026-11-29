@@ -1,3 +1,12 @@
+import type {
+  AgentTeamAgentProfile,
+  AgentTeamMemberDesiredProfile,
+  AgentTeamMemberDesiredProfileRejection,
+  AgentTeamMemberProfileRejection,
+  AgentTeamProfileId,
+  AgentTeamProfileRevision,
+  AgentTeamProfileRevisionId,
+} from './profile.ts'
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
 import type { Branded } from "@deepseek-ai/dsh-brand"
 import type { AgentTeamToolCatalogChangeScope } from './tool-catalog-contract.ts'
@@ -1462,4 +1471,48 @@ export interface AgentTeamStatus {
   readonly humanMemberId: AgentTeamMemberId
   /** Validation rules version the ledger has adopted; Project owners exist from version 2. */
   readonly rulesVersion: number
+}
+
+export type AgentTeamAgentProfilesRequest = Record<string, never>
+
+export interface AgentTeamAgentProfilesResult {
+  readonly profiles: readonly AgentTeamAgentProfile[]
+}
+
+export interface AgentTeamAgentProfileRevisionsRequest {
+  readonly profileId: AgentTeamProfileId
+}
+
+export type AgentTeamAgentProfileRevisionsResult =
+  | { readonly kind: 'found'; readonly profile: AgentTeamAgentProfile; readonly revisions: readonly AgentTeamProfileRevision[] }
+  | { readonly kind: 'rejected'; readonly reason: 'profile-unavailable' | 'invalid-request' }
+
+export type AgentTeamMemberDesiredProfileSource = 'durable' | 'legacy-synthesis'
+
+export interface AgentTeamMemberDesiredProfileRequest {
+  readonly memberId: AgentTeamMemberId
+}
+
+export interface AgentTeamMemberDesiredProfileResult {
+  readonly source: AgentTeamMemberDesiredProfileSource
+  readonly revisionId: AgentTeamProfileRevisionId
+  readonly version?: number
+  readonly updatedAt?: string
+}
+
+export type AgentTeamSubmitMemberProfileWireResult =
+  | { readonly kind: 'accepted'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
+  | { readonly kind: 'conflict'; readonly profile: AgentTeamAgentProfile | null; readonly headVersion: number }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamMemberProfileRejection }
+
+export type AgentTeamSetMemberDesiredProfileWireResult =
+  | { readonly kind: 'accepted'; readonly desired: AgentTeamMemberDesiredProfile; readonly receipt: AgentTeamOperationReceipt }
+  | { readonly kind: 'unchanged'; readonly desired: AgentTeamMemberDesiredProfile }
+  | { readonly kind: 'conflict'; readonly desired: AgentTeamMemberDesiredProfile | null }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamMemberDesiredProfileRejection }
+
+export interface AgentTeamMemberProfileActualRequest {
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
 }

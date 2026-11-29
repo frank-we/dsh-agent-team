@@ -30,8 +30,53 @@ import type {
   AgentTeamManagementGrant,
   AgentTeamManagementGrantRef,
   AgentTeamManagedModelUpdateIntent,
+  AgentTeamMemberCapabilities,
+  AgentTeamMemberModelIntent,
+  AgentTeamTargetVersion,
 } from "./entities.ts"
 import type { AgentTeamWorkspaceExecutionBinding } from "./binding.ts"
+import type {
+  AgentTeamAgentProfile,
+  AgentTeamMemberDesiredProfile,
+  AgentTeamProfileRevision,
+} from "./profile.ts"
+
+export interface AgentTeamProfileCreatedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/agent-profile-created'
+  readonly data: { readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
+}
+
+export interface AgentTeamProfileRevisedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/agent-profile-revised'
+  readonly data: { readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
+}
+
+export interface AgentTeamMemberDesiredProfileProjection {
+  readonly model: AgentTeamMemberModelIntent
+  readonly capabilities?: AgentTeamMemberCapabilities | undefined
+  readonly targetVersion: AgentTeamTargetVersion
+  readonly receipt?: AgentTeamReceiptRef | undefined
+  readonly tools: 'unchanged' | 'held-by-tool-selection'
+}
+
+export interface AgentTeamMemberDesiredProfileSetOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-desired-profile-set'
+  readonly data: {
+    readonly desired: AgentTeamMemberDesiredProfile
+    readonly adoption?: { readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
+    readonly projection?: AgentTeamMemberDesiredProfileProjection
+  }
+}
+
+export interface AgentTeamMemberProfileAdoptedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-profile-adopted'
+  readonly data: {
+    readonly profile: AgentTeamAgentProfile
+    readonly revision: AgentTeamProfileRevision
+    readonly desired: AgentTeamMemberDesiredProfile
+    readonly adoption?: { readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
+  }
+}
 
 /** The first durable operation in every Agent Team ledger. */
 export interface AgentTeamInitializedOperation extends AgentTeamOperationBase {
@@ -813,4 +858,8 @@ export type AgentTeamOperation =
   | AgentTeamReminderRaisedOperation
   | AgentTeamMemberRemovedOperation
   | AgentTeamDmSentOperation
+  | AgentTeamProfileCreatedOperation
+  | AgentTeamProfileRevisedOperation
+  | AgentTeamMemberDesiredProfileSetOperation
+  | AgentTeamMemberProfileAdoptedOperation
 

@@ -212,8 +212,10 @@ describe('profile revision refresh, same process only', () => {
     const revision = harness.ctx.agentTeam.profileRevisionOf(stored.memberId)
     expect(revision).toBeDefined()
     expect(revision!.config.preset).toBe(stored.presetId)
-    expect(revision!.config.model).toEqual(stored.model)
-    expect(revision!.config.skills).toEqual(stored.capabilities?.skills?.allow ?? [])
+    // The legacy projection pins the row's model and limits its allow-list; the old probe was
+    // written against the pre-three-state shape, so it unwraps the same facts.
+    expect(revision!.config.model).toEqual({ kind: 'pinned', ...stored.model })
+    expect(revision!.config.skills).toEqual({ kind: 'limited', allow: stored.capabilities?.skills?.allow ?? [] })
   })
 
   it('refreshes the revision after a model edit through updateMember', async () => {
@@ -226,7 +228,7 @@ describe('profile revision refresh, same process only', () => {
       model: { provider: 'mock', model: 'f6-switched' },
     })
     expect(memberRow(harness, member.memberId).member.model).toEqual({ provider: 'mock', model: 'f6-switched' })
-    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ provider: 'mock', model: 'f6-switched' })
+    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ kind: 'pinned', provider: 'mock', model: 'f6-switched' })
   })
 
   it('refreshes the revision when a submission outside updateMember moves the stored model', async () => {
@@ -239,7 +241,7 @@ describe('profile revision refresh, same process only', () => {
     const delegate = team as unknown as { delegateMemberModelSubmission(request: unknown, memberId: string): Promise<unknown> }
     await delegate.delegateMemberModelSubmission({ provider: 'mock', model: 'f6-legacy' }, member.memberId)
     expect(memberRow(harness, member.memberId).member.model).toEqual({ provider: 'mock', model: 'f6-legacy' })
-    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ provider: 'mock', model: 'f6-legacy' })
+    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ kind: 'pinned', provider: 'mock', model: 'f6-legacy' })
     // The edit-entry submission remote is the other writer of the same fact.
     const target = team.memberModelTarget({ memberId: member.memberId, workspaceId: member.workspaceId })
     await team.submitMemberModelTarget({
@@ -247,7 +249,7 @@ describe('profile revision refresh, same process only', () => {
       model: { provider: 'mock', model: 'f6-remote' }, expectedTargetVersion: target.targetVersion,
     })
     expect(memberRow(harness, member.memberId).member.model).toEqual({ provider: 'mock', model: 'f6-remote' })
-    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ provider: 'mock', model: 'f6-remote' })
+    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ kind: 'pinned', provider: 'mock', model: 'f6-remote' })
   })
 
   it('refreshes the revision after a capability edit', async () => {
@@ -266,7 +268,7 @@ describe('profile revision refresh, same process only', () => {
       capabilities: { skills: { allow: ['alpha'] } },
     })
     expect(memberRow(harness, member.memberId).member.capabilities?.skills?.allow).toEqual(['alpha'])
-    expect(team.profileRevisionOf(member.memberId)!.config.skills).toEqual(['alpha'])
+    expect(team.profileRevisionOf(member.memberId)!.config.skills).toEqual({ kind: 'limited', allow: ['alpha'] })
   })
 
   it('refreshes the revision when a suspended Member is edited', async () => {
@@ -283,6 +285,6 @@ describe('profile revision refresh, same process only', () => {
       model: { provider: 'mock', model: 'f6-suspended-model' },
     })
     expect(memberRow(harness, member.memberId).member.model).toEqual({ provider: 'mock', model: 'f6-suspended-model' })
-    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ provider: 'mock', model: 'f6-suspended-model' })
+    expect(team.profileRevisionOf(member.memberId)!.config.model).toEqual({ kind: 'pinned', provider: 'mock', model: 'f6-suspended-model' })
   })
 })

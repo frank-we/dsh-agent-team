@@ -10,6 +10,7 @@ export type * from "./types/binding.ts"
 export type * from "./types/errors.ts"
 export type * from "./types/memory.ts"
 export type * from "./types/profile.ts"
+export type * from "./types/profile-application.ts"
 export type * from "./types/task-context.ts"
 
 declare module '@deepseek-ai/dsh-typert-protocol' {

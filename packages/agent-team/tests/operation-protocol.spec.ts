@@ -68,6 +68,14 @@ import type {
   AgentTeamThreadReadReceipt,
   AgentTeamThreadRef,
 } from '../src/types.ts'
+import type {
+  AgentTeamAgentProfile,
+  AgentTeamAgentProfileConfig,
+  AgentTeamMemberDesiredProfile,
+  AgentTeamProfileId,
+  AgentTeamProfileRevision,
+  AgentTeamProfileRevisionId,
+} from '../src/types/profile.ts'
 
 type Op<K extends AgentTeamOperation['kind']> = Extract<AgentTeamOperation, { readonly kind: K }>
 
@@ -940,7 +948,158 @@ const routePaused: Op<'team/route-admission-paused'> = {
   data: { attempt: routeAttempt, stage: 'summary-failed', detail: 'the summary did not shrink the shadowed content' },
 }
 
+const profileConfig: AgentTeamAgentProfileConfig = {
+  persona: '', preset: 'team-member',
+  model: { kind: 'inherit-host-default' },
+  skills: { kind: 'unrestricted' }, tools: { kind: 'unrestricted' },
+  permissions: { shell: { kind: 'unset' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' } },
+  delegation: { kind: 'unset' },
+  concurrency: { maxParallelAttempts: { kind: 'unset' } },
+  budget: { maxTokensPerAttempt: { kind: 'unset' }, maxAttemptsPerTask: { kind: 'unset' } },
+  memoryPolicy: { autoPublish: { kind: 'unset' }, requireConfirmation: { kind: 'unset' } },
+}
+
+const profileConfigInput = {
+  persona: '', preset: 'team-member',
+  permissions: profileConfig.permissions,
+  delegation: profileConfig.delegation,
+  concurrency: profileConfig.concurrency,
+  budget: profileConfig.budget,
+  memoryPolicy: profileConfig.memoryPolicy,
+}
+
+const sharedProfileId = 'profile:00000000-0000-4000-8000-000000000001' as AgentTeamProfileId
+const sharedRevisionId = 'profile-revision:00000000-0000-4000-8000-000000000001' as AgentTeamProfileRevisionId
+const revisedRevisionId = 'profile-revision:00000000-0000-4000-8000-000000000002' as AgentTeamProfileRevisionId
+const personalProfileId = 'profile:member:00000000-0000-4000-8000-000000000009' as AgentTeamProfileId
+const personalRevisionId = 'profile-revision:00000000-0000-4000-8000-000000000003' as AgentTeamProfileRevisionId
+
+const sharedRevision: AgentTeamProfileRevision = {
+  revisionId: sharedRevisionId, profileId: sharedProfileId, version: 1, name: 'Reviewer',
+  config: profileConfig, origin: { kind: 'authored' }, createdAt: instant, createdBy: 'human',
+}
+const sharedProfile: AgentTeamAgentProfile = {
+  profileId: sharedProfileId, name: 'Reviewer', headRevisionId: sharedRevisionId, headVersion: 1,
+  createdAt: instant, createdBy: 'human',
+}
+
+const profileCreated: Op<'team/agent-profile-created'> = {
+  ...opBase('operation:protocol-profile-created', 'request:protocol-profile-created', 61),
+  previousOperationId, kind: 'team/agent-profile-created',
+  data: { profile: sharedProfile, revision: sharedRevision },
+}
+
+const profileRevised: Op<'team/agent-profile-revised'> = {
+  ...opBase('operation:protocol-profile-revised', 'request:protocol-profile-revised', 62),
+  previousOperationId, kind: 'team/agent-profile-revised',
+  data: {
+    profile: { ...sharedProfile, headRevisionId: revisedRevisionId, headVersion: 2 },
+    revision: { ...sharedRevision, revisionId: revisedRevisionId, version: 2, name: 'Reviewer II' },
+  },
+}
+
+const desiredSet: Op<'team/member-desired-profile-set'> = {
+  ...opBase('operation:protocol-desired-set', 'request:protocol-desired-set', 63),
+  previousOperationId, kind: 'team/member-desired-profile-set',
+  data: { desired: { memberId, revisionId: sharedRevisionId, version: 1, updatedAt: instant } },
+}
+
+const personalAdopted: Op<'team/member-profile-adopted'> = {
+  ...opBase('operation:protocol-personal-adopted', 'request:protocol-personal-adopted', 64),
+  previousOperationId, kind: 'team/member-profile-adopted',
+  data: {
+    profile: { profileId: personalProfileId, name: 'Reviewer', headRevisionId: personalRevisionId, headVersion: 1, createdAt: instant, createdBy: 'human' },
+    revision: {
+      revisionId: personalRevisionId, profileId: personalProfileId, version: 1, name: 'Reviewer',
+      config: profileConfig, createdAt: instant, createdBy: 'human',
+      origin: { kind: 'member-local', memberId, sourceRevisionId: sharedRevisionId, diff: { persona: 'personal' } },
+    },
+    desired: { memberId, revisionId: personalRevisionId, version: 1, updatedAt: instant } as AgentTeamMemberDesiredProfile,
+  },
+}
+
 const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
+  'team/agent-profile-created': {
+    stored: profileCreated,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.submitAgentProfile({
+          requestId: profileCreated.requestId, actor: human, expectedVersion: 0, name: 'Reviewer', config: profileConfigInput,
+        })
+        if (out.value.kind !== 'accepted') throw new Error(`expected the stored acceptance, received '${out.value.kind}'`)
+        return { ...out, value: out.value.receipt }
+      },
+      changed: () => ledger.submitAgentProfile({
+        requestId: profileCreated.requestId, actor: human, expectedVersion: 0, name: 'Someone Else', config: profileConfigInput,
+      }),
+      changedOutcome: 'resolved-conflict',
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
+  },
+  'team/agent-profile-revised': {
+    stored: profileRevised,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.submitAgentProfile({
+          requestId: profileRevised.requestId, actor: human, expectedVersion: 1, profileId: sharedProfileId,
+          name: 'Reviewer II', config: profileConfigInput,
+        })
+        if (out.value.kind !== 'accepted') throw new Error(`expected the stored acceptance, received '${out.value.kind}'`)
+        return { ...out, value: out.value.receipt }
+      },
+      changed: () => ledger.submitAgentProfile({
+        requestId: profileRevised.requestId, actor: human, expectedVersion: 1, profileId: sharedProfileId,
+        name: 'Reviewer III', config: profileConfigInput,
+      }),
+      changedOutcome: 'resolved-conflict',
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
+  },
+  'team/member-desired-profile-set': {
+    stored: desiredSet,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.setMemberDesiredProfile({
+          requestId: desiredSet.requestId, actor: human, memberId, revisionId: sharedRevisionId, expectedDesiredVersion: 0,
+        })
+        if (out.value.kind !== 'accepted') throw new Error(`expected the stored acceptance, received '${out.value.kind}'`)
+        return { ...out, value: out.value.receipt }
+      },
+      changed: () => ledger.setMemberDesiredProfile({
+        requestId: desiredSet.requestId, actor: human, memberId, revisionId: revisedRevisionId, expectedDesiredVersion: 0,
+      }),
+      changedOutcome: 'resolved-conflict',
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
+  },
+  'team/member-profile-adopted': {
+    stored: personalAdopted,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.submitMemberProfile({
+          requestId: personalAdopted.requestId, actor: human, memberId, expectedVersion: 0,
+          sourceRevisionId: sharedRevisionId, diff: { persona: 'personal' },
+        })
+        if (out.value.kind !== 'accepted') throw new Error(`expected the stored acceptance, received '${out.value.kind}'`)
+        return { ...out, value: out.value.receipt }
+      },
+      changed: () => ledger.submitMemberProfile({
+        requestId: personalAdopted.requestId, actor: human, memberId, expectedVersion: 0,
+        sourceRevisionId: revisedRevisionId, diff: { persona: 'personal' },
+      }),
+      changedOutcome: 'resolved-conflict',
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
+  },
+
   'team/initialized': {
     stored: initialized,
     legacyShapes: [],

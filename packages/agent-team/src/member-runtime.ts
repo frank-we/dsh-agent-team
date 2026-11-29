@@ -24,8 +24,6 @@ import * as memberSkills from './member-skills.ts'
 import type { MemberSkillProviderMount } from './member-skills.ts'
 import { declarationDigestOf } from './tool-adoption-resolver.ts'
 import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
-import { synthesizeProfile } from './profile/profile-synthesis.ts'
-import type { AgentTeamProfileRevision } from './types/profile.ts'
 
 /** Result of waiting for a turn boundary: `waited` if a running turn had to finish first, `idle` if the Member was already between turns. */
 export type TurnBoundary = 'waited' | 'idle'
@@ -105,23 +103,8 @@ const addressOf = (key: WorkspaceExecutionKey): string => JSON.stringify([key.me
 export class MemberRuntime {
   /** Capability state per execution address, released with its Member; the Member id rides in the record so a global exit can enumerate its addresses without decoding a key. */
   private readonly capabilities = new Map<string, OwnedCapabilities>()
-  private readonly profileRevisions = new Map<AgentTeamMemberId, AgentTeamProfileRevision>()
 
   constructor(private readonly deps: MemberRuntimeDeps) {}
-
-  profileRevisionFor(memberId: AgentTeamMemberId): AgentTeamProfileRevision | undefined {
-    return this.profileRevisions.get(memberId)
-  }
-
-  refreshProfileRevision(member: AgentTeamAgentMember): AgentTeamProfileRevision {
-    const revision = synthesizeProfile({
-      memberId: member.memberId, presetId: member.presetId,
-      ...(member.model === undefined ? {} : { model: member.model }),
-      ...(member.capabilities === undefined ? {} : { capabilities: member.capabilities }),
-    })
-    this.profileRevisions.set(member.memberId, revision)
-    return revision
-  }
 
   /** One address's live capability warnings, if any; runtime-derived, never persisted. */
   capabilityWarningsFor(key: WorkspaceExecutionKey): readonly AgentTeamCapabilityWarning[] | undefined {
@@ -130,7 +113,6 @@ export class MemberRuntime {
 
   /** Restrict every Member to its preset tools; a stored allow-list can only narrow them, retaining Team tools and `working_directory`. Returns the scope the live registration now describes, which is the identity a caller must present to have that registration cleaned up. */
   applyMemberToolPolicy(agentCtx: Context, member: AgentTeamAgentMember, key: WorkspaceExecutionKey): ScopeKey | undefined {
-    this.refreshProfileRevision(member)
     const scope = scopeOf(agentCtx)
     // The cached bindings are a description of the surface of the scope that built them, and the execution guard and prompt filter are registered on that scope alone: bindings that outlived their own Agent (an activation that failed or rolled back after mounting them) must never be adopted by the next Agent, whose own scope would otherwise keep none of the Team's guards.
     const cached = this.capabilities.get(addressOf(key))
@@ -361,6 +343,13 @@ export class MemberRuntime {
   /** Live-apply a capability edit to a mounted provider; a no-op when this address has none. */
   swapSkillSelection(key: WorkspaceExecutionKey, allow: readonly string[] | undefined): void {
     this.capabilities.get(addressOf(key))?.skillMount?.swap(allow)
+  }
+
+  /** What this address's mounted provider filters by now, or nothing when the record belongs to another scope or has none. */
+  skillSelectionOf(key: WorkspaceExecutionKey, agent: Agent): readonly string[] | undefined {
+    const owned = this.capabilities.get(addressOf(key))
+    if (owned === undefined || owned.scope !== scopeOf(agent.ctx)) return undefined
+    return owned.skillMount?.selection()
   }
 
   /**

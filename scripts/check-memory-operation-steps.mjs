@@ -12,17 +12,17 @@
  * cannot tell where an effect starts — an unawaited call starts just as well as an awaited one.
  *
  * SCOPE LIMITS, so the rule does not overreach:
- * - Only this one module is inspected. It is a local engineering constraint on owner-sensitive
- *   effects in this file, not a whole-repository, OS-level or arbitrary-JavaScript proof.
+ * - The whole `src/memory` tree is inspected, the frozen module by the step rule above and every
+ *   other module by a narrower one; not a whole-repository proof, and a handle a module wraps in a
+ *   method of its own is outside the shapes this check enumerates.
  * - Synchronous helpers (`contains`, `processPathFromHostPath`) start no effect and are not inspected.
- * - The exceptions below are named per method, never "any IO in this method": the canonical writer,
- *   the roots initialisation, the queue drain and the cleanup each have a real owner of their own and
- *   cannot be expressed as a step that is rejected after the effect committed.
+ * - The exceptions below are named per method: the canonical writer, the roots initialisation, the
+ *   queue drain and the cleanup each own their effects and cannot be expressed as a rejected step.
  *
  * Runs standalone: `npm run check:memory-steps` (also part of `npm test`); `--root <dir>` checks
  * another tree, which is how the fixture tests drive it.
  */
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -32,7 +32,8 @@ const rootFlag = args.indexOf('--root')
 const root = rootFlag === -1
   ? resolve(dirname(fileURLToPath(import.meta.url)), '..')
   : resolve(args[rootFlag + 1] ?? '.')
-const MODULE = join(root, 'packages', 'agent-team', 'src', 'memory', 'member-memory-files.ts')
+const MEMORY_DIR = join(root, 'packages', 'agent-team', 'src', 'memory')
+const MODULE = join(MEMORY_DIR, 'member-memory-files.ts')
 
 /**
  * The only FileSystem methods that start no effect. The list is a synchronous allowlist because the
@@ -372,12 +373,183 @@ for (const member of owner.members) {
   visit(member.body, false)
 }
 
+const unwrap = (expression) => {
+  let node = expression
+  while (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
+    || ts.isNonNullExpression(node) || ts.isParenthesizedExpression(node)) node = node.expression
+  return node
+}
+
+const handsOutFileSystem = (expression) => {
+  const node = unwrap(expression)
+  if (isThisFs(node)) return true
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false
+  const callee = node.expression
+  if (isThis(callee.expression)) return privateText(callee.name) === 'fsNow'
+  const receiver = ts.isPropertyAccessExpression(callee.expression)
+    ? privateText(callee.expression.name)
+    : ts.isIdentifier(callee.expression) ? callee.expression.text : undefined
+  return receiver === 'ctx' && privateText(callee.name) === 'get'
+    && node.arguments.length === 1 && ts.isStringLiteralLike(node.arguments[0])
+    && node.arguments[0].text === 'fs'
+}
+
+const isScopeNode = node =>
+  ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)
+  || ts.isFunctionLike(node) || ts.isCatchClause(node)
+
+const bindingsInScope = (scope) => {
+  const found = []
+  if (ts.isCatchClause(scope)) {
+    const declaration = scope.variableDeclaration
+    if (declaration !== undefined && ts.isIdentifier(declaration.name)) {
+      found.push({ name: declaration.name.text, declaration })
+    }
+    return found
+  }
+  if (ts.isFunctionLike(scope)) {
+    for (const parameter of scope.parameters) {
+      if (ts.isIdentifier(parameter.name)) found.push({ name: parameter.name.text })
+    }
+  }
+  for (const statement of scope.statements ?? []) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name)) {
+        found.push({ name: declaration.name.text, declaration })
+      } else if (ts.isObjectBindingPattern(declaration.name)) {
+        for (const element of declaration.name.elements) {
+          if (ts.isIdentifier(element.name)) {
+            found.push({ name: element.name.text, declaration, element })
+          }
+        }
+      }
+    }
+  }
+  return found
+}
+
+const resolveBinding = (identifier) => {
+  const name = identifier.text
+  let current = identifier.parent
+  while (current !== undefined) {
+    if (isScopeNode(current)) {
+      let winner
+      for (const entry of bindingsInScope(current)) {
+        if (entry.name !== name) continue
+        if (entry.declaration === undefined) {
+          winner = entry
+          continue
+        }
+        if (entry.declaration.getStart() < identifier.getStart()) {
+          if (winner === undefined || winner.declaration === undefined
+            || winner.declaration.getStart() < entry.declaration.getStart()) winner = entry
+        }
+      }
+      if (winner !== undefined) return winner
+    }
+    current = current.parent
+  }
+  return undefined
+}
+
+const handleBindings = new Map()
+const methodBindings = new Map()
+
+const bindingHandsOutFileSystem = (entry) => {
+  if (entry?.declaration === undefined) return false
+  const initializer = entry.declaration.initializer
+  if (initializer === undefined) return false
+  const from = unwrap(initializer)
+  if (handsOutFileSystem(from)) return true
+  return ts.isIdentifier(from) && readsHandle(from)
+}
+
+const readsHandle = (identifier) => {
+  const known = handleBindings.get(identifier)
+  if (known !== undefined) return known
+  handleBindings.set(identifier, false)
+  const answer = bindingHandsOutFileSystem(resolveBinding(identifier))
+  handleBindings.set(identifier, answer)
+  return answer
+}
+
+const readsHandleMethod = (identifier) => {
+  const known = methodBindings.get(identifier)
+  if (known !== undefined) return known
+  methodBindings.set(identifier, false)
+  const entry = resolveBinding(identifier)
+  const answer = entry?.element !== undefined && bindingHandsOutFileSystem(entry)
+  methodBindings.set(identifier, answer)
+  return answer
+}
+
+const modulesUnder = async (directory) => {
+  const found = []
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name)
+    if (entry.isDirectory()) found.push(...await modulesUnder(path))
+    else if (entry.name.endsWith('.ts')) found.push(path)
+  }
+  return found.sort()
+}
+
+const inspectForeign = (path, text) => {
+  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, /* setParentNodes */ true)
+  const where = relative(root, path)
+  const at = node => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1
+  const push = (node, message) => violations.push(`${where}:${at(node)} ${message}`)
+  if (file.parseDiagnostics.length > 0) {
+    for (const diagnostic of file.parseDiagnostics) {
+      const line = file.getLineAndCharacterOfPosition(diagnostic.start).line + 1
+      violations.push(`${where}:${line} does not parse: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')}`)
+    }
+    return
+  }
+  const effects = effectBindings(file)
+  const startsOutside = method =>
+    `'${method}' is started outside the frozen module: a module beside it may pass a FileSystem along, it may not start an effect on one`
+  const visit = (node) => {
+    if (ts.isPropertyAccessExpression(node) && !SYNC_METHODS.has(privateText(node.name))) {
+      const parent = node.parent
+      const isCallee = parent !== undefined && ts.isCallExpression(parent) && parent.expression === node
+      const onHandle = handsOutFileSystem(node.expression)
+        || (ts.isIdentifier(node.expression)
+          && (readsHandle(node.expression) || effects.namespaces.has(node.expression.text)))
+      if (onHandle) {
+        push(node, isCallee
+          ? startsOutside(privateText(node.name))
+          : `'${privateText(node.name)}' is taken out of its FileSystem: a module beside the frozen one may pass one along, it may not hold a method`)
+      }
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const imported = effects.named.get(node.expression.text)
+      if (imported !== undefined) push(node, startsOutside(imported))
+      if (readsHandleMethod(node.expression)) push(node, startsOutside(node.expression.text))
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+}
+
+let siblings = 0
+try {
+  for (const path of await modulesUnder(MEMORY_DIR)) {
+    if (path === MODULE) continue
+    siblings += 1
+    inspectForeign(path, await readFile(path, 'utf8'))
+  }
+} catch (error) {
+  console.error(`Memory operation step check FAILED — cannot read the memory tree ${relative(root, MEMORY_DIR)}: ${error.message}`)
+  process.exit(1)
+}
+
 if (violations.length > 0) {
   console.error('Memory operation step check FAILED — every owner-sensitive effect starts inside the #step thunk:\n')
   for (const violation of violations) console.error(`  ${violation}`)
-  console.error(`\n${violations.length} violation(s) in ${relative(root, MODULE)}.`)
+  console.error(`\n${violations.length} violation(s) under ${relative(root, MEMORY_DIR)}.`)
   console.error('A classified exception is named per method; everything else must run inside a step.')
   process.exit(1)
 }
 
-console.log(`Memory operation step check OK: ${relative(root, MODULE)} starts every owner-sensitive effect inside #step.`)
+console.log(`Memory operation step check OK: ${relative(root, MODULE)} starts every owner-sensitive effect inside #step; the other ${siblings} module(s) under ${relative(root, MEMORY_DIR)} start none of their own.`)

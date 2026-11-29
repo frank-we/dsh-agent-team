@@ -51,3 +51,6 @@ Member 的 Session `cwd` 保持在 Workspace path，但它工作的目录可以�
 Harness `agent-instructions` 仍是加载 `AGENTS.md`/`CLAUDE.md` guidance 的唯一 loader。Team 不重新实现或迁移这套 discovery。 每个 Member 的 private root 包含三样东西：小写的 `memory.md` index、按需读取的 `notes/`、Member 私有 skill 的 `skills/`。 分类背景与 memory 基线更新见 [Memory 与上下文](memory-and-context.zh.md)。index 包装为 escaped、typed reference context；修改后的短提示不重新注入全文。 Index 上限为 16 KiB，注入块常驻用量刻度（已用 X. X KiB / 16 KiB 及百分比）。超出预算会产生 maintenance warning，而不是静默截断、删除或 summarization。 Notes 不会自动注入。 Suspend/resume 保留这些 files，永久 removal 删除 private root。
 
 persona 陈述私有空间的物理事实。事实有四样：注入的绝对路径、绝不 cwd 相对路径、memory/notes 纪律、可复用资产边界。它不讲上下文管理：压缩由 preset 的引擎做，换代由 Host 做，没有任何指令可供 Member 执行。值得跨代保留的东西，在工作过程中就写进私有 memory，而不是在换代前写一段告别。 全部 skill 写作指引都在内置的 `member-skill-manager` meta skill 里。指引管四样事：什么值得成为 skill、目录形态布局、写作质量、credentials 约定。它的 description 负责"涉及 skill 管理工作时先读我"。用不用任何 skill 由 Member 按任务自行判断。
+
+## Caller capture and the queue window
+一次 Agent 调用只捕获一次自己的执行事实：确切的 entry、它的 handle，以及完整的 expected Binding。该捕获随 authorized 请求进入 ledger 既有的队列，队列回调在第一次持久写入之前重新读取当前权威，因此排队期间执行资格已变旧的调用不会开始任何 writer。已经开始写入的调用按真实结果结算。未读豁免只对该次捕获负责，绝不借用同一 Member 的另一个执行现场。
