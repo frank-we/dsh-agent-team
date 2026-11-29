@@ -43,9 +43,7 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   // The receipt commits before activation is awaited, so wait for the address to
   // settle, then capture the owner there; a missing one reports every condition
   // the resolver checks rather than guessing which is absent.
-  // Wait on the resolver's own verdict, not on the handle it may precede: a
-  // handle landing one step before the Binding would report "not qualified" when
-  // the truth is "not yet", and the named error is for the timeout.
+  // Wait on the resolver's own verdict, not the handle it may precede.
   const awaitOwner = async (address: { memberId: string; workspaceId: string }) => {
     const resolveOwner = () => team['notificationOwnerFor'](address as never)
     const deadline = Date.now() + 20_000
@@ -57,10 +55,11 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
     if (owner !== undefined) return owner
     const entries = (team['executionOwners'].entries(address.memberId) as unknown as ReadonlyArray<{ key: { workspaceId: string }; handle: { agent: { session: { id: string } } } }>)
     const scopes = entries.map(entry => entry.key.workspaceId)
-    const firstAgent = entries[0]?.handle.agent
-    const binding = firstAgent === undefined
+    // The entry filed under the address asked about, never another one's Agent.
+    const entry = entries.find(candidate => candidate.key.workspaceId === address.workspaceId)
+    const binding = entry === undefined
       ? undefined
-      : team['currentWorkspaceBindingFor'](address.memberId as never, address.workspaceId as never, firstAgent.session.id as never)
+      : team['currentWorkspaceBindingFor'](address.memberId as never, address.workspaceId as never, entry.handle.agent.session.id as never)
     const row = ledger.getMember(address.memberId as never) as { state?: string } | undefined
     throw new Error(`the Member holds no qualified notification address to stop`
       + ` (addresses=${JSON.stringify(scopes)}`
