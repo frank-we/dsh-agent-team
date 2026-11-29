@@ -322,4 +322,26 @@ describe('memory sub-plugin: withdrawal, release and close', () => {
       await world.dispose()
     }
   }, 60_000)
+
+  it('P10-2: an exact Agent scope exit drops its own write protection and never another Agent\'s', async () => {
+    const world = await memoryPluginWorld()
+    try {
+      const plugin: TeamMemoryRuntime = await world.runtime()
+      await plugin.install(world.agentA)
+      await plugin.install(world.agentB)
+      // Reverse anchor: the protection is real before the exit, so "allow afterwards" cannot be
+      // satisfied by a world that never protected anything. This half is the cell's denominator.
+      expect(await world.writeDecision(world.agentA, 'memory.md'), 'P10-2: protected while its scope is live').toBe('deny')
+      expect(await world.writeDecision(world.agentB, 'memory.md'), 'P10-2: the same Member\'s other Agent is protected').toBe('deny')
+
+      await (world.agentA as unknown as { ctx: { fiber: { dispose(): Promise<void> } } }).ctx.fiber.dispose()
+
+      // A direct write is the observable: the plugin's own hook is gone, so nothing denies it.
+      expect(await world.writeDecision(world.agentA, 'memory.md'), 'P10-2: the exit removed the exact Agent\'s own hook').toBe('allow')
+      // Withdrawal is per exact Agent, so the same Member's other Agent keeps its own protection.
+      expect(await world.writeDecision(world.agentB, 'memory.md'), 'P10-2: and never the other Agent of the same Member').toBe('deny')
+    } finally {
+      await world.dispose()
+    }
+  }, 60_000)
 })
