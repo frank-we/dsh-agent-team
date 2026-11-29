@@ -8,7 +8,6 @@ import {
   type LlmResolvedModelInfo, type LlmRuntime, type Message, type RequestMessage,
 } from '@deepseek-ai/dsh-llm'
 import { estimateContent, estimateMessage, estimateStructuralBlock, estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
-import { memberCompactionThreshold } from './member-compaction.ts'
 import type { AgentTeamModelSelection } from './types.ts'
 import type {} from './index.ts'
 
@@ -25,9 +24,13 @@ export interface MemberSummaryBudgetDetail {
 /** Team-owned refusal thrown from the `llm/stream` waterfall before the adapter, so refused and never-sent are one fact. */
 export class MemberSummaryBudgetError extends Error {
   readonly code = 'MEMBER_SUMMARY_BUDGET'
+  readonly detail: MemberSummaryBudgetDetail
 
-  constructor(readonly detail: MemberSummaryBudgetDetail, message: string) {
+  // Explicit assignment, not a parameter property: the compaction stub imports
+  // this module under Node's strip-only loader, which rejects that syntax.
+  constructor(detail: MemberSummaryBudgetDetail, message: string) {
     super(message)
+    this.detail = detail
     this.name = 'MemberSummaryBudgetError'
   }
 }
