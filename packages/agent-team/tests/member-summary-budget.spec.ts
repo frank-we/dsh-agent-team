@@ -9,7 +9,7 @@ import MemberCompactionEngine from '../src/member-compaction-engine.ts'
 import { DEFAULT_MEMBER_COMPACTION, installMemberCompaction, MEMBER_SUMMARY_TOKENS, type MemberCompactionConfig } from '../src/member-compaction.ts'
 
 /** `mid` holds a normal request but not a whole-history summary; `large` holds both. */
-const WINDOWS: Record<string, number> = { large: 2_000_000, mid: 96_000 }
+const WINDOWS: Record<string, number> = { large: 2_000_000, mid: 96_000, tiny: 20_480 }
 
 class WindowAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
@@ -42,7 +42,7 @@ const envelopeOf = (options: GenerateOptions): number => {
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
 
-async function fixture(model: string, settings: MemberCompactionConfig = { ...DEFAULT_MEMBER_COMPACTION }): Promise<{
+async function fixture(model: string, settings: MemberCompactionConfig = { ...DEFAULT_MEMBER_COMPACTION }, cap = MEMBER_SUMMARY_TOKENS): Promise<{
   ctx: Context; agent: Agent; adapter: WindowAdapter; engine: MemberCompactionEngine; selection: ModelSelectionRef;
 }> {
   const ctx = new Context()
@@ -52,7 +52,7 @@ async function fixture(model: string, settings: MemberCompactionConfig = { ...DE
   const adapter = new WindowAdapter()
   ctx.llm.registerAdapter(['budget-test'], adapter)
   ctx.provide('agentTeam', { config: { memberCompaction: { get: () => settings } } } as never)
-  await ctx.plugin(MemberCompactionEngine, { maxTokens: MEMBER_SUMMARY_TOKENS })
+  await ctx.plugin(MemberCompactionEngine, { maxTokens: cap })
   const engine = ctx.get('compaction') as MemberCompactionEngine
   const harness = await mountAgentLoopTestHarness(ctx)
   const agent = await harness.create(SessionId(`summary-budget-${model}`), { provider: 'budget-test', model })
@@ -82,6 +82,16 @@ describe('a compaction summary must fit the route it is sent on', () => {
     expect(adapter.summaries[0]!.maxTokens).toBe(MEMBER_SUMMARY_TOKENS)
     expect(agent.session.snapshotEvents().filter(event => event.type === 'compaction/end').length).toBeGreaterThan(0)
     expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('completed')
+  })
+
+  // ③b: the summary's own output cap is the fixed component that cannot shrink
+  // with the range, so no range can ever fit — the stop must name that, not a range.
+  it('sends no summary when the output cap alone already exceeds the window', async () => {
+    const { agent, adapter } = await fixture('tiny', { ...DEFAULT_MEMBER_COMPACTION }, 32_768)
+    for (let turn = 0; turn < 6; turn += 1) await send(agent, 1_500)
+    expect(adapter.summaries).toHaveLength(0)
+    expect(agent.inbox.nextTurn.length).toBeGreaterThan(0)
+    expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
   })
 
   it('sends no summary at all when no range can both fit and cover the overflow', async () => {
