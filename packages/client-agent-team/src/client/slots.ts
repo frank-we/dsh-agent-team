@@ -90,6 +90,7 @@ import type { TeamNavigationActions, TeamNavigationSnapshot } from './navigation
 import type { TeamChangeListener, TeamChangeScope } from './team-changes.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import type { TeamHumanIdentitySource } from './human-identity.ts'
+import type { ProfileAuthoringService } from './profile/profile-authoring-service.ts'
 
 export interface TeamNavigationSource {
   getSnapshot: () => TeamNavigationSnapshot
@@ -130,6 +131,8 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
   & TeamNavigationActions
   & {
     navigation: TeamNavigationSource
+    /** The Member editor's own Profile authoring service: same Remotes, its own snapshot, addressed to one Member. */
+    memberProfiles: ProfileAuthoringService
     loadMembers: (request: AgentTeamMembersRequest) => Promise<RemoteResult<readonly AgentTeamClientMemberStatus[]>>
     /** Human direct-only Inbox slice; the badge sums each visible Workspace's total. */
     loadInbox: (request: AgentTeamInboxRequest) => Promise<RemoteResult<AgentTeamInbox>>

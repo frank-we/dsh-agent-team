@@ -584,6 +584,29 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // Management authority: the dialog reads grants and may grant/revoke. The defaults answer an
   // empty set and a committed write, so every spec starts from "nothing granted".
   const managementGrantSet = { grants: [] as readonly unknown[] }
+  // Profile Remotes: the Member editor renders the authoring section, so the bench answers the reads the settings
+  // page already consumed. Empty Host facts rather than fabricated ones: a spec that needs a profile scripts these.
+  const agentProfiles = vi.fn(async (_request: unknown) => ({ ok: true as const, value: { profiles: [] as never[] } }))
+  const agentProfileRevisions = vi.fn(async (_request: unknown) => ({ ok: true as const, value: { kind: 'missing' as const, reason: 'no profile' } }))
+  const memberDesiredProfile = vi.fn(async (_request: { memberId: string }) => ({
+    ok: true as const,
+    value: { source: 'durable' as const, revisionId: 'revision:harness' as never, version: 1 },
+  }))
+  const memberProfileActual = vi.fn(async (request: { memberId: string; workspaceId: string }) => ({
+    ok: true as const,
+    value: {
+      key: { memberId: request.memberId as never, workspaceId: request.workspaceId as never },
+      desired: { revisionId: 'revision:harness' as never, source: 'durable' as const },
+      application: { kind: 'pending' as const },
+      fields: [],
+    },
+  }))
+  const submitAgentProfile = vi.fn(async (_request: unknown) => ({ ok: true as const, value: { kind: 'rejected' as const, reason: 'preset-unavailable' as never } }))
+  const submitMemberProfile = vi.fn(async (_request: unknown) => ({ ok: true as const, value: { kind: 'rejected' as const, reason: 'member-unavailable' as never } }))
+  const setMemberDesiredProfile = vi.fn(async (request: { memberId: string; revisionId: string }) => ({
+    ok: true as const,
+    value: { kind: 'accepted' as const, desired: { memberId: request.memberId as never, revisionId: request.revisionId as never, version: 2 }, receipt: { operationId: 'operation:harness' } },
+  }))
   const managementGrants = vi.fn(async (_request: unknown) => ({ ok: true as const, value: { grants: managementGrantSet.grants } }))
   const grantMemberManagement = vi.fn(async (request: { readonly updateTargets: readonly string[]; readonly updateFields: readonly string[] }) => ({
     ok: true as const,
@@ -1247,7 +1270,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // refuses by contract.
   runtime.remote.provideNamespaces({
     session: { modelCatalog },
-    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, checkMemberModelRoute, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, projectLatestThreads, projectLatestThreadsState },
+    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, checkMemberModelRoute, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, projectLatestThreads, projectLatestThreadsState, agentProfiles, agentProfileRevisions, memberDesiredProfile, memberProfileActual, submitAgentProfile, submitMemberProfile, setMemberDesiredProfile },
   })
   Object.assign(runtime.remote, {
     $stream: <T,>(options: ConstructorParameters<typeof RemoteStream<T>>[1]) => new RemoteStream(connection, options),

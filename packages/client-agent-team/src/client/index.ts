@@ -323,6 +323,9 @@ function teamSeatInject(
       projectLatestThreadsState: (request: AgentTeamProjectLatestThreadsStateRequest) => ctx.remote.agentTeam.projectLatestThreadsState(request),
     } : {}),
     ...(name === 'sidebar.workspaces' ? {
+      // The Member editor authors a Profile from the same Remotes on its own snapshot: there the address is a
+      // parameter rather than a selection, so it can never show another Member's or Workspace's answer.
+      memberProfiles: profileAuthoringService(ctx),
       addMember: (request: AgentTeamAddMemberRequest) => ctx.remote.agentTeam.addMember(request),
       createProject: (request: AgentTeamCreateProjectRequest) => ctx.remote.agentTeam.createProject(request),
     } : {}),
@@ -370,6 +373,25 @@ function registerModeShadow<T extends object>(
       dispose = undefined
     }
   })
+}
+
+/**
+ * One authoring service over the Profile Remotes. Each reading surface owns an instance: their snapshots are keyed by
+ * address, so a shared one would let the settings page and a Member's editor overwrite each other's Member row.
+ */
+function profileAuthoringService(ctx: ClientContext): ProfileAuthoringService {
+  const service = new ProfileAuthoringService({
+    agentProfiles: () => ctx.remote.agentTeam.agentProfiles({}),
+    agentProfileRevisions: request => ctx.remote.agentTeam.agentProfileRevisions(request),
+    memberDesiredProfile: request => ctx.remote.agentTeam.memberDesiredProfile(request),
+    memberProfileActual: request => ctx.remote.agentTeam.memberProfileActual(request),
+    members: request => ctx.remote.agentTeam.members(request),
+    submitAgentProfile: request => ctx.remote.agentTeam.submitAgentProfile(request),
+    submitMemberProfile: request => ctx.remote.agentTeam.submitMemberProfile(request),
+    setMemberDesiredProfile: request => ctx.remote.agentTeam.setMemberDesiredProfile(request),
+  }, () => mintRequestId())
+  ctx.effect(() => () => service.dispose(), 'agent-team: profile authoring')
+  return service
 }
 
 function applyUi(ctx: ClientContext): void {
@@ -535,17 +557,7 @@ function applyUi(ctx: ClientContext): void {
 
   // The Profile authoring surface is its own settings page: a profile is Team-wide, while a Member's applied state is
   // per Workspace, so the page reads the Address the Team navigation currently shows and drops answers for any other.
-  const profiles = new ProfileAuthoringService({
-    agentProfiles: () => ctx.remote.agentTeam.agentProfiles({}),
-    agentProfileRevisions: request => ctx.remote.agentTeam.agentProfileRevisions(request),
-    memberDesiredProfile: request => ctx.remote.agentTeam.memberDesiredProfile(request),
-    memberProfileActual: request => ctx.remote.agentTeam.memberProfileActual(request),
-    members: request => ctx.remote.agentTeam.members(request),
-    submitAgentProfile: request => ctx.remote.agentTeam.submitAgentProfile(request),
-    submitMemberProfile: request => ctx.remote.agentTeam.submitMemberProfile(request),
-    setMemberDesiredProfile: request => ctx.remote.agentTeam.setMemberDesiredProfile(request),
-  }, () => mintRequestId())
-  ctx.effect(() => () => profiles.dispose(), 'agent-team: profile authoring')
+  const profiles = profileAuthoringService(ctx)
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'team-profiles',
