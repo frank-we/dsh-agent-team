@@ -1,7 +1,6 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
-import { selectCompactableRange } from '@deepseek-ai/dsh-compaction-basic/src/region.ts'
 import {
   BlockAssembler, contentHasFile, contentHasImage, LlmError, projectFilesToText, projectImagesForTextModel,
   projectToolUpdates,
@@ -167,8 +166,7 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
         )
       }
       const required = this.meterMigrationRequest(options, modelInfo, llm)
-      const messages = this.meteredMessagesTokens(options, modelInfo, llm)
-      if (required === undefined || messages === undefined) {
+      if (required === undefined) {
         throw new MemberSummaryBudgetError(
           { provider, model, window, requiredTokens: 0, messagesTokens: 0, maxTokens: options.maxTokens ?? 0 },
           `agent-team: the summary request's price is unknown on ${provider}/${model} (an image without a route price); the Session stops instead of sending an unmetered request`,
@@ -176,7 +174,7 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
       }
       if (required > window) {
         throw new MemberSummaryBudgetError(
-          { provider, model, window, requiredTokens: required, messagesTokens: messages, maxTokens: options.maxTokens ?? 0 },
+          { provider, model, window, requiredTokens: required, messagesTokens: 0, maxTokens: options.maxTokens ?? 0 },
           `agent-team: the summary request needs ${required} tokens but ${provider}/${model} holds ${window}; the Session stops instead of sending a request that cannot fit`,
         )
       }
@@ -204,14 +202,8 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
       return result
     } catch (error) {
       if (!(error instanceof MemberSummaryBudgetError)) throw error
-      try {
-        const result = await this.shrinkOverflow(agent, error, signal)
-        this.summaryRefusals.delete(session)
-        return result
-      } catch (stop) {
-        this.summaryRefusals.set(session, signature)
-        throw stop
-      }
+      this.summaryRefusals.set(session, signature)
+      throw error
     }
   }
 
@@ -222,58 +214,9 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
     return `${nodes[nodes.length - 1] ?? 0}|${config?.provider ?? ''}/${config?.model ?? ''}|${this.config.maxTokens}`
   }
 
-  /** Retry on smaller ranges: `selectCompactableRange` keeps a priced tail, so a larger tail yields a smaller summarized range. */
-  private async shrinkOverflow(agent: Agent, refusal: MemberSummaryBudgetError, signal: AbortSignal): Promise<CompactionResult | null> {
-    const meter = this.ctx.get('tokenMeter')
-    if (meter === undefined) throw new Error('agent-team: token meter unavailable')
-    const { window, requiredTokens, messagesTokens } = refusal.detail
-    // Everything the request carries that a smaller range does not remove:
-    // instruction, tool surface and the output cap.
-    const overhead = Math.max(0, requiredTokens - messagesTokens)
-    const threshold = memberCompactionThreshold(this.ctx.get('agentTeam')?.config.memberCompaction.get().tokens ?? 0, window)
-    let measurement = meter.measure(agent.session)
-    const mustReduce = threshold === undefined ? 0 : Math.max(0, measurement.totalTokens - threshold)
-    const budget = window - overhead
-    if (budget <= 0) {
-      throw new Error(`agent-team: the summary's fixed overhead (${overhead} tokens: instruction, tools and output cap) leaves no room in ${window}; the Session stops`)
-    }
-    let tail = Math.max(0, measurement.totalTokens - budget)
-    let last: CompactionResult | null = null
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const range = selectCompactableRange(agent.session, measurement, tail)
-      if (range === null) break
-      const rangeTokens = measurement.nodes
-        .filter(node => node.seq >= range.start && node.seq <= range.end)
-        .reduce((sum, node) => sum + node.tokens, 0)
-      if (rangeTokens < mustReduce) break
-      try {
-        last = await this.compactRegion(range.start, range.end, agent, signal)
-        return last
-      } catch (error) {
-        if (!(error instanceof MemberSummaryBudgetError)) throw error
-        measurement = meter.measure(agent.session)
-        tail += Math.max(1_024, Math.floor(measurement.totalTokens * 0.1))
-      }
-    }
-    throw new Error(
-      `agent-team: no summary range both fits ${window} tokens and covers the ${mustReduce}-token overflow`
-      + `${last === null ? '' : ' after a partial compaction'}; the pending input stays queued for explicit recovery`,
-    )
-  }
 
-  /** The request's message price alone; the gap to `meterMigrationRequest` is the fixed overhead a smaller range cannot remove. */
-  private meteredMessagesTokens(options: GenerateOptions, modelInfo: LlmResolvedModelInfo, llm: LlmRuntime): number | undefined {
-    let messages: readonly RequestMessage[] = options.messages
-    if (messages.some(message => contentHasFile(message.content))) {
-      messages = projectFilesToText(messages, ref => llm.fileRequestText(ref))
-    }
-    if (modelInfo.inputModalities !== undefined && !modelInfo.inputModalities.includes('image')
-      && messages.some(message => contentHasImage(message.content))) {
-      messages = projectImagesForTextModel(messages)
-    }
-    const projected = projectToolUpdates(messages, options.tools, modelInfo.toolUpdate, options.toolHistory)
-    return this.estimateProjectedMessages(projected.messages, llm.imageRequestPricing(options.provider, options.model))
-  }
+
+
 
   /** Send on the first approved candidate whose live capacity fits the metered call-local request; unknown capacity is never sent on faith. */
   private async streamMigrationSummary(candidates: readonly MigrationSummaryCandidate[], input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {

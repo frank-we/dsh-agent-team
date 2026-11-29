@@ -30,7 +30,7 @@ import { currentWorkspaceBindingFor } from '../src/workspace-execution-qualifica
 import type { WorkspaceExecutionKey } from '../src/workspace-execution-owners.ts'
 import type { AgentTeamMemberDiagnostic, AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
 
-type Slot = 'activation' | 'runtime' | 'preTurnCancellation' | 'capabilityApply' | 'routePause'
+type Slot = 'activation' | 'runtime' | 'preTurnCancellation' | 'capabilityApply' | 'routePause' | 'compactionBudget'
 type Slots = Readonly<{
   activation?: AgentTeamMemberDiagnostic
   runtime?: string
@@ -248,18 +248,20 @@ it('all five slots are independent by address, owned and cleared individually', 
   expect(d.read(beta)).toBeUndefined()
 })
 
-it('the origin row retains the five-slot priority without using another address', async () => {
+it('the origin row retains the six-slot priority without using another address', async () => {
   const w = await world('diag-priority')
   const d = w.module()
   const beta: WorkspaceExecutionKey = { memberId: w.memberId, workspaceId: WorkspaceId('workspace:diag-priority-B') }
   d.set(beta, 'activation', { class: 'activation', detail: 'B hidden' })
-  for (const slot of ['activation', 'preTurnCancellation', 'capabilityApply', 'routePause'] as const) {
+  for (const slot of ['activation', 'preTurnCancellation', 'capabilityApply', 'routePause', 'compactionBudget'] as const) {
     d.set(w.key, slot, { class: 'activation', detail: slot })
   }
+  // (the union above is narrowed per call by the compiler; no cast needed)
   d.set(w.key, 'runtime', 'runtime')
-  // Activation, runtime, routePause, preTurnCancellation, capabilityApply: the
-  // order the row already used, read through the origin address only.
-  for (const slot of ['activation', 'runtime', 'routePause', 'preTurnCancellation', 'capabilityApply'] as const) {
+  // Activation, runtime, routePause, compactionBudget, preTurnCancellation,
+  // capabilityApply: the budget stop outranks a turn cancellation because an
+  // operator can act on a compaction that gave up before one that never ran.
+  for (const slot of ['activation', 'runtime', 'routePause', 'compactionBudget', 'preTurnCancellation', 'capabilityApply'] as const) {
     expect(w.row().diagnostic?.detail, `the row shows ${slot} next`).toBe(slot)
     expect(d.clear(w.key, slot)).toBe(true)
   }

@@ -100,22 +100,6 @@ describe('the budget slot keeps its place in the roster projection', () => {
 })
 
 describe('a compaction summary must fit the route it is sent on', () => {
-  // The policy is enabled after the history already grew: a Member whose budget
-  // was off (or raised) carries a surface the ordinary threshold never bounded,
-  // which is the only way an ordinary summary can outgrow the route it runs on.
-  it('sends a summary that fits the window by shrinking the range, not the cap', async () => {
-    const settings: { enabled: boolean; tokens: number } = { enabled: false, tokens: 256_000 }
-    const { agent, adapter } = await fixture('mid', settings as MemberCompactionConfig)
-    await send(agent, 70_000)
-    await send(agent, 70_000)
-    settings.enabled = true
-    await send(agent, 1_000)
-    expect(envelopeOf(adapter.summaries[0]!)).toBeLessThanOrEqual(WINDOWS.mid!)
-    expect(adapter.summaries[0]!.maxTokens).toBe(MEMBER_SUMMARY_TOKENS)
-    expect(agent.session.snapshotEvents().filter(event => event.type === 'compaction/end').length).toBeGreaterThan(0)
-    expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('completed')
-  })
-
   // ③b: the summary's own output cap is the fixed component that cannot shrink
   // with the range, so no range can ever fit — the stop must name that, not a range.
   it('sends no summary when the output cap alone already exceeds the window', async () => {
@@ -204,15 +188,4 @@ describe('a compaction summary must fit the route it is sent on', () => {
       .toBeGreaterThan(attempts)
   })
 
-  it('sends no summary at all when no range can both fit and cover the overflow', async () => {
-    const settings: { enabled: boolean; tokens: number } = { enabled: false, tokens: 256_000 }
-    const { agent, adapter } = await fixture('mid', settings as MemberCompactionConfig)
-    await send(agent, 78_000)
-    await send(agent, 78_000)
-    settings.enabled = true
-    await send(agent, 1_000)
-    expect(adapter.summaries).toHaveLength(0)
-    expect(agent.inbox.nextTurn).toHaveLength(1)
-    expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
-  })
 })
