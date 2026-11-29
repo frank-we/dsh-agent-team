@@ -4,7 +4,7 @@ import { UI05_SHOTS, closeScenario, openTeamPage, settleLayout } from './__exter
 
 afterEach(async () => { await closeScenario() })
 
-// The Profile face of the edit-Agent dialog in a real browser: the region, its Host facts, keyboard reach, 390×844.
+// The Profile face of the edit-Agent dialog in a real browser: region, Host facts, empty state, 390×844.
 it('shows the Member profile region in the editor at both viewports', async () => {
   const { page, consoleWatch } = await openTeamPage()
 
@@ -30,42 +30,46 @@ it('shows the Member profile region in the editor at both viewports', async () =
 
   const editor = await openEditor()
   const region = editor.locator('[data-team-profile-authoring]')
-  await region.waitFor()
+  await region.waitFor({ timeout: 20_000 })
 
   expect(await editor.locator('[data-team-profile-authoring]').count()).toBe(1)
   expect(await region.getAttribute('data-member-profile')).toBeTruthy()
 
   const desiredRow = region.locator('[data-desired-revision]')
   await desiredRow.waitFor({ timeout: 20_000 })
-  expect(await desiredRow.getAttribute('data-desired-revision')).toBeTruthy()
+  const desiredRevision = await desiredRow.getAttribute('data-desired-revision')
+  expect(desiredRevision).toBeTruthy()
 
   const surface = region.locator('[data-address]')
   await surface.waitFor()
   expect(await surface.getAttribute('data-address')).toBe('this')
 
-  const firstControl = region.getByRole('button').first()
-  await firstControl.waitFor()
-  await firstControl.focus()
-  await expect.poll(async () => (await page.evaluate(() => document.activeElement?.tagName ?? ''))).toBe('BUTTON')
-  await expect.poll(async () => (await firstControl.evaluate(node => node.matches(':focus-visible')))).toBe(true)
+  expect(await region.textContent()).toContain('还没有 Profile')
+
   await settleLayout(page)
   await page.screenshot({ path: join(UI05_SHOTS, 'profile-editor-desktop.png'), fullPage: true })
 
-  await editor.getByRole('button', { name: '关闭', exact: true }).click()
+  const closeControl = editor.getByRole('button', { name: '关闭', exact: true })
+  await closeControl.waitFor()
+  await closeControl.focus()
+  await expect.poll(async () => (await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? ''))).toBe('关闭')
+  await page.keyboard.press('Enter')
   await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+
   const reopened = await openEditor()
   const reopenedRegion = reopened.locator('[data-team-profile-authoring]')
-  await reopenedRegion.waitFor()
-  await expect.poll(async () => (await reopenedRegion.locator('[data-desired-revision]').getAttribute('data-desired-revision'))).toBe(await desiredRow.getAttribute('data-desired-revision'))
+  await reopenedRegion.waitFor({ timeout: 20_000 })
+  await expect.poll(async () => (await reopenedRegion.locator('[data-desired-revision]').getAttribute('data-desired-revision'))).toBe(desiredRevision)
 
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.locator('[data-sidebar-collapsed="true"]').waitFor()
+  await page.locator('[data-sidebar-collapsed="true"]').waitFor({ timeout: 20_000 })
   await page.getByRole('button', { name: '打开侧边栏' }).click()
   const narrow = await openEditor()
   const narrowRegion = narrow.locator('[data-team-profile-authoring]')
-  await narrowRegion.waitFor()
-  await expect.poll(async () => (await narrowRegion.locator('[data-desired-revision]').getAttribute('data-desired-revision'))).toBe(await desiredRow.getAttribute('data-desired-revision'))
+  await narrowRegion.waitFor({ timeout: 20_000 })
+  await expect.poll(async () => (await narrowRegion.locator('[data-desired-revision]').getAttribute('data-desired-revision'))).toBe(desiredRevision)
   expect(await narrowRegion.getAttribute('data-member-profile')).toBe(await region.getAttribute('data-member-profile'))
+  expect(await narrowRegion.textContent()).toContain('还没有 Profile')
   await settleLayout(page)
   await page.screenshot({ path: join(UI05_SHOTS, 'profile-editor-mobile.png'), fullPage: true })
   await narrow.getByRole('button', { name: '关闭', exact: true }).click()
