@@ -1735,10 +1735,12 @@ describe('M05 rework: an owner that withdraws mid-continuation writes no success
     // A real generation swap: the successor Session is committed, so this
     // Member's durable binding is no longer the one the cold claim captured.
     const management = (journey.harness.ctx.agentTeam as unknown as {
-      contextManagement: { requestRecycle: (memberId: never, member: never) => Promise<void> }
+      contextManagement: { requestRecycle: (key: never, member: never) => Promise<void> }
     }).contextManagement
     const current = journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member
-    await management.requestRecycle(journey.memberId as never, current as never).catch(() => {})
+    // The swap is asked for at the address this Member executes in, which is the
+    // one whose Binding the cold claim captured.
+    await management.requestRecycle({ memberId: journey.memberId, workspaceId: journey.harness.workspaceId } as never, current as never).catch(() => {})
     await vi.waitFor(() => {
       if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.sessionId === before) {
         throw new Error('the binding has not moved yet')
