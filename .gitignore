@@ -31,3 +31,7 @@ artifacts/
 .dsh-team
 node_modules
 .scratch/active
+
+# Written and removed by the window-lock spec's own run cell; a hard-killed run
+# would otherwise leave it behind and make every later `porcelain=` reading wrong.
+packages/agent-team/tests/zz-record-probe.spec.ts

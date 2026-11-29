@@ -20,8 +20,10 @@ export function standardDecoratorPlugin() {
         compilerOptions: {
           target: ts.ScriptTarget.ES2024,
           module: ts.ModuleKind.ESNext,
-          jsx: file.endsWith('x') ? ts.JsxEmit.ReactJSX : undefined,
           sourceMap: true,
+          // Spread, not `jsx: undefined`: this file sits in the specs' typecheck program, which refuses it.
+          // A pre-existing error no program could see; transpile output is byte-identical either way.
+          ...(file.endsWith('x') ? { jsx: ts.JsxEmit.ReactJSX } : {}),
         },
       })
       return {

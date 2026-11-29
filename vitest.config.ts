@@ -61,6 +61,11 @@ export default defineConfig({
           name: 'suite',
           include: ['packages/*/tests/**/*.spec.ts', 'packages/*/tests/**/*.client.spec.tsx'],
           exclude: ['**/member-tool-policy.spec.ts', '**/setup-worktree.spec.ts'],
+          // The only project without a budget inherited one that was already too
+          // tight: 5s sits at 1.27x the measured 3.9s clone, and two concurrent
+          // runs cross the tighter of the two first. A budget that depends on
+          // being alone is not a budget, so it matches the other 30s project.
+          testTimeout: 30_000,
         },
       },
       {
@@ -84,7 +89,7 @@ export default defineConfig({
     ],
     // Every test file gets a throwaway DSH home so Agent Team boots can never
     // prune the developer's real Member memory directories.
-    setupFiles: ['./scripts/isolate-dsh-home.setup.ts'],
+    setupFiles: ['./scripts/isolate-dsh-home.setup.ts', './scripts/fullsuite-lock-heartbeat.setup.ts'],
     // Time rendering is zone-dependent by contract — a seat states the reader's
     // own clock, not the instant — so the suite needs one zone to mean anything.
     // Left to the runner, the same expectation reads as three different hours:
