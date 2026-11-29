@@ -50,6 +50,7 @@ afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fibe
 
 async function fixture(model: string, settings: MemberCompactionConfig = { ...DEFAULT_MEMBER_COMPACTION }, cap = MEMBER_SUMMARY_TOKENS, onPrune?: (outcome: MemberPruneOutcome) => void): Promise<{
   ctx: Context; agent: Agent; adapter: WindowAdapter; engine: MemberCompactionEngine; selection: ModelSelectionRef;
+  harness: { create: (id: SessionId, options: { provider: string; model: string }) => Promise<Agent> };
 }> {
   const ctx = new Context()
   contexts.push(ctx)
@@ -65,12 +66,20 @@ async function fixture(model: string, settings: MemberCompactionConfig = { ...DE
   const selection: ModelSelectionRef = { current: { provider: 'budget-test', model }, assembled: undefined }
   installModelSelection(agent.ctx, selection)
   installMemberCompaction(agent.ctx, agent, () => settings, () => engine, () => false, onPrune)
-  return { ctx, agent, adapter, engine, selection }
+  return { ctx, agent, adapter, engine, selection, harness }
 }
 
 async function send(agent: Agent, tokens: number): Promise<void> {
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'e'.repeat(tokens * 4) }] }))
   await agent.whenIdle()
+}
+
+/** A second Member address on the same engine: its own Session, its own policy install. */
+async function secondAgent(ctx: Context, harness: { create: (id: SessionId, options: { provider: string; model: string }) => Promise<Agent> }, engine: MemberCompactionEngine, model: string, settings: MemberCompactionConfig): Promise<Agent> {
+  const agent = await harness.create(SessionId(`summary-budget-${model}-b`), { provider: 'budget-test', model })
+  installModelSelection(agent.ctx, { current: { provider: 'budget-test', model }, assembled: undefined })
+  installMemberCompaction(agent.ctx, agent, () => settings, () => engine, () => false)
+  return agent
 }
 
 describe('a compaction summary must fit the route it is sent on', () => {
@@ -98,6 +107,20 @@ describe('a compaction summary must fit the route it is sent on', () => {
     expect(adapter.summaries).toHaveLength(0)
     expect(agent.inbox.nextTurn.length).toBeGreaterThan(0)
     expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
+  })
+
+  it('does not let one address\'s refusal latch block another address', async () => {
+    const tight: MemberCompactionConfig = { enabled: true, tokens: 256_000 }
+    const { ctx, agent, adapter, engine, harness } = await fixture('tiny', tight, 32_768)
+    for (let turn = 0; turn < 6; turn += 1) await send(agent, 1_500)
+    expect(adapter.summaries).toHaveLength(0)
+    const comfortable: MemberCompactionConfig = { enabled: true, tokens: 100_000 }
+    const other = await secondAgent(ctx, harness, engine, 'large', comfortable)
+    await send(other, 70_000)
+    await send(other, 40_000)
+    expect(adapter.summaries.length).toBeGreaterThan(0)
+    expect(adapter.summaries.at(-1)!.sessionId).toBe(other.session.id)
+    expect(other.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('completed')
   })
 
   it('keeps the original surface when the summary truncates instead of replacing it', async () => {
