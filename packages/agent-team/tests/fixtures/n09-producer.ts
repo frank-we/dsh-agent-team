@@ -301,7 +301,11 @@ async function main(): Promise<void> {
     // reads the compaction's own markers back off the durable log, so the
     // journey is the engine's, never a synthesized crop.
     const adapter = new ScriptedAdapter()
-    adapter.resolveModelWindow = () => 24_000
+    // 90_000: the real engine's summary envelope here measures 73_465 tokens
+    // (measured through the Team-owned refusal's detail), so a 24_000 window
+    // could only "work" while nothing priced the summary. The cell's subject is
+    // a compaction that actually ran, so the window has to hold that envelope.
+    adapter.resolveModelWindow = () => 90_000
     for (let index = 0; index < 12; index += 1) adapter.enqueue(textResponse(`Acknowledged ${index}.`))
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite')
     const barrier = await driveAdmittedBarrier(boot, adapter, tag)
@@ -309,12 +313,12 @@ async function main(): Promise<void> {
     if (boot.ctx.agentPresets.serviceFor(agent, 'compaction') === undefined) {
       throw new Error('the real compaction engine is unavailable for the compacted window')
     }
-    // The Member's threshold with this window is 24_000 − 16_384 = 7_616
-    // input tokens; the meter pressure crosses it on the next routed request,
-    // and the compaction's own completion drops the pressure so the cropped
-    // request fits and the turn completes.
+    // The Member's threshold with this window is min(256_000, 0.8×90_000,
+    // 90_000 − 16_384) = 72_000 input tokens; the pressure starts above it, and
+    // the compaction's own completion drops the pressure so the cropped request
+    // fits and the turn completes.
     boot.pressureState.realNodes.add(barrier.sessionId)
-    boot.pressureState.bySession.set(barrier.sessionId, 8_000)
+    boot.pressureState.bySession.set(barrier.sessionId, 74_000)
     boot.ctx.on('session/event', (session, event) => {
       if (session.id === barrier.sessionId && event.type === 'compaction/end') {
         boot.pressureState.bySession.set(barrier.sessionId, 100)
