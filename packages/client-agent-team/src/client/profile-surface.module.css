@@ -1,0 +1,33 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dsh-text-secondary, #6b7280);
+}
+
+.submission {
+  margin: 0;
+  color: var(--dsh-text-primary, #111827);
+}
+
+.address {
+  margin: 0;
+  font-size: 12px;
+}
+
+.applied {
+  margin: 0;
+  color: var(--dsh-text-success, #047857);
+}
+
+.axes {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.foreign {
+  margin: 0;
+  font-style: italic;
+}

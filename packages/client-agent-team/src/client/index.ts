@@ -78,6 +78,9 @@ import { TeamConversation } from './TeamConversation.tsx'
 import { TeamWorkspaceBrowser } from './TeamWorkspaceBrowser.tsx'
 import { en, zh, type TeamKey } from './locales.ts'
 import { installSettingsNavIcon } from './settings-nav-icon.ts'
+import { mintRequestId } from './requests.ts'
+import { ProfileAuthoringSection } from './profile/ProfileAuthoringSection.tsx'
+import { ProfileAuthoringService } from './profile/profile-authoring-service.ts'
 
 export type { TeamMode, TeamNavigationActions, TeamNavigationSnapshot } from './navigation.ts'
 export type { TeamKey } from './locales.ts'
@@ -529,6 +532,28 @@ function applyUi(ctx: ClientContext): void {
       },
     }),
   }, TeamSettingsSection as never))
+
+  // The Profile authoring surface is its own settings page: a profile is Team-wide, while a Member's applied state is
+  // per Workspace, so the page reads the Address the Team navigation currently shows and drops answers for any other.
+  const profiles = new ProfileAuthoringService({
+    agentProfiles: () => ctx.remote.agentTeam.agentProfiles({}),
+    agentProfileRevisions: request => ctx.remote.agentTeam.agentProfileRevisions(request),
+    memberDesiredProfile: request => ctx.remote.agentTeam.memberDesiredProfile(request),
+    memberProfileActual: request => ctx.remote.agentTeam.memberProfileActual(request),
+    members: request => ctx.remote.agentTeam.members(request),
+    submitAgentProfile: request => ctx.remote.agentTeam.submitAgentProfile(request),
+    submitMemberProfile: request => ctx.remote.agentTeam.submitMemberProfile(request),
+    setMemberDesiredProfile: request => ctx.remote.agentTeam.setMemberDesiredProfile(request),
+  }, () => mintRequestId())
+  ctx.effect(() => () => profiles.dispose(), 'agent-team: profile authoring')
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: 'team-profiles',
+    order: 6,
+    label: () => ctx.locale.bind(NS)('profileAuthoringTitle'),
+    locale: NS,
+    inject: () => ({ service: profiles, navigation }),
+  }, ProfileAuthoringSection as never))
 }
 
 export async function apply(ctx: ClientContext): Promise<void> {
