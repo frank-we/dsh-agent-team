@@ -92,7 +92,7 @@ const ceilingOf = (overrides: Partial<AgentTeamProfileCeilingFacts> = {}): Agent
 const allow = async (): Promise<PreToolDecision> => ({ kind: 'allow' })
 
 describe('profile ceiling facts', () => {
-  it('reads a revoked axis out of the resolved Effective Profile rather than the raw revision', () => {
+  it('revokes the axis a resolved Effective Profile marks revoked', () => {
     const config = baseConfig({
       permissions: { shell: { kind: 'set', value: 'revoked' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' } },
     })
@@ -129,7 +129,9 @@ describe('profile dispatch axis', () => {
     expect(profileDispatchAxisOf('pwsh')).toBe('shell')
     expect(profileDispatchAxisOf('run_code')).toBe('shell')
     expect(profileDispatchAxisOf('write')).toBe('fileWrite')
+    expect(profileDispatchAxisOf('edit')).toBe('fileWrite')
     expect(profileDispatchAxisOf('web_fetch')).toBe('network')
+    expect(profileDispatchAxisOf('web_search')).toBe('network')
     expect(profileDispatchAxisOf('team_dm')).toBeUndefined()
     expect(profileDispatchAxisOf('terminal')).toBeUndefined()
     expect(profileDispatchAxisOf('working_directory')).toBeUndefined()
@@ -179,6 +181,11 @@ describe('profile dispatch ceiling installation', () => {
     expect(pre).toHaveLength(0)
   })
 
+  it('raises instead of reporting a ceiling it could not install', () => {
+    const agent = { ctx: { on: () => { throw new Error('scope already closed') } } } as unknown as Agent
+    expect(() => installProfileDispatchCeiling(agent, { ceiling: () => ceilingOf() })).toThrow('scope already closed')
+  })
+
   it('reads the ceiling on every dispatch, so a revocation recorded later still denies', async () => {
     const { agent, pre } = stubAgent()
     let revoked = false
@@ -216,5 +223,23 @@ describe('profile dispatch ceiling on a real tools runtime', () => {
     expect(denied.isError).toBe(true)
     expect(JSON.stringify(denied)).toContain("'shell' is revoked")
     expect((await host.ctx.tools.execute(call(second.agent, 's3-other'))).isError).not.toBe(true)
+  })
+
+  it('denies a real pwsh dispatch on the shell axis it shares with bash', async () => {
+    const host = await mountTeamMemberHost({ cleanups, presetPlugins: [] })
+    const created = await host.ctx.agents.create({ sessionId: SessionId('s3-ceiling-pwsh') })
+    created.agent.ctx.tools.register(defineContentToolFixture({
+      name: 'pwsh', description: 'pwsh fixture', parameters: {}, execute: async () => [],
+    }))
+    let revoked = false
+    installProfileDispatchCeiling(created.agent, { ceiling: () => ceilingOf({ revoked: { shell: revoked, fileWrite: false, network: false } }) })
+    const call = (callId: string) => ({
+      signal: new AbortController().signal, agent: created.agent, name: 'pwsh', arguments: {}, callId: ToolCallId(callId),
+    })
+    expect((await host.ctx.tools.execute(call('s3-pwsh-allowed'))).isError).not.toBe(true)
+    revoked = true
+    const denied = await host.ctx.tools.execute(call('s3-pwsh-revoked'))
+    expect(denied.isError).toBe(true)
+    expect(JSON.stringify(denied)).toContain("'shell' is revoked")
   })
 })
