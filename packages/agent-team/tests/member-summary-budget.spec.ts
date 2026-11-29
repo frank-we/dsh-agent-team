@@ -112,7 +112,10 @@ describe('a compaction summary must fit the route it is sent on', () => {
     expect(adapter.summaries).toHaveLength(0)
     expect(failures.map(failure => failure.code)).toContain('MEMBER_SUMMARY_BUDGET')
     // The durable face flattens any non-LlmError to UNKNOWN, so it is the live face
-    // that carries the typed code; asserting both pins which one says what.
+    // that carries the typed code; asserting both pins which one says what. The
+    // UNKNOWN half records today's classification, not a contract: if it turns red,
+    // ask whether someone deliberately made this error an LlmError before reading it
+    // as a regression.
     const reason = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason
     expect(reason?.kind).toBe('error')
     expect(reason !== undefined && 'error' in reason ? reason.error.code : undefined).toBe('UNKNOWN')
