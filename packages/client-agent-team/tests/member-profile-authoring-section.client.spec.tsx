@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+/**
+ * The authoring surface as the Human sees it, driven by Host answers only.
+ *
+ * What is asserted here is the separation the card exists for: a refused save shows the next action and never the
+ * saved line, and the applied area describes this Workspace's own reported fields rather than borrowing a green.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type {
+  AgentTeamAgentProfile,
+  AgentTeamMemberDesiredProfileResult,
+  AgentTeamProfileActual,
+  AgentTeamProfileRevision,
+  AgentTeamRequestId,
+} from '@contexera/dsh-agent-team/types'
+import { zh } from '../src/client/locales.ts'
+import type { TeamNavigationSnapshot } from '../src/client/navigation.ts'
+import { ProfileAuthoringSection, type ProfileAuthoringProps } from '../src/client/profile/ProfileAuthoringSection.tsx'
+import {
+  ProfileAuthoringService,
+  type ProfileAuthoringRemote,
+} from '../src/client/profile/profile-authoring-service.ts'
+
+const t = ((key: keyof typeof zh) => zh[key]) as ProfileAuthoringProps['t']
+function ok<T>(value: T): RemoteResult<T> { return { ok: true, value } }
+const workspaceId = 'ws-a' as WorkspaceId
+
+afterEach(cleanup)
+
+const profile: AgentTeamAgentProfile = {
+  profileId: 'profile-1' as never,
+  name: '审阅者',
+  headRevisionId: 'rev-4' as never,
+  headVersion: 4,
+  createdAt: '2026-11-29T00:00:00.000Z',
+  createdBy: 'human',
+}
+
+const revision: AgentTeamProfileRevision = {
+  revisionId: 'rev-4' as never,
+  profileId: 'profile-1' as never,
+  version: 4,
+  name: '审阅者',
+  config: {
+    persona: 'p',
+    preset: 'team-member',
+    model: { kind: 'inherit-host-default' },
+    skills: { kind: 'unrestricted' },
+    tools: { kind: 'unrestricted' },
+    permissions: { shell: { kind: 'unset' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' } },
+    delegation: { kind: 'unset' },
+    concurrency: { maxParallelAttempts: { kind: 'unset' } },
+    budget: { maxTokensPerAttempt: { kind: 'unset' }, maxAttemptsPerTask: { kind: 'unset' } },
+    memoryPolicy: { autoPublish: { kind: 'unset' }, requireConfirmation: { kind: 'unset' } },
+  },
+  origin: { kind: 'authored' },
+  createdAt: '2026-11-29T00:00:00.000Z',
+  createdBy: 'human',
+}
+
+const desired: AgentTeamMemberDesiredProfileResult = { source: 'durable', revisionId: 'rev-4' as never, version: 4 }
+
+const actual = (fields: AgentTeamProfileActual['fields']): AgentTeamProfileActual => ({
+  key: { memberId: 'm-a' as never, workspaceId },
+  desired: { revisionId: 'rev-4' as never, source: 'durable' },
+  application: { kind: 'applied', revisionId: 'rev-4' as never },
+  fields,
+})
+
+function remote(options: { readonly submit?: 'rejected' | 'closed' } = {}): ProfileAuthoringRemote {
+  return {
+    agentProfiles: async () => ok({ profiles: [profile] }),
+    agentProfileRevisions: async () => ok({ kind: 'found', profile, revisions: [revision] }),
+    memberDesiredProfile: async () => ok(desired),
+    memberProfileActual: async () => ok(actual([{ field: 'model', state: 'applied' }, { field: 'tools', state: 'not-enforced' }])),
+    members: async () => ok([{ member: { memberId: 'm-a' as never, sessionId: 's-1' as never, workspaceId, handle: '@worker', description: '', presetId: 'team-member', state: 'enabled' }, availability: 'active', presence: 'available', capabilityState: 'applied', workspaceIds: [workspaceId], sessions: [] }] as never),
+    submitAgentProfile: async () => options.submit === 'closed'
+      ? ({ ok: false, error: { message: 'carrier closed' } } as never)
+      : ok({ kind: 'rejected', reason: 'preset-unavailable' }),
+    submitMemberProfile: async () => ok({ kind: 'rejected', reason: 'member-unavailable' }),
+    setMemberDesiredProfile: async () => ok({ kind: 'unchanged', desired: { memberId: 'm-a' as never, revisionId: 'rev-4' as never, version: 4, updatedAt: '2026-11-29T01:00:00.000Z' } }),
+  }
+}
+
+const snapshot: TeamNavigationSnapshot = { mode: 'team', workspaceId }
+const navigation = {
+  getSnapshot: (): TeamNavigationSnapshot => snapshot,
+  subscribe: () => () => {},
+}
+
+const mount = (service: ProfileAuthoringService) =>
+  render(<ProfileAuthoringSection {...({ service, navigation, t } as unknown as ProfileAuthoringProps)} />)
+
+describe('the surface renders Host answers', () => {
+  it('lists the profiles the read returned', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    expect(view.getByText('v4')).toBeTruthy()
+  })
+
+  it('gives an unenforced field its own line and withholds the applied banner', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByRole('button', { name: '@worker' })).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: '@worker' }))
+    await waitFor(() => { expect(view.getByText(zh.profileAxisNotEnforced)).toBeTruthy() })
+    expect(view.queryByText(zh.profileAppliedBanner)).toBeNull()
+    expect(view.getByText(zh.profileAxisApplied)).toBeTruthy()
+  })
+
+  it('reports the selection the Host answered with, not the click', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringEdit }))
+    await waitFor(() => { expect(view.getByText(zh.profileAuthoringRevisions)).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: '@worker' }))
+    await waitFor(() => { expect(view.getAllByRole('button', { name: zh.profileAuthoringSelect }).length).toBeGreaterThan(0) })
+    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringSelect })[0]!)
+    await waitFor(() => { expect(view.getByText(zh.profileAuthoringSelected)).toBeTruthy() })
+  })
+})
+
+describe('a refused save is never shown as a save', () => {
+  it('shows the next action and no saved line when the Host refuses the preset', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringName), { target: { value: '新档' } })
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringPersona), { target: { value: '人设' } })
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringPreset), { target: { value: 'nope' } })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringSave }))
+    await waitFor(() => { expect(view.getByText(zh.profileRecoveryPresetUnavailable)).toBeTruthy() })
+    expect(view.queryByText(zh.profileSavedNotApplied)).toBeNull()
+  })
+
+  it('tells the Human the call did not arrive rather than reporting a refusal', async () => {
+    const service = new ProfileAuthoringService(remote({ submit: 'closed' }), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringName), { target: { value: '新档' } })
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringPersona), { target: { value: '人设' } })
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringPreset), { target: { value: 'team-member' } })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringSave }))
+    await waitFor(() => { expect(view.getByText(zh.profileRecoveryFailed)).toBeTruthy() })
+    expect(view.queryByText(zh.profileSavedNotApplied)).toBeNull()
+    expect(view.queryByText(zh.profileRejected)).toBeNull()
+  })
+})

@@ -1,0 +1,248 @@
+/**
+ * The authoring service's non-optimism, driven without React.
+ *
+ * Two facts are asserted here that a component test cannot see: a displayed desired profile only ever comes from a
+ * Host answer, and an answer that arrives after the surface moved to another address is dropped rather than shown
+ * under the new one. Both fail silently in production — the screen simply shows a value that is true somewhere else.
+ */
+import { describe, expect, it, vi } from 'vitest'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type {
+  AgentTeamAgentProfile,
+  AgentTeamMemberDesiredProfileResult,
+  AgentTeamMemberId,
+  AgentTeamProfileActual,
+  AgentTeamProfileRevision,
+  AgentTeamRequestId,
+} from '@contexera/dsh-agent-team/types'
+import {
+  ProfileAuthoringService,
+  type MemberAddress,
+  type ProfileAuthoringRemote,
+} from '../src/client/profile/profile-authoring-service.ts'
+
+const ok = <T>(value: T): RemoteResult<T> => ({ ok: true, value })
+const closed: RemoteResult<never> = { ok: false, error: { message: 'carrier closed' } as never }
+
+const workspace = (id: string): WorkspaceId => id as WorkspaceId
+const member = (id: string): AgentTeamMemberId => id as AgentTeamMemberId
+
+const memberA: MemberAddress = { memberId: member('m-a'), workspaceId: workspace('ws-a') }
+const memberB: MemberAddress = { memberId: member('m-b'), workspaceId: workspace('ws-b') }
+
+const profile = (version: number): AgentTeamAgentProfile => ({
+  profileId: 'profile-1' as never,
+  name: 'Reviewer',
+  headRevisionId: `rev-${version}` as never,
+  headVersion: version,
+  createdAt: '2026-11-29T00:00:00.000Z',
+  createdBy: 'human',
+})
+
+const revision = (version: number): AgentTeamProfileRevision => ({
+  revisionId: `rev-${version}` as never,
+  profileId: 'profile-1' as never,
+  version,
+  name: 'Reviewer',
+  config: {
+    persona: 'persona',
+    preset: 'team-member',
+    model: { kind: 'inherit-host-default' },
+    skills: { kind: 'unrestricted' },
+    tools: { kind: 'unrestricted' },
+    permissions: { shell: { kind: 'unset' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' } },
+    delegation: { kind: 'unset' },
+    concurrency: { maxParallelAttempts: { kind: 'unset' } },
+    budget: { maxTokensPerAttempt: { kind: 'unset' }, maxAttemptsPerTask: { kind: 'unset' } },
+    memoryPolicy: { autoPublish: { kind: 'unset' }, requireConfirmation: { kind: 'unset' } },
+  },
+  origin: { kind: 'authored' },
+  createdAt: '2026-11-29T00:00:00.000Z',
+  createdBy: 'human',
+})
+
+const desired = (revisionId: string, version: number | undefined): AgentTeamMemberDesiredProfileResult => ({
+  source: version === undefined ? 'legacy-synthesis' : 'durable',
+  revisionId: revisionId as never,
+  ...(version === undefined ? {} : { version }),
+})
+
+const actual = (address: MemberAddress): AgentTeamProfileActual => ({
+  key: { memberId: address.memberId, workspaceId: address.workspaceId },
+  desired: { revisionId: 'rev-1' as never, source: 'durable' },
+  application: { kind: 'applied', revisionId: 'rev-1' as never },
+  fields: [{ field: 'model', state: 'applied' }],
+})
+
+interface Stub {
+  readonly remote: ProfileAuthoringRemote
+  readonly calls: { readonly name: string }[]
+  readonly deferred: Map<string, { resolve: (value: unknown) => void }>
+}
+
+/** A remote whose Member reads answer on command, so a superseded answer can be made to land late. */
+function stub(options: {
+  readonly desired?: AgentTeamMemberDesiredProfileResult
+  readonly actual?: AgentTeamProfileActual
+  readonly selection?: 'accepted' | 'closed'
+} = {}): Stub {
+  const calls: { name: string }[] = []
+  const deferred = new Map<string, { resolve: (value: unknown) => void }>()
+  const note = (name: string): void => { calls.push({ name }) }
+  const remote: ProfileAuthoringRemote = {
+    agentProfiles: async () => { note('agentProfiles'); return ok({ profiles: [profile(4)] }) },
+    agentProfileRevisions: async () => { note('agentProfileRevisions'); return ok({ kind: 'found', profile: profile(4), revisions: [revision(4), revision(3)] }) },
+    memberDesiredProfile: async request => {
+      note(`memberDesiredProfile:${request.memberId}`)
+      const answer = options.desired ?? desired('rev-4', 4)
+      if (!deferred.has(String(request.memberId))) return ok(answer)
+      return new Promise(resolve => { deferred.get(String(request.memberId))!.resolve = value => { resolve(value as RemoteResult<AgentTeamMemberDesiredProfileResult>) } }) as never
+    },
+    memberProfileActual: async request => {
+      note(`memberProfileActual:${String(request.workspaceId)}`)
+      const answer = options.actual ?? actual({ memberId: request.memberId, workspaceId: request.workspaceId })
+      if (!deferred.has(String(request.workspaceId))) return ok(answer)
+      return new Promise(resolve => { deferred.get(String(request.workspaceId))!.resolve = value => { resolve(value as RemoteResult<AgentTeamProfileActual>) } }) as never
+    },
+    members: async () => { note('members'); return ok([]) },
+    submitAgentProfile: async request => {
+      note(`submitAgentProfile:${request.expectedVersion}`)
+      return ok({ kind: 'accepted', profile: profile(5), revision: revision(5), receipt: { operationId: 'op' } as never })
+    },
+    submitMemberProfile: async () => {
+      note('submitMemberProfile')
+      return ok({ kind: 'rejected', reason: 'member-unavailable' })
+    },
+    setMemberDesiredProfile: async request => {
+      note(`setMemberDesiredProfile:${request.expectedDesiredVersion}`)
+      if (options.selection === 'closed') return closed as never
+      return ok({ kind: 'accepted', desired: { memberId: request.memberId, revisionId: 'rev-3' as never, version: 9, updatedAt: '2026-11-29T01:00:00.000Z' }, receipt: { operationId: 'op' } as never })
+    },
+  }
+  return { remote, calls, deferred }
+}
+
+const build = (s: Stub): ProfileAuthoringService =>
+  new ProfileAuthoringService(s.remote, () => 'req-1' as AgentTeamRequestId)
+
+/** A Member read whose two answers stay in flight until the test resolves them. */
+function hold(s: Stub, key: string): { resolve: (value: unknown) => void } {
+  const entry = { resolve: (_value: unknown): void => {} }
+  s.deferred.set(key, entry)
+  return entry
+}
+
+describe('a displayed desired profile only comes from a Host answer', () => {
+  it('installs the desired row the Host returned, not the revision that was asked for', async () => {
+    const s = stub()
+    const service = build(s)
+    await service.loadMember(memberA)
+    const attempt = await service.selectDesired(memberA, 'rev-7' as never)
+    expect(attempt.kind).toBe('settled')
+    const read = service.getSnapshot().member
+    expect(read.kind).toBe('ready')
+    if (read.kind !== 'ready') return
+    expect(read.desired.revisionId).toBe('rev-3')
+    expect(read.desired.version).toBe(9)
+  })
+
+  it('leaves the desired row standing when the selection call never arrives', async () => {
+    const s = stub({ selection: 'closed' })
+    const service = build(s)
+    await service.loadMember(memberA)
+    await service.selectDesired(memberA, 'rev-7' as never)
+    const read = service.getSnapshot().member
+    expect(read.kind).toBe('ready')
+    if (read.kind !== 'ready') return
+    expect(read.desired.revisionId).toBe('rev-4')
+    expect(read.desired.version).toBe(4)
+    expect(service.getSnapshot().submission).toEqual({ kind: 'selected', outcome: { kind: 'failed', detail: 'carrier closed' } })
+  })
+
+  it('refuses to fence a selection the Host gave no version for, without calling the write at all', async () => {
+    const s = stub({ desired: desired('rev-4', undefined) })
+    const service = build(s)
+    await service.loadMember(memberA)
+    const attempt = await service.selectDesired(memberA, 'rev-7' as never)
+    expect(attempt.kind).toBe('no-fence')
+    expect(s.calls.some(call => call.name.startsWith('setMemberDesiredProfile'))).toBe(false)
+  })
+})
+
+describe('an answer for another address is dropped, not shown under this one', () => {
+  it('keeps the newly selected address when the previous address answers late', async () => {
+    const s = stub()
+    const service = build(s)
+    const lateDesired = hold(s, 'm-a')
+    // Awaiting the *first* read after releasing it is what makes the dropped answer observable: a fixed number of
+    // microtask flushes would let the cell pass whether or not the guard exists.
+    const pending = service.loadMember(memberA)
+    await service.loadMember(memberB)
+    lateDesired.resolve(ok(desired('rev-99', 99)))
+    await pending
+    const read = service.getSnapshot().member
+    expect(read.kind).toBe('ready')
+    if (read.kind !== 'ready') return
+    expect(read.address).toEqual(memberB)
+    expect(read.desired.revisionId).toBe('rev-4')
+    expect(read.actual.key.workspaceId).toBe(workspace('ws-b'))
+  })
+})
+
+describe('a save adopts only what the Host answered', () => {
+  it('installs the returned revision and leaves the fence to the head the read reported', async () => {
+    const s = stub()
+    const service = build(s)
+    await service.loadProfiles()
+    const outcome = await service.save(
+      { kind: 'revision', profile: profile(4), revision: revision(3) },
+      { name: 'Reviewer', persona: 'edited', preset: 'team-member', model: { kind: 'inherit-host-default' } },
+    )
+    expect(outcome.kind).toBe('accepted')
+    expect(s.calls.some(call => call.name === 'submitAgentProfile:4')).toBe(true)
+    const profiles = service.getSnapshot().profiles
+    expect(profiles.kind).toBe('ready')
+    if (profiles.kind !== 'ready') return
+    expect(profiles.profiles[0]?.headVersion).toBe(5)
+  })
+
+  it('leaves the list untouched when the Host refuses the submission', async () => {
+    const s = stub()
+    const service = build(s)
+    await service.loadProfiles()
+    const before = service.getSnapshot().profiles
+    const outcome = await service.saveMemberPersonal({
+      address: memberA, sourceRevisionId: 'rev-4' as never, expectedVersion: 1,
+      draft: { name: 'Local', persona: 'local', preset: 'team-member', model: { kind: 'inherit-host-default' } },
+    })
+    expect(outcome).toEqual({ kind: 'rejected', reason: 'member-unavailable' })
+    expect(service.getSnapshot().profiles).toBe(before)
+  })
+})
+
+describe('a read that fails is its own state', () => {
+  it('reports the failure instead of an empty ready list', async () => {
+    const s = stub()
+    const remote: ProfileAuthoringRemote = {
+      ...s.remote,
+      agentProfiles: async () => closed,
+    }
+    const service = new ProfileAuthoringService(remote, () => 'req-1' as AgentTeamRequestId)
+    await service.loadProfiles()
+    expect(service.getSnapshot().profiles).toEqual({ kind: 'failed', detail: 'carrier closed' })
+  })
+
+  it('notifies subscribers once per committed change', async () => {
+    const s = stub()
+    const service = build(s)
+    const listener = vi.fn()
+    const stop = service.subscribe(listener)
+    await service.loadProfiles()
+    expect(listener).toHaveBeenCalled()
+    stop()
+    const seen = listener.mock.calls.length
+    await service.loadProfiles()
+    expect(listener.mock.calls.length).toBe(seen)
+  })
+})
