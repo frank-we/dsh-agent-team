@@ -130,6 +130,7 @@ describe('profile dispatch axis', () => {
     expect(profileDispatchAxisOf('web_fetch')).toBe('network')
     expect(profileDispatchAxisOf('team_dm')).toBeUndefined()
     expect(profileDispatchAxisOf('terminal')).toBeUndefined()
+    expect(profileDispatchAxisOf('working_directory')).toBeUndefined()
   })
 })
 
