@@ -46,6 +46,7 @@ import type {
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
 import { ProfileApplications, profileInstallerFrom, type AgentTeamProfileInstaller } from './profile/profile-application.ts'
+import { installProfileDispatchCeiling, profileCeilingFacts } from './profile/profile-execution-wiring.ts'
 import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
@@ -5172,6 +5173,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
       const step = this.originTransitionOf(member.memberId, member.workspaceId, source)
       this.executionOwners.install(key, created)
+      this.installProfileDispatchCeiling(key, created.agent)
       await this.mountMemoryPlugin()
       if (this.memoryHost.runtime() !== undefined) {
         const activated = created.agent
@@ -5561,6 +5563,25 @@ export default class AgentTeam extends TypertRemoteService {
 
   private async drainRouteWritersNow(): Promise<void> {
     while (this.routeWriters.size > 0) await Promise.allSettled([...this.routeWriters])
+  }
+
+  private installProfileDispatchCeiling(key: WorkspaceExecutionKey, agent: Agent): void {
+    const ledger = this.requireLedger()
+    const sources = {
+      memberEnabled: () => ledger.getMember(key.memberId)?.state === 'enabled',
+      participating: () => ledger.participatesIn(key.memberId, key.workspaceId),
+      bindingCurrent: () => {
+        const entry = this.executionOwners.forAgent(agent)
+        return entry !== undefined
+          && entry.key.memberId === key.memberId
+          && entry.key.workspaceId === key.workspaceId
+      },
+      revision: () => {
+        const desired = ledger.desiredProfileOf(key.memberId)
+        return desired === undefined ? undefined : ledger.profileRevisionOf(desired.revisionId)
+      },
+    }
+    installProfileDispatchCeiling(agent, { ceiling: () => profileCeilingFacts(sources) })
   }
 
   private requireLedger(): AgentTeamLedger {
