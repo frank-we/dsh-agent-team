@@ -1536,6 +1536,8 @@ export class AgentTeamLedger {
     const skills = config.skills.kind === 'unrestricted' ? undefined : Object.freeze({ allow: Object.freeze([...config.skills.allow]) })
     const priorTools = member.capabilities?.tools
     const tools = priorTools === undefined ? undefined : Object.freeze({ allow: Object.freeze([...(priorTools.allow ?? [])]) })
+    const named = config.tools.kind === 'unrestricted' ? undefined : config.tools.allow
+    const toolsAgree = named === undefined || isDeepStrictEqual([...named].sort(), [...(priorTools?.allow ?? [])].sort())
     const changed = !isDeepStrictEqual(modelTargetOf(member), model)
     const receipt = changed ? modelTargetReceiptOf(operationId) : this.state.modelTargetReceipts.get(member.memberId)
     return Object.freeze({
@@ -1544,6 +1546,7 @@ export class AgentTeamLedger {
         ? {}
         : { capabilities: Object.freeze({ ...(tools === undefined ? {} : { tools }), ...(skills === undefined ? {} : { skills }) }) }),
       targetVersion: ((this.state.modelTargetVersions.get(member.memberId) ?? 0) + (changed ? 1 : 0)) as AgentTeamTargetVersion,
+      tools: toolsAgree ? 'unchanged' : 'held-by-tool-selection',
       ...(receipt === undefined ? {} : { receipt }),
     })
   }

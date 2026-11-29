@@ -56,6 +56,7 @@ export interface AgentTeamMemberDesiredProfileProjection {
   readonly capabilities?: AgentTeamMemberCapabilities | undefined
   readonly targetVersion: AgentTeamTargetVersion
   readonly receipt?: AgentTeamReceiptRef | undefined
+  readonly tools: 'unchanged' | 'held-by-tool-selection'
 }
 
 export interface AgentTeamMemberDesiredProfileSetOperation extends AgentTeamOperationBase {

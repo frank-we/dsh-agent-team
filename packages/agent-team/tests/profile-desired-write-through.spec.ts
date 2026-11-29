@@ -8,7 +8,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import type { AgentTeamAgentMember, AgentTeamMemberId } from '../src/types.ts'
+import type { AgentTeamAgentMember, AgentTeamOperation, AgentTeamOperationId } from '../src/types.ts'
 import type { AgentTeamAgentProfileConfigInput } from '../src/types/profile.ts'
 import { AgentTeamLedger } from '../src/ledger.ts'
 import { addLedgerMember, agentTeamHumanActor, harness, ledgerAtBoot, requestId, alpha } from './helpers/host-harness.ts'
@@ -75,6 +75,22 @@ async function revisionOf(ledger: AgentTeamLedger, name: string, input: AgentTea
   })
   if (created.value.kind !== 'accepted') throw new Error(`the profile write was not accepted: ${created.value.kind}`)
   return created.value.revision.revisionId
+}
+
+/**
+ * The projection the last desired-profile write recorded on its operation. It is durable data rather
+ * than a live read: these cells check what the ledger stores about the selection, which is what an
+ * auditor or a replay sees.
+ */
+function lastProjection(test: TeamHarness): { readonly tools: string } {
+  const table = test.facility.get('agent_team')!.table('operations') as unknown as {
+    entries(): IterableIterator<[AgentTeamOperationId, AgentTeamOperation]>
+  }
+  const last = [...table.entries()].map(([, record]) => record).filter(record => record.kind === 'team/member-desired-profile-set').at(-1)
+  if (last === undefined || last.kind !== 'team/member-desired-profile-set' || last.data.projection === undefined) {
+    throw new Error('the ledger holds no projected desired-profile write')
+  }
+  return last.data.projection
 }
 
 describe('selecting a Profile revision writes it through to the Member row', () => {
@@ -151,7 +167,7 @@ describe('selecting a Profile revision writes it through to the Member row', () 
   })
 
   it('keeps the tool grants the Member holds when the revision names a tool allow-list', async () => {
-    const { ledger } = await boot()
+    const { test, ledger } = await boot()
     const { member } = await addLedgerMember(ledger, undefined, `member:${crypto.randomUUID()}` as never, 'Tooled', 'tooled')
     const granted = await ledger.updateMember({
       requestId: requestId('p91-grant'), actor: agentTeamHumanActor(), memberId: member.memberId,
@@ -175,6 +191,27 @@ describe('selecting a Profile revision writes it through to the Member row', () 
       tools: { allow: ['bash'] },
       skills: { allow: ['alpha'] },
     })
+    // The divergence is recorded, not silently dropped: a reader of the projection sees that the
+    // revision named `pwsh` and the Member kept `bash`, which is where the tool-selection surface
+    // has to pick it up.
+    expect(lastProjection(test).tools).toBe('held-by-tool-selection')
+  })
+
+  it('marks the grants unchanged when the revision names the ones the Member already holds', async () => {
+    const { test, ledger } = await boot()
+    const { member } = await addLedgerMember(ledger, undefined, `member:${crypto.randomUUID()}` as never, 'Agreed', 'agreed')
+    await ledger.updateMember({
+      requestId: requestId('p91-agree-grant'), actor: agentTeamHumanActor(), memberId: member.memberId,
+      handle: member.handle, description: member.description,
+      capabilities: { tools: { allow: ['bash'] } },
+    })
+
+    const selected = await ledger.setMemberDesiredProfile({
+      requestId: requestId('p91-agree'), actor: agentTeamHumanActor(), memberId: member.memberId,
+      revisionId: (await revisionOf(ledger, 'agreed', config({ tools: ['bash'] }))) as never, expectedDesiredVersion: 0,
+    })
+    expect(selected.value.kind).toBe('accepted')
+    expect(lastProjection(test).tools).toBe('unchanged')
   })
 
   it('names the workspace Session of the Member it projects, never a second Member', async () => {

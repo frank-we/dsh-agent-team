@@ -673,6 +673,7 @@ const desiredProfileProjectionSchema = z.object({
   capabilities: memberCapabilitiesSchema.optional(),
   targetVersion: targetVersionSchema,
   receipt: receiptRefSchema.optional(),
+  tools: z.union([z.literal('unchanged'), z.literal('held-by-tool-selection')]),
 }).strict()
 
 /** Closed Agent Team operation union before occurrence stamping. */
