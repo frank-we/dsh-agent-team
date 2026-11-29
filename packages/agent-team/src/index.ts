@@ -857,10 +857,12 @@ export default class AgentTeam extends TypertRemoteService {
   private async wakeGateFor(agent: Agent): Promise<Error | undefined> {
     const member = this.memberForAgent(agent)
     if (member === undefined || agent.status !== 'idle') return undefined
-    const memberKey = { memberId: member.memberId, workspaceId: member.workspaceId }
-    if (this.contextManagement.isTransitioning(memberKey)) {
-      await this.contextManagement.whenSettled(memberKey)
-      return this.executionHandleFor(memberKey) !== undefined ? undefined : new Error('the Member is changing generation and the swap has not finished; the message stays durable in its Inbox')
+    // The address this Agent executes in, not the Member's durable row (which
+    // always names the origin): a second address must not wait on a lock it never took.
+    const key = this.executionOwners.forAgent(agent)?.key ?? { memberId: member.memberId, workspaceId: member.workspaceId }
+    if (this.contextManagement.isTransitioning(key)) {
+      await this.contextManagement.whenSettled(key)
+      return this.executionHandleAt(key) !== undefined ? undefined : new Error('the Member is changing generation and the swap has not finished; the message stays durable in its Inbox')
     }
     return this.recycleColdGeneration(member, agent)
   }
