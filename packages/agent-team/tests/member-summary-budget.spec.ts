@@ -6,7 +6,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { afterEach, describe, expect, it } from 'vitest'
 import MemberCompactionEngine from '../src/member-compaction-engine.ts'
-import { DEFAULT_MEMBER_COMPACTION, installMemberCompaction, MEMBER_SUMMARY_TOKENS, type MemberCompactionConfig } from '../src/member-compaction.ts'
+import { DEFAULT_MEMBER_COMPACTION, installMemberCompaction, MEMBER_SUMMARY_TOKENS, type MemberCompactionConfig, type MemberPruneOutcome } from '../src/member-compaction.ts'
 
 /** `mid` holds a normal request but not a whole-history summary; `large` holds both. */
 const WINDOWS: Record<string, number> = { large: 2_000_000, mid: 96_000, tiny: 20_480 }
@@ -42,7 +42,7 @@ const envelopeOf = (options: GenerateOptions): number => {
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
 
-async function fixture(model: string, settings: MemberCompactionConfig = { ...DEFAULT_MEMBER_COMPACTION }, cap = MEMBER_SUMMARY_TOKENS): Promise<{
+async function fixture(model: string, settings: MemberCompactionConfig = { ...DEFAULT_MEMBER_COMPACTION }, cap = MEMBER_SUMMARY_TOKENS, onPrune?: (outcome: MemberPruneOutcome) => void): Promise<{
   ctx: Context; agent: Agent; adapter: WindowAdapter; engine: MemberCompactionEngine; selection: ModelSelectionRef;
 }> {
   const ctx = new Context()
@@ -58,7 +58,7 @@ async function fixture(model: string, settings: MemberCompactionConfig = { ...DE
   const agent = await harness.create(SessionId(`summary-budget-${model}`), { provider: 'budget-test', model })
   const selection: ModelSelectionRef = { current: { provider: 'budget-test', model }, assembled: undefined }
   installModelSelection(agent.ctx, selection)
-  installMemberCompaction(agent.ctx, agent, () => settings, () => engine, () => false)
+  installMemberCompaction(agent.ctx, agent, () => settings, () => engine, () => false, onPrune)
   return { ctx, agent, adapter, engine, selection }
 }
 
@@ -92,6 +92,28 @@ describe('a compaction summary must fit the route it is sent on', () => {
     expect(adapter.summaries).toHaveLength(0)
     expect(agent.inbox.nextTurn.length).toBeGreaterThan(0)
     expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data.reason.kind).toBe('error')
+  })
+
+  it('reports which prune outcome happened instead of swallowing all four', async () => {
+    const seen: MemberPruneOutcome[] = []
+    const failing = { pruneSession: () => { throw new Error('fixture prune failure') } }
+    let pruner: unknown
+    const { agent, ctx } = await fixture('large', { enabled: true, tokens: 100_000 }, MEMBER_SUMMARY_TOKENS, outcome => seen.push(outcome))
+    // The preset scope answers first, so the override has to be replaced where the
+    // policy actually reads it, not registered as a second root service.
+    ctx.provide('agentPresets', { serviceFor: () => pruner } as never)
+    await send(agent, 70_000)
+    await send(agent, 20_000)
+    await send(agent, 20_000)
+    expect(seen).toContain('absent')
+    // Each outcome needs its own crossing of the threshold: the policy only prunes
+    // when the offered input is already over budget.
+    pruner = failing
+    await send(agent, 100_000)
+    expect(seen).toContain('failed')
+    pruner = { pruneSession: () => {} }
+    await send(agent, 100_000)
+    expect(seen).toContain('no-change')
   })
 
   it('does not attempt the same refused summary again until the surface or an explicit recovery changes', async () => {
