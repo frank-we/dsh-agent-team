@@ -35,18 +35,25 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   const key = { memberId: stopped.member.memberId, workspaceId: stopped.member.workspaceId }
   const ledger = team['ledger']!
   // The Module answers by key and exact Agent: the only reader an assertion may use.
-  const actualOf = (address: { memberId: string; workspaceId: string }): { stop?: { stages?: { flush?: { detail?: string } } } } | undefined => {
-    const agent = team['executionOwners'].lookup(address as never)?.handle.agent
-    return agent === undefined ? undefined : team['notifications'].read(address as never, agent)
-  }
+  // The pinned Agent, never whichever one the address happens to hold now: the
+  // current handle would make `read`'s own "same exact Agent" guard an identity
+  // and answer with a successor's record instead of reporting the swap.
+  const actualOf = (address: { memberId: string; workspaceId: string }, agent: unknown): { stop?: { stages?: { flush?: { detail?: string } } } } | undefined =>
+    team['notifications'].read(address as never, agent as never)
   // The receipt commits before activation is awaited, so wait for the address to
   // settle, then capture the owner there; a missing one reports every condition
   // the resolver checks rather than guessing which is absent.
+  // Wait on the resolver's own verdict, not on the handle it may precede: a
+  // handle landing one step before the Binding would report "not qualified" when
+  // the truth is "not yet", and the named error is for the timeout.
   const awaitOwner = async (address: { memberId: string; workspaceId: string }) => {
+    const resolveOwner = () => team['notificationOwnerFor'](address as never)
     const deadline = Date.now() + 20_000
-    const present = (): boolean => team['executionOwners'].lookup(address as never) !== undefined
-    while (!present() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
-    const owner = team['notificationOwnerFor'](address as never)
+    let owner = resolveOwner()
+    while (owner === undefined && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      owner = resolveOwner()
+    }
     if (owner !== undefined) return owner
     const entries = (team['executionOwners'].entries(address.memberId) as unknown as ReadonlyArray<{ key: { workspaceId: string }; handle: { agent: { session: { id: string } } } }>)
     const scopes = entries.map(entry => entry.key.workspaceId)
@@ -56,8 +63,7 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
       : team['currentWorkspaceBindingFor'](address.memberId as never, address.workspaceId as never, firstAgent.session.id as never)
     const row = ledger.getMember(address.memberId as never) as { state?: string } | undefined
     throw new Error(`the Member holds no qualified notification address to stop`
-      + ` (address=${present() ? 'present' : 'none'}`
-      + ` addresses=${JSON.stringify(scopes)}`
+      + ` (addresses=${JSON.stringify(scopes)}`
       + ` memberState=${String(row?.state)}`
       + ` participates=${String(ledger.participatesIn(address.memberId as never, address.workspaceId as never))}`
       + ` binding=${binding === undefined ? 'none' : 'present'})`)
@@ -128,11 +134,11 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   // A view that stopped resolving is not a cleared stop: recovery must not pass
   // this cell by swapping the Agent generation, so the read must succeed first.
   await expect.poll(() => {
-    const view = actualOf(key)
+    const view = actualOf(key, owner.agent)
     if (view === undefined) throw new Error('the stopped-worker address no longer resolves to the same exact Agent')
     return view.stop === undefined
   }, { timeout: 20_000 }).toBe(true)
-  expect(actualOf(key), 'the stopped-worker address still resolves to the same exact Agent after recovery').toBeDefined()
+  expect(actualOf(key, owner.agent), 'the stopped-worker address still resolves to the same exact Agent after recovery').toBeDefined()
 
   // Fault still stands: a no-durability listener makes the recovery re-establish it.
   const sessions = scaffold!.ctx.sessions as { flush: (session: unknown) => Promise<boolean> }
@@ -155,7 +161,7 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   await stillRow.hover()
   await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
   await page.getByRole('menuitem', { name: '恢复' }).click()
-  await expect.poll(() => actualOf(stillKey)?.stop?.stages?.flush?.detail !== undefined, { timeout: 20_000 }).toBe(true)
+  await expect.poll(() => actualOf(stillKey, stillOwner.agent)?.stop?.stages?.flush?.detail !== undefined, { timeout: 20_000 }).toBe(true)
 
   // Ordinary recovery: with the medium healed the same entry clears the stop.
   sessions.flush = realFlush
@@ -163,11 +169,11 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
   await page.getByRole('menuitem', { name: '恢复' }).click()
   await expect.poll(() => {
-    const view = actualOf(stillKey)
+    const view = actualOf(stillKey, stillOwner.agent)
     if (view === undefined) throw new Error('the still-faulted address no longer resolves to the same exact Agent')
     return view.stop === undefined
   }, { timeout: 20_000 }).toBe(true)
-  expect(actualOf(stillKey), 'the still-faulted address still resolves to the same exact Agent after recovery').toBeDefined()
+  expect(actualOf(stillKey, stillOwner.agent), 'the still-faulted address still resolves to the same exact Agent after recovery').toBeDefined()
 
   // Transport error: the action fails visibly as the row alert, never silently.
   const remoteHost = scaffold!.ctx.agentTeam as unknown as { recoverMember: () => Promise<unknown> }
