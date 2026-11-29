@@ -11,6 +11,7 @@ import { FileSystemSkillProvider } from '@deepseek-ai/dsh-skill-filesystem'
 export interface MemberSkillProviderMount {
   /** Swaps the live selection filter and drops cached catalogs; `undefined` loads every discovered skill. */
   readonly swap: (allow: readonly string[] | undefined) => void
+  readonly selection: () => readonly string[] | undefined
   /** Unregister the provider. */
   readonly dispose: () => void
 }
@@ -35,13 +36,20 @@ export function mountMemberSkillProvider(agentCtx: Context, config: MemberSkills
   // No registry: return no handle, since a no-op handle would pretend a filter exists.
   if (skills === undefined) return undefined
   let mounted: MemberPrivateSkillProvider | undefined
-  const dispose = skills.registerProvider(control => {
+  let disposed = false
+  const release = skills.registerProvider(control => {
     mounted = new MemberPrivateSkillProvider(agentCtx, control, config)
     return mounted
   })
   return {
     swap: (allow: readonly string[] | undefined) => mounted?.select(allow),
-    dispose,
+    selection: () => disposed ? undefined : mounted?.selection(),
+    dispose: () => {
+      if (disposed) return
+      disposed = true
+      mounted = undefined
+      release()
+    },
   }
 }
 
@@ -70,6 +78,10 @@ class MemberPrivateSkillProvider implements SkillProvider {
       includeDefaultRoots: false,
       customSkillDirs,
     })
+  }
+
+  selection(): readonly string[] | undefined {
+    return this.allow === undefined ? undefined : [...this.allow]
   }
 
   /** Replace the live filter and drop cached catalogs, so the next query sees it. */

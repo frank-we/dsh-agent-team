@@ -345,6 +345,13 @@ export class MemberRuntime {
     this.capabilities.get(addressOf(key))?.skillMount?.swap(allow)
   }
 
+  /** What this address's mounted provider filters by now, or nothing when the record belongs to another scope or has none. */
+  skillSelectionOf(key: WorkspaceExecutionKey, agent: Agent): readonly string[] | undefined {
+    const owned = this.capabilities.get(addressOf(key))
+    if (owned === undefined || owned.scope !== scopeOf(agent.ctx)) return undefined
+    return owned.skillMount?.selection()
+  }
+
   /**
    * Provisions a Member's private memory namespace: notes/, skills/, and a first-run memory.md scaffold. The per-Member skill provider scans exactly this root.
    *

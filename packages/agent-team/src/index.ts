@@ -2571,6 +2571,7 @@ export default class AgentTeam extends TypertRemoteService {
       modelSelection: context => this.executionModels.read(context.key, context.agent)?.selection,
       visibleToolNames: context => this.ctx.tools.schemas(context.agent).map(schema => schema.name),
       memberPresetId: memberId => this.requireLedger().getMember(memberId)?.presetId,
+      skillSelection: context => this.memberRuntime.skillSelectionOf(context.key, context.agent),
     })
   }
 

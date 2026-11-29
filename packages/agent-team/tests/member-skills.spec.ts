@@ -8,6 +8,7 @@ import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../src/index.ts'
+import { mountMemberSkillProvider } from '../src/member-skills.ts'
 import type { AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
 import { mountTeamMemberHost, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 
@@ -211,6 +212,24 @@ describe('Agent Team member-private skills', () => {
       capabilities: null,
     })
     expect(await catalogNames(ctx, agent)).toEqual(['alpha', 'beta', 'member-memory-manager', 'member-skill-manager', 'team-domain-model'])
+  })
+
+  it('reports the allow list its mounted provider filters by, and nothing once disposed', async () => {
+    const { ctx, workspaceId } = await memberSkillsHarness()
+    const member = await addMember(ctx, workspaceId, 'probe')
+    const agent = liveAgent(ctx, member.sessionId)
+    const mount = mountMemberSkillProvider(agent.ctx, {
+      skillsDirectory: join(member.privateMemoryPath, 'skills-probe'),
+      bundledSkillsDirectory: undefined,
+      initialSelection: ['alpha'],
+    })
+    expect(mount?.selection()).toEqual(['alpha'])
+    mount?.swap(['beta'])
+    expect(mount?.selection()).toEqual(['beta'])
+    mount?.selection()?.push('gamma')
+    expect(mount?.selection()).toEqual(['beta'])
+    mount?.dispose()
+    expect(mount?.selection()).toBeUndefined()
   })
 
   it('provisions skills/ on activation and removes it with the Member', async () => {
