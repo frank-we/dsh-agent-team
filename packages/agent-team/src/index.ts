@@ -46,8 +46,9 @@ import type {
   AgentTeamSubmitMemberProfileResult,
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
-import { ProfileApplications, profileInstallerFrom, type AgentTeamProfileInstaller } from './profile/profile-application.ts'
-import { installProfileDispatchCeiling, profileCeilingFacts } from './profile/profile-execution-wiring.ts'
+import { ProfileApplications, captureFrom, profileInstallerFrom, type AgentTeamProfileInstaller } from './profile/profile-application.ts'
+import { resolveEffectiveProfile } from './profile/effective-profile.ts'
+import { installProfileApplication, installProfileDispatchCeiling, profileCeilingFacts } from './profile/profile-execution-wiring.ts'
 import { AgentTeamLegacyProjector } from './binding/binding-ledger.ts'
 import type { AgentTeamLedgerCall } from './ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
@@ -4806,6 +4807,7 @@ export default class AgentTeam extends TypertRemoteService {
       // first notice or recovery read: a record is inert state, never a grant.
       this.notifications.install(key, created.agent)
       this.installProfileDispatchCeiling(key, created.agent)
+      this.installProfileApplication(key, created.agent)
       await this.mountMemoryPlugin()
       if (this.memoryHost.runtime() !== undefined) {
         const activated = created.agent
@@ -5215,6 +5217,45 @@ export default class AgentTeam extends TypertRemoteService {
       },
     }
     installProfileDispatchCeiling(agent, { ceiling: () => profileCeilingFacts(sources) })
+  }
+
+  private installProfileApplication(key: WorkspaceExecutionKey, agent: Agent): void {
+    const ledger = this.requireLedger()
+    const binding = ledger.executionBindingOf(key.memberId, key.workspaceId)
+    if (binding === undefined) return
+    const sources = {
+      key,
+      agent,
+      binding,
+      accepting: () => this.accepting,
+      participation: () => ledger.participatesIn(key.memberId, key.workspaceId),
+      liveAgent: () => this.executionOwners.lookup(key)?.handle.agent,
+      bindingStillCurrent: () => this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, agent.session.id, binding) !== undefined,
+      retiring: () => this.retiringAgents.has(agent),
+      scopeActive: () => {
+        try {
+          agent.ctx.fiber.assertActive()
+          return true
+        } catch {
+          return false
+        }
+      },
+    }
+    installProfileApplication(agent, {
+      applyForTurn: async () => {
+        const desired = ledger.desiredProfileOf(key.memberId)
+        if (desired === undefined) return
+        const revision = ledger.profileRevisionOf(desired.revisionId)
+        if (revision === undefined) return
+        await this.profileApplications.apply(captureFrom(sources), resolveEffectiveProfile({
+          revision: { revisionId: revision.revisionId, config: revision.config },
+          policies: { host: {} },
+        }))
+      },
+      onFailure: (error: unknown) => {
+        this.ctx.logger.warn(`agent-team: Profile application failed for ${this.memberScope(key.memberId, agent.session.id)}: ${error instanceof Error ? error.message : String(error)}`)
+      },
+    })
   }
 
   private requireLedger(): AgentTeamLedger {

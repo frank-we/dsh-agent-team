@@ -6,6 +6,7 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { mountTeamMemberHost } from './helpers/team-host-fixture.ts'
 import {
+  installProfileApplication,
   installProfileDispatchCeiling,
   profileCeilingFacts,
   profileDispatchAxisOf,
@@ -135,6 +136,132 @@ describe('profile dispatch axis', () => {
     expect(profileDispatchAxisOf('team_dm')).toBeUndefined()
     expect(profileDispatchAxisOf('terminal')).toBeUndefined()
     expect(profileDispatchAxisOf('working_directory')).toBeUndefined()
+  })
+})
+
+interface EventStub {
+  readonly agent: Agent
+  readonly events: Array<(session: unknown, event: { type: string; data: { turn: number } }) => void>
+  readonly assembles: Array<(assembly: unknown, context: unknown, next: () => Promise<unknown>) => Promise<unknown>>
+  emit(type: string, turn: number): void
+  assemble(): Promise<number>
+}
+
+/** A stub Agent scope with the two seams the turn boundary uses, so a cell can drive them. */
+function eventStub(): EventStub {
+  const session = { id: 'stub-session' }
+  const events: EventStub['events'] = []
+  const assembles: EventStub['assembles'] = []
+  const agent = {
+    id: 'stub-agent',
+    session,
+    ctx: {
+      on: (event: string, handler: never) => {
+        if (event === 'session/event') events.push(handler)
+        else if (event === 'system-prompt/assemble') assembles.push(handler)
+        else throw new Error(`unexpected event ${event}`)
+        const list: unknown[] = event === 'session/event' ? events : assembles
+        return () => {
+          const index = list.indexOf(handler)
+          if (index >= 0) list.splice(index, 1)
+        }
+      },
+    },
+  } as unknown as Agent
+  return {
+    agent,
+    events,
+    assembles,
+    emit: (type, turn) => { for (const handler of [...events]) handler(session, { type, data: { turn } }) },
+    assemble: async () => {
+      let reached = 0
+      const next = async (): Promise<unknown> => { reached += 1; return {} }
+      for (const handler of [...assembles]) await handler({}, {}, next)
+      return reached
+    },
+  }
+}
+
+describe('profile application at the turn boundary', () => {
+  it('applies once per turn, before that turn assembles its prompt', async () => {
+    const stub = eventStub()
+    const applied: number[] = []
+    installProfileApplication(stub.agent, { applyForTurn: async () => { applied.push(applied.length + 1) } })
+    stub.emit('turn/start', 1)
+    expect(await stub.assemble()).toBe(1)
+    expect(applied).toHaveLength(1)
+    expect(await stub.assemble()).toBe(1)
+    expect(applied).toHaveLength(1)
+    stub.emit('turn/start', 2)
+    await stub.assemble()
+    expect(applied).toHaveLength(2)
+  })
+
+  it('settles the turn application before the assembly below it runs', async () => {
+    const stub = eventStub()
+    let done = false
+    installProfileApplication(stub.agent, {
+      applyForTurn: async () => {
+        await Promise.resolve()
+        done = true
+      },
+    })
+    stub.emit('turn/start', 1)
+    const observed: boolean[] = []
+    const next = async (): Promise<unknown> => { observed.push(done); return {} }
+    for (const handler of [...stub.assembles]) await handler({}, {}, next)
+    expect(observed).toStrictEqual([true])
+  })
+
+  it('applies nothing for a preview that opens no turn', async () => {
+    const stub = eventStub()
+    let applied = 0
+    installProfileApplication(stub.agent, { applyForTurn: async () => { applied += 1 } })
+    expect(await stub.assemble()).toBe(1)
+    expect(applied).toBe(0)
+  })
+
+  it('ignores a turn that belongs to another Session', async () => {
+    const stub = eventStub()
+    let applied = 0
+    installProfileApplication(stub.agent, { applyForTurn: async () => { applied += 1 } })
+    for (const handler of [...stub.events]) handler({ id: 'other-session' }, { type: 'turn/start', data: { turn: 1 } })
+    await stub.assemble()
+    expect(applied).toBe(0)
+  })
+
+  it('keeps assembling when the application fails, and reports the failure', async () => {
+    const stub = eventStub()
+    const reported: unknown[] = []
+    installProfileApplication(stub.agent, {
+      applyForTurn: async () => { throw new Error('installer refused') },
+      onFailure: error => reported.push(error),
+    })
+    stub.emit('turn/start', 1)
+    expect(await stub.assemble()).toBe(1)
+    expect(reported).toHaveLength(1)
+    expect(String(reported[0])).toContain('installer refused')
+  })
+
+  it('still assembles when the reporting port itself throws', async () => {
+    const stub = eventStub()
+    installProfileApplication(stub.agent, {
+      applyForTurn: async () => { throw new Error('installer refused') },
+      onFailure: () => { throw new Error('logger refused') },
+    })
+    stub.emit('turn/start', 1)
+    expect(await stub.assemble()).toBe(1)
+  })
+
+  it('stops applying and assembling through this scope once disposed', async () => {
+    const stub = eventStub()
+    let applied = 0
+    const dispose = installProfileApplication(stub.agent, { applyForTurn: async () => { applied += 1 } })
+    dispose()
+    dispose()
+    expect(stub.events).toHaveLength(0)
+    expect(stub.assembles).toHaveLength(0)
+    expect(applied).toBe(0)
   })
 })
 

@@ -62,6 +62,61 @@ export function profileCeilingFacts(sources: AgentTeamProfileCeilingSources): Ag
   })
 }
 
+export interface AgentTeamProfileApplicationPorts {
+  readonly applyForTurn: () => Promise<void>
+  readonly onFailure?: (error: unknown) => void
+}
+
+export function installProfileApplication(
+  agent: Agent,
+  ports: AgentTeamProfileApplicationPorts,
+): () => void {
+  let openTurn: number | undefined
+  let appliedTurn: number | undefined
+  let inFlight: Promise<void> | undefined
+
+  const startForTurn = (turn: number): void => {
+    if (appliedTurn === turn) return
+    appliedTurn = turn
+    inFlight = ports.applyForTurn().then(() => undefined, (error: unknown) => {
+      if (ports.onFailure === undefined) return
+      try {
+        ports.onFailure(error)
+      } catch {
+        return
+      }
+    })
+  }
+
+  const offEvent = agent.ctx.on('session/event', (session, event) => {
+    if (session !== agent.session) return
+    if (event.type === 'turn/start') {
+      openTurn = event.data.turn
+      startForTurn(event.data.turn)
+      return
+    }
+    if (event.type === 'turn/end' && event.data.turn === openTurn) openTurn = undefined
+  })
+
+  const offAssemble = agent.ctx.on('system-prompt/assemble', async (assembly, _context, next) => {
+    const pending = inFlight
+    inFlight = undefined
+    if (pending !== undefined) await pending
+    return await next()
+  }, { prepend: true })
+
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    offEvent()
+    offAssemble()
+    openTurn = undefined
+    appliedTurn = undefined
+    inFlight = undefined
+  }
+}
+
 export interface AgentTeamProfileDispatchCeilingPorts {
   readonly ceiling: () => AgentTeamProfileCeilingFacts
 }
