@@ -91,8 +91,15 @@ function remote(options: {
       return options.actual?.() ?? ok(actual([{ field: 'model', state: 'applied' }, { field: 'tools', state: 'not-enforced' }]))
     },
     members: async () => ok([]),
-    submitAgentProfile: async () => ok({ kind: 'rejected', reason: 'preset-unavailable' }),
-    submitMemberProfile: async () => ok({ kind: 'rejected', reason: 'member-unavailable' }),
+    // Both record: without the push a count of zero would be true whether or not this section ever writes.
+    submitAgentProfile: async (request) => {
+      calls.push({ name: 'submitAgentProfile', request })
+      return ok({ kind: 'rejected', reason: 'preset-unavailable' })
+    },
+    submitMemberProfile: async (request) => {
+      calls.push({ name: 'submitMemberProfile', request })
+      return ok({ kind: 'rejected', reason: 'member-unavailable' })
+    },
     setMemberDesiredProfile: async (request) => {
       calls.push({ name: 'setMemberDesiredProfile', request })
       return ok({ kind: 'accepted', desired: { memberId, revisionId: 'rev-3' as never, version: 5, updatedAt: '2026-11-29T01:00:00.000Z' } } as never)
@@ -169,5 +176,23 @@ describe('selecting a revision submits the fence the read reported', () => {
     // The fence is the version the read reported, not a local counter.
     expect(request.expectedDesiredVersion).toBe(4)
     await waitFor(() => { expect(view.getByText(zh.profileAuthoringSelected)).toBeTruthy() })
+  })
+})
+
+describe('the section writes only through the Member-scoped path', () => {
+  it('never reaches a Team-wide profile writer', async () => {
+    const calls: RecordedCall[] = []
+    const service = new ProfileAuthoringService(remote({}, calls), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    // Positive control: the same recorder does see this section write, through the address-scoped path. Without
+    // it, "no Team-wide write" would also hold if nothing was recorded at all.
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringEdit }))
+    await waitFor(() => { expect(view.getAllByRole('button', { name: zh.profileAuthoringSelect }).length).toBe(1) })
+    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringSelect })[0]!)
+    await waitFor(() => { expect(calls.filter(call => call.name === 'setMemberDesiredProfile')).toHaveLength(1) })
+    // The negative half: selecting a revision for this Member must not revise a Team-wide profile.
+    expect(calls.filter(call => call.name === 'submitAgentProfile')).toHaveLength(0)
+    expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(0)
   })
 })
