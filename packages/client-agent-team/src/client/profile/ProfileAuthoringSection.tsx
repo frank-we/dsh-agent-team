@@ -89,7 +89,7 @@ export function ProfileAuthoringSection({ service, navigation, t }: ProfileAutho
   const saved = outcome === undefined ? undefined : submissionOf(outcome)
   const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
 
-  return <section className={css.section} aria-label={t('profileAuthoringTitle')}>
+  return <section className={css.section} aria-label={t('profileAuthoringTitle')} data-team-profile-authoring="">
     <h2 className={css.heading}>{t('profileAuthoringTitle')}</h2>
 
     <div className={css.group}>
