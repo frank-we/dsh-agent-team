@@ -19,6 +19,7 @@ vi.setConfig({ testTimeout: 120_000 })
 import { join } from 'node:path'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionId as SessionIdBrand } from '@deepseek-ai/dsh-session'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
@@ -39,6 +40,7 @@ afterEach(async () => {
 })
 
 interface Plan {
+  readonly workspaceId: WorkspaceId
   readonly previousSessionId: SessionIdBrand
   readonly newSessionId: SessionIdBrand
   readonly requestId: AgentTeamRequestId
@@ -109,6 +111,7 @@ const bindingOf = (s: Subject): AgentTeamWorkspaceExecutionBinding | undefined =
 const liveOf = (s: Subject) => originExecutionFixture(s.harness.ctx.agentTeam, s.memberId).read()
 
 const planFor = (s: Subject, tag: string): Plan => ({
+  workspaceId: s.workspaceId,
   previousSessionId: bindingOf(s)!.currentSessionId,
   newSessionId: SessionId(`session:guard-successor-${tag}`),
   requestId: `agent-team:guard:${tag}` as AgentTeamRequestId,

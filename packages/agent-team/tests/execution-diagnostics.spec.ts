@@ -54,7 +54,7 @@ interface Host {
   memberFailures?: ReadonlyMap<AgentTeamMemberId, Slots>
   drainRouteWriters(): Promise<void>
   executeMemberTransition(m: AgentTeamMemberId,
-    p: { previousSessionId: SessionIdType; newSessionId: SessionIdType; requestId: AgentTeamRequestId }): Promise<void>
+    p: { workspaceId: WorkspaceId; previousSessionId: SessionIdType; newSessionId: SessionIdType; requestId: AgentTeamRequestId }): Promise<void>
 }
 
 const boots: MemberBootResult[] = []
@@ -152,6 +152,7 @@ for (const stale of [false, true]) {
           return out
         }
         transition = w.host.executeMemberTransition(w.memberId, {
+          workspaceId: w.key.workspaceId,
           previousSessionId: binding.currentSessionId,
           newSessionId: SessionId('session:diag-successor'),
           requestId: requestId('diag-recycle'),
