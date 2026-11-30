@@ -1513,9 +1513,10 @@ export default class AgentTeam extends TypertRemoteService {
   private executionMemberForAgent(agent: Agent): AgentTeamAgentMember | undefined {
     const member = this.memberForAgent(agent)
     if (member === undefined) return undefined
-    const resolved = this.resolveActivationSource(member.memberId)
+    const key = this.executionOwners.forAgent(agent)?.key ?? { memberId: member.memberId, workspaceId: member.workspaceId }
+    const resolved = this.resolveActivationSource(member.memberId, key)
     if (resolved.kind !== 'ready') return undefined
-    const sessionId = this.activationSourceSession(member.memberId, resolved.source)
+    const sessionId = this.activationSourceSession(member.memberId, resolved.source, key)
     return sessionId === undefined ? undefined : Object.freeze({ ...member, sessionId })
   }
 
@@ -1883,13 +1884,13 @@ export default class AgentTeam extends TypertRemoteService {
     // only that origin address.
     const address = Object.freeze({ memberId: request.memberId, workspaceId: request.workspaceId })
     // The manual stop ends the address this request resolves to; `member` is the durable row read above.
-    this.recovery.stopTracking({ memberId: request.memberId, workspaceId: member.workspaceId }, 'manual')
+    this.recovery.stopTracking(address, 'manual')
     const handle = this.executionOwners.lookup(address)?.handle
     // A committed renewal or rollover whose retire or activation never finished leaves no live generation (or the retired one still live):
     // recovery finishes that recorded transition rather than restarting a Session the ledger has moved off.
     const strandedTarget = this.executionBinding(request.memberId, request.workspaceId)?.currentSessionId
     const stranded = handle === undefined || (strandedTarget !== undefined && handle.agent.id !== strandedTarget)
-    const recordedTransition = this.activationStepOf(request.memberId)
+    const recordedTransition = this.activationStepOf(request.memberId, address)
     if (stranded && member.state === 'enabled') {
       if (recordedTransition !== undefined) {
         this.ctx.logger.info(`agent-team: finishing the recorded Session transition for ${this.memberScope(request.memberId, recordedTransition.targetSessionId)} previousSession '${recordedTransition.previousSessionId}'`)
@@ -1897,8 +1898,8 @@ export default class AgentTeam extends TypertRemoteService {
         this.ctx.logger.info(`agent-team: retiring the live handle of ${this.memberScope(request.memberId, handle.agent.id)}: it runs no Session the origin Binding names (target '${String(strandedTarget)}')`)
       }
       const settled = await this.enqueueLifecycle(request.memberId, async () => {
-        if (recordedTransition !== undefined) await this.finishMemberTransition(request.memberId)
-        else await this.activateSelectedTarget(request.memberId)
+        if (recordedTransition !== undefined) await this.finishMemberTransition(request.memberId, { address })
+        else await this.activateSelectedTarget(request.memberId, address)
         return this.requireLedger().getMember(request.memberId) ?? member
       })
       return Object.freeze({ status: this.memberStatus(settled) })
@@ -2188,19 +2189,20 @@ export default class AgentTeam extends TypertRemoteService {
   private async finishMemberTransition(memberId: AgentTeamMemberId, options?: {
     readonly knownSessions?: ReadonlySet<SessionId>
     readonly forkedFrom?: SessionId
+    readonly address?: WorkspaceExecutionKey
   }): Promise<void> {
     const member = this.requireLedger().getMember(memberId)
     if (member === undefined || member.state !== 'enabled') return
-    const transition = this.activationStepOf(memberId)
+    const key = options?.address ?? { memberId, workspaceId: member.workspaceId }
+    const transition = this.activationStepOf(memberId, key)
     if (transition === undefined) return
-    const key = { memberId, workspaceId: member.workspaceId }
-    const live = this.executionHandleFor(key)
+    const live = this.executionHandleAt(key)
     if (live !== undefined && live.agent.id !== transition.targetSessionId) {
       await this.retireMemberGeneration(key, live, live.agent.id)
     }
     await this.archiveRetiredSession(transition.previousSessionId)
-    if (this.executionHandleFor(key) === undefined) {
-      await this.activateMember(member, undefined, options?.knownSessions, options?.forkedFrom)
+    if (this.executionHandleAt(key) === undefined) {
+      await this.activateMember(member, undefined, options?.knownSessions, options?.forkedFrom, { address: key })
     }
   }
 
@@ -2334,8 +2336,8 @@ export default class AgentTeam extends TypertRemoteService {
     return [...agent.inbox.nextTurn, ...agent.inbox.nextStep].filter(message => this.isOrdinaryInput(message))
   }
 
-  private async activateSelectedTarget(memberId: AgentTeamMemberId): Promise<void> {
-    const resolved = this.resolveActivationSource(memberId)
+  private async activateSelectedTarget(memberId: AgentTeamMemberId, address?: WorkspaceExecutionKey): Promise<void> {
+    const resolved = this.resolveActivationSource(memberId, address)
     if (resolved.kind !== 'ready') {
       this.ctx.logger.warn(`agent-team: ${this.memberScope(memberId)} cannot activate: ${resolved.detail}`)
       // Unavailability is recorded before any activation published an entry, so this address comes from the durable row alone.
@@ -2345,10 +2347,10 @@ export default class AgentTeam extends TypertRemoteService {
     }
     const member = this.requireLedger().getMember(memberId)
     if (member === undefined || member.state !== 'enabled') return
-    const key = { memberId, workspaceId: member.workspaceId }
-    const live = this.executionHandleFor(key)
+    const key = address ?? { memberId, workspaceId: member.workspaceId }
+    const live = this.executionHandleAt(key)
     if (live !== undefined) await this.retireMemberGeneration(key, live, live.agent.id)
-    await this.activateMember(member)
+    await this.activateMember(member, undefined, undefined, undefined, { address: key })
   }
 
   private async archiveRetiredSession(sessionId: SessionId): Promise<void> {
@@ -4035,16 +4037,21 @@ export default class AgentTeam extends TypertRemoteService {
     return this.currentWorkspaceBindingFor(owner.binding.memberId, owner.binding.workspaceId, owner.agent.session.id, owner.binding) !== undefined
   }
 
-  private resolveActivationSource(memberId: AgentTeamMemberId): MemberActivationResolution {
+  /** What this address may activate from: its own Binding, and a legacy bootstrap intent only at the origin, which is the only address that record names. */
+  private resolveActivationSource(memberId: AgentTeamMemberId, address?: WorkspaceExecutionKey): MemberActivationResolution {
     const ledger = this.requireLedger()
     const member = ledger.getMember(memberId)
     if (member === undefined) return { kind: 'unavailable', detail: `unknown Agent Member '${memberId}'` }
     if (member.state !== 'enabled') return { kind: 'unavailable', detail: `the Member is ${member.state}` }
-    const bound = ledger.executionBindingOf(memberId, member.workspaceId)
+    const key = address ?? { memberId, workspaceId: member.workspaceId }
+    const bound = ledger.executionBindingOf(memberId, key.workspaceId)
     if (bound !== undefined) {
       return bound.state === 'active'
         ? { kind: 'ready', source: { kind: 'binding', binding: bound } }
-        : { kind: 'unavailable', detail: `its origin Binding is ${bound.state}, so no Session is executable` }
+        : { kind: 'unavailable', detail: `the Binding of Workspace '${key.workspaceId}' is ${bound.state}, so no Session is executable` }
+    }
+    if (key.workspaceId !== member.workspaceId) {
+      return { kind: 'unavailable', detail: `Workspace '${key.workspaceId}' holds no Binding and carries no bootstrap intent` }
     }
     const intent = ledger.originBootstrapIntentOf(memberId)
     return intent === undefined
@@ -4052,21 +4059,23 @@ export default class AgentTeam extends TypertRemoteService {
       : { kind: 'ready', source: { kind: 'intent', intent } }
   }
 
-  private activationSourceSession(memberId: AgentTeamMemberId, source: MemberActivationSource): SessionId | undefined {
+  private activationSourceSession(memberId: AgentTeamMemberId, source: MemberActivationSource, address?: WorkspaceExecutionKey): SessionId | undefined {
+    const key = address ?? this.originExecutionKeyFor(memberId)
+    if (key === undefined) return undefined
     if (source.kind === 'binding') {
-      return this.currentOriginBindingFor(memberId, source.binding.currentSessionId, source.binding) === undefined
+      return this.currentWorkspaceBindingFor(memberId, key.workspaceId, source.binding.currentSessionId, source.binding) === undefined
         ? undefined
         : source.binding.currentSessionId
     }
     const ledger = this.requireLedger()
     const member = ledger.getMember(memberId)
     if (member === undefined || member.state !== 'enabled') return undefined
-    if (ledger.executionBindingOf(memberId, member.workspaceId) !== undefined) return undefined
+    if (ledger.executionBindingOf(memberId, key.workspaceId) !== undefined) return undefined
     return isDeepStrictEqual(ledger.originBootstrapIntentOf(memberId), source.intent) ? source.intent.sessionId : undefined
   }
 
   private originTransitionOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId, source: MemberActivationSource): AgentTeamExecutionTransition | undefined {
-    if (this.activationSourceSession(memberId, source) === undefined) return undefined
+    if (this.activationSourceSession(memberId, source, { memberId, workspaceId }) === undefined) return undefined
     const stepped = this.requireLedger().executionTransitionOf(memberId, workspaceId)
     if (source.kind === 'binding' || source.intent.kind !== 'legacy-transition') return stepped
     return Object.freeze({
@@ -4076,11 +4085,12 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  private activationStepOf(memberId: AgentTeamMemberId): AgentTeamExecutionTransition | undefined {
+  private activationStepOf(memberId: AgentTeamMemberId, address?: WorkspaceExecutionKey): AgentTeamExecutionTransition | undefined {
     const member = this.requireLedger().getMember(memberId)
     if (member === undefined) return undefined
-    const resolved = this.resolveActivationSource(memberId)
-    return resolved.kind === 'ready' ? this.originTransitionOf(memberId, member.workspaceId, resolved.source) : undefined
+    const key = address ?? { memberId, workspaceId: member.workspaceId }
+    const resolved = this.resolveActivationSource(memberId, key)
+    return resolved.kind === 'ready' ? this.originTransitionOf(memberId, key.workspaceId, resolved.source) : undefined
   }
 
   private async adoptOriginIntent(workspaceId: WorkspaceId, intent: AgentTeamOriginBootstrapIntent): Promise<AgentTeamWorkspaceExecutionBinding> {
@@ -4590,10 +4600,10 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  private async activateMember(member: AgentTeamAgentMember, knownWorkspacePath?: string, knownSessions?: ReadonlySet<SessionId>, forkedFrom?: SessionId, options?: { readonly deferNotify?: boolean }): Promise<void> {
+  private async activateMember(member: AgentTeamAgentMember, knownWorkspacePath?: string, knownSessions?: ReadonlySet<SessionId>, forkedFrom?: SessionId, options?: { readonly deferNotify?: boolean; readonly address?: WorkspaceExecutionKey }): Promise<void> {
     // Fixed once, at the entry: every lease review and every cleanup below must ask
     // about the same address even after an await let the Member move on.
-    const key = { memberId: member.memberId, workspaceId: member.workspaceId }
+    const key = options?.address ?? { memberId: member.memberId, workspaceId: member.workspaceId }
     if (this.executionHandleFor(key) !== undefined) return
     let created: AgentHandle | undefined
     // Declared beside `created` because the catch below owes each of them a
@@ -4607,7 +4617,7 @@ export default class AgentTeam extends TypertRemoteService {
     let activationTarget: SessionId | undefined
     let activationSource: MemberActivationSource | undefined
     try {
-      const resolution = this.resolveActivationSource(member.memberId)
+      const resolution = this.resolveActivationSource(member.memberId, key)
       if (resolution.kind === 'unavailable') {
         this.ctx.logger.warn(`agent-team: ${this.memberScope(member.memberId)} cannot activate: ${resolution.detail}`)
         this.diagnostics.set(key, 'activation', { class: 'activation', detail: `activation is unavailable: ${resolution.detail}` })
@@ -4617,12 +4627,12 @@ export default class AgentTeam extends TypertRemoteService {
       const activationSessionId = source.kind === 'binding' ? source.binding.currentSessionId : source.intent.sessionId
       activationTarget = activationSessionId
       activationSource = source
-      const workspace = this.requireWorkspace(member.workspaceId)
+      const workspace = this.requireWorkspace(key.workspaceId)
       const workspacePath = knownWorkspacePath ?? workspace.path
       // Existing Members carry the pre-sanitization ledger path; activation
       // migrates it onto the sanitized directory before provisioning.
       const sanitizedMemoryPath = dshHomePath('agent-team', 'members', memberMemoryDirectoryName(member.memberId))
-      const sourceHeld = (): boolean => this.activationSourceSession(member.memberId, source) === activationSessionId
+      const sourceHeld = (): boolean => this.activationSourceSession(member.memberId, source, key) === activationSessionId
       await this.memberRuntime.initializePrivateMemory(sanitizedMemoryPath, member.privateMemoryPath)
       if (!sourceHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its private memory was provisioned')
       const execution = Object.freeze({ ...member, sessionId: activationSessionId })
@@ -4748,7 +4758,7 @@ export default class AgentTeam extends TypertRemoteService {
           // No captured-Agent fallback: a missing handle is not evidence that
           // the Agent this gate was installed for still lives, so the lease
           // reads the scope's own liveness beside it (§18.9/§18.11).
-          liveAgent: () => this.executionHandleFor(key)?.agent as Agent | undefined,
+          liveAgent: () => this.executionHandleAt(key)?.agent as Agent | undefined,
           scopeAlive: (agent: Agent) => {
             try {
               // A disposed fiber has its uid cleared and rejects every effect;
@@ -4760,11 +4770,11 @@ export default class AgentTeam extends TypertRemoteService {
             }
           },
           memberState: () => this.requireLedger().getMember(member.memberId)?.state,
-          sessionBinding: () => this.activationSourceSession(member.memberId, source),
+          sessionBinding: () => this.activationSourceSession(member.memberId, source, key),
           targetReceiptRef: () => this.requireLedger().modelTargetOf(member.memberId).receipt,
           targetAcceptedSequence: () => this.targetAcceptedSequenceOf(member.memberId),
           attempts: () => this.routeAttemptViews(key),
-          records: this.routeAttemptRecords(member.memberId, member.workspaceId),
+          records: this.routeAttemptRecords(member.memberId, key.workspaceId),
           // One seam for the original medium, so every proof the gate runs reads
           // the same stored bytes: the live commit, the cold claim and a reused
           // committed label never fold a live append buffer instead (§18.9).
@@ -4785,7 +4795,7 @@ export default class AgentTeam extends TypertRemoteService {
             if (!activationLeaseHeld({
               accepting: this.accepting,
               enabled: liveMember?.state === 'enabled',
-              sessionBinding: this.activationSourceSession(member.memberId, source),
+              sessionBinding: this.activationSourceSession(member.memberId, source, key),
               capturedSessionId: agent.session.id,
               capturedAgent: agent,
               capturedScopeAlive: activationScopeAlive(),
@@ -4804,7 +4814,7 @@ export default class AgentTeam extends TypertRemoteService {
             if (!this.diagnostics.clear(key, 'routePause')) return
             this.emitMemberPresenceChanged(member)
           },
-          retired: () => this.retiringAgents.has(agent) || this.executionHandleFor(key)?.agent !== agent,
+          retired: () => this.retiringAgents.has(agent) || this.executionHandleAt(key)?.agent !== agent,
         })
         // A fresh generation re-derives every admission fact from the session
         // log: a durable pause survives it (the fresh gate starts paused and
@@ -4853,7 +4863,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
       // A renewal's create path parents at the recorded previous Session of the generation this activation runs even when the caller passes none:
       // a crash between the durable swap commit and this activation recreates the Session from the origin Binding alone.
-      const lineageParent = forkedFrom ?? (!persisted ? this.originTransitionOf(member.memberId, member.workspaceId, source)?.previousSessionId : undefined)
+      const lineageParent = forkedFrom ?? (!persisted ? this.originTransitionOf(member.memberId, key.workspaceId, source)?.previousSessionId : undefined)
       let recoveryCarried = 0
       created = persisted
         ? await this.ctx.agents.resume({ resumeSessionId: activationSessionId, agentOptions, setup })
@@ -4900,7 +4910,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.abandonActivation(key, member, created, setupModels, toolPolicyScope)
         return
       }
-      const step = this.originTransitionOf(member.memberId, member.workspaceId, source)
+      const step = this.originTransitionOf(member.memberId, key.workspaceId, source)
       this.executionOwners.install(key, created)
       // The notification record is published with the execution, before the
       // first notice or recovery read: a record is inert state, never a grant.
@@ -4975,7 +4985,7 @@ export default class AgentTeam extends TypertRemoteService {
       // the older exception: an activation diagnostic would outlive its owner
       // and surface on the successor that revoked it (§18.11).
       const durableFactsHeld = (): boolean => this.accepting
-        && activationSource !== undefined && this.activationSourceSession(member.memberId, activationSource) !== undefined
+        && activationSource !== undefined && this.activationSourceSession(member.memberId, activationSource, key) !== undefined
       const revoked = error instanceof MemberActivationRevoked || !durableFactsHeld()
       if (created !== undefined) {
         await this.disposeWithWakeGuard(created)
@@ -5028,12 +5038,12 @@ export default class AgentTeam extends TypertRemoteService {
    * Rebuild one enabled Member in place from its persisted Session. A bundle-row reload prunes the preset roster mount while live agents keep dead scope bindings,
    * so the Member loses its composed tools. Re-running composition needs a fresh Agent; disposal marks the recreated Session unavailable in the Web Client until reopened, as suspend/resume does.
    */
-  private reactivateMember(memberId: AgentTeamMemberId): Promise<boolean> {
+  private reactivateMember(memberId: AgentTeamMemberId, address?: WorkspaceExecutionKey): Promise<boolean> {
     return this.enqueueLifecycle(memberId, async () => {
       const member = this.requireLedger().getMember(memberId)
       if (member === undefined || member.state !== 'enabled') return false
-      const key = { memberId, workspaceId: member.workspaceId }
-      const stale = this.executionHandleFor(key)
+      const key = address ?? { memberId, workspaceId: member.workspaceId }
+      const stale = this.executionHandleAt(key)
       if (stale !== undefined) {
         const stalePolicyScope = scopeOf(stale.agent.ctx)
         this.removeExecutionHandleExact(key, stale)
@@ -5045,8 +5055,8 @@ export default class AgentTeam extends TypertRemoteService {
         this.executionModels.forgetExact(key, stale.agent)
         this.memberRuntime.forgetToolPolicyInstalledIn(key, stalePolicyScope)
       }
-      await this.activateMember(member)
-      return this.executionHandleFor(key) !== undefined
+      await this.activateMember(member, undefined, undefined, undefined, { address: key })
+      return this.executionHandleAt(key) !== undefined
     })
   }
 
