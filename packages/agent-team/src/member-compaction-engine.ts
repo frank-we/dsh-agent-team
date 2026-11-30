@@ -140,6 +140,10 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
 
   /** Meter the ordinary summary's own envelope before dispatch; a synchronous throw in the waterfall escapes at `llm.stream`, before the adapter. */
   private async summarizeWithinBudget(input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {
+    // The Team budget owns this admission; disabled, the upstream policy keeps its own behaviour.
+    if (this.ctx.get('agentTeam')?.config.memberCompaction.get().enabled !== true) {
+      return super.summarize(input, agent, signal)
+    }
     const llm = this.ctx.get('llm')
     if (llm === undefined) return super.summarize(input, agent, signal)
     const route = agent.session.requestHeader()?.config ?? agent.options

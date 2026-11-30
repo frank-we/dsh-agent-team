@@ -186,6 +186,16 @@ describe('a compaction summary must fit the route it is sent on', () => {
     expect(seen).toContain('no-change')
   })
 
+  it('leaves the upstream pressure policy alone while the Team budget is disabled', async () => {
+    // With the Team budget off the Member prices nothing: an upstream pressure
+    // compaction must still summarize even when its envelope exceeds the window.
+    const { agent, adapter, engine } = await fixture('tiny', { enabled: false, tokens: 256_000 }, 32_768)
+    await send(agent, 1_500)
+    await send(agent, 1_500)
+    await engine.compactNow(agent, new AbortController().signal)
+    expect(adapter.summaries.length).toBeGreaterThan(0)
+  })
+
   it('does not attempt the same refused summary again until the surface or an explicit recovery changes', async () => {
     const { agent, engine } = await fixture('tiny', { ...DEFAULT_MEMBER_COMPACTION }, 32_768)
     for (let turn = 0; turn < 6; turn += 1) await send(agent, 1_500)
