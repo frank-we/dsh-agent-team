@@ -1737,11 +1737,14 @@ export default class AgentTeam extends TypertRemoteService {
     return result.value
   }
 
-  private assertForkedPrefix(created: AgentHandle, throughSeq: number, memberId: AgentTeamMemberId): AgentTeamInheritedPrefix {
-    const inherited = inheritedPrefixOfSession(created.agent.session.inheritedEventCount)
-    const marker = created.agent.session.ownEvents().find(event => event.type === 'session/end-seed' && (event.data as { inherited?: unknown }).inherited === true)
-    if (Number(inherited.throughSeq) !== throughSeq || marker?.seq !== throughSeq + 1) {
-      throw new Error(`Agent Member '${memberId}' forked to ${throughSeq} but its Session inherited ${inherited.throughSeq} with the marker at ${marker?.seq ?? 'nowhere'}`)
+  private async assertForkedPrefix(created: AgentHandle, throughSeq: number, memberId: AgentTeamMemberId): Promise<AgentTeamInheritedPrefix> {
+    const read = await this.sessionReader.read(created.agent.session.id)
+    if (!read.ok) throw new Error(`Agent Member '${memberId}' forked but its new Session cannot be read back: ${read.failure.kind}: ${read.failure.detail}`)
+    const inherited = inheritedPrefixOfSession(read.inspection.inheritedEventCount)
+    const marker = read.inspection.events[throughSeq + 1]
+    const marked = marker?.type === 'session/end-seed' && (marker.data as { inherited?: unknown }).inherited === true
+    if (Number(inherited.throughSeq) !== throughSeq || !marked) {
+      throw new Error(`Agent Member '${memberId}' forked to ${throughSeq} but its stored Session inherited ${inherited.throughSeq} with ${marker?.type ?? 'no event'} at ${throughSeq + 1}`)
     }
     return inherited
   }
@@ -1805,7 +1808,7 @@ export default class AgentTeam extends TypertRemoteService {
       // here (like membersForClient) so the Client never synthesizes it.
       const workspaceIds = ledger.workspacesOf(stored.memberId)
       const forkedSession = fork === undefined ? undefined : this.executionHandleOfMember(stored.memberId)
-      const inheritedPrefix = forkedSession === undefined ? undefined : this.assertForkedPrefix(forkedSession, fork!.throughSeq, stored.memberId)
+      const inheritedPrefix = forkedSession === undefined ? undefined : await this.assertForkedPrefix(forkedSession, fork!.throughSeq, stored.memberId)
       if (inheritedPrefix !== undefined && request.attempt !== undefined) {
         const recorded = await ledger.recordTaskAttempt({
           requestId: `${request.requestId}:attempt` as typeof request.requestId,
