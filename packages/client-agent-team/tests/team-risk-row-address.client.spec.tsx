@@ -40,7 +40,7 @@ function riskText(b: Runtime): string[] {
 }
 
 /** One roster row whose aggregate comes from the origin address and whose projection belongs to the reading one. */
-function twoAddressRow(b: Runtime, originDiagnostic: string, projection: Record<string, unknown> | undefined) {
+function twoAddressRow(b: Runtime, originDiagnostic: string, projection: Projection | undefined): AddressRow {
   const origin = b.status('member:builder', ORIGIN, 'builder', 'error', { class: 'runtime', detail: originDiagnostic })
   const { execution: _dropped, ...rest } = origin
   return {
@@ -51,8 +51,15 @@ function twoAddressRow(b: Runtime, originDiagnostic: string, projection: Record<
   }
 }
 
-async function withRoster(b: Runtime, rows: unknown[]): Promise<void> {
-  b.members.mockImplementation(async () => ({ ok: true, value: rows }))
+type Status = ReturnType<Runtime['status']>
+type Projection = NonNullable<Status['execution']>
+/** A row the Host can answer with: the address projection is absent for an address that never ran there. */
+type AddressRow = Omit<Status, 'execution'> & { readonly execution?: Projection }
+
+async function withRoster(b: Runtime, rows: AddressRow[]): Promise<void> {
+  // The declared member row keeps `execution` required, so a row that records no projection for this address needs the
+  // cast: the absence is exactly what this card is about, not a shape the type is allowed to forget.
+  b.members.mockImplementation(async () => ({ ok: true, value: rows as never }))
   b.publishPresence()
   await waitFor(() => expect(b.members).toHaveBeenCalled())
 }
