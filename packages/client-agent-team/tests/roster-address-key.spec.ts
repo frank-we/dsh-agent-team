@@ -33,6 +33,10 @@ function row(overrides: Partial<AgentTeamClientMemberStatus> = {}): AgentTeamCli
 }
 
 const keyOf = (status: AgentTeamClientMemberStatus): string => rosterAddressKey(status, readingAddress)
+const withoutExecution = (status: AgentTeamClientMemberStatus): AgentTeamClientMemberStatus => {
+  const { execution: _execution, ...rest } = status
+  return rest as AgentTeamClientMemberStatus
+}
 const memberAtReadingAddress = (status: AgentTeamClientMemberStatus) => rosterMember([status], undefined, 'Human', memberRef, readingAddress)
 const base = row()
 const thereSession = (patch: Record<string, unknown>): AgentTeamClientMemberStatus => row({
@@ -85,6 +89,12 @@ describe('rosterAddressKey: this address re-keys its row, another address does n
       expect(keyOf(folded)).toBe(keyOf(base))
       expect(memberAtReadingAddress(folded)).toEqual(memberAtReadingAddress(base))
     }
+  })
+  it('ignores an execution projection that belongs to another address', () => {
+    const foreign = row({ execution: { workspaceId: thirdAddress, started: true, availability: 'active', presence: 'working' } })
+    const absent = withoutExecution(row())
+    expect(keyOf(foreign)).toBe(keyOf(absent))
+    expect(memberAtReadingAddress(foreign)).toEqual(memberAtReadingAddress(absent))
   })
   it('is a pure function of its input', () => {
     expect(keyOf(row())).toBe(keyOf(row()))

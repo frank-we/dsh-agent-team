@@ -301,13 +301,19 @@ export const rosterSessionKey = (status: AgentTeamClientMemberStatus): string =>
  * roster of addresses it participates in, so a row keyed on the list moves when another address replaces its Session and
  * the page re-renders for a fact it does not show. The reading address's Session is the row's own fact; the Member-wide
  * `availability` aggregates the origin address's runtime and is likewise not this address's answer, so the lifecycle
- * state stands in for it. Both narrowed inputs are the ones `rosterMember` actually reads at this address.
+ * state stands in for it. Both narrowed inputs are the ones `rosterMember` actually reads at this address, and an
+ * execution projection that names another address counts as absent — the rule `memberExecutionView` already applies,
+ * so the row and its key cannot disagree about which address they answer for.
  */
-export const rosterAddressKey = (status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId): string =>
-  `${status.member.memberId}=${status.member.handle}=${status.member.state}=${rosterSessionKey({
-    ...status,
-    sessions: status.sessions.filter(session => session.workspaceId === workspaceId),
+export const rosterAddressKey = (status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId): string => {
+  const { execution, ...rest } = status
+  const here = execution?.workspaceId === workspaceId ? { execution } : {}
+  return `${status.member.memberId}=${status.member.handle}=${status.member.state}=${rosterSessionKey({
+    ...rest,
+    sessions: rest.sessions.filter(session => session.workspaceId === workspaceId),
+    ...here,
   })}`
+}
 
 /**
  * Undefined when nobody on the roster answers to it. The Human resolves to a handle with no session, never a link.
