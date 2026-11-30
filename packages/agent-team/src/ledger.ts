@@ -2573,7 +2573,7 @@ export class AgentTeamLedger {
           throw new Error(`Attempt '${attempt.attemptId}' verifies candidate revision ${attempt.candidateRevision}, which this Task already refused`)
         }
       } else {
-        const refused = (held?.rejections.at(-1)?.candidateRevision ?? 0)
+        const refused = held?.rejections.reduce((highest, entry) => Math.max(highest, entry.candidateRevision), 0) ?? 0
         if (attempt.candidateRevision !== refused + 1) throw new Error(`Attempt '${attempt.attemptId}' targets candidate revision ${attempt.candidateRevision}, but the revision after the last rejection is ${refused + 1}`)
         if (attempt.kind === 'repair' && held?.rejections.some(entry => entry.candidateRevision === refused) !== true) {
           throw new Error(`Attempt '${attempt.attemptId}' is a repair, but repair needs a rejection of candidate revision ${refused}`)
@@ -2622,13 +2622,13 @@ export class AgentTeamLedger {
   recordTaskRejection(request: AgentTeamAuthorizedRecordTaskRejectionRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
       if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
+      const rejection = this.assertTaskContextPayload(taskRejectionSchema, request.rejection) as unknown as AgentTeamRejection
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
-        this.assertSameTaskContextRequest(existing, request)
+        this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, rejection })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
-      const rejection = this.assertTaskContextPayload(taskRejectionSchema, request.rejection) as unknown as AgentTeamRejection
       const held = this.state.taskContexts.get(task.taskRef)
       if (rejection.findings.length === 0) throw new Error(`rejection of candidate revision ${rejection.candidateRevision} must state at least one finding`)
       const verifier = held?.attempts.find(entry => entry.attemptId === rejection.verifierAttemptId)

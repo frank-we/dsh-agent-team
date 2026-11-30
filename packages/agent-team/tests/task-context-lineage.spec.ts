@@ -134,6 +134,12 @@ describe('Task Context lineage', () => {
       await expect(ledger.recordTaskAttempt({ requestId: requestId('implementation-again'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { attemptId: 'attempt:implementation-again', kind: 'implementation', candidateRevision: 1 }) }))
         .rejects.toThrow(/the revision after the last rejection is 2/)
+      await expect(ledger.recordTaskAttempt({ requestId: requestId('repair-jump'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { attemptId: 'attempt:repair-jump', kind: 'repair', candidateRevision: 5 }) }))
+        .rejects.toThrow(/the revision after the last rejection is 2/)
+      await expect(ledger.recordTaskAttempt({ requestId: requestId('implementation-jump'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { attemptId: 'attempt:implementation-jump', kind: 'implementation', candidateRevision: 3 }) }))
+        .rejects.toThrow(/the revision after the last rejection is 2/)
       committed(await ledger.recordTaskAttempt({ requestId: requestId('repair-1'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { attemptId: 'attempt:repair-1', kind: 'repair', candidateRevision: 2 }) }))
       await expect(ledger.recordTaskAttempt({ requestId: requestId('repair-2'), taskRef, actor: host,
@@ -211,6 +217,15 @@ describe('Task Context lineage', () => {
       await expect(ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host,
         checkpoint: { ...checkpoint(taskRef, 1, threadRef), goal: 'a different goal' } }))
         .rejects.toThrow(/already committed with a different payload/)
+      await expect(ledger.recordTaskAttempt({ requestId: requestId('attempt-1'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { status: 'failed' }) }))
+        .rejects.toThrow(/already committed with a different payload/)
+      await expect(ledger.recordTaskArtifact({ requestId: requestId('artifact-1'), taskRef, actor: host,
+        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: 'diff:other' } }))
+        .rejects.toThrow(/already committed with a different payload/)
+      await expect(ledger.recordTaskRejection({ requestId: requestId('rejection-1'), taskRef, actor: host,
+        rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier-1', findings: [{ findingId: 'finding:1', judgement: 'j2', observation: 'o' }] } }))
+        .rejects.toThrow(/already committed with a different payload/)
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
@@ -275,6 +290,19 @@ describe('Task Context lineage', () => {
         checkpoint: withSource({ kind: 'operation', operationId: 'operation:not-here' }) }))
         .rejects.toThrow(/this ledger does not hold/)
       expect(ledger.taskContext(taskRef)).toBeUndefined()
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('reports the shape of an illegal payload on replay instead of calling it a different request', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      committed(await ledger.recordTaskCheckpoint({ requestId: requestId('shape-replay'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) }))
+      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('shape-replay'), taskRef, actor: host,
+        checkpoint: { ...checkpoint(taskRef, 1, threadRef), goal: '' } }))
+        .rejects.toThrow(/payload\.goal is not a recordable shape/)
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
