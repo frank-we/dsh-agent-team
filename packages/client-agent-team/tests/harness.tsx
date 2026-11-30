@@ -283,19 +283,26 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     member.workspaceIds = member.workspaceIds.filter(id => id !== request.workspaceId)
     return { ok: true as const, value: {} }
   })
-  const addMember = vi.fn(async (request: AgentTeamAddMemberRequest) => ({ ok: true, value: {
-    receipt: {},
-    status: {
-      member: {
-        memberId: 'member:new', workspaceId: request.workspaceId, handle: request.handle, description: request.description,
-        presetId: request.presetId, state: 'enabled', sessionId: 'session:new',
+  const addMember = vi.fn(async (request: AgentTeamAddMemberRequest) => {
+    // The Host records the Member in its ledger, so the next addressed read answers with it — and with that
+    // address's own projection. The fixture records it too: a client that correctly stops drawing its own row
+    // must still see the Member it just created, otherwise "no optimistic row" would read as "no Member".
+    memberRows = memberRows.filter(entry => entry.member.memberId !== 'member:new')
+    memberRows.push(status('member:new', request.workspaceId, request.handle, 'available'))
+    return { ok: true, value: {
+      receipt: {},
+      status: {
+        member: {
+          memberId: 'member:new', workspaceId: request.workspaceId, handle: request.handle, description: request.description,
+          presetId: request.presetId, state: 'enabled', sessionId: 'session:new',
+        },
+        availability: 'active', presence: 'available',
+        sessions: [{ workspaceId: request.workspaceId, sessionId: 'session:new', state: 'active', started: true }],
       },
-      availability: 'active', presence: 'available',
+      workspaceIds: [request.workspaceId],
       sessions: [{ workspaceId: request.workspaceId, sessionId: 'session:new', state: 'active', started: true }],
-    },
-    workspaceIds: [request.workspaceId],
-    sessions: [{ workspaceId: request.workspaceId, sessionId: 'session:new', state: 'active', started: true }],
-  } }))
+    } }
+  })
   let projects: Array<Record<string, unknown>> = options?.initialProjects === true
     ? [{ projectRef: 'project:engineering', workspaceId: 'w1', name: 'engineering', description: 'Engineering work', createdAtSequence: 1 }]
     : []
