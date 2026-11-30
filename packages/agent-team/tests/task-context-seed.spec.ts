@@ -38,18 +38,4 @@ describe('bounded genesis seed on the activation create branch', () => {
       await harness.dispose()
     }
   })
-
-  it('delivers the creation seed to the create call and keeps every other argument unchanged', async () => {
-    const { harness, team, projectRef } = await creation('withseed')
-    try {
-      const captured = captureCreate(harness)
-      const seed = [{ seq: 0 }] as unknown as readonly SessionEvent[]
-      await team.addMember({ requestId: 'withseed-add' as never, workspaceId: harness.workspaceId, handle: 'withseed', description: '', presetId: 'team-member', projectRefs: [projectRef], seed })
-      expect(captured).toHaveLength(1)
-      expect(captured[0]!.seed).toBe(seed)
-      expect(Object.keys(captured[0]!).sort()).toEqual(['agentOptions', 'meta', 'seed', 'sessionId', 'setup'])
-    } finally {
-      await harness.dispose()
-    }
-  })
 })

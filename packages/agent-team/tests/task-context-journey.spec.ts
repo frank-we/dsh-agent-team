@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { bootMemberHarness } from './helpers/member-boot.ts'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { AgentTeamLedger } from '../src/ledger.ts'
 
 describe('one Task walks its whole context lineage', () => {
-  it('records a Checkpoint on a real Task and forks a Temporary Member from a bounded seed', async () => {
+  it('records a Checkpoint on a real Task and forks a Temporary Member', async () => {
     const harness = await bootMemberHarness()
     try {
       const team = harness.ctx.agentTeam as unknown as {
@@ -30,11 +29,10 @@ describe('one Task walks its whole context lineage', () => {
         checkpoint: { checkpointId: 'checkpoint:journey', revision: 1, goal: 'ship the slice', acceptanceContract: 'every fact names its source',
           facts: [{ statement: 'the Task started from a Thread', source: { kind: 'thread', threadRef } }] as never } })
       expect(recorded.committed).toBe(true)
-      const seed = [{ type: 'session/end-seed', seq: 3, data: { inherited: true } }] as unknown as readonly SessionEvent[]
       const temporary = await team.addMember({ requestId: 'journey-temporary' as never, workspaceId: harness.workspaceId, handle: 'temporary',
-        description: '', presetId: 'team-member', projectRefs: [project.project.projectRef], seed })
+        description: '', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       expect(captured).toHaveLength(1)
-      expect(captured[0]!.seed).toBe(seed)
+      expect('seed' in captured[0]!).toBe(false)
       expect(ledger.taskContext(taskRef)?.checkpoints).toHaveLength(1)
       expect(temporary.status.member.memberId).toMatch(/^member:/)
     } finally {
@@ -42,7 +40,7 @@ describe('one Task walks its whole context lineage', () => {
     }
   })
 
-  it.todo('records the Attempt with its inherited prefix taken from the seed marker')
+  it.todo('records the Attempt with its inherited prefix taken from the seed marker (blocked: the seed cannot cross the Remote face)')
   it.todo('has the Implementer deliver an Artifact for that candidate revision')
   it.todo('has a Standing Verifier refuse it with structured findings and no implementation reasoning')
   it.todo('runs exactly one repair on the next candidate revision and re-verifies it')
