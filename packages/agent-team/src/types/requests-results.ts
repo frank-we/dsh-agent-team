@@ -8,7 +8,7 @@ import type {
   AgentTeamProfileRevisionId,
 } from './profile.ts'
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
-import type { SessionId } from "@deepseek-ai/dsh-session"
+import type { SessionEvent, SessionId } from "@deepseek-ai/dsh-session"
 import type { Branded } from "@deepseek-ai/dsh-brand"
 import type { AgentTeamToolCatalogChangeScope } from './tool-catalog-contract.ts'
 import type {
@@ -97,6 +97,7 @@ export interface AgentTeamAddMemberRequest {
   readonly model?: AgentTeamModelSelection
   /** Durable capability intent; see AgentTeamMemberCapabilities. */
   readonly capabilities?: AgentTeamMemberCapabilities
+  readonly seed?: readonly SessionEvent[]
   /** Existing Projects in this Workspace; may be empty — the Member joins Projects later and stays reachable through its DM view. */
   readonly projectRefs: readonly AgentTeamProjectRef[]
 }

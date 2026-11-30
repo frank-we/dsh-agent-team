@@ -1773,7 +1773,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.optionalTools.adoptBaselineFacts(member.memberId, baseline.facts)
       }
       const stored = result.value.member
-      if (this.executionHandleOfMember(stored.memberId) === undefined) await this.activateMember(stored, workspace.path)
+      if (this.executionHandleOfMember(stored.memberId) === undefined) await this.activateMember(stored, workspace.path, undefined, undefined, request.seed === undefined ? {} : { seed: request.seed })
       // Creation seeds exactly the creation Workspace participation; attach it
       // here (like membersForClient) so the Client never synthesizes it.
       const workspaceIds = ledger.workspacesOf(stored.memberId)
