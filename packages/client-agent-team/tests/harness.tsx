@@ -781,6 +781,13 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     if (row === undefined) throw new Error(`unknown member ${memberId}`)
     row.presence = 'error'
     ;(row as { diagnostic?: AgentTeamMemberDiagnostic }).diagnostic = diagnostic
+    // The Host reports a failure in the projection of the address it happened in, and that address projection is what
+    // the row and its readers consult; an aggregate alone would describe a failure this address never saw.
+    const addressed = row as { execution?: { presence?: string, diagnostic?: AgentTeamMemberDiagnostic } }
+    if (addressed.execution !== undefined) {
+      addressed.execution.presence = 'error'
+      addressed.execution.diagnostic = diagnostic
+    }
     publishPresence()
   }
   const publishPresence = (): void => {

@@ -478,11 +478,15 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   // reason; the full text rides the row's title.
   const risks = taskClaims.filter(claim => claim.state === 'active').flatMap(claim => {
     const status = members.find(candidate => candidate.member.memberId === claim.owner)
-    if (status?.presence !== 'error') return []
-    const risk = formatRiskClass(status, t)
-    const detail = diagnosticText(status)
+    if (status === undefined) return []
+    // The row answers for the address the reader stands in — the same projection the dot beside it draws. A Member
+    // failing in the Workspace it originates in would otherwise be drawn here, and its words borrowed.
+    const view = memberExecutionView(status, workspaceId)
+    if (view.presence !== 'error') return []
+    const risk = formatRiskClass(view, t)
+    const detail = diagnosticText(view)
     return [{
-      claim, status, ...risk,
+      claim, status, view, ...risk,
       reason: detail === '' ? t('statusError') : firstSentence(detail),
       full: detail === '' ? t('statusError') : detail,
     }]
@@ -588,8 +592,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
       </p>}
       {risks.length > 0 && <section className={threadCss.riskSection} aria-label={t('runtimeRisk')}>
         <h2>{t('runtimeRisk')}</h2>
-        {risks.map(({ claim, status, label, sentenceKey, reason, full }) => <p className={threadCss.riskRow} key={claim.claimRef}>
-          <TeamPresenceDot status={memberExecutionView(status, workspaceId)} t={t} />
+        {risks.map(({ claim, status, view, label, sentenceKey, reason, full }) => <p className={threadCss.riskRow} key={claim.claimRef}>
+          <TeamPresenceDot status={view} t={t} />
           <span title={full}><strong className={threadCss.riskClass}>{label}</strong> · {t(sentenceKey, { member: status.member.handle })} — {reason}</span>
         </p>)}
       </section>}
