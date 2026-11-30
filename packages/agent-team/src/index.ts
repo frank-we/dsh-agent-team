@@ -4600,7 +4600,7 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  private async activateMember(member: AgentTeamAgentMember, knownWorkspacePath?: string, knownSessions?: ReadonlySet<SessionId>, forkedFrom?: SessionId, options?: { readonly deferNotify?: boolean; readonly address?: WorkspaceExecutionKey }): Promise<void> {
+  private async activateMember(member: AgentTeamAgentMember, knownWorkspacePath?: string, knownSessions?: ReadonlySet<SessionId>, forkedFrom?: SessionId, options?: { readonly deferNotify?: boolean; readonly address?: WorkspaceExecutionKey; readonly seed?: readonly SessionEvent[] }): Promise<void> {
     // Fixed once, at the entry: every lease review and every cleanup below must ask
     // about the same address even after an await let the Member move on.
     const key = options?.address ?? { memberId: member.memberId, workspaceId: member.workspaceId }
@@ -4865,6 +4865,7 @@ export default class AgentTeam extends TypertRemoteService {
       // a crash between the durable swap commit and this activation recreates the Session from the origin Binding alone.
       const lineageParent = forkedFrom ?? (!persisted ? this.originTransitionOf(member.memberId, key.workspaceId, source)?.previousSessionId : undefined)
       let recoveryCarried = 0
+      if (options?.seed !== undefined && persisted) throw new Error(`Agent Member '${member.memberId}' cannot start from a bounded seed on a persisted Session; a seed-bearing Attempt must be a new Session`)
       created = persisted
         ? await this.ctx.agents.resume({ resumeSessionId: activationSessionId, agentOptions, setup })
         : await this.ctx.agents.create({
@@ -4874,6 +4875,7 @@ export default class AgentTeam extends TypertRemoteService {
               agentPreset: member.presetId,
               ...(lineageParent === undefined ? {} : { parentSession: lineageParent }),
             },
+            ...(options?.seed === undefined ? {} : { seed: options.seed }),
             agentOptions,
             setup,
           })
