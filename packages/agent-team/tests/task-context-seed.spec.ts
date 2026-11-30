@@ -88,5 +88,7 @@ describe('bounded genesis seed on the activation create branch', () => {
     }
   })
 
+  it.todo('rejects a fork whose declared inherited count does not match the marker position (no input object: both numbers derive from fork.throughSeq, so the guard is proved live only by knife K3)')
+
   it.todo('names a source Session that holds no events (unreachable today: a Member Session always holds its creation sandbox/mode event, so the guard is fail-closed with no object)')
 })

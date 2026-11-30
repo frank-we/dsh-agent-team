@@ -47,6 +47,7 @@ import type {
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
 import { inheritedPrefixOfSession } from './inherited-prefix.ts'
+import type { AgentTeamInheritedPrefix } from './types/task-context.ts'
 import { ProfileApplications, captureFrom, profileInstallerFrom, type AgentTeamProfileInstaller } from './profile/profile-application.ts'
 import type { AgentTeamProfileExecutionCapture } from './types/profile-application.ts'
 import { resolveEffectiveProfile } from './profile/effective-profile.ts'
@@ -1736,6 +1737,15 @@ export default class AgentTeam extends TypertRemoteService {
     return result.value
   }
 
+  private assertForkedPrefix(created: AgentHandle, throughSeq: number, memberId: AgentTeamMemberId): AgentTeamInheritedPrefix {
+    const inherited = inheritedPrefixOfSession(created.agent.session.inheritedEventCount)
+    const marker = created.agent.session.ownEvents().find(event => event.type === 'session/end-seed' && (event.data as { inherited?: unknown }).inherited === true)
+    if (Number(inherited.throughSeq) !== throughSeq || marker?.seq !== throughSeq + 1) {
+      throw new Error(`Agent Member '${memberId}' forked to ${throughSeq} but its Session inherited ${inherited.throughSeq} with the marker at ${marker?.seq ?? 'nowhere'}`)
+    }
+    return inherited
+  }
+
   private async forkSeedOf(fork: { readonly sourceSessionId: SessionId; readonly throughSeq: number }): Promise<{ readonly seed: readonly SessionEvent[]; readonly throughSeq: number }> {
     const read = await this.sessionReader.read(fork.sourceSessionId)
     if (!read.ok) throw new Error(`the fork source Session '${fork.sourceSessionId}' cannot be read: ${read.failure.kind}: ${read.failure.detail}`)
@@ -1795,7 +1805,7 @@ export default class AgentTeam extends TypertRemoteService {
       // here (like membersForClient) so the Client never synthesizes it.
       const workspaceIds = ledger.workspacesOf(stored.memberId)
       const forkedSession = fork === undefined ? undefined : this.executionHandleOfMember(stored.memberId)
-      const inheritedPrefix = forkedSession === undefined ? undefined : inheritedPrefixOfSession(forkedSession.agent.session.inheritedEventCount)
+      const inheritedPrefix = forkedSession === undefined ? undefined : this.assertForkedPrefix(forkedSession, fork!.throughSeq, stored.memberId)
       return Object.freeze({
         receipt: result.value.receipt, status: this.memberStatus(stored), workspaceIds,
         sessions: this.memberSessionsOf(stored.memberId, workspaceIds),
