@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import { mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { basename, join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import type { Browser, Page } from 'playwright'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
@@ -24,6 +25,7 @@ afterEach(async () => {
 const PROVIDER = 'n10-second-address-deterministic'
 const MODEL = 'n10-second-address-deterministic-model'
 const MODEL_OVERLAY = join(TEAM_ROOT, 'scripts/e2e/second-address-model.overlay.yml')
+const PINNED: Record<string, string> = { yaml: '07d715338d66b0908f07f510f88733244d5c3993bdc3833ec66a8edc0406e594', zod: 'f277b3fd885d58d07a2b1eb2ffdf44b04b095139aac398af5963e27407c53125' }
 const HOST_ACTOR = Object.freeze({ kind: 'host', handle: 'agent-team' })
 
 class DeterministicAdapter extends LlmAdapter {
@@ -95,6 +97,10 @@ it('reports a second Workspace address on its own execution instead of borrowing
     expect(Object.keys(staged).sort(), `${name}: the staged dependency file set differs from the source one`).toEqual(Object.keys(built).sort())
     for (const [rel, hash] of Object.entries(built)) expect(staged[rel], `${name}/${rel} differs between source and staged install`).toBe(hash)
     console.log(`B2 ${name}: ${Object.keys(built).length} files byte-identical`)
+    const recipe = `cd ${JSON.stringify(join(STAGED_BUNDLE, 'node_modules', name))} && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256`
+    const digest = String(execFileSync('sh', ['-c', recipe])).split(/\s+/)[0]
+    console.log(`B2d ${name}: ${digest}`)
+    expect(digest, `${name}: the staged dependency bytes moved off the pinned baseline`).toBe(PINNED[name])
   }
 
   scaffold = await launchWebScaffold({
