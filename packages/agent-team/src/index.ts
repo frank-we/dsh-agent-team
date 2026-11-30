@@ -1303,27 +1303,6 @@ export default class AgentTeam extends TypertRemoteService {
    * Lazy Workspace-deletion handling: deletion is detectable only through the registry (no event).
    * A dead non-default participation is withdrawn through the normal leave path; a dead default Workspace is left alone and the Member surfaces as unavailable.
    */
-  /**
-   * End one address's execution after the ledger stopped listing it there.
-   *
-   * Only this address: the Member keeps every other entry, so the all-address
-   * disposal belongs to archive and stays out of here. The execution goes first
-   * and the Binding second — a retirement that cannot stop the Agent leaves the
-   * durable row active, which is the state a retry can still act on, while the
-   * reverse order would claim the address was retired while it still ran.
-   */
-  private async convergeAddressExecution(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): Promise<void> {
-    const key: WorkspaceExecutionKey = { memberId, workspaceId }
-    const live = this.executionHandleAt(key)
-    if (live !== undefined) await this.retireMemberGeneration(key, live, live.agent.id)
-    const binding = this.requireLedger().executionBindingOf(memberId, workspaceId)
-    if (binding === undefined || binding.state !== 'active') return
-    await this.requireLedger().retireExecutionBinding({
-      requestId: randomUUID() as AgentTeamRequestId, actor: agentTeamHostActor(), memberId, workspaceId,
-      expectedSessionId: binding.currentSessionId, expectedGeneration: binding.generation,
-    })
-  }
-
   private async sweepWorkspaceParticipations(ledger: AgentTeamLedger): Promise<void> {
     for (const member of ledger.listMembers()) {
       if (member.state === 'inactive' || member.state === 'archived') continue
@@ -1338,6 +1317,18 @@ export default class AgentTeam extends TypertRemoteService {
         }
       }
     }
+  }
+
+  private async convergeAddressExecution(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): Promise<void> {
+    const key: WorkspaceExecutionKey = { memberId, workspaceId }
+    const live = this.executionHandleAt(key)
+    if (live !== undefined) await this.retireMemberGeneration(key, live, live.agent.id)
+    const binding = this.requireLedger().executionBindingOf(memberId, workspaceId)
+    if (binding === undefined || binding.state !== 'active') return
+    await this.requireLedger().retireExecutionBinding({
+      requestId: randomUUID() as AgentTeamRequestId, actor: agentTeamHostActor(), memberId, workspaceId,
+      expectedSessionId: binding.currentSessionId, expectedGeneration: binding.generation,
+    })
   }
 
   private optionalToolConflicts(memberId: AgentTeamMemberId): ReadonlySet<string> {
