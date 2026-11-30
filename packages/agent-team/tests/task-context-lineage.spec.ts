@@ -241,6 +241,22 @@ describe('Task Context lineage', () => {
     }
   })
 
+  it('answers a retry that differs only by surrounding whitespace, because the record is the parsed value', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      const padded = { ...checkpoint(taskRef, 1, threadRef),
+        facts: [{ statement: '  a padded statement  ', source: { kind: 'file' as const, path: 'scripts/check-comments.mjs' } },
+          { statement: 'this Task was started from a Thread', source: { kind: 'thread' as const, threadRef } }] }
+      committed(await ledger.recordTaskCheckpoint({ requestId: requestId('padded'), taskRef, actor: host, checkpoint: padded }))
+      expect(ledger.taskContext(taskRef)?.checkpoints[0]?.facts[0]?.statement).toBe('a padded statement')
+      const replay = await ledger.recordTaskCheckpoint({ requestId: requestId('padded'), taskRef, actor: host, checkpoint: padded })
+      expect(replay.committed).toBe(false)
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
   it('refuses a source this ledger cannot resolve inside the Task Project', async () => {
     const { test, ledger, taskRef, threadRef } = await boot()
     try {

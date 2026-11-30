@@ -701,7 +701,7 @@ export const taskCheckpointSchema = z.object({
   revision: z.number().int().positive(),
   goal: z.string().min(1),
   acceptanceContract: z.string().min(1),
-  facts: z.array(z.object({ statement: z.string().refine(value => value.trim().length > 0, 'must state something it found'), source: checkpointSourceSchema }).strict()),
+  facts: z.array(z.object({ statement: z.string().trim().min(1), source: checkpointSourceSchema }).strict()),
 }).strict()
 
 export const taskAttemptSchema = z.object({

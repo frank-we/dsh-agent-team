@@ -253,7 +253,7 @@ import type {
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
-import type { ZodTypeAny } from 'zod'
+import type { ZodType } from 'zod'
 import { taskArtifactSchema, taskAttemptSchema, taskCheckpointSchema, taskRejectionSchema } from './spec.ts'
 import type {
   AgentTeamAuthorizedRecordTaskArtifactRequest, AgentTeamAuthorizedRecordTaskAttemptRequest, AgentTeamAuthorizedRecordTaskCheckpointRequest,
@@ -2533,21 +2533,20 @@ export class AgentTeamLedger {
   recordTaskCheckpoint(request: AgentTeamAuthorizedRecordTaskCheckpointRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
       if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
+      const checkpoint = this.assertTaskContextPayload(taskCheckpointSchema, request.checkpoint) as unknown as AgentTeamResearchCheckpoint
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
-        this.assertSameTaskContextRequest(existing, request)
+        this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, checkpoint })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
-      this.assertTaskContextPayload(taskCheckpointSchema, request.checkpoint)
-      for (const [index, fact] of request.checkpoint.facts.entries()) this.assertCheckpointSource(fact.source, index, task)
+      for (const [index, fact] of checkpoint.facts.entries()) this.assertCheckpointSource(fact.source as AgentTeamCheckpointSource, index, task)
       const held = this.state.taskContexts.get(task.taskRef)
       const next = (held?.checkpoints.at(-1)?.revision ?? 0) + 1
-      if (request.checkpoint.revision !== next) throw new Error(`the next Checkpoint revision of this Task is ${next}`)
-      const checkpoint = freezeCheckpoint(request.checkpoint)
+      if (checkpoint.revision !== next) throw new Error(`the next Checkpoint revision of this Task is ${next}`)
       const operation: AgentTeamTaskCheckpointRecordedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/task-checkpoint-recorded',
-        data: Object.freeze({ taskRef: task.taskRef, checkpoint }),
+        data: Object.freeze({ taskRef: task.taskRef, checkpoint: freezeCheckpoint(checkpoint) }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -2564,13 +2563,16 @@ export class AgentTeamLedger {
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
-      this.assertTaskContextPayload(taskAttemptSchema, request.attempt)
+      const attempt = this.assertTaskContextPayload(taskAttemptSchema, request.attempt) as unknown as AgentTeamAttempt
       const held = this.state.taskContexts.get(task.taskRef)
-      const { attempt } = request
       if (held?.attempts.some(entry => entry.attemptId === attempt.attemptId) === true) throw new Error(`Attempt '${attempt.attemptId}' is already recorded on this Task`)
       if (held?.checkpoints.some(entry => entry.checkpointId === attempt.checkpointId) !== true) throw new Error(`Attempt '${attempt.attemptId}' names Checkpoint '${attempt.checkpointId}', which this Task does not hold`)
       if (attempt.inheritedPrefix.fromSeq !== 0) throw new Error(`Attempt '${attempt.attemptId}' inherited prefix must start at seq 0, not ${attempt.inheritedPrefix.fromSeq}`)
-      if (attempt.kind !== 'verification') {
+      if (attempt.kind === 'verification') {
+        if (held?.rejections.some(entry => entry.candidateRevision === attempt.candidateRevision) === true) {
+          throw new Error(`Attempt '${attempt.attemptId}' verifies candidate revision ${attempt.candidateRevision}, which this Task already refused`)
+        }
+      } else {
         const refused = (held?.rejections.at(-1)?.candidateRevision ?? 0)
         if (attempt.candidateRevision !== refused + 1) throw new Error(`Attempt '${attempt.attemptId}' targets candidate revision ${attempt.candidateRevision}, but the revision after the last rejection is ${refused + 1}`)
         if (attempt.kind === 'repair' && held?.rejections.some(entry => entry.candidateRevision === refused) !== true) {
@@ -2601,15 +2603,15 @@ export class AgentTeamLedger {
       }
       const task = this.requireContextTask(request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
-      this.assertTaskContextPayload(taskArtifactSchema, request.artifact)
-      const attempt = held?.attempts.find(entry => entry.attemptId === request.artifact.attemptId)
+      const artifact = this.assertTaskContextPayload(taskArtifactSchema, request.artifact) as unknown as AgentTeamArtifact
+      const attempt = held?.attempts.find(entry => entry.attemptId === artifact.attemptId)
       if (attempt === undefined) throw new Error(`Artifact '${request.artifact.artifactId}' names Attempt '${request.artifact.attemptId}', which this Task does not hold`)
-      if (request.artifact.candidateRevision !== attempt.candidateRevision) throw new Error(`Artifact '${request.artifact.artifactId}' must belong to candidate revision ${attempt.candidateRevision}`)
-      if (held?.artifacts.some(entry => entry.artifactId === request.artifact.artifactId) === true) throw new Error(`Artifact '${request.artifact.artifactId}' is already recorded on this Task`)
-      const artifact = Object.freeze({ ...request.artifact })
+      if (artifact.candidateRevision !== attempt.candidateRevision) throw new Error(`Artifact '${artifact.artifactId}' must belong to candidate revision ${attempt.candidateRevision}`)
+      if (held?.artifacts.some(entry => entry.artifactId === artifact.artifactId) === true) throw new Error(`Artifact '${artifact.artifactId}' is already recorded on this Task`)
+      const recordedArtifact = Object.freeze({ ...artifact })
       const operation: AgentTeamTaskArtifactRecordedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/task-artifact-recorded',
-        data: Object.freeze({ taskRef: task.taskRef, artifact }),
+        data: Object.freeze({ taskRef: task.taskRef, artifact: recordedArtifact }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -2626,9 +2628,8 @@ export class AgentTeamLedger {
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
-      this.assertTaskContextPayload(taskRejectionSchema, request.rejection)
+      const rejection = this.assertTaskContextPayload(taskRejectionSchema, request.rejection) as unknown as AgentTeamRejection
       const held = this.state.taskContexts.get(task.taskRef)
-      const { rejection } = request
       if (rejection.findings.length === 0) throw new Error(`rejection of candidate revision ${rejection.candidateRevision} must state at least one finding`)
       const verifier = held?.attempts.find(entry => entry.attemptId === rejection.verifierAttemptId)
       if (verifier === undefined || verifier.kind !== 'verification') throw new Error(`rejection of candidate revision ${rejection.candidateRevision} needs a verification attempt, not '${rejection.verifierAttemptId}'`)
@@ -2650,9 +2651,9 @@ export class AgentTeamLedger {
     return task
   }
 
-  private assertTaskContextPayload(schema: ZodTypeAny, value: unknown): void {
+  private assertTaskContextPayload<T>(schema: ZodType<T>, value: unknown): T {
     const parsed = schema.safeParse(value)
-    if (parsed.success) return
+    if (parsed.success) return parsed.data
     const issue = parsed.error.issues[0]
     const at = issue === undefined || issue.path.length === 0 ? 'payload' : `payload.${issue.path.join('.')}`
     throw new Error(`Agent Team Task Context ${at} is not a recordable shape: ${issue?.message ?? 'invalid'}`)
