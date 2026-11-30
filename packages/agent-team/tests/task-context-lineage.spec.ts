@@ -75,7 +75,7 @@ describe('Task Context lineage', () => {
       // with an empty source list beside it.
       await expect(ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-empty'), taskRef, actor: host,
         checkpoint: { ...checkpoint(taskRef, 2, threadRef), facts: [{ statement: '', source: { kind: 'file' as const, path: 'x' } }] } }))
-        .rejects.toThrow(/fact must state something it found/)
+        .rejects.toThrow(/facts\.0\.statement is not a recordable shape/)
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
@@ -105,7 +105,7 @@ describe('Task Context lineage', () => {
         .rejects.toThrow(/inherited prefix must start at seq 0/)
       await expect(ledger.recordTaskAttempt({ requestId: requestId('attempt-backwards'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { inheritedPrefix: { fromSeq: 0, throughSeq: -1 } }) }))
-        .rejects.toThrow(/inherited prefix must end at or after the seq it starts at/)
+        .rejects.toThrow(/inheritedPrefix\.throughSeq is not a recordable shape/)
       const recorded = committed(await ledger.recordTaskAttempt({ requestId: requestId('attempt-ok'), taskRef, actor: host, attempt: attempt('checkpoint:1') }))
       expect(recorded.context.attempts[0]?.inheritedPrefix).toEqual({ fromSeq: 0, throughSeq: 4 })
     } finally {
@@ -219,9 +219,13 @@ describe('Task Context lineage', () => {
     try {
       const bad = (source: unknown) => ({ ...checkpoint(taskRef, 1, threadRef),
         facts: [{ statement: 'a fact', source: source as never }] })
+      // A whitespace-only statement is a shape the declaration now refuses itself.
+      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('blank-statement'), taskRef, actor: host,
+        checkpoint: { ...checkpoint(taskRef, 1, threadRef), facts: [{ statement: '  ', source: { kind: 'file', path: 'x' } }] } }))
+        .rejects.toThrow(/facts\.0\.statement is not a recordable shape/)
       for (const source of [{}, { kind: 'particle', path: 'x' }, { kind: 'file' }, { kind: 'file', path: '' }, { kind: 'thread', threadRef: '' }]) {
         await expect(ledger.recordTaskCheckpoint({ requestId: requestId(`bad-${JSON.stringify(source)}`), taskRef, actor: host, checkpoint: bad(source) }))
-          .rejects.toThrow(/source must name a known kind and the ref it points at/)
+          .rejects.toThrow(/not a recordable shape/)
       }
       expect(ledger.taskContext(taskRef)).toBeUndefined()
     } finally {

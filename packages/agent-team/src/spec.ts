@@ -696,15 +696,15 @@ export const checkpointSourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('file'), path: z.string().min(1) }).strict(),
 ])
 
-const taskCheckpointSchema = z.object({
+export const taskCheckpointSchema = z.object({
   checkpointId: z.string().min(1),
   revision: z.number().int().positive(),
   goal: z.string().min(1),
   acceptanceContract: z.string().min(1),
-  facts: z.array(z.object({ statement: z.string().min(1), source: checkpointSourceSchema }).strict()),
+  facts: z.array(z.object({ statement: z.string().trim().min(1), source: checkpointSourceSchema }).strict()),
 }).strict()
 
-const taskAttemptSchema = z.object({
+export const taskAttemptSchema = z.object({
   attemptId: z.string().min(1),
   checkpointId: z.string().min(1),
   profileRevisionId: z.string().min(1),
@@ -718,7 +718,7 @@ const taskAttemptSchema = z.object({
   status: z.enum(['running', 'completed', 'failed', 'invalidated']),
 }).strict()
 
-const taskArtifactSchema = z.object({
+export const taskArtifactSchema = z.object({
   artifactId: z.string().min(1),
   attemptId: z.string().min(1),
   candidateRevision: z.number().int().positive(),
@@ -726,7 +726,7 @@ const taskArtifactSchema = z.object({
   ref: z.string().min(1),
 }).strict()
 
-const taskRejectionSchema = z.object({
+export const taskRejectionSchema = z.object({
   candidateRevision: z.number().int().positive(),
   verifierAttemptId: z.string().min(1),
   findings: z.array(z.object({

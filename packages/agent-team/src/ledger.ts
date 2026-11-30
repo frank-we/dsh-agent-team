@@ -253,7 +253,8 @@ import type {
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
-import { checkpointSourceSchema } from './spec.ts'
+import type { ZodTypeAny } from 'zod'
+import { checkpointSourceSchema, taskArtifactSchema, taskAttemptSchema, taskCheckpointSchema, taskRejectionSchema } from './spec.ts'
 import type {
   AgentTeamAuthorizedRecordTaskArtifactRequest, AgentTeamAuthorizedRecordTaskAttemptRequest, AgentTeamAuthorizedRecordTaskCheckpointRequest,
   AgentTeamAuthorizedRecordTaskRejectionRequest, AgentTeamTaskContext, AgentTeamTaskContextResult,
@@ -2538,10 +2539,8 @@ export class AgentTeamLedger {
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
-      for (const [index, fact] of request.checkpoint.facts.entries()) {
-        if (fact.statement.trim().length === 0) throw new Error(`Agent Team Checkpoint '${request.checkpoint.checkpointId}' fact must state something it found, with the source it came from`)
-        this.assertCheckpointSource(fact.source, index, task)
-      }
+      this.assertTaskContextPayload(taskCheckpointSchema, request.checkpoint)
+      for (const [index, fact] of request.checkpoint.facts.entries()) this.assertCheckpointSource(fact.source, index, task)
       const held = this.state.taskContexts.get(task.taskRef)
       const next = (held?.checkpoints.at(-1)?.revision ?? 0) + 1
       if (request.checkpoint.revision !== next) throw new Error(`the next Checkpoint revision of this Task is ${next}`)
@@ -2565,12 +2564,12 @@ export class AgentTeamLedger {
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
+      this.assertTaskContextPayload(taskAttemptSchema, request.attempt)
       const held = this.state.taskContexts.get(task.taskRef)
       const { attempt } = request
       if (held?.attempts.some(entry => entry.attemptId === attempt.attemptId) === true) throw new Error(`Attempt '${attempt.attemptId}' is already recorded on this Task`)
       if (held?.checkpoints.some(entry => entry.checkpointId === attempt.checkpointId) !== true) throw new Error(`Attempt '${attempt.attemptId}' names Checkpoint '${attempt.checkpointId}', which this Task does not hold`)
       if (attempt.inheritedPrefix.fromSeq !== 0) throw new Error(`Attempt '${attempt.attemptId}' inherited prefix must start at seq 0, not ${attempt.inheritedPrefix.fromSeq}`)
-      if (attempt.inheritedPrefix.throughSeq < attempt.inheritedPrefix.fromSeq) throw new Error(`Attempt '${attempt.attemptId}' inherited prefix must end at or after the seq it starts at`)
       if (attempt.kind === 'repair') {
         const refused = attempt.candidateRevision - 1
         const rejection = held?.rejections.find(entry => entry.candidateRevision === refused)
@@ -2600,6 +2599,7 @@ export class AgentTeamLedger {
       }
       const task = this.requireContextTask(request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
+      this.assertTaskContextPayload(taskArtifactSchema, request.artifact)
       const attempt = held?.attempts.find(entry => entry.attemptId === request.artifact.attemptId)
       if (attempt === undefined) throw new Error(`Artifact '${request.artifact.artifactId}' names Attempt '${request.artifact.attemptId}', which this Task does not hold`)
       if (request.artifact.candidateRevision !== attempt.candidateRevision) throw new Error(`Artifact '${request.artifact.artifactId}' must belong to candidate revision ${attempt.candidateRevision}`)
@@ -2624,6 +2624,7 @@ export class AgentTeamLedger {
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
+      this.assertTaskContextPayload(taskRejectionSchema, request.rejection)
       const held = this.state.taskContexts.get(task.taskRef)
       const { rejection } = request
       if (rejection.findings.length === 0) throw new Error(`rejection of candidate revision ${rejection.candidateRevision} must state at least one finding`)
@@ -2645,6 +2646,14 @@ export class AgentTeamLedger {
     const task = this.state.tasks.get(taskRef)
     if (task === undefined) throw new Error(`Task '${taskRef}' is not in this ledger`)
     return task
+  }
+
+  private assertTaskContextPayload(schema: ZodTypeAny, value: unknown): void {
+    const parsed = schema.safeParse(value)
+    if (parsed.success) return
+    const issue = parsed.error.issues[0]
+    const at = issue === undefined || issue.path.length === 0 ? 'payload' : `payload.${issue.path.join('.')}`
+    throw new Error(`Agent Team Task Context ${at} is not a recordable shape: ${issue?.message ?? 'invalid'}`)
   }
 
   private assertCheckpointSource(source: AgentTeamCheckpointSource | undefined, index: number, task: AgentTeamTask): void {
