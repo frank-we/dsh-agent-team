@@ -9,7 +9,7 @@
  * present in `src`; what this file pins is that they hold in the assembled
  * product, measured on the two surfaces a Member actually sees.
  *
- * Six cells, one `it` each, each over its own world:
+ * Seven cells, one `it` each, each over its own world:
  *   D4a  each address's Session carries the cwd of its own Workspace — the
  *        value the shipped instruction loader reads, and the only thing that
  *        can make D4b possible.
@@ -22,6 +22,10 @@
  *   D4c  the control the two cells above rest on: the two markers differ, and
  *        the second address really does load its own. Without it D4b is
  *        satisfied by a world in which nothing loads at all.
+ *   D4d  the other direction, which D4b and D4c cannot see: the second
+ *        address's block never carries the origin marker either. Decision 4
+ *        quantifies over every Session, so each address is one direction and
+ *        one direction alone is not the claim.
  *   D7a  suspending one address leaves the other running, and the suspended
  *        address holds no execution to run on.
  *   D7b  resuming one address restores it and leaves the other exactly as it
@@ -230,6 +234,21 @@ it('D4c: the control — the two markers differ, and the second address loads it
   const secondText = loadedInstructions(w.beta.agent)
   expect(secondText, 'the second address loaded an instruction block at all').toBeDefined()
   expect(secondText!.includes(SECOND_MARKER), 'the second address really loads its own marker').toBe(true)
+})
+
+it('D4d: the origin instructions never reach the second address Session', async () => {
+  const w = await world('reverse')
+  // The step comes first, and that ordering is this cell's premise rather than a
+  // second claim: `recoverMember` activates the second address without running a
+  // turn, and a negative read over a Session that loaded nothing is true for a
+  // reason that is not the product. D4c is the positive control for the world and
+  // the loader — it pins that a block loads at all and that the block is the
+  // second address's own — so this cell adds only the direction D4c cannot see.
+  await firstStep(w.adapter, w.beta)
+  const secondText = loadedInstructions(w.beta.agent)
+  expect(secondText, 'the second address loaded an instruction block at all').toBeDefined()
+  expect(secondText!.includes(ORIGIN_MARKER),
+    'and its block never carries the origin address marker').toBe(false)
 })
 
 // ── 决策 7 的局部半边:一址的失败不污染另一址 ──────────────────────────────

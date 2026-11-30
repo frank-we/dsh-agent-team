@@ -682,3 +682,103 @@ it('a key that cannot be resolved never falls back to the origin snapshot', asyn
   expect(notifications.read({ memberId: w.memberId, workspaceId: WorkspaceId('workspace:unresolved') }, w.agentB),
     'an unresolved address answers nothing at all').toBeUndefined()
 })
+
+/**
+ * #98 criterion 3 — a Claim/Task activity recorded at one address selects that
+ * address's Session, and the other address neither consumes it nor is woken by
+ * it when the recorded address has no execution left at all.
+ *
+ * Host-path cell: it drives public Host entries only — `startThread`,
+ * `changeAttentionForAgent` and `changeTask` — and reads what each Agent was
+ * handed and which Session the adapter was asked for. It never calls
+ * `ExecutionNotifications` directly: the commitment under test is the delivery
+ * fan-out's choice of address (`notificationSourceKeys` → `notifyExecution` →
+ * `notificationOwnerFor`), and a module-level read would take its numbers
+ * downstream of the step in question.
+ *
+ * The activity is a Host-side Task change recorded at B. A member's own entries
+ * are origin-only — `requireCurrentExecution` refuses any Agent whose entry is
+ * not the one filed under the Member's origin key — so the second address can
+ * never be the actor of a Claim. What varies here, and what this cell measures,
+ * is the address the fact is recorded at.
+ *
+ * Four steps in this order, because the third changes the first's premise:
+ *   ① the address the activity was recorded at is woken;
+ *   ② the other address consumes nothing — named by its own Session id, since
+ *      `handed` is keyed by Session and an unnamed half is no observation;
+ *   ③ the recorded address loses its execution, and the debt is pinned as a
+ *      countable fact still standing AT that address;
+ *   ④ the other address still consumes nothing.
+ * Without ③'s pin, ④ also holds in a world where nothing was recorded at all.
+ */
+it('a Task activity recorded at B wakes B and never A', async () => {
+  const w = await twoAddresses()
+  const started = await w.team.startThread({
+    kind: 'task', requestId: requestId('activity-task'), workspaceId: w.beta,
+    projectRef: w.betaRef, body: 'The Task a Host-side change moves',
+  })
+  if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
+  const taskRef = started.task!.taskRef
+  const threadRef = started.thread.threadRef
+  // Attention is per Member, so one address following covers both; the Task
+  // change below reaches this Member through the thread's followers.
+  await w.team.changeAttentionForAgent(w.agentA, {
+    requestId: requestId('activity-follow'), workspaceId: w.beta, threadRef, action: 'follow',
+  })
+  await w.settle()
+
+  const sessionA = String(w.agentA.session.id)
+  const sessionB = String(w.agentB.session.id)
+  const asked = (session: string): number => w.adapter.requestSessions.filter(id => String(id) === session).length
+  const handedTo = (agent: Agent): string => (w.handed.get(String(agent.session.id)) ?? []).join('\n')
+  const debtAtBeta = (): number | undefined => w.team.inboxForAgent(w.agentA, { workspaceId: w.beta }).items
+    .find(item => String(item.thread.threadRef) === String(threadRef))?.unreadCount
+
+  const read = await w.team.readThread({ requestId: requestId('activity-read'), workspaceId: w.beta, taskRef })
+  const baseline = { a: asked(sessionA), b: asked(sessionB) }
+  const closed = await w.team.changeTask({
+    requestId: requestId('activity-close'), workspaceId: w.beta, taskRef,
+    action: 'close', baseRevision: read.thread.revision,
+  })
+  if (closed.kind !== 'committed') throw new Error(`expected committed close, received ${closed.kind}`)
+  await w.settle()
+
+  // ① The address the activity was recorded at is the address that is woken.
+  expect(asked(sessionB), 'the Task activity recorded at B runs a request in B').toBeGreaterThan(baseline.b)
+  expect(handedTo(w.agentB), 'and B is handed the notice naming that Task').toContain(String(taskRef))
+
+  // ② The other address consumes nothing.
+  expect(asked(sessionA), 'and the Task activity runs no request in A').toBe(baseline.a)
+  expect(handedTo(w.agentA), 'A is handed nothing of it').not.toContain(String(taskRef))
+  expect(w.notices(w.agentA).some(text => text.includes(String(taskRef))),
+    'nor does any A notice carry it').toBe(false)
+
+  // ③ The recorded address loses its execution. The premise is pinned first:
+  // a second change could otherwise be silent for a reason that is not this
+  // cell's claim.
+  const bindingB = w.ledger.executionBindingOf(w.memberId, w.beta)
+  if (bindingB === undefined) throw new Error('B holds no Binding to suspend')
+  await w.team.suspendMemberAt({
+    requestId: requestId('activity-suspend'), memberId: w.memberId, workspaceId: w.beta,
+    expectedSessionId: bindingB.currentSessionId, expectedGeneration: bindingB.generation,
+  })
+  await w.settle()
+  expect(w.team['executionOwners'].lookup(w.keyB)?.handle,
+    'the recorded address holds no live execution now').toBeUndefined()
+  const debtBefore = debtAtBeta()
+  if (debtBefore === undefined) throw new Error('the first activity left no debt at B')
+  const afterSuspend = { a: asked(sessionA), b: asked(sessionB) }
+  const readAgain = await w.team.readThread({ requestId: requestId('activity-read-2'), workspaceId: w.beta, taskRef })
+  const reopened = await w.team.changeTask({
+    requestId: requestId('activity-reopen'), workspaceId: w.beta, taskRef,
+    action: 'reopen', baseRevision: readAgain.thread.revision,
+  })
+  if (reopened.kind !== 'committed') throw new Error(`expected committed reopen, received ${reopened.kind}`)
+  await w.settle()
+  expect(debtAtBeta(), 'the second fact is owed at the address it was recorded at')
+    .toBe(debtBefore + 1)
+
+  // ④ The other address still consumes nothing.
+  expect(asked(sessionA), 'and no request is run in A for it').toBe(afterSuspend.a)
+  expect(handedTo(w.agentA), 'nor is A handed anything of it').not.toContain(String(taskRef))
+})
