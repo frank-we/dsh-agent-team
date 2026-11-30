@@ -127,6 +127,16 @@ export interface AgentTeamMemberBindingRetiredOperation extends AgentTeamOperati
   readonly data: AgentTeamMemberBindingTransitionData
 }
 
+export interface AgentTeamMemberBindingSuspendedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-binding-suspended'
+  readonly data: AgentTeamMemberBindingTransitionData
+}
+
+export interface AgentTeamMemberBindingResumedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-binding-resumed'
+  readonly data: AgentTeamMemberBindingTransitionData
+}
+
 export interface AgentTeamMemberBindingRecycledOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-binding-recycled'
   readonly data: AgentTeamMemberBindingTransitionData & { readonly member: AgentTeamAgentMember; readonly inputFromSeq?: SessionLogOffset | undefined }
@@ -809,6 +819,8 @@ export type AgentTeamOperation =
   | AgentTeamMemberBindingCreatedOperation
   | AgentTeamMemberBindingReplacedOperation
   | AgentTeamMemberBindingRetiredOperation
+  | AgentTeamMemberBindingSuspendedOperation
+  | AgentTeamMemberBindingResumedOperation
   | AgentTeamMemberBindingRecycledOperation
   | AgentTeamMemberSuspendedOperation
   | AgentTeamMemberResumedOperation
