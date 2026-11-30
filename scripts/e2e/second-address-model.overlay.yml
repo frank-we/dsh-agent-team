@@ -1,0 +1,4 @@
+- id: agent-default-model
+  config:
+    provider: n10-second-address-deterministic
+    model: n10-second-address-deterministic-model
