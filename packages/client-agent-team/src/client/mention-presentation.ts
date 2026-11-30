@@ -1,4 +1,6 @@
 import type { AgentTeamClientMemberStatus, AgentTeamMemberId } from '@contexera/dsh-agent-team/types'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import { memberExecutionView } from './memberExecution.ts'
 import type { TeamDraftKey, TeamDraftKind } from './drafts.ts'
 import { draftKindOf } from './drafts.ts'
 
@@ -32,9 +34,13 @@ export interface MentionRoster {
 /** Owners lead, then the conversation the reader is writing into, then the wider Workspace. */
 const GROUP_ORDER: readonly MentionGroupKey[] = ['owner', 'thread', 'project', 'other']
 
-/** Presence is the live signal; `unavailable` means offline, which no longer hides a durable mention target. */
-function isOnline(status: AgentTeamClientMemberStatus): boolean {
-  return status.presence !== 'unavailable'
+/**
+ * Presence is the live signal; `unavailable` means offline, which no longer hides a durable mention target. It is read
+ * as the address's own projection, the same one the dot beside each row draws: a Member failing in the Workspace it
+ * originates in is not offline for the reader writing here.
+ */
+function isOnline(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId): boolean {
+  return memberExecutionView(status, workspaceId).presence !== 'unavailable'
 }
 
 function matchesQuery(status: AgentTeamClientMemberStatus, query: string): boolean {
@@ -65,16 +71,16 @@ function groupOf(status: AgentTeamClientMemberStatus, surface: MentionSurface, r
 }
 
 /** Online first, then handle order — deterministic, so the order no longer drifts with the roster's arrival order. */
-function compareRows(left: AgentTeamClientMemberStatus, right: AgentTeamClientMemberStatus): number {
-  const leftOnline = isOnline(left)
-  const rightOnline = isOnline(right)
+function compareRows(left: AgentTeamClientMemberStatus, right: AgentTeamClientMemberStatus, workspaceId: WorkspaceId): number {
+  const leftOnline = isOnline(left, workspaceId)
+  const rightOnline = isOnline(right, workspaceId)
   if (leftOnline !== rightOnline) return leftOnline ? -1 : 1
   const a = left.member.handle.toLocaleLowerCase()
   const b = right.member.handle.toLocaleLowerCase()
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-export function buildMentionGroups(members: readonly AgentTeamClientMemberStatus[], query: string, surface: MentionSurface, roster: MentionRoster): readonly MentionGroup[] {
+export function buildMentionGroups(members: readonly AgentTeamClientMemberStatus[], query: string, surface: MentionSurface, roster: MentionRoster, workspaceId: WorkspaceId): readonly MentionGroup[] {
   const buckets = new Map<MentionGroupKey, AgentTeamClientMemberStatus[]>()
   for (const status of mentionCandidatesFor(members, query)) {
     const key = groupOf(status, surface, roster)
@@ -86,7 +92,7 @@ export function buildMentionGroups(members: readonly AgentTeamClientMemberStatus
   for (const key of GROUP_ORDER) {
     const bucket = buckets.get(key)
     if (bucket === undefined || bucket.length === 0) continue
-    groups.push({ key, options: Object.freeze([...bucket].sort(compareRows)) })
+    groups.push({ key, options: Object.freeze([...bucket].sort((left, right) => compareRows(left, right, workspaceId))) })
   }
   return groups
 }

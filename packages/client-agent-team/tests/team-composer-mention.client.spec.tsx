@@ -40,6 +40,7 @@ function status(handle: string, memberId: string): AgentTeamClientMemberStatus {
     capabilityState: 'applied',
     workspaceIds: ['workspace:alpha' as never],
     sessions: [{ workspaceId: 'workspace:alpha' as never, sessionId: 'session:one' as never, state: 'active', started: true }],
+    execution: { workspaceId: 'workspace:alpha' as never, started: true, availability: 'active' as const, presence: 'available' as const },
   }
 }
 
@@ -76,7 +77,7 @@ describe('TeamComposer mention menu', () => {
 
   it('offers every Workspace participant, not only the Project roster', () => {
     const drafts = new TeamDraftStore()
-    const ui = render(<TeamComposer members={[inside, outsider]} projectMemberIds={new Set([inside.member.memberId])} drafts={drafts}
+    const ui = render(<TeamComposer workspaceId={'workspace:alpha' as never} members={[inside, outsider]} projectMemberIds={new Set([inside.member.memberId])} drafts={drafts}
       draftKey={'project:project:one' as never} pending={false} placeholder="" pendingFiles={[]} onSubmit={() => {}} t={t} />)
 
     openMenu(ui, '@')
@@ -89,7 +90,7 @@ describe('TeamComposer mention menu', () => {
 
   it('lists the owner first, then a Thread\'s follower, a Project member, and a Workspace peer', () => {
     const drafts = new TeamDraftStore()
-    const ui = render(<TeamComposer members={[outsider, inside, follower, owner]}
+    const ui = render(<TeamComposer workspaceId={'workspace:alpha' as never} members={[outsider, inside, follower, owner]}
       followerMemberIds={new Set([follower.member.memberId])}
       projectMemberIds={new Set([owner.member.memberId, inside.member.memberId, follower.member.memberId])}
       ownerMemberIds={new Set([owner.member.memberId])}
@@ -109,7 +110,7 @@ describe('TeamComposer mention menu', () => {
 
   it('offers no @all and keeps a typed @all as plain text', () => {
     const drafts = new TeamDraftStore()
-    const ui = render(<TeamComposer members={[inside]} projectMemberIds={new Set([inside.member.memberId])} drafts={drafts}
+    const ui = render(<TeamComposer workspaceId={'workspace:alpha' as never} members={[inside]} projectMemberIds={new Set([inside.member.memberId])} drafts={drafts}
       draftKey={'project:project:one' as never} pending={false} placeholder="" pendingFiles={[]} onSubmit={() => {}} t={t} />)
 
     openMenu(ui, '@')
@@ -119,7 +120,7 @@ describe('TeamComposer mention menu', () => {
 
   it('shows an empty-state line when a query matches nobody, rather than closing', () => {
     const drafts = new TeamDraftStore()
-    const ui = render(<TeamComposer members={[inside]} projectMemberIds={new Set([inside.member.memberId])} drafts={drafts}
+    const ui = render(<TeamComposer workspaceId={'workspace:alpha' as never} members={[inside]} projectMemberIds={new Set([inside.member.memberId])} drafts={drafts}
       draftKey={'project:project:one' as never} pending={false} placeholder="" pendingFiles={[]} onSubmit={() => {}} t={t} />)
 
     openMenu(ui, '@zzz')

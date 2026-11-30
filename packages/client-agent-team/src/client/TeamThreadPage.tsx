@@ -648,6 +648,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
             </div>
           </div>
         : <TeamComposer
+      workspaceId={workspaceId}
       key={draftKey}
       members={members}
       followerMemberIds={followerIds}
