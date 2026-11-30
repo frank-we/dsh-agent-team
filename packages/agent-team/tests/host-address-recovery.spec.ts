@@ -1,0 +1,193 @@
+/**
+ * #10: the Host reads "who runs at this address" through two accessors whose
+ * contracts are written as opposites (`executionHandleFor` answers the origin
+ * only, `executionHandleAt` answers the address it was given). Every read that
+ * acts for an address the caller named must use the second one.
+ *
+ * These cells measure the shipped entries, not the accessors: an operator
+ * recovery, an automatic recovery, an Inbox notice and the model-target
+ * projection, each at a test-owned second address. The origin journey is the
+ * control in every cell — it must stay exactly as it was.
+ */
+import { afterEach, expect, it, vi } from 'vitest'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { agentTeamHostActor } from '../src/ledger.ts'
+import type { AgentTeamLedger } from '../src/ledger.ts'
+import type { AgentTeamMemberId } from '../src/types.ts'
+import type { WorkspaceExecutionKey, WorkspaceExecutionOwners } from '../src/workspace-execution-owners.ts'
+import { RECOVERY_DELAY_MS } from '../src/recovery.ts'
+import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-boot.ts'
+import type { MemberBootResult } from './helpers/member-boot.ts'
+import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
+
+const boots: MemberBootResult[] = []
+afterEach(async () => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  for (const harness of boots.splice(0).reverse()) await harness.dispose()
+})
+
+const BETA_SESSION = SessionId('session:host-address-beta')
+const OPERATOR = 'The operator asked you to resume'
+const AUTOMATIC = 'temporary service error'
+
+type LiveAgent = { session: { id: string; ownEvents: () => readonly { type: string; data: unknown }[] } }
+
+/** Every text one exact Agent's own Session really holds. */
+function texts(agent: LiveAgent): string[] {
+  return agent.session.ownEvents().flatMap(event => event.type !== 'user/message'
+    ? []
+    : (event.data as { content: readonly { type: string; text?: string }[] }).content
+      .flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []))
+}
+
+/** How many recovery continuations one Agent's Session holds, by their wording. */
+const countOf = (agent: LiveAgent | undefined, text: string): number =>
+  agent === undefined ? 0 : texts(agent).filter(entry => entry.includes(text)).length
+
+/**
+ * One Member on its origin, plus a second Workspace it really participates in
+ * and a committed Binding there. Activation of the second address is left to
+ * the shipped recovery entry, so the cells measure the product path.
+ */
+async function world(tag: string) {
+  const adapter = new ScriptedAdapter()
+  for (let index = 0; index < 16; index += 1) adapter.enqueue(textResponse('noted'))
+  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite',
+    { ordinaryDelivery: { windowMs: 0, cooldownMs: 0 } })
+  boots.push(harness)
+  const team = harness.ctx.agentTeam
+  const project = await team.createProject({
+    requestId: requestId(`${tag}-project`), workspaceId: harness.workspaceId,
+    name: `host address ${tag}`, description: 'host address recovery',
+  })
+  const added = await team.addMember({
+    requestId: requestId(`${tag}-add`), workspaceId: harness.workspaceId,
+    handle: tag, description: '', presetId: 'team-member', projectRefs: [project.project.projectRef],
+  })
+  const memberId: AgentTeamMemberId = added.status.member.memberId
+  const ledger = team['ledger'] as AgentTeamLedger
+  const originHandle = originExecutionFixture(team, memberId).read()!
+  await originHandle.agent.whenIdle()
+
+  const beta = WorkspaceId(`workspace:host-address-${tag}`)
+  harness.workspaces.set(beta, { id: beta, path: `${harness.root}/beta`, attachSession: async () => {} })
+  await team.joinWorkspace({ requestId: requestId(`${tag}-join`), workspaceId: beta, memberId })
+  if (originHandle.agent.status !== 'idle') await originHandle.agent.whenIdle()
+  const created = await ledger.createExecutionBinding({
+    requestId: requestId(`${tag}-bind`), actor: agentTeamHostActor(), memberId,
+    workspaceId: beta, sessionId: BETA_SESSION,
+  })
+  if (!created.committed) throw new Error('the second address holds no committed Binding')
+  const owners = team['executionOwners'] as WorkspaceExecutionOwners
+  const originKey: WorkspaceExecutionKey = { memberId, workspaceId: harness.workspaceId }
+  const betaKey: WorkspaceExecutionKey = { memberId, workspaceId: beta }
+
+  /** Run the shipped operator recovery once, draining the activation turn it may start. */
+  const recover = async (key: WorkspaceExecutionKey, suffix: string): Promise<void> => {
+    await team.recoverMember({ requestId: requestId(`${tag}-recover-${suffix}`), memberId, workspaceId: key.workspaceId })
+    const handle = owners.lookup(key)?.handle
+    if (handle !== undefined && handle.agent.status !== 'idle') await handle.agent.whenIdle()
+    await Promise.resolve()
+  }
+
+  return {
+    adapter, harness, team, ledger, memberId, owners, originHandle, originKey, betaKey, recover,
+    originAgent: () => owners.lookup(originKey)?.handle?.agent as LiveAgent | undefined,
+    betaAgent: () => owners.lookup(betaKey)?.handle?.agent as LiveAgent | undefined,
+  }
+}
+
+it('格 1／格 3／格 4: an operator recovery steers the address the request names, and only it', async () => {
+  const w = await world('operator')
+  // Activation of the second address is its own shipped step; the recovery that
+  // steers is the next call, and that is the one under test.
+  await w.recover(w.betaKey, 'activate')
+  const betaLive = w.betaAgent()
+  expect(betaLive, 'the second address really holds a live Agent').toBeDefined()
+  expect(String((betaLive as LiveAgent).session.id), 'and it runs the second address Session').toBe(String(BETA_SESSION))
+
+  const originBefore = countOf(w.originAgent(), OPERATOR)
+  await w.recover(w.betaKey, 'steer')
+
+  // 格 1: the address the request names is the one that receives the continuation.
+  expect(countOf(w.betaAgent(), OPERATOR), '格 1: the second address holds the operator continuation').toBe(1)
+  // 格 3: and the origin never borrows it.
+  expect(countOf(w.originAgent(), OPERATOR), '格 3: the origin address holds none').toBe(originBefore)
+
+  // 格 4: the origin journey is unchanged — one continuation, at the origin.
+  const fresh = await world('origin')
+  const freshOriginBefore = countOf(fresh.originAgent(), OPERATOR)
+  await fresh.recover(fresh.originKey, 'steer')
+  expect(countOf(fresh.originAgent(), OPERATOR), '格 4: the origin recovery steers exactly once').toBe(freshOriginBefore + 1)
+  expect(countOf(fresh.betaAgent(), OPERATOR), '格 4: and the second address holds none').toBe(0)
+}, 120_000)
+
+it('格 2: an automatic recovery wakes the address the failure happened on, opening its episode first', async () => {
+  vi.useFakeTimers()
+  const w = await world('automatic')
+  await w.recover(w.betaKey, 'activate')
+  const beta = w.betaAgent()
+  expect(beta, 'the second address holds a live Agent').toBeDefined()
+  await beta!.session.id
+
+  const recovery = (w.team as unknown as { recovery: { onError: (...args: never[]) => unknown } }).recovery
+  const onError = vi.spyOn(recovery, 'onError')
+  const before = { origin: countOf(w.originAgent(), AUTOMATIC), beta: countOf(beta, AUTOMATIC) }
+
+  w.harness.ctx.emit('agent/error', { agent: (beta as unknown as { session: unknown }) && w.owners.lookup(w.betaKey)!.handle.agent, turn: 1, step: 1, error: new Error('fetch failed') })
+  // Reading A: the episode this failure opens. Without it the wake below is
+  // never armed, and "no continuation" cannot tell "never opened" from "opened
+  // and refused at the last gate".
+  expect(onError.mock.calls.length, 'reading A: the failure opens an episode at this address').toBe(1)
+  // Reading B: the owner the wake will resolve, before any continuation.
+  expect((w.team as unknown as { liveRecoveryOwnerForKey: (key: WorkspaceExecutionKey) => unknown }).liveRecoveryOwnerForKey(w.betaKey),
+    'reading B: the address resolves a live recovery owner').toBeDefined()
+
+  w.adapter.enqueue(textResponse('I will continue the interrupted work.'))
+  await vi.advanceTimersByTimeAsync(RECOVERY_DELAY_MS)
+  const handle = w.owners.lookup(w.betaKey)?.handle
+  if (handle !== undefined && handle.agent.status !== 'idle') await handle.agent.whenIdle()
+
+  expect(countOf(w.betaAgent(), AUTOMATIC), '格 2: the failing address receives the automatic continuation').toBe(before.beta + 1)
+  expect(countOf(w.originAgent(), AUTOMATIC), '格 2: the origin address receives none').toBe(before.origin)
+}, 120_000)
+
+it('格 5: an Inbox wake delivers at the address the Agent occupies, with the origin as control', async () => {
+  const w = await world('notice')
+  await w.recover(w.betaKey, 'activate')
+  const beta = w.betaAgent()
+  expect(beta, 'the second address holds a live Agent').toBeDefined()
+  const origin = w.originAgent()
+  expect(origin, 'the origin address still holds its own Agent').toBeDefined()
+
+  // The instrument first: a spy on the final delivery gate, whose count is the
+  // only reading that separates "the gate refused" from "there was nothing to
+  // deliver". The origin is the control that proves it can read 1 at all.
+  const deliver = vi.spyOn(w.team as unknown as { deliverInboxNotice: (...args: never[]) => unknown }, 'deliverInboxNotice')
+  const atWake = (w.team as unknown as { notifyMemberAtWake: (...args: never[]) => Promise<void> }).notifyMemberAtWake
+
+  await atWake.call(w.team, w.memberId, w.owners.lookup(w.originKey)!.handle.agent, { kind: 'running' }, false)
+  expect(deliver.mock.calls.length, 'control: the origin wake reaches the delivery gate once').toBe(1)
+
+  deliver.mockClear()
+  await atWake.call(w.team, w.memberId, w.owners.lookup(w.betaKey)!.handle.agent, { kind: 'running' }, false)
+  expect(deliver.mock.calls.length, '格 5: the second address wake reaches the delivery gate once').toBe(1)
+}, 120_000)
+
+it('格 6: the model-target projection reports the actuals of the address the request names', async () => {
+  const w = await world('model')
+  await w.recover(w.betaKey, 'activate')
+
+  const beta = w.team.memberModelTarget({ memberId: w.memberId, workspaceId: w.betaKey.workspaceId })
+  const origin = w.team.memberModelTarget({ memberId: w.memberId, workspaceId: w.originKey.workspaceId })
+  // The control: the origin address runs the live generation, so its actuals
+  // confirm. Without it a `pending` at beta would prove nothing.
+  expect(origin.echo.kind, 'control: the origin address confirms its own live selection').toBe('confirmed')
+  expect(origin.application.kind, 'control: and reports its own application').toBe('idle')
+  // The cell: the second address holds the live generation, so its own read
+  // must answer the same two fields from its own execution.
+  expect(beta.echo.kind, '格 6: the second address confirms its own live selection').toBe('confirmed')
+  expect(beta.application.kind, '格 6: and reports its own application').toBe('idle')
+}, 120_000)

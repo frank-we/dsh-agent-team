@@ -2182,7 +2182,7 @@ export default class AgentTeam extends TypertRemoteService {
     // binding still on this Session, the Host still accepts, nothing is
     // retiring, and the persistence capability still resolves to an identity.
     const scopeOwns = (): boolean => {
-      const live = memberKey === undefined ? undefined : this.executionHandleFor(memberKey)?.agent
+      const live = memberKey === undefined ? undefined : this.executionHandleAt(memberKey)?.agent
       if (live !== agent) return false
       // A disposed fiber has its uid cleared and rejects every effect: reading
       // it is the liveness question, so a throw means the scope is gone.
@@ -2345,20 +2345,6 @@ export default class AgentTeam extends TypertRemoteService {
    * own Session is still that address's current active Binding. A handle the Binding
    * has already moved off is not an actual execution, however present in the index.
    */
-  private actualExecutionAgent(key: WorkspaceExecutionKey): Agent | undefined {
-    const handle = this.executionHandleFor(key)
-    if (handle === undefined || this.retiringAgents.has(handle.agent)) return undefined
-    if (this.requireLedger().getMember(key.memberId)?.state !== 'enabled') return undefined
-    try {
-      handle.agent.ctx.fiber.assertActive()
-    } catch {
-      return undefined
-    }
-    return this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, handle.agent.session.id) === undefined
-      ? undefined
-      : handle.agent
-  }
-
   private actualExecutionAgentAt(key: WorkspaceExecutionKey): Agent | undefined {
     const handle = this.executionOwners.lookup(key)?.handle
     if (handle === undefined || this.retiringAgents.has(handle.agent)) return undefined
@@ -2875,7 +2861,7 @@ export default class AgentTeam extends TypertRemoteService {
       targetVersion,
       targetAcceptedSequence: this.targetAcceptedSequenceOf(request.memberId),
       // The Host qualifies the actual Agent; the Module only checks the exact object.
-      actualAgent: this.actualExecutionAgent(key),
+      actualAgent: this.actualExecutionAgentAt(key),
       // This address's own active Binding, never the Member's compatible Session.
       currentSessionId: binding?.state === 'active' ? binding.currentSessionId : undefined,
       attempts: this.routeAttemptViews(key),
@@ -3953,10 +3939,10 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  /** The address one Agent's events belong to, or nothing when it is no longer this Member's current execution: exact entry, origin-only handle, live accepting scope, enabled participating Member, and an active Binding on its own Session. Missing facts answer `undefined`; a passive event must not throw. */
+  /** The address one Agent's events belong to, or nothing when it is no longer this Member's current execution: exact entry, the live handle under that entry's own key, live accepting scope, enabled participating Member, and an active Binding on its own Session. Missing facts answer `undefined`; a passive event must not throw. */
   private recoveryExecutionForAgent(agent: Agent): WorkspaceExecutionKey | undefined {
     const entry = this.executionOwners.forAgent(agent)
-    if (entry === undefined || this.executionHandleFor(entry.key) !== entry.handle) return undefined
+    if (entry === undefined || this.executionHandleAt(entry.key) !== entry.handle) return undefined
     if (!this.accepting || this.retiringAgents.has(agent)) return undefined
     try {
       agent.ctx.fiber.assertActive()
@@ -4087,7 +4073,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private liveRecoveryOwnerForKey(key: WorkspaceExecutionKey): LiveRecoveryOwner | undefined {
-    const handle = this.executionHandleFor(key)
+    const handle = this.executionHandleAt(key)
     if (handle === undefined) return undefined
     const binding = this.currentWorkspaceBindingFor(key.memberId, key.workspaceId, handle.agent.session.id)
     if (binding === undefined) return undefined
@@ -4101,7 +4087,7 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private liveRecoveryOwnerHeld(owner: LiveRecoveryOwner): boolean {
-    const handle = this.executionHandleFor({ memberId: owner.binding.memberId, workspaceId: owner.binding.workspaceId })
+    const handle = this.executionHandleAt({ memberId: owner.binding.memberId, workspaceId: owner.binding.workspaceId })
     if (handle === undefined || handle.agent !== owner.agent) return false
     if (!this.accepting || this.retiringAgents.has(owner.agent)) return false
     try {
@@ -5751,7 +5737,7 @@ export default class AgentTeam extends TypertRemoteService {
     } catch (error) {
       gate = new Error(failureDetail(error))
     }
-    const live = memberKey === undefined ? undefined : this.executionHandleFor(memberKey)?.agent // by the address fixed before the gate
+    const live = memberKey === undefined ? undefined : this.executionHandleAt(memberKey)?.agent // by the address fixed before the gate
     const member = live === undefined ? undefined : this.memberForAgent(live)
     // Absent or a different live Agent means this wake swapped the generation:
     // the swap rederives the Inbox for its successor, so delivering here would
