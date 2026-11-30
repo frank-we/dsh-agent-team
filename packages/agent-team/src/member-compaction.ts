@@ -94,12 +94,16 @@ export function measureMemberInput(ctx: Context, agent: Agent, config: LlmCallCo
   return inputTokens
 }
 
+/** How an optional tool-result prune ended; `absent` and `failed` must never read as "nothing to save". */
+export type MemberPruneOutcome = 'absent' | 'failed' | 'no-change' | 'changed'
+
 export function installMemberCompaction(
   ctx: Context,
   agent: Agent,
   config: () => MemberCompactionConfig,
   engineFor: () => CompactionEngine | undefined,
   retiring: () => boolean,
+  onPrune?: (outcome: MemberPruneOutcome) => void,
 ): void {
   let pending: readonly Message[] = []
   let claimed: readonly UserMessage[] = []
@@ -160,13 +164,17 @@ export function installMemberCompaction(
       if (engine === undefined) throw new Error('agent-team: Member reached its context budget without a compaction engine')
       const prune = (ctx.get('agentPresets')?.serviceFor(agent, 'toolResultPruner') as ToolResultPruner | undefined)
         ?? ctx.get('toolResultPruner')
-      if (prune !== undefined) {
+      if (prune === undefined) onPrune?.('absent')
+      else {
+        const before = inputTokens
         try {
           prune.pruneSession(agent.session)
           inputTokens = measure()
+          onPrune?.(inputTokens < before ? 'changed' : 'no-change')
         } catch {
           // Pruning is an optional saving, not a prerequisite: a failure must not
           // cost the step when the engine can still reduce the context itself.
+          onPrune?.('failed')
         }
       }
       if (inputTokens >= threshold) {

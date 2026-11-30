@@ -11,6 +11,30 @@ import { estimateContent, estimateMessage, estimateStructuralBlock, estimateTool
 import type { AgentTeamModelSelection } from './types.ts'
 import type {} from './index.ts'
 
+/** The refused summary's route, live window and exact envelope price, split so a caller sees what its range controls. */
+export interface MemberSummaryBudgetDetail {
+  readonly provider: string
+  readonly model: string
+  readonly window: number
+  readonly requiredTokens: number
+  readonly messagesTokens: number
+  readonly maxTokens: number
+}
+
+/** Team-owned refusal thrown from the `llm/stream` waterfall before the adapter, so refused and never-sent are one fact. */
+export class MemberSummaryBudgetError extends Error {
+  readonly code = 'MEMBER_SUMMARY_BUDGET'
+  readonly detail: MemberSummaryBudgetDetail
+
+  // Explicit assignment, not a parameter property: the compaction stub imports
+  // this module under Node's strip-only loader, which rejects that syntax.
+  constructor(detail: MemberSummaryBudgetDetail, message: string) {
+    super(message)
+    this.detail = detail
+    this.name = 'MemberSummaryBudgetError'
+  }
+}
+
 /**
  * One approved candidate route the migration summary may run on, with the
  * context window the admission approved it under. Ordered by preference: the
@@ -23,15 +47,7 @@ export interface MigrationSummaryCandidate {
   readonly contextWindow: number
 }
 
-/**
- * The migration summary's own compaction instruction. The parent engine's
- * instruction is private to `@deepseek-ai/dsh-compaction-basic`, and this
- * summary must construct, meter, and send one call-local request object whose
- * instruction is metered as the message it sends — so the prompt lives here.
- * It keeps the parent's checkpoint section scaffold so a migration checkpoint
- * reads like an ordinary one; re-sync the section list when the parent's
- * instruction evolves.
- */
+/** The migration summary's own instruction, metered as the message it sends; re-sync the section list when the parent's evolves. */
 const MIGRATION_INSTRUCTION_TEXT = [
   'You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.',
   '',
@@ -78,11 +94,18 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
   /** Ordered approved candidates for the pending migration summary; cleared by the gate when the compaction call ends. */
   private migrationCandidates: readonly MigrationSummaryCandidate[] | undefined
 
+  /** Whether this engine is currently metering one ordinary summary; one admission scope per engine. */
+  private summarizeArmed = false
+
+  /** Per Session: the surface/route/cap that last proved infeasible, so one unchanged input is not re-attempted and one address never evicts another. */
+  private readonly summaryRefusals = new Map<string, string>()
+
   override compactIfNeeded(agent: Agent, trigger: CompactionTrigger, signal: AbortSignal): Promise<CompactionResult | null> {
     if (trigger === 'pressure' && this.ctx.get('agentTeam')?.config.memberCompaction.get().enabled === true) {
       return Promise.resolve(null)
     }
-    return super.compactIfNeeded(agent, trigger, signal)
+    if (trigger !== 'context-overflow') return super.compactIfNeeded(agent, trigger, signal)
+    return this.compactOverflowWithinBudget(agent, signal)
   }
 
   /**
@@ -103,7 +126,7 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
 
   protected override async summarize(input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {
     const candidates = this.migrationCandidates
-    if (candidates === undefined) return super.summarize(input, agent, signal)
+    if (candidates === undefined) return this.summarizeWithinBudget(input, agent, signal)
     // A migration is pending: the approved candidates are the only routes this
     // summary may use. An empty list means the admission approved nothing —
     // the summary refuses instead of falling back to the parent's default
@@ -115,18 +138,94 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
     return this.streamMigrationSummary(candidates, input, agent, signal)
   }
 
-  /**
-   * Send the migration summary on the first approved candidate whose live
-   * capacity fits the request this method builds. Each candidate is prepared
-   * as one call-local request object — the exact object the send dispatches —
-   * after that same object has been metered against the route's live capacity:
-   * the projected messages (files to their request text, images under the
-   * route's declared pricing or refused), the projected tool surface from the
-   * session's tool history, the instruction message, and the output cap the
-   * request itself carries. A candidate whose capacity or metering is unknown
-   * is skipped, never sent on faith; when no candidate is sendable the throw
-   * pauses the Session through the gate's catch.
-   */
+  /** Meter the ordinary summary's own envelope before dispatch; a synchronous throw in the waterfall escapes at `llm.stream`, before the adapter. */
+  private async summarizeWithinBudget(input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {
+    // The Team budget owns this admission; disabled, the upstream policy keeps its own behaviour.
+    if (this.ctx.get('agentTeam')?.config.memberCompaction.get().enabled !== true) {
+      return super.summarize(input, agent, signal)
+    }
+    const llm = this.ctx.get('llm')
+    if (llm === undefined) return super.summarize(input, agent, signal)
+    const route = agent.session.requestHeader()?.config ?? agent.options
+    if (route.provider === undefined || route.model === undefined) return super.summarize(input, agent, signal)
+    let modelInfo: LlmResolvedModelInfo
+    try {
+      modelInfo = await llm.resolveModelInfo(route.provider, route.model, signal)
+    } catch (error) {
+      if (signal?.aborted === true) throw error
+      return super.summarize(input, agent, signal)
+    }
+    const window = modelInfo.context?.contextWindow
+    if (window === undefined || window <= 0) return super.summarize(input, agent, signal)
+    // One metering scope per engine: a second concurrent summary would have to
+    // share this flag and could be admitted under the other call's route.
+    if (this.summarizeArmed) {
+      throw new Error('agent-team: a Member summary is already being metered on this engine; concurrent summaries would share one admission scope')
+    }
+    const provider = route.provider
+    const model = route.model
+    const stop = this.ctx.on('llm/stream', (options, next) => {
+      if (!this.summarizeArmed || options.purpose !== 'compaction') return next()
+      if (options.provider !== provider || options.model !== model) {
+        throw new MemberSummaryBudgetError(
+          { provider: options.provider, model: options.model, window, requiredTokens: 0, messagesTokens: 0, maxTokens: options.maxTokens ?? 0 },
+          `agent-team: the summary was about to be sent on ${options.provider}/${options.model} while it was metered on ${provider}/${model}; the Session stops instead of sending on an unmetered route`,
+        )
+      }
+      const required = this.meterMigrationRequest(options, modelInfo, llm)
+      if (required === undefined) {
+        throw new MemberSummaryBudgetError(
+          { provider, model, window, requiredTokens: 0, messagesTokens: 0, maxTokens: options.maxTokens ?? 0 },
+          `agent-team: the summary request's price is unknown on ${provider}/${model} (an image without a route price); the Session stops instead of sending an unmetered request`,
+        )
+      }
+      if (required > window) {
+        throw new MemberSummaryBudgetError(
+          { provider, model, window, requiredTokens: required, messagesTokens: 0, maxTokens: options.maxTokens ?? 0 },
+          `agent-team: the summary request needs ${required} tokens but ${provider}/${model} holds ${window}; the Session stops instead of sending a request that cannot fit`,
+        )
+      }
+      return next()
+    })
+    this.summarizeArmed = true
+    try {
+      return await super.summarize(input, agent, signal)
+    } finally {
+      this.summarizeArmed = false
+      stop()
+    }
+  }
+
+  /** Overflow compaction: the parent's full-range attempt, then a bounded retry on a smaller range. */
+  private async compactOverflowWithinBudget(agent: Agent, signal: AbortSignal): Promise<CompactionResult | null> {
+    const session = agent.session.id
+    const signature = this.refusalSignature(agent)
+    if (this.summaryRefusals.get(session) === signature) {
+      throw new Error('agent-team: this surface, route and output cap already refused an ordinary summary once; the input stays queued for explicit recovery or a real surface/route change instead of another identical attempt')
+    }
+    try {
+      const result = await super.compactIfNeeded(agent, 'context-overflow', signal)
+      this.summaryRefusals.delete(session)
+      return result
+    } catch (error) {
+      if (!(error instanceof MemberSummaryBudgetError)) throw error
+      this.summaryRefusals.set(session, signature)
+      throw error
+    }
+  }
+
+  /** The identity of "the same unchanged input": one surface tail, one route and one cap, per Session. */
+  private refusalSignature(agent: Agent): string {
+    const nodes = agent.session.surface.nodes
+    const config = agent.session.requestHeader()?.config
+    return `${nodes[nodes.length - 1] ?? 0}|${config?.provider ?? ''}/${config?.model ?? ''}|${this.config.maxTokens}`
+  }
+
+
+
+
+
+  /** Send on the first approved candidate whose live capacity fits the metered call-local request; unknown capacity is never sent on faith. */
   private async streamMigrationSummary(candidates: readonly MigrationSummaryCandidate[], input: Parameters<BasicCompactionEngine['summarize']>[0], agent: Agent, signal?: AbortSignal): Promise<Awaited<ReturnType<BasicCompactionEngine['summarize']>>> {
     for (const candidate of candidates) {
       const prepared = await this.prepareMigrationRequest(candidate, input, agent, signal)
