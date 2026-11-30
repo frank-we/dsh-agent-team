@@ -99,6 +99,47 @@ it('takes the origin address when the caller names none, so a default cannot pas
   expect(w.owners.lookup(w.betaKey)?.handle, 'the other address is untouched by a default').toBeUndefined()
 })
 
+it('replays the same bindings after a cold restart, and does not invent operations', async () => {
+  const w = await world('replay')
+  await w.team.recoverMember({ requestId: requestId('replay-recover'), memberId: w.memberId, workspaceId: w.betaKey.workspaceId })
+  // Read the table before the Host closes: the iterator belongs to the open domain.
+  const table0 = w.harness.storageDomain.get('agent_team')!.table('operations') as unknown as { entries(): IterableIterator<[string, unknown]> }
+  const captured = [...table0.entries()]
+  const before = {
+    origin: w.ledger.executionBindingOf(w.memberId, w.originKey.workspaceId),
+    beta: w.ledger.executionBindingOf(w.memberId, w.betaKey.workspaceId),
+  }
+  const root = w.harness.root
+  boots.splice(boots.indexOf(w.harness), 1)
+  await w.harness.ctx.fiber.dispose().catch(() => {})
+  await w.harness.storageDomain.closeAll()
+
+  const reopened = await bootMemberHarness(new ScriptedAdapter(), 'jsonl', { root }, false, 'sqlite')
+  boots.push(reopened)
+  const ledger = reopened.ctx.agentTeam['ledger'] as AgentTeamLedger
+  // Activation is process-local: it writes no ledger fact of its own, so a replay
+  // must answer the same two bindings and the same number of stored operations.
+  expect(ledger.executionBindingOf(w.memberId, w.betaKey.workspaceId), 'the second Binding replays unchanged').toEqual(before.beta)
+  expect(ledger.executionBindingOf(w.memberId, w.originKey.workspaceId), 'and the origin one too').toEqual(before.origin)
+  const table = reopened.storageDomain.get('agent_team')!.table('operations') as unknown as { entries(): IterableIterator<[string, unknown]> }
+  const seen = new Set(captured.map(([key]) => key))
+  const appended = [...table.entries()].filter(([key]) => !seen.has(key))
+  expect(appended.map(([, record]) => (record as { kind: string }).kind).filter(kind => kind.startsWith('team/member-binding-') || kind === 'team/member-suspended'),
+    'a replay of an activated second address writes no binding operation').toEqual([])
+})
+
+it('leaves no executable entry at either address when the Member is withdrawn globally', async () => {
+  const w = await world('global-withdrawal')
+  await w.team.recoverMember({ requestId: requestId('global-withdrawal-recover'), memberId: w.memberId, workspaceId: w.betaKey.workspaceId })
+  expect(w.owners.entries(w.memberId).length, 'two addresses are live before the withdrawal').toBe(2)
+
+  await w.team.archiveMember({ requestId: requestId('global-withdrawal-archive'), memberId: w.memberId })
+
+  // The Member-level exit stays the only global authority; this slice only had to
+  // stop leaking the second address past it.
+  expect(w.owners.entries(w.memberId), 'neither address keeps a live Agent').toEqual([])
+})
+
 it('does not treat a suspended address as the execution a Member reports', async () => {
   const w = await world('suspended-actual')
   await w.team.recoverMember({ requestId: requestId('suspended-actual-recover'), memberId: w.memberId, workspaceId: w.betaKey.workspaceId })
