@@ -279,7 +279,15 @@ it('W2: the wake window takes its origin address before the wake gate is awaited
 
 it('W2 control: the same wake wait with its origin unchanged finds the captured handle', async () => {
   const s = await subject('wake-legal')
-  const steps = traceAddressUse(s.host)
+  // The window's address is the Agent's exact entry, so the entry capture is the
+  // instrument that can see it. Counting origin derivations measured the old
+  // origin-gated read inside the window, which card 10 removed: that count is 0
+  // now precisely because the wake consumes the entry key it captured, which is
+  // the contract this control exists for (W2 above states the same limit).
+  const steps: Step[] = []
+  traceAddressUse(s.host, steps)
+  traceEntryCapture(s.host, steps)
+  const deliver = vi.spyOn(s.host as unknown as { deliverInboxNotice: (...args: unknown[]) => unknown }, 'deliverInboxNotice')
   const hold = holdWakeGate(s.host, steps)
   let run: Promise<void> | undefined
   try {
@@ -292,7 +300,9 @@ it('W2 control: the same wake wait with its origin unchanged finds the captured 
     await run?.catch(() => undefined)
     hold.restore()
   }
-  expect(derivedBy(steps, 'notifyMemberAtWake').length, 'the wake window took an address').toBeGreaterThan(0)
+  expect(capturesBy(steps, 'notifyMemberAtWake').length, 'the wake window took an address').toBeGreaterThan(0)
+  expect(deliver.mock.calls.length, 'and the unchanged origin wake still delivers once').toBe(1)
+  expect(deliver.mock.calls[0]![0] === s.captured.agent, 'through the very Agent this key holds').toBe(true)
   expect(s.fixture.read() === s.captured, 'the captured handle is still the entry under this key').toBe(true)
 }, 60_000)
 

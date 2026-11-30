@@ -128,15 +128,17 @@ it('格 2: an automatic recovery wakes the address the failure happened on, open
   vi.useFakeTimers()
   const w = await world('automatic')
   await w.recover(w.betaKey, 'activate')
-  const beta = w.betaAgent()
-  expect(beta, 'the second address holds a live Agent').toBeDefined()
-  await beta!.session.id
+  const beta = w.owners.lookup(w.betaKey)!.handle.agent
+  expect(w.betaAgent(), 'the second address holds a live Agent').toBeDefined()
 
   const recovery = (w.team as unknown as { recovery: { onError: (...args: never[]) => unknown } }).recovery
   const onError = vi.spyOn(recovery, 'onError')
-  const before = { origin: countOf(w.originAgent(), AUTOMATIC), beta: countOf(beta, AUTOMATIC) }
+  // The recovery report is the only place this address's own Session is named;
+  // its scope is read through the same accessor the wake is.
+  const info = vi.spyOn(w.harness.ctx.logger, 'info')
+  const before = { origin: countOf(w.originAgent(), AUTOMATIC), beta: countOf(beta as LiveAgent, AUTOMATIC) }
 
-  w.harness.ctx.emit('agent/error', { agent: (beta as unknown as { session: unknown }) && w.owners.lookup(w.betaKey)!.handle.agent, turn: 1, step: 1, error: new Error('fetch failed') })
+  w.harness.ctx.emit('agent/error', { agent: beta, turn: 1, step: 1, error: new Error('fetch failed') })
   // Reading A: the episode this failure opens. Without it the wake below is
   // never armed, and "no continuation" cannot tell "never opened" from "opened
   // and refused at the last gate".
@@ -144,6 +146,11 @@ it('格 2: an automatic recovery wakes the address the failure happened on, open
   // Reading B: the owner the wake will resolve, before any continuation.
   expect((w.team as unknown as { liveRecoveryOwnerForKey: (key: WorkspaceExecutionKey) => unknown }).liveRecoveryOwnerForKey(w.betaKey),
     'reading B: the address resolves a live recovery owner').toBeDefined()
+  // The report for this address names this address's Session: a scope read
+  // through the origin gate would leave that field out at a second address.
+  const scheduled = info.mock.calls.map(args => String(args[0])).find(line => line.includes('automatic recovery scheduled'))
+  expect(scheduled, 'the episode reports itself').toBeDefined()
+  expect(scheduled, 'and its scope names the Session this address really runs').toContain(`session '${String(BETA_SESSION)}'`)
 
   w.adapter.enqueue(textResponse('I will continue the interrupted work.'))
   await vi.advanceTimersByTimeAsync(RECOVERY_DELAY_MS)
@@ -165,8 +172,10 @@ it('格 5: an Inbox wake delivers at the address the Agent occupies, with the or
   // The instrument first: a spy on the final delivery gate, whose count is the
   // only reading that separates "the gate refused" from "there was nothing to
   // deliver". The origin is the control that proves it can read 1 at all.
-  const deliver = vi.spyOn(w.team as unknown as { deliverInboxNotice: (...args: never[]) => unknown }, 'deliverInboxNotice')
-  const atWake = (w.team as unknown as { notifyMemberAtWake: (...args: never[]) => Promise<void> }).notifyMemberAtWake
+  const deliver = vi.spyOn(w.team as unknown as { deliverInboxNotice: (...args: unknown[]) => unknown }, 'deliverInboxNotice')
+  const atWake = (w.team as unknown as {
+    notifyMemberAtWake: (memberId: AgentTeamMemberId, agent: unknown, cause: { kind: 'running' }, sequenced: boolean) => Promise<void>
+  }).notifyMemberAtWake
 
   await atWake.call(w.team, w.memberId, w.owners.lookup(w.originKey)!.handle.agent, { kind: 'running' }, false)
   expect(deliver.mock.calls.length, 'control: the origin wake reaches the delivery gate once').toBe(1)

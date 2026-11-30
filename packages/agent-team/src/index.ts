@@ -6025,7 +6025,7 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private recoveryScope(key: WorkspaceExecutionKey): string {
     const handle = this.ledger?.getMember(key.memberId)?.handle
-    const session = this.executionHandleFor(key)?.agent.session.id
+    const session = this.executionHandleAt(key)?.agent.session.id
     return `member '${handle ?? key.memberId}' memberId '${key.memberId}' workspace '${key.workspaceId}'${session === undefined ? '' : ` session '${session}'`}`
   }
 
