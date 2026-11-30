@@ -254,7 +254,7 @@ import type {
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
 import type { ZodTypeAny } from 'zod'
-import { checkpointSourceSchema, taskArtifactSchema, taskAttemptSchema, taskCheckpointSchema, taskRejectionSchema } from './spec.ts'
+import { taskArtifactSchema, taskAttemptSchema, taskCheckpointSchema, taskRejectionSchema } from './spec.ts'
 import type {
   AgentTeamAuthorizedRecordTaskArtifactRequest, AgentTeamAuthorizedRecordTaskAttemptRequest, AgentTeamAuthorizedRecordTaskCheckpointRequest,
   AgentTeamAuthorizedRecordTaskRejectionRequest, AgentTeamTaskContext, AgentTeamTaskContextResult,
@@ -2570,12 +2570,14 @@ export class AgentTeamLedger {
       if (held?.attempts.some(entry => entry.attemptId === attempt.attemptId) === true) throw new Error(`Attempt '${attempt.attemptId}' is already recorded on this Task`)
       if (held?.checkpoints.some(entry => entry.checkpointId === attempt.checkpointId) !== true) throw new Error(`Attempt '${attempt.attemptId}' names Checkpoint '${attempt.checkpointId}', which this Task does not hold`)
       if (attempt.inheritedPrefix.fromSeq !== 0) throw new Error(`Attempt '${attempt.attemptId}' inherited prefix must start at seq 0, not ${attempt.inheritedPrefix.fromSeq}`)
-      if (attempt.kind === 'repair') {
-        const refused = attempt.candidateRevision - 1
-        const rejection = held?.rejections.find(entry => entry.candidateRevision === refused)
-        if (rejection === undefined) throw new Error(`Attempt '${attempt.attemptId}' is a repair, but repair needs a rejection of candidate revision ${refused}`)
-        if (held?.attempts.some(entry => entry.kind === 'repair' && entry.candidateRevision === attempt.candidateRevision) === true) {
-          throw new Error(`Attempt '${attempt.attemptId}' is a second repair: one repair per rejection of candidate revision ${refused}`)
+      if (attempt.kind !== 'verification') {
+        const refused = (held?.rejections.at(-1)?.candidateRevision ?? 0)
+        if (attempt.candidateRevision !== refused + 1) throw new Error(`Attempt '${attempt.attemptId}' targets candidate revision ${attempt.candidateRevision}, but the revision after the last rejection is ${refused + 1}`)
+        if (attempt.kind === 'repair' && held?.rejections.some(entry => entry.candidateRevision === refused) !== true) {
+          throw new Error(`Attempt '${attempt.attemptId}' is a repair, but repair needs a rejection of candidate revision ${refused}`)
+        }
+        if (held?.attempts.some(entry => entry.kind !== 'verification' && entry.candidateRevision === attempt.candidateRevision) === true) {
+          throw new Error(`Attempt '${attempt.attemptId}' repeats candidate revision ${attempt.candidateRevision}, which this Task already recorded`)
         }
       }
       const recorded = Object.freeze({ ...attempt, inheritedPrefix: Object.freeze({ ...attempt.inheritedPrefix }) })
@@ -2660,9 +2662,7 @@ export class AgentTeamLedger {
     const refuse = (why: string): never => {
       throw new Error(`Agent Team Checkpoint fact ${index} source ${why}`)
     }
-    const parsed = checkpointSourceSchema.safeParse(source)
-    if (!parsed.success) throw new Error(`Agent Team Checkpoint fact ${index} source must name a known kind and the ref it points at (${parsed.error.issues[0]?.message ?? 'invalid'})`)
-    const record = parsed.data
+    const record = source as AgentTeamCheckpointSource
     if (record.kind === 'file') return
     if (record.kind === 'thread') {
       const threadRef = record.threadRef as AgentTeamThreadRef

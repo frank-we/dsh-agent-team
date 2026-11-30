@@ -125,17 +125,20 @@ describe('Task Context lineage', () => {
       // candidate: it would move the revision without the lineage saying why.
       await expect(ledger.recordTaskAttempt({ requestId: requestId('repair-early'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { attemptId: 'attempt:repair-1', kind: 'repair', candidateRevision: 2 }) }))
-        .rejects.toThrow(/repair needs a rejection of candidate revision 1/)
+        .rejects.toThrow(/the revision after the last rejection is 1/)
       committed(await ledger.recordTaskAttempt({ requestId: requestId('verifier-1'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { attemptId: 'attempt:verifier-1', kind: 'verification', memberId: 'member:verifier' as never }) }))
       committed(await ledger.recordTaskRejection({ requestId: requestId('rejection-1'), taskRef, actor: host,
         rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier-1',
           findings: [{ findingId: 'finding:1', judgement: 'facts carry sources', observation: 'second fact has no source' }] } }))
+      await expect(ledger.recordTaskAttempt({ requestId: requestId('implementation-again'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { attemptId: 'attempt:implementation-again', kind: 'implementation', candidateRevision: 1 }) }))
+        .rejects.toThrow(/the revision after the last rejection is 2/)
       committed(await ledger.recordTaskAttempt({ requestId: requestId('repair-1'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { attemptId: 'attempt:repair-1', kind: 'repair', candidateRevision: 2 }) }))
       await expect(ledger.recordTaskAttempt({ requestId: requestId('repair-2'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { attemptId: 'attempt:repair-2', kind: 'repair', candidateRevision: 2 }) }))
-        .rejects.toThrow(/one repair per rejection of candidate revision 1/)
+        .rejects.toThrow(/repeats candidate revision 2/)
       expect(ledger.taskContext(taskRef)?.attempts.map(entry => entry.kind)).toEqual(['implementation', 'verification', 'repair'])
     } finally {
       await test.fiber.dispose()
@@ -217,17 +220,21 @@ describe('Task Context lineage', () => {
   it('refuses a source the fold could not read back', async () => {
     const { test, ledger, taskRef, threadRef } = await boot()
     try {
-      const bad = (source: unknown) => ({ ...checkpoint(taskRef, 1, threadRef),
+      const bad = (source: unknown) => ({ ...checkpoint(taskRef, 2, threadRef),
         facts: [{ statement: 'a fact', source: source as never }] })
+      // The positive control half of this cell: a legal payload must still commit, so a
+      // zod wording change cannot masquerade as a broken guard.
+      committed(await ledger.recordTaskCheckpoint({ requestId: requestId('shape-control'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) }))
       // A whitespace-only statement is a shape the declaration now refuses itself.
       await expect(ledger.recordTaskCheckpoint({ requestId: requestId('blank-statement'), taskRef, actor: host,
-        checkpoint: { ...checkpoint(taskRef, 1, threadRef), facts: [{ statement: '  ', source: { kind: 'file', path: 'x' } }] } }))
+        checkpoint: { ...checkpoint(taskRef, 2, threadRef), facts: [{ statement: '  ', source: { kind: 'file', path: 'x' } }] } }))
         .rejects.toThrow(/facts\.0\.statement is not a recordable shape/)
       for (const source of [{}, { kind: 'particle', path: 'x' }, { kind: 'file' }, { kind: 'file', path: '' }, { kind: 'thread', threadRef: '' }]) {
         await expect(ledger.recordTaskCheckpoint({ requestId: requestId(`bad-${JSON.stringify(source)}`), taskRef, actor: host, checkpoint: bad(source) }))
           .rejects.toThrow(/not a recordable shape/)
       }
-      expect(ledger.taskContext(taskRef)).toBeUndefined()
+      expect(ledger.taskContext(taskRef)?.checkpoints.map(entry => entry.revision)).toEqual([1])
+      expect(ledger.taskContext(taskRef)?.checkpoints.map(entry => entry.revision)).toEqual([1])
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
