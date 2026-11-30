@@ -633,7 +633,7 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly ordinaryScheduler = new OrdinaryScheduler({
     config: () => this.config.ordinaryDelivery.get(),
     now: () => Date.now(),
-    isRunning: key => this.executionHandleFor(key)?.agent.status !== 'idle',
+    isRunning: key => this.executionHandleAt(key)?.agent.status !== 'idle',
     // The stop belongs to the address that failed, read through that address's
     // exact Agent: a Member id alone cannot say which execution is stopped.
     isStopped: key => this.notifications.read(key, this.executionOwners.lookup(key)?.handle.agent)?.stop !== undefined,
@@ -3740,8 +3740,8 @@ export default class AgentTeam extends TypertRemoteService {
     if (!result.committed) return result.value
     this.emitCommitted(result.value.receipt)
     const recipient = result.value.recipient
-    const recipientKey = this.originExecutionKeyFor(recipient.memberId)
-    const handle = recipientKey === undefined ? undefined : this.executionHandleFor(recipientKey)
+    const recipientKey: WorkspaceExecutionKey = { memberId: recipient.memberId, workspaceId: request.workspaceId }
+    const handle = this.executionHandleAt(recipientKey)
     if (handle === undefined) {
       throw new AgentTeamDmDeliveryError(recipient.memberId, recipient.handle, `DM recorded but not delivered: Agent Member '${recipient.handle}' has no live session; it will find the message in its DM history after recovery`)
     }
@@ -3752,7 +3752,7 @@ export default class AgentTeam extends TypertRemoteService {
     // A cold generation is swapped before the relay lands, and an in-flight swap holds the relay until the successor exists,
     // since delivering into a Session about to be disposed would lose the DM. The handle is re-read afterwards because a swap replaces the Agent.
     const gate = await this.wakeGateFor(handle.agent)
-    const recipientAgent = recipientKey === undefined ? undefined : this.executionHandleFor(recipientKey)?.agent
+    const recipientAgent = this.executionHandleAt(recipientKey)?.agent
     if (gate !== undefined || recipientAgent === undefined) {
       throw new AgentTeamDmDeliveryError(recipient.memberId, recipient.handle, `DM recorded but not delivered: ${gate?.message ?? 'the Member has no live session after changing generation'}`)
     }
@@ -5916,7 +5916,7 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private attemptOrdinaryRelease(key: WorkspaceExecutionKey, via: OrdinaryReleaseVia): void {
     const memberId = key.memberId
-    const handle = this.executionHandleFor(key)
+    const handle = this.executionHandleAt(key)
     const agent = handle?.agent
     const member = agent === undefined ? undefined : this.memberForAgent(agent)
     if (agent === undefined || member === undefined) {
