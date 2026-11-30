@@ -151,3 +151,5 @@ npm run test:browser
 - **空结果先证刻度。** `git diff --stat` 的零、日志里没有那一行、`grep` 无命中，是同一种形状：仪器可能根本没对准对象。先拿一对**已知有差**的对象跑同一条命令（正控）；若它也空，就是 pathspec／ref／对象选错，不是「确实没有」。git 的 pathspec `*` 不跨 `/`，所以带引号的 `'packages/*/src'` 会为一处真实改动报零；要么逐条列路径，要么写 `':(glob)packages/*/src/**'`。
 - **「合流了」有两个主语。** 交付——`master` 里有没有它——与动作——那次合流做在哪棵树上。两者要用不同命令：前者 `git merge-base --is-ancestor <交付> master`，后者在合并前读 `git rev-parse --abbrev-ref HEAD`。共用主检出时，合流落在哪条分支由那棵树当时检出什么决定，不由命令决定；`porcelain 0` 与 `git log` 里的那一行，哪个都证明不了这两件事。
 - **共用检出是给「改 ref」用的，不是给「读数」用的。** 称一个候选不需要它：注释门禁只 import `node:` 内置模块，在任何一棵 worktree 副本里都能原样跑。为了称一次预算而在共用树里 checkout 候选头，风险是下一次合流落到那条分支上，收益为 0。
+
+- **一个 digest 不是「字节本身」的属性。** `shasum` 清单还吃三个自变量：枚举规则（`find -type f` 与 `dereference` 的递归拷贝不是同一趟）、路径打印的根（绝对路径把 digest 钉在一个位置，而 browser lane 的 `HOME` 是每次新建的 `mkdtemp`）、排序用的 collation（同一份字节在 `zh_CN.UTF-8` 与 `LC_ALL=C` 下是两个值）。三样都钉死——`cd <root> && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256`——并连跑两遍再当常量。
