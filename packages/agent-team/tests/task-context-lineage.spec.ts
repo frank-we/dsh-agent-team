@@ -249,7 +249,15 @@ describe('Task Context lineage', () => {
           .rejects.toThrow(/not a recordable shape/)
       }
       expect(ledger.taskContext(taskRef)?.checkpoints.map(entry => entry.revision)).toEqual([1])
-      expect(ledger.taskContext(taskRef)?.checkpoints.map(entry => entry.revision)).toEqual([1])
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('shape-attempt'), taskRef, actor: host, attempt: attempt('checkpoint:1') }))
+      await expect(ledger.recordTaskArtifact({ requestId: requestId('blank-ref'), taskRef, actor: host,
+        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: '' } }))
+        .rejects.toThrow(/payload\.ref is not a recordable shape/)
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('shape-verifier'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { attemptId: 'attempt:verifier-1', kind: 'verification', memberId: 'member:verifier' as never }) }))
+      await expect(ledger.recordTaskRejection({ requestId: requestId('blank-judgement'), taskRef, actor: host,
+        rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier-1', findings: [{ findingId: 'f', judgement: '', observation: 'o' }] } }))
+        .rejects.toThrow(/payload\.findings\.0\.judgement is not a recordable shape/)
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
