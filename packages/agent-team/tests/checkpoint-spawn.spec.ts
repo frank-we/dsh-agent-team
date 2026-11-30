@@ -10,6 +10,8 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { AgentTeamMemberId } from '../src/types.ts'
 import { ScriptedAdapter, bootMemberHarness, requestId, textResponse, waitFor, waitForIdle, type MemberBootResult } from './helpers/member-boot.ts'
@@ -75,7 +77,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
       handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
     const session = boot.ctx.agents.get(spawned.status.member.sessionId as never)!.session
     expect(Number(session.inheritedEventCount)).toBe(0)
-    expect(session.ownEvents()[0]?.type).not.toBe('session/end-seed')
+    expect(session.ownEvents().some(event => event.type === 'session/end-seed')).toBe(false)
   })
 
   it('② hands over exactly the recorded entries, one context snapshot carrying each once', async () => {
@@ -102,7 +104,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
     const forked = await team.addMember({ requestId: requestId('spawn-forked'), workspaceId: boot.workspaceId, handle: 'spawn-forked', description: '', presetId: 'team-member', projectRefs: [projectRef],
       fork: { sourceSessionId: source.sessions[0]!.sessionId, throughSeq: 0 } })
     const spawned = await team.checkpointSpawn({ requestId: requestId('spawn-three'), workspaceId: boot.workspaceId, taskRef, manifest,
-      handle: 'spawned', description: '', teamPreset: undefined, presetId: 'team-member', projectRefs: [projectRef] } as never)
+      handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
     const forkInherited = Number(boot.ctx.agents.get(forked.status.member.sessionId as never)!.session.inheritedEventCount)
     const spawnInherited = Number(boot.ctx.agents.get(spawned.status.member.sessionId as never)!.session.inheritedEventCount)
     // The fork inherits the bounded prefix it asked for; the spawn inherits nothing. Different by construction.
@@ -121,11 +123,40 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
       }
     }
     const sources = ['packages/agent-team/src', 'packages/tool-agent-team/src', 'packages/client-agent-team/src']
+    // The scope the card names is `packages/*/src`. Pinning the three names keeps today's reading honest, and this
+    // control makes a fourth package red here instead of letting the denominator quietly narrow.
+    expect([...sources].sort()).toEqual(readdirSync('packages', { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && existsSync(join('packages', entry.name, 'src')))
+      .map(entry => `packages/${entry.name}/src`).sort())
     expect(grep('agents\\.create\\(\\{', sources)).toBe(1)
     // The control must be able to come out different: the same ruler on real code lines returns 2.
     expect(grep('this\\.ctx\\.agents\\.', sources)).toBe(2)
     // And it does not simply match every package.
     expect(grep('agents\\.create\\(', ['packages/client-agent-team/src', 'packages/tool-agent-team/src'])).toBe(0)
+  })
+
+  it('④ counts the real creation call too, so an alias cannot hide a second path', async () => {
+    const { boot, team, projectRef, taskRef, manifest } = await world()
+    await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
+    const agents = (boot.ctx as unknown as { agents: { create: (options: Record<string, unknown>) => Promise<unknown> } }).agents
+    const real = agents.create.bind(agents)
+    const seen: Record<string, unknown>[] = []
+    agents.create = async (options: Record<string, unknown>) => { seen.push(options); return real(options) }
+    try {
+      await team.checkpointSpawn({ requestId: requestId('spawn-counted'), workspaceId: boot.workspaceId, taskRef, manifest,
+        handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
+    } finally {
+      agents.create = real
+    }
+    // The literal ruler proves the scope; this one proves the shape, and no alias or destructuring hides from it.
+    expect(seen).toHaveLength(1)
+    const options = seen[0]!
+    expect(Object.keys(options).sort()).toEqual(['agentOptions', 'meta', 'sessionId', 'setup'])
+    // The spawn composes through setup and inherits nothing: no seed, no inherited count, and no seeded meta.
+    expect(options['setup']).toBeTypeOf('function')
+    expect('seed' in options).toBe(false)
+    expect('inheritedEventCount' in options).toBe(false)
+    expect((options['meta'] as Record<string, unknown>)['isSeeded']).toBeUndefined()
   })
 
   it('⑤ hands the manifest to the spawn alone — no context, and no request text, on an ordinary Member', async () => {
