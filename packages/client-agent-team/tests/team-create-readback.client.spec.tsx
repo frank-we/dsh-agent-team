@@ -71,6 +71,44 @@ describe('Team Member creation draws its own result without waiting for a wake',
     await b.runtime.dispose()
   })
 
+  it('reads the roster once more, not until it agrees, when the Host keeps answering with the old one', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    await openPanelAndName(b, 'frozen')
+
+    const originalRead = b.members.getMockImplementation()!
+    const originalAdd = b.addMember.getMockImplementation()!
+    let release!: () => void
+    let readIssued!: () => void
+    const committed = new Promise<void>(resolve => { release = resolve })
+    const firstRead = new Promise<void>(resolve => { readIssued = resolve })
+    // The Host never learns the Member: every read returns the roster it held before the commit, and a read
+    // issued before the commit settles only after it. Both halves are sequenced, not timed — the commit waits
+    // for the pre-commit read to be issued — so the call count below cannot drift with the machine.
+    let frozen: unknown
+    b.members.mockImplementation(async request => {
+      if (frozen === undefined) { frozen = await originalRead(request); readIssued() }
+      await committed
+      await sleep(40)
+      return frozen as never
+    })
+    b.addMember.mockImplementation(async request => {
+      await firstRead
+      const value = await originalAdd(request)
+      release()
+      return value
+    })
+
+    const agents = countPanelReads(b)
+    fireEvent.click(b.view.getByRole('button', { name: '创建 Agent' }))
+    await sleep(700)
+
+    // A fixture self-check rather than a behaviour: the frozen roster predates the commit, so no row can show.
+    expect(b.view.queryAllByText('frozen')).toHaveLength(0)
+    // A bounded retry asks once and gives up; an unbounded one keeps asking. This count is the whole criterion.
+    expect(agents).toHaveLength(1)
+    await b.runtime.dispose()
+  })
+
   it('issues no second read when the first one already carries the Member', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     await openPanelAndName(b, 'quick')
