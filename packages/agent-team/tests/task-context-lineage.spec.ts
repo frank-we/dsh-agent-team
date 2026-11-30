@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
-import { agentTeamHumanActor, alpha, harness, ledgerAtBoot, requestId } from './helpers/host-harness.ts'
+import { agentTeamHumanActor, alpha, harness, requestId } from './helpers/host-harness.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger, AgentTeamLedgerResult } from '../src/ledger.ts'
 import type { TeamHarness } from './helpers/host-harness.ts'
@@ -26,7 +26,7 @@ const boot = async (): Promise<{ test: TeamHarness; ledger: AgentTeamLedger; tas
   const test = await harness(new MemoryMediaPool(), [alpha])
   const project = await test.ctx.agentTeam.createProject({ requestId: requestId('lineage-project'), workspaceId: alpha, name: 'lineage', description: 'Lineage work' })
   const started = await test.ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('lineage-start'), workspaceId: alpha, projectRef: project.project.projectRef, body: 'Task' })
-  const ledger = ledgerAtBoot(test)
+  const ledger = (test.ctx.agentTeam as unknown as { ledger: AgentTeamLedger }).ledger
   const result = started as unknown as { readonly task?: { readonly taskRef: AgentTeamTaskRef }; readonly thread?: { readonly threadRef: AgentTeamThreadRef } }
   const taskRef = result.task?.taskRef
   const threadRef = result.thread?.threadRef
@@ -164,8 +164,16 @@ describe('Task Context lineage', () => {
   it('records only for Host authority', async () => {
     const { test, ledger, taskRef, threadRef } = await boot()
     try {
-      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-forged'), taskRef, actor: agentTeamHumanActor() as never,
-        checkpoint: checkpoint(taskRef, 1, threadRef) }))
+      const forged = agentTeamHumanActor() as never
+      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('forged-checkpoint'), taskRef, actor: forged, checkpoint: checkpoint(taskRef, 1, threadRef) }))
+        .rejects.toThrow(/requires Host authority/)
+      await expect(ledger.recordTaskAttempt({ requestId: requestId('forged-attempt'), taskRef, actor: forged, attempt: attempt('checkpoint:1') }))
+        .rejects.toThrow(/requires Host authority/)
+      await expect(ledger.recordTaskArtifact({ requestId: requestId('forged-artifact'), taskRef, actor: forged,
+        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: 'diff:1' } }))
+        .rejects.toThrow(/requires Host authority/)
+      await expect(ledger.recordTaskRejection({ requestId: requestId('forged-rejection'), taskRef, actor: forged,
+        rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier', findings: [{ findingId: 'f', judgement: 'j', observation: 'o' }] } }))
         .rejects.toThrow(/requires Host authority/)
       const first = await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) })
       expect(first.committed).toBe(true)
@@ -179,9 +187,24 @@ describe('Task Context lineage', () => {
     const { test, ledger, taskRef, threadRef } = await boot()
     try {
       committed(await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) }))
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('attempt-1'), taskRef, actor: host, attempt: attempt('checkpoint:1') }))
+      committed(await ledger.recordTaskArtifact({ requestId: requestId('artifact-1'), taskRef, actor: host,
+        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: 'diff:1' } }))
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('verifier-1'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { attemptId: 'attempt:verifier-1', kind: 'verification', memberId: 'member:verifier' as never }) }))
+      committed(await ledger.recordTaskRejection({ requestId: requestId('rejection-1'), taskRef, actor: host,
+        rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier-1', findings: [{ findingId: 'finding:1', judgement: 'j', observation: 'o' }] } }))
       const replay = await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) })
       expect(replay.committed).toBe(false)
       expect(replay.value.context.checkpoints).toHaveLength(1)
+      const replayAttempt = await ledger.recordTaskAttempt({ requestId: requestId('attempt-1'), taskRef, actor: host, attempt: attempt('checkpoint:1') })
+      expect(replayAttempt.committed).toBe(false)
+      const replayArtifact = await ledger.recordTaskArtifact({ requestId: requestId('artifact-1'), taskRef, actor: host,
+        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: 'diff:1' } })
+      expect(replayArtifact.committed).toBe(false)
+      const replayRejection = await ledger.recordTaskRejection({ requestId: requestId('rejection-1'), taskRef, actor: host,
+        rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier-1', findings: [{ findingId: 'finding:1', judgement: 'j', observation: 'o' }] } })
+      expect(replayRejection.committed).toBe(false)
       await expect(ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host,
         checkpoint: { ...checkpoint(taskRef, 1, threadRef), goal: 'a different goal' } }))
         .rejects.toThrow(/already committed with a different payload/)
@@ -200,6 +223,30 @@ describe('Task Context lineage', () => {
         await expect(ledger.recordTaskCheckpoint({ requestId: requestId(`bad-${JSON.stringify(source)}`), taskRef, actor: host, checkpoint: bad(source) }))
           .rejects.toThrow(/source must name a known kind and the ref it points at/)
       }
+      expect(ledger.taskContext(taskRef)).toBeUndefined()
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('refuses a source this ledger cannot resolve inside the Task Project', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      const other = await test.ctx.agentTeam.createProject({ requestId: requestId('other-project'), workspaceId: alpha, name: 'other', description: 'elsewhere' })
+      const otherThread = await test.ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('other-start'), workspaceId: alpha, projectRef: other.project.projectRef, body: 'Elsewhere' })
+      const foreignThreadRef = (otherThread as unknown as { readonly thread: { readonly threadRef: AgentTeamThreadRef } }).thread.threadRef
+      const withSource = (source: unknown, revision = 1) => ({ ...checkpoint(taskRef, revision, threadRef),
+        facts: [{ statement: 'a fact', source: source as never }] })
+      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('foreign-thread'), taskRef, actor: host,
+        checkpoint: withSource({ kind: 'thread', threadRef: foreignThreadRef }) }))
+        .rejects.toThrow(/belongs to another Project/)
+      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('missing-thread'), taskRef, actor: host,
+        checkpoint: withSource({ kind: 'thread', threadRef: 'thread:not-here' }) }))
+        .rejects.toThrow(/this ledger does not hold/)
+      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('missing-operation'), taskRef, actor: host,
+        checkpoint: withSource({ kind: 'operation', operationId: 'operation:not-here' }) }))
+        .rejects.toThrow(/this ledger does not hold/)
       expect(ledger.taskContext(taskRef)).toBeUndefined()
     } finally {
       await test.fiber.dispose()

@@ -2539,7 +2539,7 @@ export class AgentTeamLedger {
       const task = this.requireContextTask(request.taskRef)
       for (const [index, fact] of request.checkpoint.facts.entries()) {
         if (fact.statement.trim().length === 0) throw new Error(`Agent Team Checkpoint '${request.checkpoint.checkpointId}' fact must state something it found, with the source it came from`)
-        assertCheckpointSource(fact.source, index)
+        this.assertCheckpointSource(fact.source, index, task)
       }
       const held = this.state.taskContexts.get(task.taskRef)
       const next = (held?.checkpoints.at(-1)?.revision ?? 0) + 1
@@ -2644,6 +2644,39 @@ export class AgentTeamLedger {
     const task = this.state.tasks.get(taskRef)
     if (task === undefined) throw new Error(`Task '${taskRef}' is not in this ledger`)
     return task
+  }
+
+  private assertCheckpointSource(source: AgentTeamCheckpointSource | undefined, index: number, task: AgentTeamTask): void {
+    const named = (value: unknown): boolean => typeof value === 'string' && value.length > 0
+    const refuse = (why: string): never => {
+      throw new Error(`Agent Team Checkpoint fact ${index} source ${why}`)
+    }
+    if (source === undefined || typeof source !== 'object' || !named((source as { kind?: unknown }).kind)) refuse('must name a known kind and the ref it points at')
+    const record = source as AgentTeamCheckpointSource
+    if (record.kind === 'file') {
+      if (!named(record.path)) refuse('must name a known kind and the ref it points at')
+      return
+    }
+    if (record.kind === 'thread') {
+      if (!named(record.threadRef)) refuse('must name a known kind and the ref it points at')
+      const owner = this.state.projectRefByThread.get(record.threadRef)
+      if (owner === undefined) refuse(`names Thread '${record.threadRef}', which this ledger does not hold`)
+      else if (owner !== task.projectRef) refuse(`names Thread '${record.threadRef}', which belongs to another Project`)
+      return
+    }
+    if (record.kind === 'message') {
+      if (!named(record.messageRef)) refuse('must name a known kind and the ref it points at')
+      const message = this.state.messagesByRef.get(record.messageRef)
+      if (message === undefined) refuse(`names Message '${record.messageRef}', which this ledger does not hold`)
+      else if (this.state.projectRefByThread.get(message.threadRef) !== task.projectRef) refuse(`names Message '${record.messageRef}', which belongs to another Project`)
+      return
+    }
+    if (record.kind === 'operation') {
+      if (!named(record.operationId)) refuse('must name a known kind and the ref it points at')
+      if (!this.state.byOperation.has(record.operationId)) refuse(`names operation '${record.operationId}', which this ledger does not hold`)
+      return
+    }
+    refuse('must name a known kind and the ref it points at')
   }
 
   private assertSameTaskContextRequest(existing: AgentTeamOperation, request: unknown): void {
