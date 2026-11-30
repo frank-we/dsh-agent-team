@@ -285,9 +285,13 @@ it('a recipient with no execution at the named Workspace keeps the DM recorded b
     recipientMemberId: w.memberId, body: 'DM_STAYS_RECORDED',
   }).then(() => undefined, (error: unknown) => error as { name?: string, message?: string })
   await w.settle()
-  expect(thrown?.name, 'the delivery is reported, not silently dropped').toBe('AgentTeamDmDeliveryError')
-  expect(w.team.status().sequence, 'and the dm-sent operation still committed').toBe(sequenceBefore + 1)
+  // Order matters here, and it is the whole point of this cell: the error
+  // identity reads `undefined` both when the DM was delivered to the origin and
+  // when it was delivered nowhere, so it can never be the first failing
+  // assertion — the half that names the gap is the origin consuming the DM.
   expect(w.handedTo(w.originA.agent), 'the origin address consumes nothing of it').toBe(beforeA)
+  expect(thrown?.name, 'and the delivery is reported, not silently dropped').toBe('AgentTeamDmDeliveryError')
+  expect(w.team.status().sequence, 'with the dm-sent operation still committed').toBe(sequenceBefore + 1)
 })
 
 it('a DM sent from A in the shared Workspace selects that Workspace, not the sender address', async () => {
