@@ -144,6 +144,9 @@ it('returns one address to active without restarting the other', async () => {
 
   expect(w.ledger.executionBindingOf(w.memberId, w.betaKey.workspaceId)!.state, 'the returned address is active again').toBe('active')
   expect(w.ledger.executionBindingOf(w.memberId, w.betaKey.workspaceId)!.currentSessionId, 'and keeps the Session it held').toBe(BETA_SESSION)
+  // Resume returns the generation it suspended rather than rebuilding one: this half lives here, not
+  // in the stop cell, so the criterion has evidence of its own instead of sharing one assertion.
+  expect(w.ledger.executionBindingOf(w.memberId, w.betaKey.workspaceId)!.generation, 'a return is not a new generation').toBe(1)
   expect(w.ledger.executionBindingOf(w.memberId, w.originKey.workspaceId), 'the other address never moved').toEqual(before)
   expect(w.owners.lookup(w.originKey)?.handle, 'and kept the very same Agent').toBe(w.originHandle)
 })
