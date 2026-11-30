@@ -99,7 +99,7 @@ async function world(tag: string) {
   }
 }
 
-it('格 1／格 3／格 4: an operator recovery steers the address the request names, and only it', async () => {
+it('格 1: an operator recovery steers the address the request names', async () => {
   const w = await world('operator')
   // Activation of the second address is its own shipped step; the recovery that
   // steers is the next call, and that is the one under test.
@@ -108,20 +108,26 @@ it('格 1／格 3／格 4: an operator recovery steers the address the request n
   expect(betaLive, 'the second address really holds a live Agent').toBeDefined()
   expect(String((betaLive as LiveAgent).session.id), 'and it runs the second address Session').toBe(String(BETA_SESSION))
 
+  await w.recover(w.betaKey, 'steer')
+  expect(countOf(w.betaAgent(), OPERATOR), '格 1: the second address holds the operator continuation').toBe(1)
+}, 120_000)
+
+it('格 3: the same recovery leaves the origin address without a continuation', async () => {
+  const w = await world('no-crosstalk')
+  await w.recover(w.betaKey, 'activate')
   const originBefore = countOf(w.originAgent(), OPERATOR)
   await w.recover(w.betaKey, 'steer')
-
-  // 格 1: the address the request names is the one that receives the continuation.
-  expect(countOf(w.betaAgent(), OPERATOR), '格 1: the second address holds the operator continuation').toBe(1)
-  // 格 3: and the origin never borrows it.
+  // The control: this counter can read a continuation at all, on a run that has one.
+  expect(countOf(w.betaAgent(), OPERATOR), 'control: the named address really was steered').toBe(1)
   expect(countOf(w.originAgent(), OPERATOR), '格 3: the origin address holds none').toBe(originBefore)
+}, 120_000)
 
-  // 格 4: the origin journey is unchanged — one continuation, at the origin.
-  const fresh = await world('origin')
-  const freshOriginBefore = countOf(fresh.originAgent(), OPERATOR)
-  await fresh.recover(fresh.originKey, 'steer')
-  expect(countOf(fresh.originAgent(), OPERATOR), '格 4: the origin recovery steers exactly once').toBe(freshOriginBefore + 1)
-  expect(countOf(fresh.betaAgent(), OPERATOR), '格 4: and the second address holds none').toBe(0)
+it('格 4: the origin recovery still steers the origin once and nobody else', async () => {
+  const w = await world('origin')
+  const before = countOf(w.originAgent(), OPERATOR)
+  await w.recover(w.originKey, 'steer')
+  expect(countOf(w.originAgent(), OPERATOR), '格 4: the origin recovery steers exactly once').toBe(before + 1)
+  expect(countOf(w.betaAgent(), OPERATOR), '格 4: and the second address holds none').toBe(0)
 }, 120_000)
 
 it('格 2: an automatic recovery wakes the address the failure happened on, opening its episode first', async () => {
