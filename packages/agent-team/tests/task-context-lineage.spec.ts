@@ -220,6 +220,12 @@ describe('Task Context lineage', () => {
       await expect(ledger.recordTaskRejection({ requestId: requestId('rejection-1'), taskRef, actor: host,
         rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier-1', findings: [{ findingId: 'finding:1', judgement: 'j2', observation: 'o' }] } }))
         .rejects.toThrow(/already committed with a different payload/)
+      await expect(ledger.recordTaskAttempt({ requestId: requestId('attempt-1'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { status: 'failed' }) }))
+        .rejects.toThrow(/already committed with a different payload/)
+      await expect(ledger.recordTaskArtifact({ requestId: requestId('artifact-1'), taskRef, actor: host,
+        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: 'diff:2' } }))
+        .rejects.toThrow(/already committed with a different payload/)
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
