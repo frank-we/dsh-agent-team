@@ -189,6 +189,31 @@ it('keeps a resumed address unreadable as available while the Member is globally
   expect(availability, 'the Member-level stop outranks the address layer').toBe('suspended')
 })
 
+it('keeps the stopped address stopped across a cold restart', async () => {
+  const w = await world('durable')
+  await suspendAt(w, w.betaKey, 'durable')
+  const root = w.harness.root
+  // This harness is closed here, not in `afterEach`: the point is a process that ends and a new one
+  // that boots over the same durable tree.
+  // Close the Host but keep the durable tree: `dispose()` would delete the root this cell exists to reopen.
+  boots.splice(boots.indexOf(w.harness), 1)
+  await w.harness.ctx.fiber.dispose().catch(() => {})
+  await w.harness.storageDomain.closeAll()
+
+  const reopened = await bootMemberHarness(new ScriptedAdapter(), 'jsonl', { root }, false, 'sqlite')
+  boots.push(reopened)
+  const ledger = reopened.ctx.agentTeam['ledger'] as AgentTeamLedger
+  const owners = reopened.ctx.agentTeam['executionOwners'] as WorkspaceExecutionOwners
+
+  // The stop is durable, so the new process must not treat that address as runnable. An
+  // implementation that only disposed the Agent would answer `active` here and the address would
+  // quietly come back to life on every restart.
+  expect(ledger.executionBindingOf(w.memberId, w.betaKey.workspaceId)?.state, 'the stop survived the restart').toBe('suspended')
+  expect(owners.lookup(w.betaKey)?.handle, 'and the stopped address was not re-activated').toBeUndefined()
+  expect(ledger.executionBindingOf(w.memberId, w.originKey.workspaceId)?.state, 'the other address stays active').toBe('active')
+  expect(owners.lookup(w.originKey)?.handle, 'and boots with its own Agent').toBeDefined()
+})
+
 it('leaves no executable entry anywhere once the Member is archived', async () => {
   const w = await world('global-exit')
   await w.team.archiveMember({ requestId: requestId('global-exit-archive'), memberId: w.memberId })
