@@ -90,7 +90,10 @@ export function TeamProjectsPanel(props: TeamProjectsPanelProps) {
     if (memberResult.ok) {
       const visibleMembers = memberResult.value.filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived')
       setMembers(visibleMembers)
-      const selectable = new Set(visibleMembers.filter(status => status.presence !== 'unavailable')
+      // Selectability is the reading address's projection, the same one the option's dot draws: another address's
+      // failure would otherwise grey a usable Member out and silently drop it from the chosen set.
+      const selectable = new Set(visibleMembers
+        .filter(status => memberExecutionView(status, workspaceId).presence !== 'unavailable')
         .map(status => status.member.memberId))
       setSelected(current => new Set([...current].filter(memberId => selectable.has(memberId))))
     }
@@ -197,12 +200,15 @@ export function TeamProjectsPanel(props: TeamProjectsPanelProps) {
           <MultiMenuField label={t('initialMembers')} disabled={mutating}
             options={[
               ...creatingAgents.map(request => ({ id: request.requestId, label: request.handle, disabled: true, hint: t('memberCreatingReason') })),
-              ...members.map(status => ({
-                id: status.member.memberId,
-                label: status.member.handle,
-                ...(status.presence === 'unavailable' ? { disabled: true, hint: t('memberUnavailableReason') } : {}),
-                icon: <TeamPresenceDot status={memberExecutionView(status, workspaceId)} t={t} />,
-              })),
+              ...members.map(status => {
+                const view = memberExecutionView(status, workspaceId)
+                return {
+                  id: status.member.memberId,
+                  label: status.member.handle,
+                  ...(view.presence === 'unavailable' ? { disabled: true, hint: t('memberUnavailableReason') } : {}),
+                  icon: <TeamPresenceDot status={view} t={t} />,
+                }
+              }),
             ]}
             selected={[...selected]}
             onToggle={id => {
