@@ -227,6 +227,7 @@ import type {
   AgentTeamSetHumanProfileRequest,
   AgentTeamSetHumanProfileResult,
   AgentTeamSetMemberStateRequest,
+  AgentTeamSetWorkspaceExecutionStateRequest,
   AgentTeamStatus,
   AgentTeamTask,
   AgentTeamTaskBoard,
@@ -1818,6 +1819,39 @@ export default class AgentTeam extends TypertRemoteService {
       await this.convergeMemberEffects(result.value.member)
       return Object.freeze({ receipt: result.value.receipt, status: this.memberStatus(result.value.member) })
     })
+  }
+
+  async suspendMemberAt(request: AgentTeamSetWorkspaceExecutionStateRequest): Promise<AgentTeamMemberResult> {
+    return this.enqueueLifecycle(request.memberId, async () => {
+      const key = { memberId: request.memberId, workspaceId: request.workspaceId }
+      const result = await this.requireLedger().suspendExecutionBinding({ ...request, actor: agentTeamHostActor() })
+      if (result.committed) this.emitCommitted(result.value.receipt)
+      const handle = this.executionOwners.lookup(key)?.handle
+      if (handle !== undefined) {
+        await this.disposeWithWakeGuard(handle)
+        this.executionOwners.removeExact(key, handle)
+      }
+      return this.executionAddressResult(request.memberId, result.value.receipt)
+    })
+  }
+
+  async resumeMemberAt(request: AgentTeamSetWorkspaceExecutionStateRequest): Promise<AgentTeamMemberResult> {
+    return this.enqueueLifecycle(request.memberId, async () => {
+      const result = await this.requireLedger().resumeExecutionBinding({ ...request, actor: agentTeamHostActor() })
+      if (result.committed) this.emitCommitted(result.value.receipt)
+      this.invalidateMemberCoverage(request.memberId)
+      const member = this.requireLedger().getMember(request.memberId)
+      if (member !== undefined && member.workspaceId === request.workspaceId) {
+        await this.activateMember(member, undefined, new Set([result.value.binding.currentSessionId]))
+      }
+      return this.executionAddressResult(request.memberId, result.value.receipt)
+    })
+  }
+
+  private executionAddressResult(memberId: AgentTeamMemberId, receipt: AgentTeamOperationReceipt): AgentTeamMemberResult {
+    const member = this.requireLedger().getMember(memberId)
+    if (member === undefined) throw new Error(`Agent Member '${memberId}' disappeared during its address lifecycle change`)
+    return Object.freeze({ receipt, status: this.memberStatus(member) })
   }
 
   async resumeMember(request: AgentTeamSetMemberStateRequest): Promise<AgentTeamMemberResult> {
