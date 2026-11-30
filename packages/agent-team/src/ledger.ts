@@ -2640,6 +2640,9 @@ export class AgentTeamLedger {
       const task = this.requireContextTask(request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
       if (rejection.findings.length === 0) throw new Error(`rejection of candidate revision ${rejection.candidateRevision} must state at least one finding`)
+      if (held?.attempts.some(entry => entry.kind !== 'verification' && entry.candidateRevision === rejection.candidateRevision) !== true) {
+        throw new Error(`rejection of candidate revision ${rejection.candidateRevision} needs an attempt that produced that candidate, which this Task does not hold`)
+      }
       const verifier = held?.attempts.find(entry => entry.attemptId === rejection.verifierAttemptId)
       if (verifier === undefined || verifier.kind !== 'verification') throw new Error(`rejection of candidate revision ${rejection.candidateRevision} needs a verification attempt, not '${rejection.verifierAttemptId}'`)
       if (verifier.candidateRevision !== rejection.candidateRevision) {

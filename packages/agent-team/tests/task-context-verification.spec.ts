@@ -184,6 +184,33 @@ describe('Task Context review', () => {
     }
   })
 
+  it('refuses a rejection of a candidate revision nothing produced', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      committed(await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef) }))
+      // Reviewing a revision no attempt produced is still legal on its own; what must
+      // not be legal is turning that review into a refusal, because the rejection is
+      // what moves the revision counter forward.
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('verifier-5'), taskRef, actor: host,
+        attempt: attempt('attempt:verifier-5', 'member:reviewer', { kind: 'verification', candidateRevision: 5 }) }))
+      await expect(ledger.recordTaskRejection({ requestId: requestId('rejection-5'), taskRef, actor: host,
+        rejection: { candidateRevision: 5, verifierAttemptId: 'attempt:verifier-5', findings: [finding('finding:5')] } }))
+        .rejects.toThrow(/rejection of candidate revision 5 needs an attempt that produced that candidate/)
+      expect(ledger.taskContext(taskRef)?.rejections).toHaveLength(0)
+      // The positive control: a revision that an attempt produced can be refused.
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('implementation'), taskRef, actor: host,
+        attempt: attempt('attempt:implementation', 'member:implementer') }))
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('verifier-1'), taskRef, actor: host,
+        attempt: attempt('attempt:verifier-1', 'member:reviewer', { kind: 'verification' }) }))
+      committed(await ledger.recordTaskRejection({ requestId: requestId('rejection-1'), taskRef, actor: host,
+        rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier-1', findings: [finding('finding:1')] } }))
+      expect(ledger.taskContext(taskRef)?.rejections.map(entry => entry.candidateRevision)).toEqual([1])
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
   it('walks one rejection into exactly one repair and one new revision', async () => {
     const { test, ledger, taskRef, threadRef } = await boot()
     try {
