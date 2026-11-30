@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
-import { alpha, harness, ledgerAtBoot, requestId } from './helpers/host-harness.ts'
+import { agentTeamHumanActor, alpha, harness, ledgerAtBoot, requestId } from './helpers/host-harness.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger, AgentTeamLedgerResult } from '../src/ledger.ts'
 import type { TeamHarness } from './helpers/host-harness.ts'
@@ -155,6 +155,50 @@ describe('Task Context lineage', () => {
         rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:checkpoint:1',
           findings: [{ findingId: 'finding:1', judgement: 'j', observation: 'o' }] } }))
         .rejects.toThrow(/needs a verification attempt, not/)
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('records only for Host authority', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-forged'), taskRef, actor: agentTeamHumanActor() as never,
+        checkpoint: checkpoint(taskRef, 1, threadRef) }))
+        .rejects.toThrow(/requires Host authority/)
+      const first = await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) })
+      expect(first.committed).toBe(true)
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('answers a repeated request from the record and refuses a different payload', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      committed(await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) }))
+      const replay = await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) })
+      expect(replay.committed).toBe(false)
+      expect(replay.value.context.checkpoints).toHaveLength(1)
+      await expect(ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host,
+        checkpoint: { ...checkpoint(taskRef, 1, threadRef), goal: 'a different goal' } }))
+        .rejects.toThrow(/already committed with a different payload/)
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('keeps the recorded inherited prefix when the caller edits its object afterwards', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      committed(await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) }))
+      const draft = attempt('checkpoint:1')
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('attempt-ok'), taskRef, actor: host, attempt: draft }))
+      ;(draft.inheritedPrefix as { throughSeq: number }).throughSeq = 999
+      expect(ledger.taskContext(taskRef)?.attempts[0]?.inheritedPrefix).toEqual({ fromSeq: 0, throughSeq: 4 })
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()

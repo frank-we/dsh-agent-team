@@ -254,8 +254,8 @@ import type {
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
 import type {
-  AgentTeamRecordTaskArtifactRequest, AgentTeamRecordTaskAttemptRequest, AgentTeamRecordTaskCheckpointRequest,
-  AgentTeamRecordTaskRejectionRequest, AgentTeamTaskContext, AgentTeamTaskContextResult,
+  AgentTeamAuthorizedRecordTaskArtifactRequest, AgentTeamAuthorizedRecordTaskAttemptRequest, AgentTeamAuthorizedRecordTaskCheckpointRequest,
+  AgentTeamAuthorizedRecordTaskRejectionRequest, AgentTeamTaskContext, AgentTeamTaskContextResult,
   AgentTeamResearchCheckpoint,
 } from './types/task-context.ts'
 import type {
@@ -798,6 +798,14 @@ function isEmptyInboxDelta(delta: AgentTeamInboxDelta): boolean {
 
 function reminderMarkerKey(marker: AgentTeamReminderMarker): string {
   return `${marker.memberId}|${marker.taskRef}|${marker.kind}|${marker.baselineSequence}`
+}
+
+function taskContextPayload(request: unknown): unknown {
+  const asked = request as Record<string, unknown>
+  const fields = ['checkpoint', 'attempt', 'artifact', 'rejection'] as const
+  const found = fields.find(field => field in asked)
+  if (found === undefined) return undefined
+  return { taskRef: asked.taskRef, [found]: asked[found] }
 }
 
 function freezeCheckpoint(checkpoint: AgentTeamResearchCheckpoint): AgentTeamResearchCheckpoint {
@@ -2465,9 +2473,14 @@ export class AgentTeamLedger {
     return this.state.taskContexts.get(taskRef)
   }
 
-  recordTaskCheckpoint(request: AgentTeamRecordTaskCheckpointRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+  recordTaskCheckpoint(request: AgentTeamAuthorizedRecordTaskCheckpointRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
-      this.assertSameTaskContextRequest(request)
+      this.assertTaskContextHost(request.actor)
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameTaskContextRequest(existing, request)
+        return this.resolved(this.taskContextResult(request.taskRef))
+      }
       const task = this.requireContextTask(request.taskRef)
       for (const fact of request.checkpoint.facts) {
         if (fact.statement.trim().length === 0) throw new Error(`Agent Team Checkpoint '${request.checkpoint.checkpointId}' fact must state something it found, with the source it came from`)
@@ -2486,9 +2499,14 @@ export class AgentTeamLedger {
     })
   }
 
-  recordTaskAttempt(request: AgentTeamRecordTaskAttemptRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+  recordTaskAttempt(request: AgentTeamAuthorizedRecordTaskAttemptRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
-      this.assertSameTaskContextRequest(request)
+      this.assertTaskContextHost(request.actor)
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameTaskContextRequest(existing, request)
+        return this.resolved(this.taskContextResult(request.taskRef))
+      }
       const task = this.requireContextTask(request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
       const { attempt } = request
@@ -2504,7 +2522,7 @@ export class AgentTeamLedger {
           throw new Error(`Attempt '${attempt.attemptId}' is a second repair: one repair per rejection of candidate revision ${refused}`)
         }
       }
-      const recorded = Object.freeze({ ...attempt })
+      const recorded = Object.freeze({ ...attempt, inheritedPrefix: Object.freeze({ ...attempt.inheritedPrefix }) })
       const operation: AgentTeamTaskAttemptRecordedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/task-attempt-recorded',
         data: Object.freeze({ taskRef: task.taskRef, attempt: recorded }),
@@ -2515,9 +2533,14 @@ export class AgentTeamLedger {
     })
   }
 
-  recordTaskArtifact(request: AgentTeamRecordTaskArtifactRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+  recordTaskArtifact(request: AgentTeamAuthorizedRecordTaskArtifactRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
-      this.assertSameTaskContextRequest(request)
+      this.assertTaskContextHost(request.actor)
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameTaskContextRequest(existing, request)
+        return this.resolved(this.taskContextResult(request.taskRef))
+      }
       const task = this.requireContextTask(request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
       const attempt = held?.attempts.find(entry => entry.attemptId === request.artifact.attemptId)
@@ -2535,9 +2558,14 @@ export class AgentTeamLedger {
     })
   }
 
-  recordTaskRejection(request: AgentTeamRecordTaskRejectionRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+  recordTaskRejection(request: AgentTeamAuthorizedRecordTaskRejectionRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
-      this.assertSameTaskContextRequest(request)
+      this.assertTaskContextHost(request.actor)
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameTaskContextRequest(existing, request)
+        return this.resolved(this.taskContextResult(request.taskRef))
+      }
       const task = this.requireContextTask(request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
       const { rejection } = request
@@ -2562,10 +2590,14 @@ export class AgentTeamLedger {
     return task
   }
 
-  private assertSameTaskContextRequest(request: { readonly requestId: AgentTeamRequestId; readonly actor: AgentTeamActor }): void {
-    const existing = this.state.byRequest.get(request.requestId)
-    if (existing === undefined) return
-    throw new Error(`request '${request.requestId}' is already committed as '${existing.kind}'`)
+  private assertTaskContextHost(actor: AgentTeamActor): void {
+    if (actor.kind !== 'host' || actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
+  }
+
+  private assertSameTaskContextRequest(existing: AgentTeamOperation, request: unknown): void {
+    const recorded = JSON.stringify((existing as { data: unknown }).data)
+    const asked = JSON.stringify(taskContextPayload(request))
+    if (recorded !== asked) throw new Error(`request '${existing.requestId}' was already committed with a different payload`)
   }
 
   private taskContextResult(taskRef: AgentTeamTaskRef): AgentTeamTaskContextResult {

@@ -76,28 +76,28 @@ export interface AgentTeamTaskContext {
   readonly rejections: readonly AgentTeamRejection[]
 }
 
-export interface AgentTeamRecordTaskCheckpointRequest {
+export interface AgentTeamAuthorizedRecordTaskCheckpointRequest {
   readonly requestId: AgentTeamRequestId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly checkpoint: AgentTeamResearchCheckpoint
 }
 
-export interface AgentTeamRecordTaskAttemptRequest {
+export interface AgentTeamAuthorizedRecordTaskAttemptRequest {
   readonly requestId: AgentTeamRequestId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly attempt: AgentTeamAttempt
 }
 
-export interface AgentTeamRecordTaskArtifactRequest {
+export interface AgentTeamAuthorizedRecordTaskArtifactRequest {
   readonly requestId: AgentTeamRequestId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly artifact: AgentTeamArtifact
 }
 
-export interface AgentTeamRecordTaskRejectionRequest {
+export interface AgentTeamAuthorizedRecordTaskRejectionRequest {
   readonly requestId: AgentTeamRequestId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
