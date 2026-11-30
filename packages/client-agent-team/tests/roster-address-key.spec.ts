@@ -65,7 +65,7 @@ describe('rosterAddressKey: this address re-keys its row, another address does n
     expect(keyOf(suspended)).not.toBe(keyOf(base))
     expect(memberAtReadingAddress(suspended)).not.toEqual(memberAtReadingAddress(base))
   })
-  it('stays byte-identical when the Member is renamed, so identity still re-keys the row', () => {
+  it('re-keys when the Member is renamed, because identity is part of the key', () => {
     const renamed = row({ member: { ...base.member, handle: 'vega' } })
     expect(keyOf(renamed)).not.toBe(keyOf(base))
     expect(memberAtReadingAddress(renamed)).not.toEqual(memberAtReadingAddress(base))
