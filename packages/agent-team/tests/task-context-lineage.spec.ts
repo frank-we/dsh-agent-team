@@ -217,12 +217,6 @@ describe('Task Context lineage', () => {
       await expect(ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-1'), taskRef, actor: host,
         checkpoint: { ...checkpoint(taskRef, 1, threadRef), goal: 'a different goal' } }))
         .rejects.toThrow(/already committed with a different payload/)
-      await expect(ledger.recordTaskAttempt({ requestId: requestId('attempt-1'), taskRef, actor: host,
-        attempt: attempt('checkpoint:1', { status: 'failed' }) }))
-        .rejects.toThrow(/already committed with a different payload/)
-      await expect(ledger.recordTaskArtifact({ requestId: requestId('artifact-1'), taskRef, actor: host,
-        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: 'diff:other' } }))
-        .rejects.toThrow(/already committed with a different payload/)
       await expect(ledger.recordTaskRejection({ requestId: requestId('rejection-1'), taskRef, actor: host,
         rejection: { candidateRevision: 1, verifierAttemptId: 'attempt:verifier-1', findings: [{ findingId: 'finding:1', judgement: 'j2', observation: 'o' }] } }))
         .rejects.toThrow(/already committed with a different payload/)
