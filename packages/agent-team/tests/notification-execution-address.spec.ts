@@ -231,11 +231,14 @@ it('the second address is a real execution, not a structural stand-in', async ()
  * observation is partial evidence only and must never stand in for it, so both
  * are asserted here and the hand-off one is labelled as the weaker of the two.
  *
- * B's real request does not run in this harness: a `ctx.agents.create` Agent has
- * no provider/model, so its turn ends
+ * B's real request does run here. A `ctx.agents.create` Agent carries no
+ * provider/model of its own, and the fixture's activation gives it the route
+ * the Host's own path gives it (`installModelSelection`, see `twoAddresses`),
+ * so the turn that once ended
  *   `agent "session:notification-test-B" has no provider/model`
- * — an assembly gap in the fixture, reported in the file header and NOT asserted
- * away. This cell therefore fails until that gap is closed, by design.
+ * now reaches the adapter. The gap is closed and this cell is green at the
+ * fixed input; it is the hand-off half, not this one, that is the weaker
+ * evidence.
  */
 it('a fact from B reaches B own request while B has a live execution', async () => {
   const w = await twoAddresses()
