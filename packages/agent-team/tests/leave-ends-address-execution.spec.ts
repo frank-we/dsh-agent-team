@@ -123,7 +123,14 @@ it('the leave writes the retirement to the ledger, so a restart cannot revive it
 
   // Cold read, over a fresh boot of the same root: a memory-only retirement
   // would come back alive here, which is the whole point of the second half.
-  const reopened = await bootMemberHarness(new ScriptedAdapter(), 'jsonl', { root: w.harness.root }, false, 'sqlite')
+  // The first Host must be down first — a second boot over a live sqlite file
+  // reads whatever the first one has not flushed yet, which is a race, not a
+  // cold read.
+  const root = w.harness.root
+  boots.splice(boots.indexOf(w.harness), 1)
+  await w.harness.ctx.fiber.dispose().catch(() => {})
+  await w.harness.storageDomain.closeAll()
+  const reopened = await bootMemberHarness(new ScriptedAdapter(), 'jsonl', { root }, false, 'sqlite')
   boots.push(reopened)
   const coldLedger = reopened.ctx.agentTeam['ledger'] as AgentTeamLedger
   expect(coldLedger.executionBindingOf(w.memberId, w.beta)?.state,
@@ -139,8 +146,14 @@ it('the sweep for a Workspace the registry no longer knows ends that address too
   // not know. Forgetting B from the registry is what makes this boot take that
   // entry — the leave itself is never called here.
   w.harness.workspaces.delete(w.beta)
+  // Same reason as criterion 2: this boot is the cold one, so the first Host
+  // has to be gone and its sqlite file closed before it starts.
+  const root = w.harness.root
+  boots.splice(boots.indexOf(w.harness), 1)
+  await w.harness.ctx.fiber.dispose().catch(() => {})
+  await w.harness.storageDomain.closeAll()
 
-  const reopened = await bootMemberHarness(new ScriptedAdapter(), 'jsonl', { root: w.harness.root }, false, 'sqlite')
+  const reopened = await bootMemberHarness(new ScriptedAdapter(), 'jsonl', { root }, false, 'sqlite')
   boots.push(reopened)
   const swept = reopened.ctx.agentTeam
   const sweptLedger = swept['ledger'] as AgentTeamLedger
