@@ -44,6 +44,7 @@ function status(handle: string, memberId: string): AgentTeamClientMemberStatus {
     capabilityState: 'applied',
     workspaceIds: ['workspace:alpha' as never],
     sessions: [{ workspaceId: 'workspace:alpha' as never, sessionId: 'session:one' as never, state: 'active', started: true }],
+    execution: { workspaceId: 'workspace:alpha' as never, started: true, availability: 'active' as const, presence: 'available' as const },
   }
 }
 
@@ -75,7 +76,7 @@ function rowOf(ui: ReturnType<typeof render>, handle: string): HTMLElement {
 
 function renderComposer(draftKey: string): ReturnType<typeof render> {
   const drafts = new TeamDraftStore()
-  return render(<TeamComposer members={[stranger, projectPeer, follower, owner]}
+  return render(<TeamComposer workspaceId={'workspace:alpha' as never} members={[stranger, projectPeer, follower, owner]}
     followerMemberIds={new Set([follower.member.memberId])}
     projectMemberIds={new Set([owner.member.memberId, follower.member.memberId, projectPeer.member.memberId])}
     ownerMemberIds={new Set([owner.member.memberId])}

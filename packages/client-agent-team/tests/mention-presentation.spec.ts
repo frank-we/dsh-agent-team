@@ -18,11 +18,22 @@ function member(handle: string, opts: { presence?: 'available' | 'working' | 'er
     capabilityState: 'applied',
     workspaceIds: ['workspace:alpha' as never],
     sessions: [{ workspaceId: 'workspace:alpha' as never, sessionId: 'session:one' as never, state: 'active', started: true }],
+    // The Host answers a Workspace read with that address's own projection; a row without one describes an address that
+    // never ran there, which is a different shape from "the aggregate says this Member is fine".
+    execution: {
+      workspaceId: 'workspace:alpha' as never,
+      started: true,
+      availability: (opts.presence ?? 'available') === 'unavailable' ? 'unavailable' as const : 'active' as const,
+      presence: opts.presence ?? 'available',
+    },
   }
 }
 
 const ids = (...handles: readonly string[]): ReadonlySet<AgentTeamMemberId> =>
   new Set(handles.map(handle => `member:${handle}` as AgentTeamMemberId))
+
+/** The address these rows are read from; every row here participates in it. */
+const ADDRESS = 'workspace:alpha' as never
 
 const handlesOf = (groups: readonly MentionGroup[]): readonly string[] =>
   groups.flatMap(group => group.options.map(status => status.member.handle))
@@ -33,7 +44,7 @@ describe('mention roster grouping', () => {
   it('orders owners first, then this Thread, this Project, and the rest', () => {
     const groups = buildMentionGroups(
       [member('stranger'), member('peer'), member('follower'), member('owner')], '', 'thread',
-      { owners: ids('owner'), followers: ids('follower'), projectMembers: ids('peer', 'follower', 'owner') })
+      { owners: ids('owner'), followers: ids('follower'), projectMembers: ids('peer', 'follower', 'owner') }, ADDRESS)
     expect(keysOf(groups)).toEqual(['owner', 'thread', 'project', 'other'])
     expect(handlesOf(groups)).toEqual(['owner', 'follower', 'peer', 'stranger'])
   })
@@ -41,7 +52,7 @@ describe('mention roster grouping', () => {
   it('leaves the Thread group out on a Project surface, which has no follow set', () => {
     const groups = buildMentionGroups(
       [member('peer'), member('follower')], '', 'project',
-      { owners: ids(), followers: ids('follower'), projectMembers: ids('peer', 'follower') })
+      { owners: ids(), followers: ids('follower'), projectMembers: ids('peer', 'follower') }, ADDRESS)
     expect(keysOf(groups)).toEqual(['project'])
     expect(handlesOf(groups)).toEqual(['follower', 'peer'])
   })
@@ -55,7 +66,7 @@ describe('mention roster grouping', () => {
 
   it('sorts a group online-first then by handle, independent of arrival order', () => {
     const rows = [member('zeta'), member('alpha', { presence: 'unavailable' }), member('beta')]
-    const groups = buildMentionGroups(rows, '', 'project', { projectMembers: ids('zeta', 'alpha', 'beta') })
+    const groups = buildMentionGroups(rows, '', 'project', { projectMembers: ids('zeta', 'alpha', 'beta') }, ADDRESS)
     expect(groups[0]!.options.map(status => status.member.handle)).toEqual(['beta', 'zeta', 'alpha'])
   })
 

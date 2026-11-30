@@ -3,8 +3,10 @@ import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactNode } from 'reac
 import type { AgentTeamClientMemberStatus, AgentTeamMemberId } from '@contexera/dsh-agent-team/types'
 import { IconPaperclipOutlineMedium, IconSendOutlineRegular, Tooltip, useAnchoredMaxHeight, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamConversationProps } from './slots.ts'
+import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { TeamDraftKey, TeamDraftStore } from './drafts.ts'
 import { TeamPresenceDot } from './TeamPresenceDot.tsx'
+import { memberExecutionView } from './memberExecution.ts'
 import { buildMentionGroups, enrollmentIds, mentionSurfaceOf, type MentionGroupKey } from './mention-presentation.ts'
 import { HUMAN_MEMBER_ID, mentionedMemberIds, plainGist } from './team-formatters.ts'
 import css from './composer.module.css'
@@ -65,7 +67,9 @@ function deliverableRecipients(
   ])].sort()
 }
 
-export function TeamComposer({ members, followerMemberIds, projectMemberIds, ownerMemberIds, drafts, draftKey, pending, notice, error, onEdit, onSubmit, placeholder, pendingFiles, onFilesChange, replyTo, onCancelReply, toolbarExtra, t }: {
+export function TeamComposer({ workspaceId, members, followerMemberIds, projectMemberIds, ownerMemberIds, drafts, draftKey, pending, notice, error, onEdit, onSubmit, placeholder, pendingFiles, onFilesChange, replyTo, onCancelReply, toolbarExtra, t }: {
+  /** The Workspace the reader writes in: the address whose projection decides who reads as online and what the dot says. */
+  readonly workspaceId: WorkspaceId
   readonly members: readonly AgentTeamClientMemberStatus[]
   /** Current Thread followers; the Thread surface passes them so they form this Thread's group. */
   readonly followerMemberIds?: ReadonlySet<AgentTeamMemberId>
@@ -105,7 +109,7 @@ export function TeamComposer({ members, followerMemberIds, projectMemberIds, own
   const mentionSurface = mentionSurfaceOf(draftKey)
   const groups = mention === undefined
     ? []
-    : buildMentionGroups(members, mention.query, mentionSurface, { followers: followerMemberIds, projectMembers: projectMemberIds, owners: ownerMemberIds })
+    : buildMentionGroups(members, mention.query, mentionSurface, { followers: followerMemberIds, projectMembers: projectMemberIds, owners: ownerMemberIds }, workspaceId)
   const options = groups.flatMap(group => group.options)
   const optionIndexById = new Map(options.map((status, index) => [status.member.memberId, index]))
   const menuOpen = mention !== undefined
@@ -277,7 +281,7 @@ export function TeamComposer({ members, followerMemberIds, projectMemberIds, own
                     data-mention-group={group.key}
                     data-mention-inside={String(group.key !== 'other')}
                   >
-                    <TeamPresenceDot status={status} t={t} />
+                    <TeamPresenceDot status={memberExecutionView(status, workspaceId)} t={t} />
                     <span className={css.mentionName}>@{status.member.handle}</span>
                     <span className={css.mentionDescription}>{status.member.description}</span>
                   </button>

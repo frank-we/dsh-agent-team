@@ -279,6 +279,7 @@ export function TeamMainStream({
       </div>
     </section>
     <TeamComposer
+      workspaceId={workspaceId}
       key={draftKey}
       members={members}
       projectMemberIds={projectMemberIds}
