@@ -385,7 +385,7 @@ export async function bootMemberHarness(
   workspaceRegistryByRoot.set(root, workspaces as unknown as Map<string, { id: unknown; path: string; attachSession: () => Promise<void> }>)
   ctx.provide('workspaceRegistry', {
     get: (id: WorkspaceId) => workspaces.get(id),
-    list: () => [],
+    list: () => [...workspaces.values()],
     get archivedSessionIds(): readonly SessionId[] { return archived },
     archiveSession: async (sessionId: SessionId) => {
       if (archived.includes(sessionId)) return
