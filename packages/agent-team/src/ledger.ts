@@ -256,7 +256,8 @@ import type {
 import type {
   AgentTeamAuthorizedRecordTaskArtifactRequest, AgentTeamAuthorizedRecordTaskAttemptRequest, AgentTeamAuthorizedRecordTaskCheckpointRequest,
   AgentTeamAuthorizedRecordTaskRejectionRequest, AgentTeamTaskContext, AgentTeamTaskContextResult,
-  AgentTeamResearchCheckpoint,
+  AgentTeamResearchCheckpoint, AgentTeamAttempt, AgentTeamArtifact, AgentTeamRejection,
+  AgentTeamCheckpointSource, AgentTeamRejectionFinding,
 } from './types/task-context.ts'
 import type {
   AgentTeamAgentProfile, AgentTeamAgentProfileConfig, AgentTeamMemberDesiredProfile,
@@ -800,12 +801,66 @@ function reminderMarkerKey(marker: AgentTeamReminderMarker): string {
   return `${marker.memberId}|${marker.taskRef}|${marker.kind}|${marker.baselineSequence}`
 }
 
-function taskContextPayload(request: unknown): unknown {
-  const asked = request as Record<string, unknown>
-  const fields = ['checkpoint', 'attempt', 'artifact', 'rejection'] as const
-  const found = fields.find(field => field in asked)
-  if (found === undefined) return undefined
-  return { taskRef: asked.taskRef, [found]: asked[found] }
+function assertCheckpointSource(source: AgentTeamCheckpointSource | undefined, index: number): void {
+  const named = (value: unknown): boolean => typeof value === 'string' && value.length > 0
+  if (source === undefined || typeof source !== 'object' || !named((source as { kind?: unknown }).kind)) {
+    throw new Error(`Agent Team Checkpoint fact ${index} source must name a known kind and the ref it points at`)
+  }
+  if (source.kind === 'file' && named(source.path)) return
+  if (source.kind === 'operation' && named(source.operationId)) return
+  if (source.kind === 'message' && named(source.messageRef)) return
+  if (source.kind === 'thread' && named(source.threadRef)) return
+  throw new Error(`Agent Team Checkpoint fact ${index} source must name a known kind and the ref it points at`)
+}
+
+function sameTaskContextPayload(kind: AgentTeamOperation['kind'], recorded: Record<string, unknown>, asked: Record<string, unknown>): boolean {
+  if (kind === 'team/task-checkpoint-recorded') return sameCheckpoint(recorded.checkpoint as AgentTeamResearchCheckpoint, asked.checkpoint as AgentTeamResearchCheckpoint)
+  if (kind === 'team/task-attempt-recorded') return sameAttempt(recorded.attempt as AgentTeamAttempt, asked.attempt as AgentTeamAttempt)
+  if (kind === 'team/task-artifact-recorded') {
+    const left = recorded.artifact as AgentTeamArtifact
+    const right = asked.artifact as AgentTeamArtifact
+    return left?.artifactId === right?.artifactId && left?.attemptId === right?.attemptId
+      && left?.candidateRevision === right?.candidateRevision && left?.kind === right?.kind && left?.ref === right?.ref
+  }
+  if (kind === 'team/task-rejection-recorded') {
+    const left = recorded.rejection as AgentTeamRejection
+    const right = asked.rejection as AgentTeamRejection
+    if (left?.candidateRevision !== right?.candidateRevision || left?.verifierAttemptId !== right?.verifierAttemptId) return false
+    if (left?.findings.length !== right?.findings.length) return false
+    return left.findings.every((finding, index) => sameFinding(finding, right.findings[index]))
+  }
+  return false
+}
+
+function sameSource(left: AgentTeamCheckpointSource | undefined, right: AgentTeamCheckpointSource | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right
+  if (left.kind !== right.kind) return false
+  if (left.kind === 'file' && right.kind === 'file') return left.path === right.path
+  if (left.kind === 'operation' && right.kind === 'operation') return left.operationId === right.operationId
+  if (left.kind === 'message' && right.kind === 'message') return left.messageRef === right.messageRef
+  if (left.kind === 'thread' && right.kind === 'thread') return left.threadRef === right.threadRef
+  return false
+}
+
+function sameFinding(left: AgentTeamRejectionFinding | undefined, right: AgentTeamRejectionFinding | undefined): boolean {
+  return left?.findingId === right?.findingId && left?.judgement === right?.judgement && left?.observation === right?.observation
+}
+
+function sameCheckpoint(left: AgentTeamResearchCheckpoint | undefined, right: AgentTeamResearchCheckpoint | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right
+  if (left.checkpointId !== right.checkpointId || left.revision !== right.revision) return false
+  if (left.goal !== right.goal || left.acceptanceContract !== right.acceptanceContract) return false
+  if (left.facts.length !== right.facts.length) return false
+  return left.facts.every((fact, index) => fact.statement === right.facts[index]?.statement && sameSource(fact.source, right.facts[index]?.source))
+}
+
+function sameAttempt(left: AgentTeamAttempt | undefined, right: AgentTeamAttempt | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right
+  return left.attemptId === right.attemptId && left.checkpointId === right.checkpointId
+    && left.profileRevisionId === right.profileRevisionId && left.memberId === right.memberId
+    && left.kind === right.kind && left.candidateRevision === right.candidateRevision && left.status === right.status
+    && left.inheritedPrefix.fromSeq === right.inheritedPrefix.fromSeq
+    && left.inheritedPrefix.throughSeq === right.inheritedPrefix.throughSeq
 }
 
 function freezeCheckpoint(checkpoint: AgentTeamResearchCheckpoint): AgentTeamResearchCheckpoint {
@@ -2475,15 +2530,16 @@ export class AgentTeamLedger {
 
   recordTaskCheckpoint(request: AgentTeamAuthorizedRecordTaskCheckpointRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
-      this.assertTaskContextHost(request.actor)
+      if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
         this.assertSameTaskContextRequest(existing, request)
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
-      for (const fact of request.checkpoint.facts) {
+      for (const [index, fact] of request.checkpoint.facts.entries()) {
         if (fact.statement.trim().length === 0) throw new Error(`Agent Team Checkpoint '${request.checkpoint.checkpointId}' fact must state something it found, with the source it came from`)
+        assertCheckpointSource(fact.source, index)
       }
       const held = this.state.taskContexts.get(task.taskRef)
       const next = (held?.checkpoints.at(-1)?.revision ?? 0) + 1
@@ -2501,7 +2557,7 @@ export class AgentTeamLedger {
 
   recordTaskAttempt(request: AgentTeamAuthorizedRecordTaskAttemptRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
-      this.assertTaskContextHost(request.actor)
+      if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
         this.assertSameTaskContextRequest(existing, request)
@@ -2535,7 +2591,7 @@ export class AgentTeamLedger {
 
   recordTaskArtifact(request: AgentTeamAuthorizedRecordTaskArtifactRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
-      this.assertTaskContextHost(request.actor)
+      if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
         this.assertSameTaskContextRequest(existing, request)
@@ -2560,7 +2616,7 @@ export class AgentTeamLedger {
 
   recordTaskRejection(request: AgentTeamAuthorizedRecordTaskRejectionRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
-      this.assertTaskContextHost(request.actor)
+      if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
         this.assertSameTaskContextRequest(existing, request)
@@ -2590,14 +2646,12 @@ export class AgentTeamLedger {
     return task
   }
 
-  private assertTaskContextHost(actor: AgentTeamActor): void {
-    if (actor.kind !== 'host' || actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
-  }
-
   private assertSameTaskContextRequest(existing: AgentTeamOperation, request: unknown): void {
-    const recorded = JSON.stringify((existing as { data: unknown }).data)
-    const asked = JSON.stringify(taskContextPayload(request))
-    if (recorded !== asked) throw new Error(`request '${existing.requestId}' was already committed with a different payload`)
+    const asked = request as Record<string, unknown>
+    const recorded = (existing as { data: Record<string, unknown> }).data
+    if (recorded.taskRef !== asked.taskRef || !sameTaskContextPayload(existing.kind, recorded, asked)) {
+      throw new Error(`request '${existing.requestId}' was already committed with a different payload`)
+    }
   }
 
   private taskContextResult(taskRef: AgentTeamTaskRef): AgentTeamTaskContextResult {

@@ -191,6 +191,41 @@ describe('Task Context lineage', () => {
     }
   })
 
+  it('refuses a source the fold could not read back', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      const bad = (source: unknown) => ({ ...checkpoint(taskRef, 1, threadRef),
+        facts: [{ statement: 'a fact', source: source as never }] })
+      for (const source of [{}, { kind: 'particle', path: 'x' }, { kind: 'file' }, { kind: 'file', path: '' }, { kind: 'thread', threadRef: '' }]) {
+        await expect(ledger.recordTaskCheckpoint({ requestId: requestId(`bad-${JSON.stringify(source)}`), taskRef, actor: host, checkpoint: bad(source) }))
+          .rejects.toThrow(/source must name a known kind and the ref it points at/)
+      }
+      expect(ledger.taskContext(taskRef)).toBeUndefined()
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('accepts a retry whose source keys were written in another order', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      committed(await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-order'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) }))
+      const reordered = {
+        ...checkpoint(taskRef, 1, threadRef),
+        facts: [
+          { statement: 'the gate counts whole comment lines only', source: { path: 'scripts/check-comments.mjs', kind: 'file' as const } },
+          { statement: 'this Task was started from a Thread', source: { threadRef, kind: 'thread' as const } },
+        ],
+      }
+      const replay = await ledger.recordTaskCheckpoint({ requestId: requestId('checkpoint-order'), taskRef, actor: host, checkpoint: reordered })
+      expect(replay.committed).toBe(false)
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
   it('keeps the recorded inherited prefix when the caller edits its object afterwards', async () => {
     const { test, ledger, taskRef, threadRef } = await boot()
     try {
