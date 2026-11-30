@@ -811,6 +811,38 @@ export interface AgentTeamMemberToolSelectionReplacedOperation extends AgentTeam
   }
 }
 
+export interface AgentTeamTaskCheckpointRecordedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/task-checkpoint-recorded'
+  readonly data: {
+    readonly taskRef: AgentTeamTaskRef
+    readonly checkpoint: import('./task-context.ts').AgentTeamResearchCheckpoint
+  }
+}
+
+export interface AgentTeamTaskAttemptRecordedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/task-attempt-recorded'
+  readonly data: {
+    readonly taskRef: AgentTeamTaskRef
+    readonly attempt: import('./task-context.ts').AgentTeamAttempt
+  }
+}
+
+export interface AgentTeamTaskArtifactRecordedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/task-artifact-recorded'
+  readonly data: {
+    readonly taskRef: AgentTeamTaskRef
+    readonly artifact: import('./task-context.ts').AgentTeamArtifact
+  }
+}
+
+export interface AgentTeamTaskRejectionRecordedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/task-rejection-recorded'
+  readonly data: {
+    readonly taskRef: AgentTeamTaskRef
+    readonly rejection: import('./task-context.ts').AgentTeamRejection
+  }
+}
+
 /** Closed union of durable Agent Team operations. */
 export type AgentTeamOperation =
   | AgentTeamInitializedOperation
@@ -841,6 +873,10 @@ export type AgentTeamOperation =
   | AgentTeamMemberManagedModelUpdatedOperation
   | AgentTeamMemberToolSelectionSubmittedOperation
   | AgentTeamMemberToolSelectionReplacedOperation
+  | AgentTeamTaskCheckpointRecordedOperation
+  | AgentTeamTaskAttemptRecordedOperation
+  | AgentTeamTaskArtifactRecordedOperation
+  | AgentTeamTaskRejectionRecordedOperation
   | AgentTeamMemberToolAdoptedOperation
   | AgentTeamRouteAdmissionPreparedOperation
   | AgentTeamRouteAdmissionStoppedOperation

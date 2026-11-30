@@ -352,6 +352,65 @@ const memberBindingRecycled: Op<'team/member-binding-recycled'> = {
   },
 }
 
+const taskCheckpointRecorded: Op<'team/task-checkpoint-recorded'> = {
+  ...opBase('operation:protocol-checkpoint', 'request:protocol-checkpoint', 90),
+  previousOperationId,
+  kind: 'team/task-checkpoint-recorded',
+  data: {
+    taskRef: 'task:protocol-1' as AgentTeamTaskRef,
+    checkpoint: {
+      checkpointId: 'checkpoint:protocol-1',
+      revision: 1,
+      goal: 'ship the slice',
+      acceptanceContract: 'every fact names its source',
+      facts: [{ statement: 'the gate counts whole comment lines only', source: { kind: 'file', path: 'scripts/check-comments.mjs' } }],
+    },
+  },
+}
+
+const taskAttemptRecorded: Op<'team/task-attempt-recorded'> = {
+  ...opBase('operation:protocol-attempt', 'request:protocol-attempt', 91),
+  previousOperationId,
+  kind: 'team/task-attempt-recorded',
+  data: {
+    taskRef: 'task:protocol-1' as AgentTeamTaskRef,
+    attempt: {
+      attemptId: 'attempt:protocol-1',
+      checkpointId: 'checkpoint:protocol-1',
+      profileRevisionId: 'profile-revision:protocol-1',
+      memberId,
+      kind: 'implementation',
+      candidateRevision: 1,
+      inheritedPrefix: { fromSeq: 0 as SessionSeq, throughSeq: 4 as SessionSeq },
+      status: 'completed',
+    },
+  },
+}
+
+const taskArtifactRecorded: Op<'team/task-artifact-recorded'> = {
+  ...opBase('operation:protocol-artifact', 'request:protocol-artifact', 92),
+  previousOperationId,
+  kind: 'team/task-artifact-recorded',
+  data: {
+    taskRef: 'task:protocol-1' as AgentTeamTaskRef,
+    artifact: { artifactId: 'artifact:protocol-1', attemptId: 'attempt:protocol-1', candidateRevision: 1, kind: 'diff', ref: 'diff:protocol-1' },
+  },
+}
+
+const taskRejectionRecorded: Op<'team/task-rejection-recorded'> = {
+  ...opBase('operation:protocol-rejection', 'request:protocol-rejection', 93),
+  previousOperationId,
+  kind: 'team/task-rejection-recorded',
+  data: {
+    taskRef: 'task:protocol-1' as AgentTeamTaskRef,
+    rejection: {
+      candidateRevision: 1,
+      verifierAttemptId: 'attempt:protocol-verifier',
+      findings: [{ findingId: 'finding:protocol-1', judgement: 'facts carry sources', observation: 'the second fact has no source' }],
+    },
+  },
+}
+
 const memberWorkspaceLeft: Op<'team/member-workspace-left'> = {
   ...opBase('operation:protocol-16', 'request:protocol-member-workspace-left', 16),
   previousOperationId,
@@ -1676,6 +1735,34 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
     retry: { replayOnly: 'retired request path: Project membership is derived from participation now, so nothing writes it — the apply/validate branches stay for old-ledger replay' },
     legacy: { normalize: 'none', repair: 'project-inbox-legacy-scope' },
     intent: { scopes: 'derived', inbox: 'delta' },
+  },
+  'team/task-checkpoint-recorded': {
+    stored: taskCheckpointRecorded,
+    legacyShapes: [],
+    retry: { replayOnly: 'this slice records Task Context facts through the ledger only; no Host request path yet' },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
+  },
+  'team/task-attempt-recorded': {
+    stored: taskAttemptRecorded,
+    legacyShapes: [],
+    retry: { replayOnly: 'this slice records Task Context facts through the ledger only; no Host request path yet' },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
+  },
+  'team/task-artifact-recorded': {
+    stored: taskArtifactRecorded,
+    legacyShapes: [],
+    retry: { replayOnly: 'this slice records Task Context facts through the ledger only; no Host request path yet' },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
+  },
+  'team/task-rejection-recorded': {
+    stored: taskRejectionRecorded,
+    legacyShapes: [],
+    retry: { replayOnly: 'this slice records Task Context facts through the ledger only; no Host request path yet' },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
   },
   'team/member-workspace-joined': {
     stored: memberWorkspaceJoined,

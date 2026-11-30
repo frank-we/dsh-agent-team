@@ -689,6 +689,53 @@ const desiredProfileProjectionSchema = z.object({
 }).strict()
 
 /** Closed Agent Team operation union before occurrence stamping. */
+const checkpointSourceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('operation'), operationId: operationIdSchema }).strict(),
+  z.object({ kind: z.literal('message'), messageRef: z.string().regex(/^message:[^:]+$/) }).strict(),
+  z.object({ kind: z.literal('thread'), threadRef: z.string().regex(/^thread:[^:]+$/) }).strict(),
+  z.object({ kind: z.literal('file'), path: z.string().min(1) }).strict(),
+])
+
+const taskCheckpointSchema = z.object({
+  checkpointId: z.string().min(1),
+  revision: z.number().int().positive(),
+  goal: z.string().min(1),
+  acceptanceContract: z.string().min(1),
+  facts: z.array(z.object({ statement: z.string().min(1), source: checkpointSourceSchema }).strict()),
+}).strict()
+
+const taskAttemptSchema = z.object({
+  attemptId: z.string().min(1),
+  checkpointId: z.string().min(1),
+  profileRevisionId: z.string().min(1),
+  memberId: memberIdSchema,
+  kind: z.enum(['implementation', 'repair', 'verification']),
+  candidateRevision: z.number().int().positive(),
+  inheritedPrefix: z.object({
+    fromSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  }).strict(),
+  status: z.enum(['running', 'completed', 'failed', 'invalidated']),
+}).strict()
+
+const taskArtifactSchema = z.object({
+  artifactId: z.string().min(1),
+  attemptId: z.string().min(1),
+  candidateRevision: z.number().int().positive(),
+  kind: z.enum(['code', 'report', 'data', 'diff']),
+  ref: z.string().min(1),
+}).strict()
+
+const taskRejectionSchema = z.object({
+  candidateRevision: z.number().int().positive(),
+  verifierAttemptId: z.string().min(1),
+  findings: z.array(z.object({
+    findingId: z.string().min(1),
+    judgement: z.string().min(1),
+    observation: z.string().min(1),
+  }).strict()),
+}).strict()
+
 const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
   z.object({
     ...operationBase,
@@ -1234,6 +1281,30 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
       recipientMemberId: memberIdSchema,
       body: z.string().min(1),
     }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/task-checkpoint-recorded'),
+    data: z.object({ taskRef: taskRefSchema, checkpoint: taskCheckpointSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/task-attempt-recorded'),
+    data: z.object({ taskRef: taskRefSchema, attempt: taskAttemptSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/task-artifact-recorded'),
+    data: z.object({ taskRef: taskRefSchema, artifact: taskArtifactSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/task-rejection-recorded'),
+    data: z.object({ taskRef: taskRefSchema, rejection: taskRejectionSchema }).strict(),
   }).strict(),
 ])
 

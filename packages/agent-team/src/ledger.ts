@@ -145,6 +145,10 @@ import type {
   AgentTeamTask,
   AgentTeamTaskActivity,
   AgentTeamTaskChangedOperation,
+  AgentTeamTaskCheckpointRecordedOperation,
+  AgentTeamTaskAttemptRecordedOperation,
+  AgentTeamTaskArtifactRecordedOperation,
+  AgentTeamTaskRejectionRecordedOperation,
   AgentTeamTaskRequest,
   AgentTeamTaskResult,
   AgentTeamTransferTaskRequest,
@@ -249,6 +253,11 @@ import type {
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
+import type {
+  AgentTeamRecordTaskArtifactRequest, AgentTeamRecordTaskAttemptRequest, AgentTeamRecordTaskCheckpointRequest,
+  AgentTeamRecordTaskRejectionRequest, AgentTeamTaskContext, AgentTeamTaskContextResult,
+  AgentTeamResearchCheckpoint,
+} from './types/task-context.ts'
 import type {
   AgentTeamAgentProfile, AgentTeamAgentProfileConfig, AgentTeamMemberDesiredProfile,
   AgentTeamProfileId, AgentTeamProfileOrigin, AgentTeamProfileRevision, AgentTeamProfileRevisionId,
@@ -583,6 +592,7 @@ interface Projection {
   readonly reminderMarkers: Map<string, AgentTeamReminderMarker>
   /** Complete reminder episodes, including consumed markers, for durable deduplication. */
   readonly reminderEpisodes: Map<string, AgentTeamReminderRaisedOperation>
+  readonly taskContexts: Map<AgentTeamTaskRef, AgentTeamTaskContext>
   /** Current Task status and the operation that entered it; ordinary replies do not move this baseline. */
   readonly taskStatusBaselines: Map<AgentTeamTaskRef, { readonly status: AgentTeamTask['status']; readonly sequence: number }>
   /** Derived read indexes; rebuilt by replay, never a second durable authority. */
@@ -727,7 +737,7 @@ function emptyProjection(): Projection {
   return { byRequest: new Map(), byOperation: new Map(), ordered: [], occurredAtBySequence: new Map(), projects: new Map(), members: new Map(), participations: new Map(), memberships: new Map(),
     claims: new Map(), tasks: new Map(), threads: new Map(), attention: new Map(), directMarkers: new Map(), activityMarkers: new Map(),
     executionBindings: new Map(), bindingRecycles: new Map(),
-    reminderMarkers: new Map(), reminderEpisodes: new Map(), taskStatusBaselines: new Map(), orderedFacts: [], claimsByTask: new Map(), claimCreatedSequenceByRef: new Map(), factsByThread: new Map(), projectRefByThread: new Map(), mentionsByMessage: new Map(), messageCountByThread: new Map(),
+    reminderMarkers: new Map(), reminderEpisodes: new Map(), taskStatusBaselines: new Map(), orderedFacts: [], claimsByTask: new Map(), claimCreatedSequenceByRef: new Map(), taskContexts: new Map(), factsByThread: new Map(), projectRefByThread: new Map(), mentionsByMessage: new Map(), messageCountByThread: new Map(),
     messagesByRef: new Map(),
     attentionByThread: new Map(), sessionTransitions: new Map(),
     anchorByThread: new Map(), taskNumberByTask: new Map(), taskCountByProject: new Map(), attentionThreadsByMember: new Map(),
@@ -788,6 +798,14 @@ function isEmptyInboxDelta(delta: AgentTeamInboxDelta): boolean {
 
 function reminderMarkerKey(marker: AgentTeamReminderMarker): string {
   return `${marker.memberId}|${marker.taskRef}|${marker.kind}|${marker.baselineSequence}`
+}
+
+function freezeCheckpoint(checkpoint: AgentTeamResearchCheckpoint): AgentTeamResearchCheckpoint {
+  return Object.freeze({
+    checkpointId: checkpoint.checkpointId, revision: checkpoint.revision,
+    goal: checkpoint.goal, acceptanceContract: checkpoint.acceptanceContract,
+    facts: Object.freeze(checkpoint.facts.map(fact => Object.freeze({ statement: fact.statement, source: Object.freeze({ ...fact.source }) as typeof fact.source }))),
+  })
 }
 
 function reminderEpisodeKey(taskRef: AgentTeamTaskRef, kind: AgentTeamReminderMarker['kind'], recipient: AgentTeamMemberId, baselineSequence: number): string {
@@ -2441,6 +2459,119 @@ export class AgentTeamLedger {
     const member = this.state.members.get(memberId)
     if (transition === undefined || member === undefined) return undefined
     return { ...transition, targetSessionId: member.sessionId }
+  }
+
+  taskContext(taskRef: AgentTeamTaskRef): AgentTeamTaskContext | undefined {
+    return this.state.taskContexts.get(taskRef)
+  }
+
+  recordTaskCheckpoint(request: AgentTeamRecordTaskCheckpointRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+    return this.enqueue(async () => {
+      this.assertSameTaskContextRequest(request)
+      const task = this.requireContextTask(request.taskRef)
+      for (const fact of request.checkpoint.facts) {
+        if (fact.statement.trim().length === 0) throw new Error(`Agent Team Checkpoint '${request.checkpoint.checkpointId}' fact must state something it found, with the source it came from`)
+      }
+      const held = this.state.taskContexts.get(task.taskRef)
+      const next = (held?.checkpoints.at(-1)?.revision ?? 0) + 1
+      if (request.checkpoint.revision !== next) throw new Error(`the next Checkpoint revision of this Task is ${next}`)
+      const checkpoint = freezeCheckpoint(request.checkpoint)
+      const operation: AgentTeamTaskCheckpointRecordedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/task-checkpoint-recorded',
+        data: Object.freeze({ taskRef: task.taskRef, checkpoint }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.taskContextResult(operation.data.taskRef))
+    })
+  }
+
+  recordTaskAttempt(request: AgentTeamRecordTaskAttemptRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+    return this.enqueue(async () => {
+      this.assertSameTaskContextRequest(request)
+      const task = this.requireContextTask(request.taskRef)
+      const held = this.state.taskContexts.get(task.taskRef)
+      const { attempt } = request
+      if (held?.attempts.some(entry => entry.attemptId === attempt.attemptId) === true) throw new Error(`Attempt '${attempt.attemptId}' is already recorded on this Task`)
+      if (held?.checkpoints.some(entry => entry.checkpointId === attempt.checkpointId) !== true) throw new Error(`Attempt '${attempt.attemptId}' names Checkpoint '${attempt.checkpointId}', which this Task does not hold`)
+      if (attempt.inheritedPrefix.fromSeq !== 0) throw new Error(`Attempt '${attempt.attemptId}' inherited prefix must start at seq 0, not ${attempt.inheritedPrefix.fromSeq}`)
+      if (attempt.inheritedPrefix.throughSeq < attempt.inheritedPrefix.fromSeq) throw new Error(`Attempt '${attempt.attemptId}' inherited prefix must end at or after the seq it starts at`)
+      if (attempt.kind === 'repair') {
+        const refused = attempt.candidateRevision - 1
+        const rejection = held?.rejections.find(entry => entry.candidateRevision === refused)
+        if (rejection === undefined) throw new Error(`Attempt '${attempt.attemptId}' is a repair, but repair needs a rejection of candidate revision ${refused}`)
+        if (held?.attempts.some(entry => entry.kind === 'repair' && entry.candidateRevision === attempt.candidateRevision) === true) {
+          throw new Error(`Attempt '${attempt.attemptId}' is a second repair: one repair per rejection of candidate revision ${refused}`)
+        }
+      }
+      const recorded = Object.freeze({ ...attempt })
+      const operation: AgentTeamTaskAttemptRecordedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/task-attempt-recorded',
+        data: Object.freeze({ taskRef: task.taskRef, attempt: recorded }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.taskContextResult(operation.data.taskRef))
+    })
+  }
+
+  recordTaskArtifact(request: AgentTeamRecordTaskArtifactRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+    return this.enqueue(async () => {
+      this.assertSameTaskContextRequest(request)
+      const task = this.requireContextTask(request.taskRef)
+      const held = this.state.taskContexts.get(task.taskRef)
+      const attempt = held?.attempts.find(entry => entry.attemptId === request.artifact.attemptId)
+      if (attempt === undefined) throw new Error(`Artifact '${request.artifact.artifactId}' names Attempt '${request.artifact.attemptId}', which this Task does not hold`)
+      if (request.artifact.candidateRevision !== attempt.candidateRevision) throw new Error(`Artifact '${request.artifact.artifactId}' must belong to candidate revision ${attempt.candidateRevision}`)
+      if (held?.artifacts.some(entry => entry.artifactId === request.artifact.artifactId) === true) throw new Error(`Artifact '${request.artifact.artifactId}' is already recorded on this Task`)
+      const artifact = Object.freeze({ ...request.artifact })
+      const operation: AgentTeamTaskArtifactRecordedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/task-artifact-recorded',
+        data: Object.freeze({ taskRef: task.taskRef, artifact }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.taskContextResult(operation.data.taskRef))
+    })
+  }
+
+  recordTaskRejection(request: AgentTeamRecordTaskRejectionRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+    return this.enqueue(async () => {
+      this.assertSameTaskContextRequest(request)
+      const task = this.requireContextTask(request.taskRef)
+      const held = this.state.taskContexts.get(task.taskRef)
+      const { rejection } = request
+      if (rejection.findings.length === 0) throw new Error(`rejection of candidate revision ${rejection.candidateRevision} must state at least one finding`)
+      const verifier = held?.attempts.find(entry => entry.attemptId === rejection.verifierAttemptId)
+      if (verifier === undefined || verifier.kind !== 'verification') throw new Error(`rejection of candidate revision ${rejection.candidateRevision} needs a verification attempt, not '${rejection.verifierAttemptId}'`)
+      const recorded = Object.freeze({ candidateRevision: rejection.candidateRevision, verifierAttemptId: rejection.verifierAttemptId,
+        findings: Object.freeze(rejection.findings.map(entry => Object.freeze({ ...entry }))) })
+      const operation: AgentTeamTaskRejectionRecordedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/task-rejection-recorded',
+        data: Object.freeze({ taskRef: task.taskRef, rejection: recorded }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.taskContextResult(operation.data.taskRef))
+    })
+  }
+
+  private requireContextTask(taskRef: AgentTeamTaskRef): AgentTeamTask {
+    const task = this.state.tasks.get(taskRef)
+    if (task === undefined) throw new Error(`Task '${taskRef}' is not in this ledger`)
+    return task
+  }
+
+  private assertSameTaskContextRequest(request: { readonly requestId: AgentTeamRequestId; readonly actor: AgentTeamActor }): void {
+    const existing = this.state.byRequest.get(request.requestId)
+    if (existing === undefined) return
+    throw new Error(`request '${request.requestId}' is already committed as '${existing.kind}'`)
+  }
+
+  private taskContextResult(taskRef: AgentTeamTaskRef): AgentTeamTaskContextResult {
+    const context = this.state.taskContexts.get(taskRef)
+    if (context === undefined) throw new Error(`Task '${taskRef}' has no recorded context`)
+    return Object.freeze({ context })
   }
 
   listMembers(): readonly AgentTeamAgentMember[] {
@@ -4792,6 +4923,10 @@ export class AgentTeamLedger {
       case 'team/agent-profile-revised':
       case 'team/member-desired-profile-set':
       case 'team/member-profile-adopted':
+      case 'team/task-checkpoint-recorded':
+      case 'team/task-attempt-recorded':
+      case 'team/task-artifact-recorded':
+      case 'team/task-rejection-recorded':
         return []
       default:
         return assertUnhandledKind(operation)
@@ -4910,6 +5045,10 @@ export class AgentTeamLedger {
       case 'team/agent-profile-revised':
       case 'team/member-desired-profile-set':
       case 'team/member-profile-adopted':
+      case 'team/task-checkpoint-recorded':
+      case 'team/task-attempt-recorded':
+      case 'team/task-artifact-recorded':
+      case 'team/task-rejection-recorded':
         return []
       default:
         return assertUnhandledKind(operation)
@@ -5969,6 +6108,10 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/task-checkpoint-recorded' || operation.kind === 'team/task-attempt-recorded'
+      || operation.kind === 'team/task-artifact-recorded' || operation.kind === 'team/task-rejection-recorded') {
+      return
+    }
     assertUnhandledKind(operation)
   }
 
@@ -6689,6 +6832,20 @@ export class AgentTeamLedger {
         if (projection.receipt === undefined) target.modelTargetReceipts.delete(desired.memberId)
         else target.modelTargetReceipts.set(desired.memberId, projection.receipt)
       }
+      return
+    }
+    if (operation.kind === 'team/task-checkpoint-recorded' || operation.kind === 'team/task-attempt-recorded'
+      || operation.kind === 'team/task-artifact-recorded' || operation.kind === 'team/task-rejection-recorded') {
+      const held = target.taskContexts.get(operation.data.taskRef)
+      const base = held ?? Object.freeze({ taskRef: operation.data.taskRef, checkpoints: [], attempts: [], artifacts: [], rejections: [] })
+      const appended = operation.kind === 'team/task-checkpoint-recorded'
+        ? { ...base, checkpoints: [...base.checkpoints, operation.data.checkpoint] }
+        : operation.kind === 'team/task-attempt-recorded'
+          ? { ...base, attempts: [...base.attempts, operation.data.attempt] }
+          : operation.kind === 'team/task-artifact-recorded'
+            ? { ...base, artifacts: [...base.artifacts, operation.data.artifact] }
+            : { ...base, rejections: [...base.rejections, operation.data.rejection] }
+      target.taskContexts.set(operation.data.taskRef, Object.freeze(appended))
       return
     }
     if (operation.kind === 'team/member-profile-adopted') {
