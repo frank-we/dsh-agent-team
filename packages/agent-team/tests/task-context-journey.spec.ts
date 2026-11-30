@@ -40,12 +40,18 @@ describe('one Task walks its whole context lineage', () => {
       expect('seed' in captured[1]!).toBe(true)
       expect(ledger.taskContext(taskRef)?.checkpoints).toHaveLength(1)
       expect(temporary.status.member.memberId).toMatch(/^member:/)
+      // The Attempt reaches the ledger from the product face: addMember's fork branch
+      // writes it with the prefix the Host read back from the stored Session, so the
+      // seed never has to cross the Remote face for the lineage to be recorded.
+      const attempts = ledger.taskContext(taskRef)?.attempts ?? []
+      expect(attempts.map(entry => [entry.kind, entry.candidateRevision, entry.memberId]))
+        .toEqual([['implementation', 1, temporary.status.member.memberId]])
+      expect(attempts[0]?.inheritedPrefix).toEqual({ fromSeq: 0, throughSeq: 0 })
     } finally {
       await harness.dispose()
     }
   })
 
-  it.todo('records the Attempt with its inherited prefix taken from the seed marker (blocked: the seed cannot cross the Remote face)')
   it.todo('has the Implementer deliver an Artifact for that candidate revision')
   it.todo('has a Standing Verifier refuse it with structured findings and no implementation reasoning')
   it.todo('runs exactly one repair on the next candidate revision and re-verifies it')

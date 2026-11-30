@@ -2572,6 +2572,10 @@ export class AgentTeamLedger {
         if (held?.rejections.some(entry => entry.candidateRevision === attempt.candidateRevision) === true) {
           throw new Error(`Attempt '${attempt.attemptId}' verifies candidate revision ${attempt.candidateRevision}, which this Task already refused`)
         }
+        const implementer = held?.attempts.find(entry => entry.kind !== 'verification' && entry.candidateRevision === attempt.candidateRevision && entry.memberId === attempt.memberId)
+        if (implementer !== undefined) {
+          throw new Error(`Attempt '${attempt.attemptId}' verifies candidate revision ${attempt.candidateRevision}, which Member '${attempt.memberId}' implemented in '${implementer.attemptId}'`)
+        }
       } else {
         const refused = held?.rejections.reduce((highest, entry) => Math.max(highest, entry.candidateRevision), 0) ?? 0
         if (attempt.candidateRevision !== refused + 1) throw new Error(`Attempt '${attempt.attemptId}' targets candidate revision ${attempt.candidateRevision}, but the revision after the last rejection is ${refused + 1}`)
@@ -2581,6 +2585,10 @@ export class AgentTeamLedger {
         }
         if (held?.attempts.some(entry => entry.kind !== 'verification' && entry.candidateRevision === attempt.candidateRevision) === true) {
           throw new Error(`Attempt '${attempt.attemptId}' repeats candidate revision ${attempt.candidateRevision}, which this Task already recorded`)
+        }
+        const reviewer = held?.attempts.find(entry => entry.kind === 'verification' && entry.candidateRevision === attempt.candidateRevision && entry.memberId === attempt.memberId)
+        if (reviewer !== undefined) {
+          throw new Error(`Attempt '${attempt.attemptId}' writes candidate revision ${attempt.candidateRevision} as Member '${attempt.memberId}', which already reviewed it in '${reviewer.attemptId}'`)
         }
       }
       const recorded = Object.freeze({ ...attempt, inheritedPrefix: Object.freeze({ ...attempt.inheritedPrefix }) })
@@ -2632,8 +2640,14 @@ export class AgentTeamLedger {
       const task = this.requireContextTask(request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
       if (rejection.findings.length === 0) throw new Error(`rejection of candidate revision ${rejection.candidateRevision} must state at least one finding`)
+      if (held?.attempts.some(entry => entry.kind !== 'verification' && entry.candidateRevision === rejection.candidateRevision) !== true) {
+        throw new Error(`rejection of candidate revision ${rejection.candidateRevision} needs an attempt that produced that candidate, which this Task does not hold`)
+      }
       const verifier = held?.attempts.find(entry => entry.attemptId === rejection.verifierAttemptId)
       if (verifier === undefined || verifier.kind !== 'verification') throw new Error(`rejection of candidate revision ${rejection.candidateRevision} needs a verification attempt, not '${rejection.verifierAttemptId}'`)
+      if (verifier.candidateRevision !== rejection.candidateRevision) {
+        throw new Error(`rejection of candidate revision ${rejection.candidateRevision} names verification '${rejection.verifierAttemptId}', which verifies candidate revision ${verifier.candidateRevision}`)
+      }
       const recorded = Object.freeze({ candidateRevision: rejection.candidateRevision, verifierAttemptId: rejection.verifierAttemptId,
         findings: Object.freeze(rejection.findings.map(entry => Object.freeze({ ...entry }))) })
       const operation: AgentTeamTaskRejectionRecordedOperation = Object.freeze({
