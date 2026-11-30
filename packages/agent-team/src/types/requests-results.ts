@@ -11,7 +11,7 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
 import type { SessionId } from "@deepseek-ai/dsh-session"
 import type { Branded } from "@deepseek-ai/dsh-brand"
 import type { AgentTeamToolCatalogChangeScope } from './tool-catalog-contract.ts'
-import type { AgentTeamInheritedPrefix } from './task-context.ts'
+import type { AgentTeamAttemptKind, AgentTeamInheritedPrefix } from './task-context.ts'
 import type {
   AgentTeamActivity,
   AgentTeamActivityRef,
@@ -101,6 +101,13 @@ export interface AgentTeamAddMemberRequest {
   /** Existing Projects in this Workspace; may be empty — the Member joins Projects later and stays reachable through its DM view. */
   readonly projectRefs: readonly AgentTeamProjectRef[]
   readonly fork?: { readonly sourceSessionId: SessionId; readonly throughSeq: number }
+  readonly attempt?: {
+    readonly taskRef: AgentTeamTaskRef
+    readonly checkpointId: string
+    readonly profileRevisionId: string
+    readonly kind: AgentTeamAttemptKind
+    readonly candidateRevision: number
+  }
 }
 
 /** Human intent to rename one Project's display facts. */

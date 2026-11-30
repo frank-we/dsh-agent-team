@@ -1806,6 +1806,23 @@ export default class AgentTeam extends TypertRemoteService {
       const workspaceIds = ledger.workspacesOf(stored.memberId)
       const forkedSession = fork === undefined ? undefined : this.executionHandleOfMember(stored.memberId)
       const inheritedPrefix = forkedSession === undefined ? undefined : this.assertForkedPrefix(forkedSession, fork!.throughSeq, stored.memberId)
+      if (inheritedPrefix !== undefined && request.attempt !== undefined) {
+        const recorded = await ledger.recordTaskAttempt({
+          requestId: `${request.requestId}:attempt` as typeof request.requestId,
+          taskRef: request.attempt.taskRef,
+          actor: agentTeamHostActor(),
+          attempt: {
+            attemptId: `attempt:${randomUUID()}`,
+            checkpointId: request.attempt.checkpointId,
+            profileRevisionId: request.attempt.profileRevisionId,
+            memberId: stored.memberId,
+            kind: request.attempt.kind,
+            candidateRevision: request.attempt.candidateRevision,
+            inheritedPrefix,
+            status: 'running',
+          },
+        })
+      }
       return Object.freeze({
         receipt: result.value.receipt, status: this.memberStatus(stored), workspaceIds,
         sessions: this.memberSessionsOf(stored.memberId, workspaceIds),

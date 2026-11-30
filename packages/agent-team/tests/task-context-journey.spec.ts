@@ -29,10 +29,15 @@ describe('one Task walks its whole context lineage', () => {
         checkpoint: { checkpointId: 'checkpoint:journey', revision: 1, goal: 'ship the slice', acceptanceContract: 'every fact names its source',
           facts: [{ statement: 'the Task started from a Thread', source: { kind: 'thread', threadRef } }] as never } })
       expect(recorded.committed).toBe(true)
+      const implementer = await team.addMember({ requestId: 'journey-implementer' as never, workspaceId: harness.workspaceId, handle: 'implementer',
+        description: '', presetId: 'team-member', projectRefs: [project.project.projectRef] }) as unknown as { sessions: ReadonlyArray<{ sessionId: string }> }
       const temporary = await team.addMember({ requestId: 'journey-temporary' as never, workspaceId: harness.workspaceId, handle: 'temporary',
-        description: '', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-      expect(captured).toHaveLength(1)
+        description: '', presetId: 'team-member', projectRefs: [project.project.projectRef],
+        fork: { sourceSessionId: implementer.sessions[0]!.sessionId, throughSeq: 0 },
+        attempt: { taskRef, checkpointId: 'checkpoint:journey', profileRevisionId: 'profile:0', kind: 'implementation', candidateRevision: 1 } })
+      expect(captured).toHaveLength(2)
       expect('seed' in captured[0]!).toBe(false)
+      expect('seed' in captured[1]!).toBe(true)
       expect(ledger.taskContext(taskRef)?.checkpoints).toHaveLength(1)
       expect(temporary.status.member.memberId).toMatch(/^member:/)
     } finally {
