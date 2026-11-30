@@ -183,6 +183,12 @@ export interface AgentTeamSetWorkspaceExecutionStateRequest {
 }
 
 /** Human intent to archive one Agent Member: hidden everywhere, data kept. */
+/** Spawn one Member from a Task's recorded Checkpoint plus the manifest of what it received; no transcript is inherited. */
+export interface AgentTeamCheckpointSpawnRequest extends AgentTeamAddMemberRequest {
+  readonly taskRef: AgentTeamTaskRef
+  readonly manifest: import('./task-context.ts').AgentTeamInclusionManifest
+}
+
 export interface AgentTeamArchiveMemberRequest {
   readonly requestId: AgentTeamRequestId
   readonly memberId: AgentTeamMemberId

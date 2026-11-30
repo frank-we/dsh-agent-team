@@ -146,6 +146,7 @@ import type {
   AgentTeamTaskActivity,
   AgentTeamTaskChangedOperation,
   AgentTeamTaskCheckpointRecordedOperation,
+  AgentTeamTaskManifestRecordedOperation,
   AgentTeamTaskAttemptRecordedOperation,
   AgentTeamTaskArtifactRecordedOperation,
   AgentTeamTaskRejectionRecordedOperation,
@@ -254,12 +255,13 @@ import type {
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
 import type { ZodType } from 'zod'
-import { taskArtifactSchema, taskAttemptSchema, taskCheckpointSchema, taskRejectionSchema } from './spec.ts'
+import { INCLUSION_MANIFEST_MAX_CHARS, inclusionManifestSchema, taskArtifactSchema, taskAttemptSchema, taskCheckpointSchema, taskRejectionSchema } from './spec.ts'
 import type {
   AgentTeamAuthorizedRecordTaskArtifactRequest, AgentTeamAuthorizedRecordTaskAttemptRequest, AgentTeamAuthorizedRecordTaskCheckpointRequest,
-  AgentTeamAuthorizedRecordTaskRejectionRequest, AgentTeamTaskContext, AgentTeamTaskContextResult,
+  AgentTeamAuthorizedRecordTaskRejectionRequest, AgentTeamAuthorizedRecordTaskManifestRequest,
+  AgentTeamTaskContext, AgentTeamTaskContextResult,
   AgentTeamResearchCheckpoint, AgentTeamAttempt, AgentTeamArtifact, AgentTeamRejection,
-  AgentTeamCheckpointSource, AgentTeamRejectionFinding,
+  AgentTeamCheckpointSource, AgentTeamRejectionFinding, AgentTeamInclusionManifest, AgentTeamInclusionEntry,
 } from './types/task-context.ts'
 import type {
   AgentTeamAgentProfile, AgentTeamAgentProfileConfig, AgentTeamMemberDesiredProfile,
@@ -817,6 +819,7 @@ function assertCheckpointSource(source: AgentTeamCheckpointSource | undefined, i
 
 function sameTaskContextPayload(kind: AgentTeamOperation['kind'], recorded: Record<string, unknown>, asked: Record<string, unknown>): boolean {
   if (kind === 'team/task-checkpoint-recorded') return sameCheckpoint(recorded.checkpoint as AgentTeamResearchCheckpoint, asked.checkpoint as AgentTeamResearchCheckpoint)
+  if (kind === 'team/task-manifest-recorded') return isDeepStrictEqual(recorded.manifest, asked.manifest)
   if (kind === 'team/task-attempt-recorded') return sameAttempt(recorded.attempt as AgentTeamAttempt, asked.attempt as AgentTeamAttempt)
   if (kind === 'team/task-artifact-recorded') {
     const left = recorded.artifact as AgentTeamArtifact
@@ -863,6 +866,13 @@ function sameAttempt(left: AgentTeamAttempt | undefined, right: AgentTeamAttempt
     && left.kind === right.kind && left.candidateRevision === right.candidateRevision && left.status === right.status
     && left.inheritedPrefix.fromSeq === right.inheritedPrefix.fromSeq
     && left.inheritedPrefix.throughSeq === right.inheritedPrefix.throughSeq
+}
+
+function freezeManifest(manifest: AgentTeamInclusionManifest): AgentTeamInclusionManifest {
+  return Object.freeze({
+    manifestId: manifest.manifestId,
+    entries: Object.freeze(manifest.entries.map(entry => Object.freeze({ ...entry }) as AgentTeamInclusionEntry)),
+  })
 }
 
 function freezeCheckpoint(checkpoint: AgentTeamResearchCheckpoint): AgentTeamResearchCheckpoint {
@@ -2547,6 +2557,38 @@ export class AgentTeamLedger {
       const operation: AgentTeamTaskCheckpointRecordedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/task-checkpoint-recorded',
         data: Object.freeze({ taskRef: task.taskRef, checkpoint: freezeCheckpoint(checkpoint) }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.taskContextResult(operation.data.taskRef))
+    })
+  }
+
+  /**
+   * Record what a spawned Member received. The manifest is bounded twice — entry count by the schema, serialized size
+   * here — because the size bound is a number a caller can exceed in one statement and the count alone would let a few
+   * long statements carry a transcript through a doorway this card exists to keep narrow.
+   */
+  recordTaskManifest(request: AgentTeamAuthorizedRecordTaskManifestRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
+    return this.enqueue(async () => {
+      if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
+      const manifest = this.assertTaskContextPayload(inclusionManifestSchema, request.manifest) as unknown as AgentTeamInclusionManifest
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, manifest })
+        return this.resolved(this.taskContextResult(request.taskRef))
+      }
+      const task = this.requireContextTask(request.taskRef)
+      const size = JSON.stringify(manifest.entries).length
+      if (size > INCLUSION_MANIFEST_MAX_CHARS) {
+        throw new Error(`Inclusion Manifest '${manifest.manifestId}' is ${size} characters, over the ${INCLUSION_MANIFEST_MAX_CHARS}-character bound`)
+      }
+      if (this.state.taskContexts.get(task.taskRef)?.manifests.some(entry => entry.manifestId === manifest.manifestId) === true) {
+        throw new Error(`Inclusion Manifest '${manifest.manifestId}' is already recorded on this Task`)
+      }
+      const operation: AgentTeamTaskManifestRecordedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()), kind: 'team/task-manifest-recorded',
+        data: Object.freeze({ taskRef: task.taskRef, manifest: freezeManifest(manifest) }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -5063,6 +5105,7 @@ export class AgentTeamLedger {
       case 'team/task-attempt-recorded':
       case 'team/task-artifact-recorded':
       case 'team/task-rejection-recorded':
+      case 'team/task-manifest-recorded':
         return []
       default:
         return assertUnhandledKind(operation)
@@ -5185,6 +5228,7 @@ export class AgentTeamLedger {
       case 'team/task-attempt-recorded':
       case 'team/task-artifact-recorded':
       case 'team/task-rejection-recorded':
+      case 'team/task-manifest-recorded':
         return []
       default:
         return assertUnhandledKind(operation)
@@ -6245,7 +6289,8 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/task-checkpoint-recorded' || operation.kind === 'team/task-attempt-recorded'
-      || operation.kind === 'team/task-artifact-recorded' || operation.kind === 'team/task-rejection-recorded') {
+      || operation.kind === 'team/task-artifact-recorded' || operation.kind === 'team/task-rejection-recorded'
+      || operation.kind === 'team/task-manifest-recorded') {
       return
     }
     assertUnhandledKind(operation)
@@ -6971,16 +7016,19 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/task-checkpoint-recorded' || operation.kind === 'team/task-attempt-recorded'
-      || operation.kind === 'team/task-artifact-recorded' || operation.kind === 'team/task-rejection-recorded') {
+      || operation.kind === 'team/task-artifact-recorded' || operation.kind === 'team/task-rejection-recorded'
+      || operation.kind === 'team/task-manifest-recorded') {
       const held = target.taskContexts.get(operation.data.taskRef)
-      const base = held ?? Object.freeze({ taskRef: operation.data.taskRef, checkpoints: [], attempts: [], artifacts: [], rejections: [] })
+      const base = held ?? Object.freeze({ taskRef: operation.data.taskRef, checkpoints: [], attempts: [], artifacts: [], rejections: [], manifests: [] })
       const appended = operation.kind === 'team/task-checkpoint-recorded'
         ? { ...base, checkpoints: [...base.checkpoints, operation.data.checkpoint] }
         : operation.kind === 'team/task-attempt-recorded'
           ? { ...base, attempts: [...base.attempts, operation.data.attempt] }
           : operation.kind === 'team/task-artifact-recorded'
             ? { ...base, artifacts: [...base.artifacts, operation.data.artifact] }
-            : { ...base, rejections: [...base.rejections, operation.data.rejection] }
+            : operation.kind === 'team/task-manifest-recorded'
+              ? { ...base, manifests: [...base.manifests, operation.data.manifest] }
+              : { ...base, rejections: [...base.rejections, operation.data.rejection] }
       target.taskContexts.set(operation.data.taskRef, Object.freeze(appended))
       return
     }

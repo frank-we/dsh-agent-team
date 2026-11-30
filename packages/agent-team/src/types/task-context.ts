@@ -68,12 +68,28 @@ export interface AgentTeamRejection {
   readonly findings: readonly AgentTeamRejectionFinding[]
 }
 
+/** One received entry: material the spawned Member was handed, never an instruction to it. */
+export type AgentTeamInclusionEntry =
+  | { readonly kind: 'fact'; readonly checkpointId: string; readonly statement: string }
+  | { readonly kind: 'artifact'; readonly artifactId: string; readonly ref: string }
+  | { readonly kind: 'policy'; readonly statement: string }
+
+/**
+ * What a spawned Member actually received. Bounded by entry count and by serialized size, so a caller cannot pass a
+ * transcript through it; the bound is enforced where the manifest is recorded, not at spawn time.
+ */
+export interface AgentTeamInclusionManifest {
+  readonly manifestId: string
+  readonly entries: readonly AgentTeamInclusionEntry[]
+}
+
 export interface AgentTeamTaskContext {
   readonly taskRef: AgentTeamTaskRef
   readonly checkpoints: readonly AgentTeamResearchCheckpoint[]
   readonly attempts: readonly AgentTeamAttempt[]
   readonly artifacts: readonly AgentTeamArtifact[]
   readonly rejections: readonly AgentTeamRejection[]
+  readonly manifests: readonly AgentTeamInclusionManifest[]
 }
 
 export interface AgentTeamAuthorizedRecordTaskCheckpointRequest {
@@ -102,6 +118,13 @@ export interface AgentTeamAuthorizedRecordTaskRejectionRequest {
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly rejection: AgentTeamRejection
+}
+
+export interface AgentTeamAuthorizedRecordTaskManifestRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly taskRef: AgentTeamTaskRef
+  readonly actor: AgentTeamHostActor
+  readonly manifest: AgentTeamInclusionManifest
 }
 
 export interface AgentTeamTaskContextResult {

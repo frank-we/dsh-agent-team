@@ -811,6 +811,14 @@ export interface AgentTeamMemberToolSelectionReplacedOperation extends AgentTeam
   }
 }
 
+export interface AgentTeamTaskManifestRecordedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/task-manifest-recorded'
+  readonly data: {
+    readonly taskRef: AgentTeamTaskRef
+    readonly manifest: import('./task-context.ts').AgentTeamInclusionManifest
+  }
+}
+
 export interface AgentTeamTaskCheckpointRecordedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/task-checkpoint-recorded'
   readonly data: {
@@ -874,6 +882,7 @@ export type AgentTeamOperation =
   | AgentTeamMemberToolSelectionSubmittedOperation
   | AgentTeamMemberToolSelectionReplacedOperation
   | AgentTeamTaskCheckpointRecordedOperation
+  | AgentTeamTaskManifestRecordedOperation
   | AgentTeamTaskAttemptRecordedOperation
   | AgentTeamTaskArtifactRecordedOperation
   | AgentTeamTaskRejectionRecordedOperation

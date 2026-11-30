@@ -47,7 +47,7 @@ import type {
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
 import { inheritedPrefixOfSession } from './inherited-prefix.ts'
-import type { AgentTeamInheritedPrefix } from './types/task-context.ts'
+import type { AgentTeamInclusionManifest, AgentTeamInheritedPrefix } from './types/task-context.ts'
 import { ProfileApplications, captureFrom, profileInstallerFrom, type AgentTeamProfileInstaller } from './profile/profile-application.ts'
 import type { AgentTeamProfileExecutionCapture } from './types/profile-application.ts'
 import { resolveEffectiveProfile } from './profile/effective-profile.ts'
@@ -131,6 +131,7 @@ import { foldNotificationRecovery, noticeBindingOf, type PersistedNotice, type R
 import { MemberIdleTracker } from './member-idle.ts'
 import type {
   AgentTeamAddMemberRequest,
+  AgentTeamCheckpointSpawnRequest,
   AgentTeamAddMemberResult,
   AgentTeamAgentMember,
   AgentTeamAgentMemberStatus,
@@ -1763,7 +1764,30 @@ export default class AgentTeam extends TypertRemoteService {
   /** Create a durable Member and atomically grant its declared initial Projects. */
   @Remote('addMember')
   async addMember(request: AgentTeamAddMemberRequest): Promise<AgentTeamAddMemberResult> {
+    return this.enqueueAddition(request.requestId, () => this.createMember(request))
+  }
+
+  /**
+   * The second way a Member is born: from a recorded Checkpoint and the manifest of what it actually received, with no
+   * inherited transcript. It shares the one creation path with `addMember` — same `agents.create` call, same `setup` —
+   * and differs only in what `setup` registers: a bounded context snapshot, never a seed.
+   */
+  @Remote('checkpointSpawn')
+  async checkpointSpawn(request: AgentTeamCheckpointSpawnRequest): Promise<AgentTeamAddMemberResult> {
     return this.enqueueAddition(request.requestId, async () => {
+      const recorded = await this.requireLedger().recordTaskManifest({
+        requestId: `${request.requestId}:manifest` as AgentTeamRequestId,
+        taskRef: request.taskRef,
+        actor: agentTeamHostActor(),
+        manifest: request.manifest,
+      })
+      if (!recorded.committed) throw new Error(`Inclusion Manifest '${request.manifest.manifestId}' was refused`)
+      return this.createMember(request, request.manifest)
+    })
+  }
+
+  private async createMember(request: AgentTeamAddMemberRequest, spawn?: AgentTeamInclusionManifest): Promise<AgentTeamAddMemberResult> {
+    return (async () => {
       const workspace = this.requireWorkspace(request.workspaceId)
       await this.assertModelRoute(request.model)
       // The pre-check is not a token: creation re-resolves the real route itself.
@@ -1800,9 +1824,10 @@ export default class AgentTeam extends TypertRemoteService {
       }
       const stored = result.value.member
       if (this.executionHandleOfMember(stored.memberId) === undefined) {
-        await this.activateMember(stored, workspace.path, undefined, undefined, fork === undefined
+        const spawnOption = spawn === undefined ? undefined : { spawn: { manifest: spawn } }
+        await this.activateMember(stored, workspace.path, undefined, undefined, spawnOption ?? (fork === undefined
           ? undefined
-          : { forkSeed: { seed: fork.seed, inheritedEventCount: SessionLogOffset(fork.throughSeq + 1) } })
+          : { forkSeed: { seed: fork.seed, inheritedEventCount: SessionLogOffset(fork.throughSeq + 1) } }))
       }
       // Creation seeds exactly the creation Workspace participation; attach it
       // here (like membersForClient) so the Client never synthesizes it.
@@ -1831,7 +1856,7 @@ export default class AgentTeam extends TypertRemoteService {
         sessions: this.memberSessionsOf(stored.memberId, workspaceIds),
         ...(inheritedPrefix === undefined ? {} : { inheritedPrefix }),
       })
-    })
+    })()
   }
 
   /**
@@ -4650,7 +4675,25 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  private async activateMember(member: AgentTeamAgentMember, knownWorkspacePath?: string, knownSessions?: ReadonlySet<SessionId>, forkedFrom?: SessionId, options?: { readonly deferNotify?: boolean; readonly address?: WorkspaceExecutionKey; readonly forkSeed?: { readonly seed: readonly SessionEvent[]; readonly inheritedEventCount: SessionLogOffset } }): Promise<void> {
+  /**
+   * Hand one spawned Member the manifest of what it received, as a context snapshot rather than a prompt section: the
+   * entries are material the Member was given, and a section would state them as instructions it must follow. It is
+   * registered only on the spawn path — an unconditional registration here would make every Member's prompt depend on
+   * a Task's manifest, which is the second global policy authority this card exists to refuse.
+   */
+  private installInclusionManifest(agentCtx: Context, manifest: AgentTeamInclusionManifest): void {
+    agentCtx.systemPrompt.context({
+      name: 'team:inclusion-manifest',
+      order: agentCtx.systemPrompt.getContextOrder('TEAM_IDENTITY') + 1,
+      text: manifest.entries.map((entry): string => entry.kind === 'artifact'
+        ? `- artifact ${entry.artifactId} (${entry.ref})`
+        : entry.kind === 'fact'
+          ? `- fact from ${entry.checkpointId}: ${entry.statement}`
+          : `- policy: ${entry.statement}`).join('\n'),
+    })
+  }
+
+  private async activateMember(member: AgentTeamAgentMember, knownWorkspacePath?: string, knownSessions?: ReadonlySet<SessionId>, forkedFrom?: SessionId, options?: { readonly deferNotify?: boolean; readonly address?: WorkspaceExecutionKey; readonly forkSeed?: { readonly seed: readonly SessionEvent[]; readonly inheritedEventCount: SessionLogOffset }; readonly spawn?: { readonly manifest: AgentTeamInclusionManifest } }): Promise<void> {
     // Fixed once, at the entry: every lease review and every cleanup below must ask
     // about the same address even after an await let the Member move on.
     const key = options?.address ?? { memberId: member.memberId, workspaceId: member.workspaceId }
@@ -4756,6 +4799,7 @@ export default class AgentTeam extends TypertRemoteService {
           if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its preset was mounting')
           toolPolicyScope = this.memberRuntime.applyMemberToolPolicy(agentCtx, member, key)
           this.validateMemberPreset(agentCtx)
+          if (options?.spawn !== undefined) this.installInclusionManifest(agentCtx, options.spawn.manifest)
         } catch (error) {
           // Tag composition failures with their own class: the activation
           // diagnostic routes preset-composition (install/runtime split)
