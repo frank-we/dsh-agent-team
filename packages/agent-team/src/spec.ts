@@ -689,7 +689,7 @@ const desiredProfileProjectionSchema = z.object({
 }).strict()
 
 /** Closed Agent Team operation union before occurrence stamping. */
-const checkpointSourceSchema = z.discriminatedUnion('kind', [
+export const checkpointSourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('operation'), operationId: operationIdSchema }).strict(),
   z.object({ kind: z.literal('message'), messageRef: z.string().regex(/^message:[^:]+$/) }).strict(),
   z.object({ kind: z.literal('thread'), threadRef: z.string().regex(/^thread:[^:]+$/) }).strict(),
