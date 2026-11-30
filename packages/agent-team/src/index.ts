@@ -1826,10 +1826,10 @@ export default class AgentTeam extends TypertRemoteService {
       const key = { memberId: request.memberId, workspaceId: request.workspaceId }
       const result = await this.requireLedger().suspendExecutionBinding({ ...request, actor: agentTeamHostActor() })
       if (result.committed) this.emitCommitted(result.value.receipt)
-      const handle = this.executionOwners.lookup(key)?.handle
+      const handle = this.executionHandleAt(key)
       if (handle !== undefined) {
         await this.disposeWithWakeGuard(handle)
-        this.executionOwners.removeExact(key, handle)
+        this.removeExecutionHandleExact(key, handle)
       }
       return this.executionAddressResult(request.memberId, result.value.receipt)
     })
@@ -2259,7 +2259,7 @@ export default class AgentTeam extends TypertRemoteService {
    * object, so deleting by Member would release the wrong Agent.
    */
   private removeExecutionHandleExact(key: WorkspaceExecutionKey, handle: AgentHandle): boolean {
-    if (this.executionHandleFor(key) !== handle) return false
+    if (this.executionHandleAt(key) !== handle) return false
     return this.executionOwners.removeExact(key, handle)
   }
 
