@@ -10,6 +10,7 @@ import type {
 } from '@contexera/dsh-agent-team/types'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamMemberRow } from './TeamMemberRow.tsx'
+import { memberExecutionView } from './memberExecution.ts'
 import { HUMAN_MEMBER_ID, memberHue } from './team-formatters.ts'
 import { useAvatarImage } from './avatar-image.ts'
 import { mintRequestId } from './requests.ts'
@@ -93,13 +94,13 @@ export function TeamProjectOwners({ project, members, ownerIds, addProjectOwner,
             <small>{t('projectOwnerHumanHint')}</small>
           </span>
         </div>
-        {owners.map(status => <TeamMemberRow key={status.member.memberId} status={status} t={t} action={action('Remove', status)} />)}
+        {owners.map(status => <TeamMemberRow key={status.member.memberId} status={status} presence={memberExecutionView(status, project.workspaceId)} t={t} action={action('Remove', status)} />)}
       </div>
       <span className={createCss.sectionLabel}>{t('projectOwnersAddable')}</span>
       {eligible.length === 0
         ? <p className={createCss.state}>{t('projectOwnersNoneEligible')}</p>
         : <div className={createCss.roster}>
-          {eligible.map(status => <TeamMemberRow key={status.member.memberId} status={status} t={t} action={action('Add', status)} />)}
+          {eligible.map(status => <TeamMemberRow key={status.member.memberId} status={status} presence={memberExecutionView(status, project.workspaceId)} t={t} action={action('Add', status)} />)}
         </div>}
       {error !== undefined && <p className={createCss.error} role="alert">{error}</p>}
     </div>

@@ -65,7 +65,10 @@ export function TeamAgentImport({ workspaceId, loadMembers, joinWorkspace, onJoi
     {loading && <p className={css.state} role="status">{t('loadingAgents')}</p>}
     {!loading && error === undefined && members.length === 0 && <p className={css.state}>{t('emptyImportAgents')}</p>}
     {!loading && members.length > 0 && <div className={css.roster}>
-      {members.map(status => <TeamMemberRow key={status.member.memberId} status={status} t={t} action={{
+      {/* The catalog read names no Workspace, and the rows it returns are by definition not in this one
+          (`!workspaceIds.includes(workspaceId)`), so this address holds no projection for them. The aggregate is the
+          only fact that exists here: an address-scoped read would draw every importable Member as unavailable. */}
+      {members.map(status => <TeamMemberRow key={status.member.memberId} status={status} presence={status} t={t} action={{
         label: pending === status.member.memberId ? t('importingAgent') : t('importAgent'),
         disabled: pending !== undefined,
         onSelect: () => { void join(status) },

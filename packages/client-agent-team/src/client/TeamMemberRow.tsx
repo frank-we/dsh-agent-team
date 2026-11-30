@@ -42,15 +42,21 @@ export function TeamMemberIdentity({ status, presence, name, className, note, t 
 }
 
 /** The action is the row's only chrome; a row without one collapses the trailing track, handing its width to the description. */
-export function TeamMemberRow({ status, action, error, className, t }: {
+export function TeamMemberRow({ status, presence, action, error, className, t }: {
   readonly status: AgentTeamClientMemberStatus
+  /**
+   * The presence facts of the address this row draws. Required, with no default: a default would silently restore the
+   * Member-wide aggregate for whichever surface forgets to pass one, which is the read this channel exists to stop. A
+   * surface with no address to speak from passes the aggregate itself and says why.
+   */
+  readonly presence: PresenceFacts
   readonly action?: TeamMemberAction | undefined
   readonly error?: string | undefined
   readonly className?: string | undefined
   readonly t: TeamSidebarProps['t']
 }) {
   return <div className={className === undefined ? css.row : `${css.row} ${className}`} data-team-member-row>
-    <TeamMemberIdentity status={status} t={t} />
+    <TeamMemberIdentity status={status} presence={presence} t={t} />
     {action !== undefined && <Button size="sm" variant="outline" className={css.action} disabled={action.disabled === true} {...(action.ariaLabel === undefined ? {} : { 'aria-label': action.ariaLabel })} onClick={action.onSelect}>{action.label}</Button>}
     {error !== undefined && <p className={css.error} role="alert">{error}</p>}
   </div>
