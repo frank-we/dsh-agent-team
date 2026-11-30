@@ -2347,10 +2347,10 @@ export default class AgentTeam extends TypertRemoteService {
     }
     const member = this.requireLedger().getMember(memberId)
     if (member === undefined || member.state !== 'enabled') return
-    const key = { memberId, workspaceId: member.workspaceId }
-    const live = this.executionHandleFor(key)
+    const key = address ?? { memberId, workspaceId: member.workspaceId }
+    const live = this.executionHandleAt(key)
     if (live !== undefined) await this.retireMemberGeneration(key, live, live.agent.id)
-    await this.activateMember(member)
+    await this.activateMember(member, undefined, undefined, undefined, { address: key })
   }
 
   private async archiveRetiredSession(sessionId: SessionId): Promise<void> {
@@ -4758,7 +4758,7 @@ export default class AgentTeam extends TypertRemoteService {
           // No captured-Agent fallback: a missing handle is not evidence that
           // the Agent this gate was installed for still lives, so the lease
           // reads the scope's own liveness beside it (§18.9/§18.11).
-          liveAgent: () => this.executionHandleFor(key)?.agent as Agent | undefined,
+          liveAgent: () => this.executionHandleAt(key)?.agent as Agent | undefined,
           scopeAlive: (agent: Agent) => {
             try {
               // A disposed fiber has its uid cleared and rejects every effect;
@@ -4814,7 +4814,7 @@ export default class AgentTeam extends TypertRemoteService {
             if (!this.diagnostics.clear(key, 'routePause')) return
             this.emitMemberPresenceChanged(member)
           },
-          retired: () => this.retiringAgents.has(agent) || this.executionHandleFor(key)?.agent !== agent,
+          retired: () => this.retiringAgents.has(agent) || this.executionHandleAt(key)?.agent !== agent,
         })
         // A fresh generation re-derives every admission fact from the session
         // log: a durable pause survives it (the fresh gate starts paused and
