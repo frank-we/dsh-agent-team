@@ -103,9 +103,4 @@ describe('Team Member provisioning reads the address instead of inventing a row'
     expect(within(row!).getByRole('img', { name: '可用' })).toBeTruthy()
     await b.runtime.dispose()
   })
-
-  // Behaviour, not evidence: when the Host records the Member only as it answers and the roster read is
-  // slow, the panel's re-read is coalesced with the sibling's pre-commit read, so the new Member can stay
-  // invisible until the next wake. A criterion cannot fix that; it is a separate card.
-  it.todo('draws the new Member within one wake when the Host answers slowly and records on answer')
 })

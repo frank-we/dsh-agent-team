@@ -243,6 +243,11 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         // a read lands. Refreshing first also keeps the diagnostic below from being cleared by refresh's
         // own `setError(undefined)`.
         await refresh()
+        // A read issued before the commit answers with the roster as it stood then, so this Member can still
+        // be missing here. Read again — once, no loop — and judge by the roster this panel just installed
+        // rather than by the result, which carries no projection for this address.
+        const createdId = result.value.status.member.memberId
+        if (!installedRoster.current.some(status => status.member.memberId === createdId)) await refresh()
         if (result.value.status.presence === 'unavailable') {
           setError(diagnosticText(result.value.status) || t('statusUnavailable'))
         } else {
