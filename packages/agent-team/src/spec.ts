@@ -556,6 +556,18 @@ const replacedBindingDataSchema = z.object({
   previousGeneration: bindingGenerationSchema,
 }).strict().refine(data => data.binding.generation === data.previousGeneration + 1, 'replacement must advance the generation by exactly one')
 
+const suspendedBindingDataSchema = z.object({
+  binding: replacedBindingSchema.extend({ state: z.literal('suspended') }),
+  previousSessionId: sessionIdSchema,
+  previousGeneration: bindingGenerationSchema,
+}).strict().refine(data => data.binding.currentSessionId === data.previousSessionId && data.binding.generation === data.previousGeneration, 'suspension must keep the Session and generation of the previous Binding')
+
+const resumedBindingDataSchema = z.object({
+  binding: replacedBindingSchema.extend({ state: z.literal('active') }),
+  previousSessionId: sessionIdSchema,
+  previousGeneration: bindingGenerationSchema,
+}).strict().refine(data => data.binding.currentSessionId === data.previousSessionId && data.binding.generation === data.previousGeneration, 'resume must keep the Session and generation of the suspended Binding')
+
 const retiredBindingDataSchema = z.object({
   binding: retiredBindingSchema,
   previousSessionId: sessionIdSchema,
@@ -751,6 +763,18 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-binding-retired'),
     data: retiredBindingDataSchema,
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-binding-suspended'),
+    data: suspendedBindingDataSchema,
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-binding-resumed'),
+    data: resumedBindingDataSchema,
   }).strict(),
   z.object({
     ...operationBase,

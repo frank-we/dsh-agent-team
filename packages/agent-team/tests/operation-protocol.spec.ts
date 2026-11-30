@@ -317,6 +317,28 @@ const memberBindingRetired: Op<'team/member-binding-retired'> = {
   },
 }
 
+const memberBindingSuspended: Op<'team/member-binding-suspended'> = {
+  ...opBase('operation:protocol-binding-suspended', 'request:protocol-member-binding-suspended', 50, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-suspended',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-next' as SessionId, generation: 2, state: 'suspended' },
+    previousSessionId: 'session:protocol-binding-next' as SessionId,
+    previousGeneration: 2,
+  },
+}
+
+const memberBindingResumed: Op<'team/member-binding-resumed'> = {
+  ...opBase('operation:protocol-binding-resumed', 'request:protocol-member-binding-resumed', 51, hostActor),
+  previousOperationId,
+  kind: 'team/member-binding-resumed',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-next' as SessionId, generation: 2, state: 'active' },
+    previousSessionId: 'session:protocol-binding-next' as SessionId,
+    previousGeneration: 2,
+  },
+}
+
 const memberBindingRecycled: Op<'team/member-binding-recycled'> = {
   ...opBase('operation:protocol-binding-recycled', 'request:protocol-member-binding-recycled', 49, hostActor),
   previousOperationId,
@@ -1758,6 +1780,62 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         workspaceId: memberBindingRetired.data.binding.workspaceId,
         expectedSessionId: memberBindingRetired.data.binding.currentSessionId,
         expectedGeneration: memberBindingRetired.data.previousGeneration - 1,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-suspended': {
+    stored: memberBindingSuspended,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.suspendExecutionBinding({
+          requestId: memberBindingSuspended.requestId,
+          actor: hostActor,
+          memberId: memberBindingSuspended.data.binding.memberId,
+          workspaceId: memberBindingSuspended.data.binding.workspaceId,
+          expectedSessionId: memberBindingSuspended.data.previousSessionId,
+          expectedGeneration: memberBindingSuspended.data.previousGeneration,
+        })
+        expect(out.value.binding, 'the suspension mapper answers with the stored record').toEqual(memberBindingSuspended.data.binding)
+        return out
+      },
+      changed: () => ledger.suspendExecutionBinding({
+        requestId: memberBindingSuspended.requestId,
+        actor: hostActor,
+        memberId: memberBindingSuspended.data.binding.memberId,
+        workspaceId: memberBindingSuspended.data.binding.workspaceId,
+        expectedSessionId: memberBindingSuspended.data.previousSessionId,
+        expectedGeneration: memberBindingSuspended.data.previousGeneration - 1,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-binding-resumed': {
+    stored: memberBindingResumed,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.resumeExecutionBinding({
+          requestId: memberBindingResumed.requestId,
+          actor: hostActor,
+          memberId: memberBindingResumed.data.binding.memberId,
+          workspaceId: memberBindingResumed.data.binding.workspaceId,
+          expectedSessionId: memberBindingResumed.data.previousSessionId,
+          expectedGeneration: memberBindingResumed.data.previousGeneration,
+        })
+        expect(out.value.binding, 'the resume mapper answers with the stored record').toEqual(memberBindingResumed.data.binding)
+        return out
+      },
+      changed: () => ledger.resumeExecutionBinding({
+        requestId: memberBindingResumed.requestId,
+        actor: hostActor,
+        memberId: memberBindingResumed.data.binding.memberId,
+        workspaceId: memberBindingResumed.data.binding.workspaceId,
+        expectedSessionId: memberBindingResumed.data.previousSessionId,
+        expectedGeneration: memberBindingResumed.data.previousGeneration - 1,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

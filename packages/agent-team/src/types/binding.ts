@@ -43,6 +43,15 @@ export interface AgentTeamAuthorizedRetireExecutionBindingRequest {
   readonly expectedGeneration: number
 }
 
+export interface AgentTeamAuthorizedSetExecutionBindingStateRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly actor: AgentTeamHostActor
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly expectedSessionId: SessionId
+  readonly expectedGeneration: number
+}
+
 export interface AgentTeamBindingTransitionResult {
   readonly receipt: AgentTeamOperationReceipt
   readonly binding: AgentTeamWorkspaceExecutionBinding

@@ -227,6 +227,7 @@ import type {
   AgentTeamSetHumanProfileRequest,
   AgentTeamSetHumanProfileResult,
   AgentTeamSetMemberStateRequest,
+  AgentTeamSetWorkspaceExecutionStateRequest,
   AgentTeamStatus,
   AgentTeamTask,
   AgentTeamTaskBoard,
@@ -1820,6 +1821,39 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
+  async suspendMemberAt(request: AgentTeamSetWorkspaceExecutionStateRequest): Promise<AgentTeamMemberResult> {
+    return this.enqueueLifecycle(request.memberId, async () => {
+      const key = { memberId: request.memberId, workspaceId: request.workspaceId }
+      const result = await this.requireLedger().suspendExecutionBinding({ ...request, actor: agentTeamHostActor() })
+      if (result.committed) this.emitCommitted(result.value.receipt)
+      const handle = this.executionHandleAt(key)
+      if (handle !== undefined) {
+        await this.disposeWithWakeGuard(handle)
+        this.removeExecutionHandleExact(key, handle)
+      }
+      return this.executionAddressResult(request.memberId, result.value.receipt)
+    })
+  }
+
+  async resumeMemberAt(request: AgentTeamSetWorkspaceExecutionStateRequest): Promise<AgentTeamMemberResult> {
+    return this.enqueueLifecycle(request.memberId, async () => {
+      const result = await this.requireLedger().resumeExecutionBinding({ ...request, actor: agentTeamHostActor() })
+      if (result.committed) this.emitCommitted(result.value.receipt)
+      this.invalidateMemberCoverage(request.memberId)
+      const member = this.requireLedger().getMember(request.memberId)
+      if (member !== undefined && member.workspaceId === request.workspaceId) {
+        await this.activateMember(member, undefined, new Set([result.value.binding.currentSessionId]))
+      }
+      return this.executionAddressResult(request.memberId, result.value.receipt)
+    })
+  }
+
+  private executionAddressResult(memberId: AgentTeamMemberId, receipt: AgentTeamOperationReceipt): AgentTeamMemberResult {
+    const member = this.requireLedger().getMember(memberId)
+    if (member === undefined) throw new Error(`Agent Member '${memberId}' disappeared during its address lifecycle change`)
+    return Object.freeze({ receipt, status: this.memberStatus(member) })
+  }
+
   async resumeMember(request: AgentTeamSetMemberStateRequest): Promise<AgentTeamMemberResult> {
     return this.enqueueLifecycle(request.memberId, async () => {
       const result = await this.requireLedger().resumeMember({ ...request, actor: agentTeamHumanActor() })
@@ -2225,7 +2259,7 @@ export default class AgentTeam extends TypertRemoteService {
    * object, so deleting by Member would release the wrong Agent.
    */
   private removeExecutionHandleExact(key: WorkspaceExecutionKey, handle: AgentHandle): boolean {
-    if (this.executionHandleFor(key) !== handle) return false
+    if (this.executionHandleAt(key) !== handle) return false
     return this.executionOwners.removeExact(key, handle)
   }
 

@@ -8,6 +8,7 @@ import type {
   AgentTeamProfileRevisionId,
 } from './profile.ts'
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
+import type { SessionId } from "@deepseek-ai/dsh-session"
 import type { Branded } from "@deepseek-ai/dsh-brand"
 import type { AgentTeamToolCatalogChangeScope } from './tool-catalog-contract.ts'
 import type {
@@ -162,6 +163,14 @@ export interface AgentTeamUpdateMemberRequest {
 export interface AgentTeamSetMemberStateRequest {
   readonly requestId: AgentTeamRequestId
   readonly memberId: AgentTeamMemberId
+}
+
+export interface AgentTeamSetWorkspaceExecutionStateRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+  readonly expectedSessionId: SessionId
+  readonly expectedGeneration: number
 }
 
 /** Human intent to archive one Agent Member: hidden everywhere, data kept. */

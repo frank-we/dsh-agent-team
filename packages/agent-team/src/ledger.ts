@@ -97,6 +97,8 @@ import type {
   AgentTeamMemberBindingCreatedOperation,
   AgentTeamMemberBindingReplacedOperation,
   AgentTeamMemberBindingRetiredOperation,
+  AgentTeamMemberBindingSuspendedOperation,
+  AgentTeamMemberBindingResumedOperation,
   AgentTeamMemberBindingRecycledOperation,
   AgentTeamMemberWorkspaceLeftOperation,
   AgentTeamMessage,
@@ -242,6 +244,7 @@ import type {
   AgentTeamAuthorizedReplaceExecutionBindingRequest,
   AgentTeamAuthorizedRecycleExecutionBindingRequest,
   AgentTeamAuthorizedRetireExecutionBindingRequest,
+  AgentTeamAuthorizedSetExecutionBindingStateRequest,
   AgentTeamBindingTransitionResult,
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
@@ -2535,6 +2538,49 @@ export class AgentTeamLedger {
     })
   }
 
+  suspendExecutionBinding(request: AgentTeamAuthorizedSetExecutionBindingStateRequest): Promise<AgentTeamLedgerResult<AgentTeamBindingTransitionResult>> {
+    return this.setExecutionBindingState(request, 'suspended')
+  }
+
+  resumeExecutionBinding(request: AgentTeamAuthorizedSetExecutionBindingStateRequest): Promise<AgentTeamLedgerResult<AgentTeamBindingTransitionResult>> {
+    return this.setExecutionBindingState(request, 'active')
+  }
+
+  private setExecutionBindingState(
+    request: AgentTeamAuthorizedSetExecutionBindingStateRequest,
+    state: 'active' | 'suspended',
+  ): Promise<AgentTeamLedgerResult<AgentTeamBindingTransitionResult>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameExecutionBindingState(existing, request, state)
+        return this.resolved(this.bindingTransitionResult(existing))
+      }
+      if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Member Binding lifecycle requires Host authority')
+      const member = this.requireMember(request.memberId)
+      if (member.state === 'archived') throw new Error(`Agent Member '${member.memberId}' is archived: no address of it can change lifecycle state`)
+      const held = this.state.executionBindings.get(bindingKey(member.memberId, request.workspaceId))
+      if (held === undefined) throw new Error(`Agent Member '${member.memberId}' has no Binding in Workspace '${request.workspaceId}' to ${state === 'suspended' ? 'suspend' : 'resume'}`)
+      const wanted = state === 'suspended' ? 'active' : 'suspended'
+      if (held.state !== wanted) throw new Error(`Agent Member '${member.memberId}' holds a ${held.state} Binding in Workspace '${request.workspaceId}', not a ${wanted} one`)
+      if (held.currentSessionId !== request.expectedSessionId || held.generation !== request.expectedGeneration) throw new Error(`Agent Member '${member.memberId}' holds a different Binding in Workspace '${request.workspaceId}' than the one this request expects`)
+      const operation: AgentTeamMemberBindingSuspendedOperation | AgentTeamMemberBindingResumedOperation = Object.freeze({
+        ...this.operationBase(request, this.nextSequence()),
+        kind: state === 'suspended' ? 'team/member-binding-suspended' : 'team/member-binding-resumed',
+        data: Object.freeze({
+          binding: Object.freeze({
+            memberId: member.memberId, workspaceId: request.workspaceId,
+            currentSessionId: held.currentSessionId, generation: held.generation, state,
+          }),
+          previousSessionId: held.currentSessionId, previousGeneration: held.generation,
+        }),
+      } as AgentTeamMemberBindingSuspendedOperation | AgentTeamMemberBindingResumedOperation)
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.bindingTransitionResult(operation))
+    })
+  }
+
   retireExecutionBinding(request: AgentTeamAuthorizedRetireExecutionBindingRequest): Promise<AgentTeamLedgerResult<AgentTeamBindingTransitionResult>> {
     return this.enqueue(async () => {
       const existing = this.state.byRequest.get(request.requestId)
@@ -4637,6 +4683,8 @@ export class AgentTeamLedger {
       case 'team/member-binding-created':
       case 'team/member-binding-replaced':
       case 'team/member-binding-retired':
+      case 'team/member-binding-suspended':
+      case 'team/member-binding-resumed':
         return [{ kind: 'workspace', workspaceId: operation.data.binding.workspaceId }]
       case 'team/member-workspace-left':
         return this.withReleasedActivityScopes(
@@ -4853,6 +4901,8 @@ export class AgentTeamLedger {
       case 'team/member-binding-replaced':
       case 'team/member-binding-retired':
       case 'team/member-binding-recycled':
+      case 'team/member-binding-suspended':
+      case 'team/member-binding-resumed':
       case 'team/member-management-granted':
       case 'team/member-management-revoked':
       case 'team/member-managed-model-updated':
@@ -5854,6 +5904,20 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/member-binding-suspended' || operation.kind === 'team/member-binding-resumed') {
+      const { binding, previousSessionId, previousGeneration } = operation.data
+      if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Binding lifecycle authority')
+      const prior = projection.executionBindings.get(bindingKey(binding.memberId, binding.workspaceId))
+      const wanted = operation.kind === 'team/member-binding-suspended' ? 'active' : 'suspended'
+      // A suspension that moved Session or generation would resume into a generation nobody asked for.
+      if (!projection.members.has(binding.memberId) || prior === undefined || prior.state !== wanted
+        || prior.currentSessionId !== previousSessionId || prior.generation !== previousGeneration
+        || binding.generation !== previousGeneration || binding.currentSessionId !== previousSessionId
+        || binding.state === 'retired') {
+        throw new Error('invalid Member Binding lifecycle state')
+      }
+      return
+    }
     if (operation.kind === 'team/agent-profile-created' || operation.kind === 'team/agent-profile-revised') {
       const { profile, revision } = operation.data
       if (operation.actor.kind !== 'human') throw new Error('invalid Agent Profile authoring authority')
@@ -6578,6 +6642,11 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-binding-created') {
+      const { binding } = operation.data
+      target.executionBindings.set(bindingKey(binding.memberId, binding.workspaceId), binding)
+      return
+    }
+    if (operation.kind === 'team/member-binding-suspended' || operation.kind === 'team/member-binding-resumed') {
       const { binding } = operation.data
       target.executionBindings.set(bindingKey(binding.memberId, binding.workspaceId), binding)
       return
@@ -8796,6 +8865,14 @@ export class AgentTeamLedger {
       || operation.data.binding.generation !== request.expectedGeneration) this.throwRequestCollision(request.requestId)
   }
 
+  private assertSameExecutionBindingState(operation: AgentTeamOperation, request: AgentTeamAuthorizedSetExecutionBindingStateRequest, state: 'active' | 'suspended'): asserts operation is AgentTeamMemberBindingSuspendedOperation | AgentTeamMemberBindingResumedOperation {
+    const kind = state === 'suspended' ? 'team/member-binding-suspended' : 'team/member-binding-resumed'
+    if (operation.kind !== kind || !this.sameActor(operation.actor, request.actor)
+      || operation.data.binding.memberId !== request.memberId || operation.data.binding.workspaceId !== request.workspaceId
+      || operation.data.binding.currentSessionId !== request.expectedSessionId
+      || operation.data.binding.generation !== request.expectedGeneration) this.throwRequestCollision(request.requestId)
+  }
+
   private assertSameProjectArchival(operation: AgentTeamOperation, request: AgentTeamAuthorizedArchiveProjectRequest): asserts operation is AgentTeamProjectArchivedOperation {
     if (operation.kind !== 'team/project-archived' || !this.sameActor(operation.actor, request.actor)
       || operation.data.workspaceId !== request.workspaceId || operation.data.project.projectRef !== request.projectRef) this.throwRequestCollision(request.requestId)
@@ -9036,7 +9113,7 @@ export class AgentTeamLedger {
     return Object.freeze({ receipt: this.receipt(operation), binding: operation.data.binding })
   }
 
-  private bindingTransitionResult(operation: AgentTeamMemberBindingReplacedOperation | AgentTeamMemberBindingRetiredOperation | AgentTeamMemberBindingRecycledOperation): AgentTeamBindingTransitionResult {
+  private bindingTransitionResult(operation: AgentTeamMemberBindingReplacedOperation | AgentTeamMemberBindingRetiredOperation | AgentTeamMemberBindingRecycledOperation | AgentTeamMemberBindingSuspendedOperation | AgentTeamMemberBindingResumedOperation): AgentTeamBindingTransitionResult {
     return Object.freeze({ receipt: this.receipt(operation), binding: operation.data.binding })
   }
 
