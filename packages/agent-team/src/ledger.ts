@@ -2557,13 +2557,13 @@ export class AgentTeamLedger {
   recordTaskAttempt(request: AgentTeamAuthorizedRecordTaskAttemptRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
       if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
+      const attempt = this.assertTaskContextPayload(taskAttemptSchema, request.attempt) as unknown as AgentTeamAttempt
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
-        this.assertSameTaskContextRequest(existing, request)
+        this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, attempt })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
-      const attempt = this.assertTaskContextPayload(taskAttemptSchema, request.attempt) as unknown as AgentTeamAttempt
       const held = this.state.taskContexts.get(task.taskRef)
       if (held?.attempts.some(entry => entry.attemptId === attempt.attemptId) === true) throw new Error(`Attempt '${attempt.attemptId}' is already recorded on this Task`)
       if (held?.checkpoints.some(entry => entry.checkpointId === attempt.checkpointId) !== true) throw new Error(`Attempt '${attempt.attemptId}' names Checkpoint '${attempt.checkpointId}', which this Task does not hold`)
@@ -2575,6 +2575,7 @@ export class AgentTeamLedger {
       } else {
         const refused = held?.rejections.reduce((highest, entry) => Math.max(highest, entry.candidateRevision), 0) ?? 0
         if (attempt.candidateRevision !== refused + 1) throw new Error(`Attempt '${attempt.attemptId}' targets candidate revision ${attempt.candidateRevision}, but the revision after the last rejection is ${refused + 1}`)
+        if (refused >= 1 && attempt.kind !== 'repair') throw new Error(`Attempt '${attempt.attemptId}' advances candidate revision ${attempt.candidateRevision} after a rejection, so its kind must be repair`)
         if (attempt.kind === 'repair' && held?.rejections.some(entry => entry.candidateRevision === refused) !== true) {
           throw new Error(`Attempt '${attempt.attemptId}' is a repair, but repair needs a rejection of candidate revision ${refused}`)
         }
@@ -2596,14 +2597,14 @@ export class AgentTeamLedger {
   recordTaskArtifact(request: AgentTeamAuthorizedRecordTaskArtifactRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
       if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
+      const artifact = this.assertTaskContextPayload(taskArtifactSchema, request.artifact) as unknown as AgentTeamArtifact
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
-        this.assertSameTaskContextRequest(existing, request)
+        this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, artifact })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
       const task = this.requireContextTask(request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
-      const artifact = this.assertTaskContextPayload(taskArtifactSchema, request.artifact) as unknown as AgentTeamArtifact
       const attempt = held?.attempts.find(entry => entry.attemptId === artifact.attemptId)
       if (attempt === undefined) throw new Error(`Artifact '${request.artifact.artifactId}' names Attempt '${request.artifact.attemptId}', which this Task does not hold`)
       if (artifact.candidateRevision !== attempt.candidateRevision) throw new Error(`Artifact '${artifact.artifactId}' must belong to candidate revision ${attempt.candidateRevision}`)

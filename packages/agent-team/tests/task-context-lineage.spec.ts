@@ -134,6 +134,9 @@ describe('Task Context lineage', () => {
       await expect(ledger.recordTaskAttempt({ requestId: requestId('implementation-again'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { attemptId: 'attempt:implementation-again', kind: 'implementation', candidateRevision: 1 }) }))
         .rejects.toThrow(/the revision after the last rejection is 2/)
+      await expect(ledger.recordTaskAttempt({ requestId: requestId('implementation-advance'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { attemptId: 'attempt:implementation-advance', kind: 'implementation', candidateRevision: 2 }) }))
+        .rejects.toThrow(/so its kind must be repair/)
       await expect(ledger.recordTaskAttempt({ requestId: requestId('repair-jump'), taskRef, actor: host,
         attempt: attempt('checkpoint:1', { attemptId: 'attempt:repair-jump', kind: 'repair', candidateRevision: 5 }) }))
         .rejects.toThrow(/the revision after the last rejection is 2/)
@@ -274,6 +277,26 @@ describe('Task Context lineage', () => {
       expect(ledger.taskContext(taskRef)?.checkpoints[0]?.facts[0]?.statement).toBe('a padded statement')
       const replay = await ledger.recordTaskCheckpoint({ requestId: requestId('padded'), taskRef, actor: host, checkpoint: padded })
       expect(replay.committed).toBe(false)
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('reports the shape of an illegal attempt or artifact replay, not a payload difference', async () => {
+    const { test, ledger, taskRef, threadRef } = await boot()
+    try {
+      committed(await ledger.recordTaskCheckpoint({ requestId: requestId('shape-r'), taskRef, actor: host, checkpoint: checkpoint(taskRef, 1, threadRef) }))
+      committed(await ledger.recordTaskAttempt({ requestId: requestId('attempt-r'), taskRef, actor: host, attempt: attempt('checkpoint:1') }))
+      await expect(ledger.recordTaskAttempt({ requestId: requestId('attempt-r'), taskRef, actor: host,
+        attempt: attempt('checkpoint:1', { memberId: 'not-a-member' as never }) }))
+        .rejects.toThrow(/payload\.memberId is not a recordable shape/)
+      await expect(ledger.recordTaskArtifact({ requestId: requestId('artifact-r'), taskRef, actor: host,
+        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: 'diff:1' } }))
+        .resolves.toBeDefined()
+      await expect(ledger.recordTaskArtifact({ requestId: requestId('artifact-r'), taskRef, actor: host,
+        artifact: { artifactId: 'artifact:1', attemptId: 'attempt:checkpoint:1', candidateRevision: 1, kind: 'diff', ref: '' } }))
+        .rejects.toThrow(/payload\.ref is not a recordable shape/)
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
