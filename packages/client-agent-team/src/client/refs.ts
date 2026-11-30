@@ -282,9 +282,9 @@ export const rosterProjectName = (
   uniqueByPrefix(projects.filter(project => project.state === 'active'), project => project.projectRef, projectRef)?.name
 
 /**
- * The per-Workspace Sessions of one roster row, flattened for content keys. A memo keyed on roster content must include
- * this: `member.sessionId` names one Session only, so a Session starting in another Workspace would leave the key
- * unchanged and the cached lookup would keep answering from the state before it existed.
+ * The per-Workspace Sessions of one roster row, flattened for content keys. The list carries every address the Member
+ * participates in, so a caller that draws one address narrows it first (`rosterAddressKey`): `member.sessionId` names the
+ * origin Session only and cannot speak for the address a row is read from.
  */
 export const rosterSessionKey = (status: AgentTeamClientMemberStatus): string => {
   const sessions = status.sessions.map(session => `${session.workspaceId}:${session.sessionId ?? ''}:${session.state}:${session.started}`).join('|')
@@ -295,6 +295,19 @@ export const rosterSessionKey = (status: AgentTeamClientMemberStatus): string =>
     : `#${status.execution.workspaceId}:${status.execution.availability}:${status.execution.presence}:${status.execution.diagnostic?.class ?? ''}`
   return sessions + execution
 }
+
+/**
+ * The content key of one roster row as the page at `workspaceId` draws it. A Member's `sessions` list is the whole
+ * roster of addresses it participates in, so a row keyed on the list moves when another address replaces its Session and
+ * the page re-renders for a fact it does not show. The reading address's Session is the row's own fact; the Member-wide
+ * `availability` aggregates the origin address's runtime and is likewise not this address's answer, so the lifecycle
+ * state stands in for it. Both narrowed inputs are the ones `rosterMember` actually reads at this address.
+ */
+export const rosterAddressKey = (status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId): string =>
+  `${status.member.memberId}=${status.member.handle}=${status.member.state}=${rosterSessionKey({
+    ...status,
+    sessions: status.sessions.filter(session => session.workspaceId === workspaceId),
+  })}`
 
 /**
  * Undefined when nobody on the roster answers to it. The Human resolves to a handle with no session, never a link.

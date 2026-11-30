@@ -19,7 +19,7 @@ import { TeamStateDot } from './TeamStateDot.tsx'
 import { BoardCardFoot } from './BoardCardFoot.tsx'
 import { hostTaskRefLookup, jumpToTaskThread } from './refs.ts'
 import { hostThreadRefLookup, jumpToThread, resolvedThreadDestination } from './refs.ts'
-import { rosterProjectName, rosterMember, rosterSessionKey } from './refs.ts'
+import { rosterAddressKey, rosterProjectName, rosterMember } from './refs.ts'
 import projectCss from './project.module.css'
 import css from './conversation.module.css'
 
@@ -190,9 +190,9 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   // Keyed on roster content, not array identity, so memoized rows survive change bursts that leave the roster untouched.
   const rosterKey = useMemo(() => [
     (view?.projects ?? []).map(project => `${project.projectRef}=${project.name}=${project.state}`).join(','),
-    members.map(status => `${status.member.memberId}=${status.member.handle}=${status.member.sessionId}=${status.availability}=${rosterSessionKey(status)}`).join(','),
+    members.map(status => rosterAddressKey(status, workspaceId)).join(','),
     view?.humanMemberId ?? '',
-  ].join(';'), [view, members])
+  ].join(';'), [view, members, workspaceId])
   const projectNameOf = useMemo(() => {
     const projects = view?.projects ?? []
     return (ref: AgentTeamProjectRef): string | undefined => rosterProjectName(projects, ref)

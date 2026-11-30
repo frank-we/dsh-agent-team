@@ -30,7 +30,7 @@ import { cachedResolvedMessageRef, useResolvedMessageRefVersion } from './refs.t
 import { factKey, firstUnreadMention, mergeFacts, messageFact, stableMentionNames, type ThreadFactKey } from './thread-facts.ts'
 import { hostTaskRefLookup, jumpToTaskThread } from './refs.ts'
 import { hostThreadRefLookup, jumpToThread, resolvedThreadDestination } from './refs.ts'
-import { rosterProjectName, rosterMember, rosterSessionKey } from './refs.ts'
+import { rosterAddressKey, rosterProjectName, rosterMember } from './refs.ts'
 import css from './conversation.module.css'
 import threadCss from './thread.module.css'
 
@@ -275,9 +275,9 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   // Keyed on roster content, not array identity, so memoized rows survive change bursts that leave the roster untouched.
   const rosterKey = useMemo(() => [
     (projectView?.projects ?? []).map(project => `${project.projectRef}=${project.name}=${project.state}`).join(','),
-    members.map(status => `${status.member.memberId}=${status.member.handle}=${status.member.sessionId}=${status.availability}=${rosterSessionKey(status)}`).join(','),
+    members.map(status => rosterAddressKey(status, workspaceId)).join(','),
     projectView?.humanMemberId ?? '',
-  ].join(';'), [projectView, members])
+  ].join(';'), [projectView, members, workspaceId])
   const projectNameOf = useMemo(() => {
     const projects = projectView?.projects ?? []
     return (ref: AgentTeamProjectRef): string | undefined => rosterProjectName(projects, ref)

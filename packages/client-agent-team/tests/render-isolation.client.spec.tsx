@@ -179,3 +179,49 @@ describe('Thread page render isolation', () => {
     expect(arrivals).toHaveLength(2)
   })
 })
+
+describe('Thread page roster key scope', () => {
+  it('re-renders no row when only the origin aggregate moves', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seededMessages: seed(10) })
+    await openThread(b)
+    const row = b.status('member:builder', 'w1', 'builder', 'available')
+    b.members.mockImplementation(async () => ({ ok: true, value: [row] }))
+    b.publishPresence()
+    await settle(b)
+    reset()
+    const before = counts(b)
+    b.members.mockImplementation(async () => ({ ok: true, value: [{ ...row, availability: 'unavailable' }] }))
+    b.publishPresence()
+    await settle(b)
+    const moved = delta(before, counts(b))
+    expect(moved.members).toBeGreaterThan(0)
+    expect(moved.rows).toBe(0)
+    await b.runtime.dispose()
+  })
+
+  it('re-renders no row when another address replaces its Session', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seededMessages: seed(10) })
+    await openThread(b)
+    const row = b.status('member:builder', 'w1', 'builder', 'available')
+    const elsewhere = {
+      ...row,
+      workspaceIds: ['w2', 'w1'],
+      sessions: [{ workspaceId: 'w2', sessionId: 'session:builder-a1', state: 'active' as const, started: true }],
+    }
+    b.members.mockImplementation(async () => ({ ok: true, value: [elsewhere] }))
+    b.publishPresence()
+    await settle(b)
+    reset()
+    const before = counts(b)
+    b.members.mockImplementation(async () => ({ ok: true, value: [{
+      ...elsewhere,
+      sessions: [{ workspaceId: 'w2', sessionId: 'session:builder-a2', state: 'active' as const, started: true }],
+    }] }))
+    b.publishPresence()
+    await settle(b)
+    const moved = delta(before, counts(b))
+    expect(moved.members).toBeGreaterThan(0)
+    expect(moved.rows).toBe(0)
+    await b.runtime.dispose()
+  })
+})
