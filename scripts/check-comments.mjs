@@ -480,11 +480,22 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // `scripts/e2e/team-journey.e2e.ts`. That work belongs to its own change, not this one;
 // recording the debt here is not paying it. Counting, traversal, exclusions and citation
 // rules are unchanged.
+// 2026-11-30 (Checkpoint Spawn): one new concept — a Member born from a recorded Checkpoint plus the manifest of
+// what it received — states four constraints its code cannot. That the manifest is material the Member was handed
+// rather than instructions it must follow is why it registers as context and not as a prompt section; that the
+// registration happens only on the spawn branch is what keeps one Task's manifest out of every other Member's prompt;
+// that the spawn shares the single `agents.create` call is what stops a second creation path existing; and that the
+// manifest is bounded twice — by entry count and by serialized size — is what stops it becoming a transcript under a
+// new name. `packages/agent-team/src` re-measures at 6200; no one-to-one restatement of code was found. This entry
+// also re-measures `scripts` at 4365 for the same reason every earlier raise gives: the row that records a raise is
+// itself a comment in this file. The zero-slack debt the previous entry named is unchanged and still belongs to
+// condensing `scripts/e2e/team-journey.e2e.ts`, not to this change. Counting, traversal, exclusions and citation
+// rules are unchanged.
 const COMMENT_BUDGETS = {
-  'packages/agent-team/src': 6176,
+  'packages/agent-team/src': 6200,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4354,
+  'scripts': 4365,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'

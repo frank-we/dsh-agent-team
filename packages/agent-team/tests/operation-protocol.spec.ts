@@ -397,6 +397,23 @@ const taskArtifactRecorded: Op<'team/task-artifact-recorded'> = {
   },
 }
 
+const taskManifestRecorded: Op<'team/task-manifest-recorded'> = {
+  ...opBase('operation:protocol-manifest', 'request:protocol-manifest', 94),
+  previousOperationId,
+  kind: 'team/task-manifest-recorded',
+  data: {
+    taskRef: 'task:protocol-1' as AgentTeamTaskRef,
+    manifest: {
+      manifestId: 'manifest:protocol-1',
+      entries: [
+        { kind: 'fact', checkpointId: 'checkpoint:protocol-1', statement: 'the Task started from a Thread' },
+        { kind: 'artifact', artifactId: 'artifact:protocol-1', ref: 'diff:protocol-1' },
+        { kind: 'policy', statement: 'a spawned Member receives material, never instructions' },
+      ],
+    },
+  },
+}
+
 const taskRejectionRecorded: Op<'team/task-rejection-recorded'> = {
   ...opBase('operation:protocol-rejection', 'request:protocol-rejection', 93),
   previousOperationId,
@@ -1759,6 +1776,13 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
   },
   'team/task-rejection-recorded': {
     stored: taskRejectionRecorded,
+    legacyShapes: [],
+    retry: { replayOnly: 'this slice records Task Context facts through the ledger only; no Host request path yet' },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'no-op', inbox: 'none' },
+  },
+  'team/task-manifest-recorded': {
+    stored: taskManifestRecorded,
     legacyShapes: [],
     retry: { replayOnly: 'this slice records Task Context facts through the ledger only; no Host request path yet' },
     legacy: { normalize: 'none', repair: 'none' },

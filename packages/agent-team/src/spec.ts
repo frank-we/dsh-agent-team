@@ -696,6 +696,23 @@ export const checkpointSourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('file'), path: z.string().min(1) }).strict(),
 ])
 
+/** The serialized-size ceiling one manifest may reach; a larger one is refused by name, not truncated. */
+export const INCLUSION_MANIFEST_MAX_ENTRIES = 32
+
+/** The serialized-size ceiling one manifest's entries may reach; over it the record is refused by name. */
+export const INCLUSION_MANIFEST_MAX_CHARS = 16384
+
+export const inclusionEntrySchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('fact'), checkpointId: z.string().min(1), statement: z.string().trim().min(1) }).strict(),
+  z.object({ kind: z.literal('artifact'), artifactId: z.string().min(1), ref: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('policy'), statement: z.string().trim().min(1) }).strict(),
+])
+
+export const inclusionManifestSchema = z.object({
+  manifestId: z.string().min(1),
+  entries: z.array(inclusionEntrySchema).min(1).max(INCLUSION_MANIFEST_MAX_ENTRIES),
+}).strict()
+
 export const taskCheckpointSchema = z.object({
   checkpointId: z.string().min(1),
   revision: z.number().int().positive(),
@@ -1305,6 +1322,12 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/task-rejection-recorded'),
     data: z.object({ taskRef: taskRefSchema, rejection: taskRejectionSchema }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/task-manifest-recorded'),
+    data: z.object({ taskRef: taskRefSchema, manifest: inclusionManifestSchema }).strict(),
   }).strict(),
 ])
 
