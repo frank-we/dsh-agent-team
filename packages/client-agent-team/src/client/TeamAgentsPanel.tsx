@@ -234,15 +234,15 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
     try {
       const result = await addMember(request)
       if (result.ok) {
-        const committed = { ...result.value.status, workspaceIds: result.value.workspaceIds, sessions: result.value.sessions }
-        setMembers(current => {
-          const retained = current.filter(status => status.member.memberId !== committed.member.memberId)
-          return committed.member.state === 'inactive' || committed.member.state === 'archived' ? retained : [...retained, committed]
-        })
         setHandle('')
         setDescription('')
         setModel(undefined)
         setFormOpen(false)
+        // Read the roster back instead of drawing the result: `AgentTeamAgentMemberStatus` carries no
+        // `execution`, so a row built from it has no projection here and would read "unavailable" until
+        // a read lands. Refreshing first also keeps the diagnostic below from being cleared by refresh's
+        // own `setError(undefined)`.
+        await refresh()
         if (result.value.status.presence === 'unavailable') {
           setError(diagnosticText(result.value.status) || t('statusUnavailable'))
         } else {
