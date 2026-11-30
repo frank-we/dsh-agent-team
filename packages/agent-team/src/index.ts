@@ -23,7 +23,7 @@ import type {} from '@deepseek-ai/dsh-app-boot'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
-import { Session, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { buildForkSeed, Session, SessionId, SessionLogOffset, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
@@ -46,6 +46,8 @@ import type {
   AgentTeamSubmitMemberProfileResult,
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
+import { inheritedPrefixOfSession } from './inherited-prefix.ts'
+import type { AgentTeamInheritedPrefix } from './types/task-context.ts'
 import { ProfileApplications, captureFrom, profileInstallerFrom, type AgentTeamProfileInstaller } from './profile/profile-application.ts'
 import type { AgentTeamProfileExecutionCapture } from './types/profile-application.ts'
 import { resolveEffectiveProfile } from './profile/effective-profile.ts'
@@ -1735,6 +1737,29 @@ export default class AgentTeam extends TypertRemoteService {
     return result.value
   }
 
+  private async assertForkedPrefix(created: AgentHandle, throughSeq: number, memberId: AgentTeamMemberId): Promise<AgentTeamInheritedPrefix> {
+    const read = await this.sessionReader.read(created.agent.session.id)
+    if (!read.ok) throw new Error(`Agent Member '${memberId}' forked but its new Session cannot be read back: ${read.failure.kind}: ${read.failure.detail}`)
+    const inherited = inheritedPrefixOfSession(read.inspection.inheritedEventCount)
+    const marker = read.inspection.events[throughSeq + 1]
+    const marked = marker?.type === 'session/end-seed' && (marker.data as { inherited?: unknown }).inherited === true
+    if (Number(inherited.throughSeq) !== throughSeq || !marked) {
+      throw new Error(`Agent Member '${memberId}' forked to ${throughSeq} but its stored Session inherited ${inherited.throughSeq} with ${marker?.type ?? 'no event'} at ${throughSeq + 1}`)
+    }
+    return inherited
+  }
+
+  private async forkSeedOf(fork: { readonly sourceSessionId: SessionId; readonly throughSeq: number }): Promise<{ readonly seed: readonly SessionEvent[]; readonly throughSeq: number }> {
+    const read = await this.sessionReader.read(fork.sourceSessionId)
+    if (!read.ok) throw new Error(`the fork source Session '${fork.sourceSessionId}' cannot be read: ${read.failure.kind}: ${read.failure.detail}`)
+    const events = read.inspection.events
+    if (events.length === 0) throw new Error(`the fork source Session '${fork.sourceSessionId}' holds no events, so it has no prefix to inherit`)
+    if (!Number.isSafeInteger(fork.throughSeq) || fork.throughSeq < 0 || fork.throughSeq >= events.length) {
+      throw new Error(`the fork boundary ${fork.throughSeq} is outside the ${events.length} events of Session '${fork.sourceSessionId}'`)
+    }
+    return { seed: buildForkSeed(events, SessionSeq(fork.throughSeq)), throughSeq: fork.throughSeq }
+  }
+
   /** Create a durable Member and atomically grant its declared initial Projects. */
   @Remote('addMember')
   async addMember(request: AgentTeamAddMemberRequest): Promise<AgentTeamAddMemberResult> {
@@ -1748,6 +1773,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (!resolvedCreation.ok && this.ctx.get('llm') !== undefined) {
         throw new Error(`the model route '${creationRoute.provider}/${creationRoute.model}' cannot be resolved: ${resolvedCreation.detail}`)
       }
+      const fork = request.fork === undefined ? undefined : await this.forkSeedOf(request.fork)
       const memberId = `member:${randomUUID()}` as AgentTeamMemberId
       const member: AgentTeamAgentMember = Object.freeze({
         memberId,
@@ -1773,13 +1799,37 @@ export default class AgentTeam extends TypertRemoteService {
         this.optionalTools.adoptBaselineFacts(member.memberId, baseline.facts)
       }
       const stored = result.value.member
-      if (this.executionHandleOfMember(stored.memberId) === undefined) await this.activateMember(stored, workspace.path)
+      if (this.executionHandleOfMember(stored.memberId) === undefined) {
+        await this.activateMember(stored, workspace.path, undefined, undefined, fork === undefined
+          ? undefined
+          : { forkSeed: { seed: fork.seed, inheritedEventCount: SessionLogOffset(fork.throughSeq + 1) } })
+      }
       // Creation seeds exactly the creation Workspace participation; attach it
       // here (like membersForClient) so the Client never synthesizes it.
       const workspaceIds = ledger.workspacesOf(stored.memberId)
+      const forkedSession = fork === undefined ? undefined : this.executionHandleOfMember(stored.memberId)
+      const inheritedPrefix = forkedSession === undefined ? undefined : await this.assertForkedPrefix(forkedSession, fork!.throughSeq, stored.memberId)
+      if (inheritedPrefix !== undefined && request.attempt !== undefined) {
+        const recorded = await ledger.recordTaskAttempt({
+          requestId: `${request.requestId}:attempt` as typeof request.requestId,
+          taskRef: request.attempt.taskRef,
+          actor: agentTeamHostActor(),
+          attempt: {
+            attemptId: `attempt:${randomUUID()}`,
+            checkpointId: request.attempt.checkpointId,
+            profileRevisionId: request.attempt.profileRevisionId,
+            memberId: stored.memberId,
+            kind: request.attempt.kind,
+            candidateRevision: request.attempt.candidateRevision,
+            inheritedPrefix,
+            status: 'running',
+          },
+        })
+      }
       return Object.freeze({
         receipt: result.value.receipt, status: this.memberStatus(stored), workspaceIds,
         sessions: this.memberSessionsOf(stored.memberId, workspaceIds),
+        ...(inheritedPrefix === undefined ? {} : { inheritedPrefix }),
       })
     })
   }
@@ -4600,7 +4650,7 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  private async activateMember(member: AgentTeamAgentMember, knownWorkspacePath?: string, knownSessions?: ReadonlySet<SessionId>, forkedFrom?: SessionId, options?: { readonly deferNotify?: boolean; readonly address?: WorkspaceExecutionKey }): Promise<void> {
+  private async activateMember(member: AgentTeamAgentMember, knownWorkspacePath?: string, knownSessions?: ReadonlySet<SessionId>, forkedFrom?: SessionId, options?: { readonly deferNotify?: boolean; readonly address?: WorkspaceExecutionKey; readonly forkSeed?: { readonly seed: readonly SessionEvent[]; readonly inheritedEventCount: SessionLogOffset } }): Promise<void> {
     // Fixed once, at the entry: every lease review and every cleanup below must ask
     // about the same address even after an await let the Member move on.
     const key = options?.address ?? { memberId: member.memberId, workspaceId: member.workspaceId }
@@ -4865,6 +4915,7 @@ export default class AgentTeam extends TypertRemoteService {
       // a crash between the durable swap commit and this activation recreates the Session from the origin Binding alone.
       const lineageParent = forkedFrom ?? (!persisted ? this.originTransitionOf(member.memberId, key.workspaceId, source)?.previousSessionId : undefined)
       let recoveryCarried = 0
+      if (options?.forkSeed !== undefined && persisted) throw new Error(`Agent Member '${member.memberId}' cannot start from a bounded seed on a persisted Session; a seed-bearing Attempt must be a new Session`)
       created = persisted
         ? await this.ctx.agents.resume({ resumeSessionId: activationSessionId, agentOptions, setup })
         : await this.ctx.agents.create({
@@ -4873,7 +4924,9 @@ export default class AgentTeam extends TypertRemoteService {
               cwd: workspacePath,
               agentPreset: member.presetId,
               ...(lineageParent === undefined ? {} : { parentSession: lineageParent }),
+              ...(options?.forkSeed === undefined ? {} : { isSeeded: true }),
             },
+            ...(options?.forkSeed === undefined ? {} : { seed: options.forkSeed.seed, inheritedEventCount: options.forkSeed.inheritedEventCount }),
             agentOptions,
             setup,
           })
