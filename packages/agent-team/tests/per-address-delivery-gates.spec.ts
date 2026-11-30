@@ -95,7 +95,6 @@ async function world(tag: string) {
     requestId: requestId(`${tag}-bind-B`), actor: agentTeamHostActor(),
     memberId, workspaceId: beta, sessionId: created.agent.session.id,
   })
-  const keyA: WorkspaceExecutionKey = { memberId, workspaceId: harness.workspaceId }
   const keyB: WorkspaceExecutionKey = { memberId, workspaceId: beta }
   team['executionOwners'].install(keyB, created)
   const module = (team as unknown as Record<string, unknown>)['notifications'] as {
@@ -115,6 +114,23 @@ async function world(tag: string) {
       agent[method] = ((message: unknown) => { own.push(JSON.stringify(message)); real(message) }) as never
     }
   }
+
+  // Observation only: the scheduler's own arm/consume are wrapped to record the
+  // addresses they saw. Nothing here supplies an input the product should have
+  // produced — the batch is still armed by the commit fan-out and released by
+  // the window; this only makes "was it ever armed" readable.
+  const scheduler = (team as unknown as {
+    ordinaryScheduler: {
+      arm: (key: WorkspaceExecutionKey) => void
+      consume: (key: WorkspaceExecutionKey) => void
+    }
+  }).ordinaryScheduler
+  const armKeys: WorkspaceExecutionKey[] = []
+  const consumeKeys: WorkspaceExecutionKey[] = []
+  const realArm = scheduler.arm.bind(scheduler)
+  const realConsume = scheduler.consume.bind(scheduler)
+  scheduler.arm = (key: WorkspaceExecutionKey) => { armKeys.push(key); realArm(key) }
+  scheduler.consume = (key: WorkspaceExecutionKey) => { consumeKeys.push(key); realConsume(key) }
 
   const settle = async (): Promise<void> => {
     await new Promise<void>(resolve => setImmediate(resolve))
@@ -137,19 +153,36 @@ async function world(tag: string) {
   return {
     harness, team, ledger, adapter, memberId, peerId, beta, betaRef, alphaRef,
     originA, originPeer, agentB: created.agent, sessionA, sessionB,
-    settle, handedTo, notices,
+    settle, handedTo, notices, armKeys, consumeKeys,
   }
 }
 
-/** A Main fact at one Workspace with no mention: the ordinary lane's own work. */
-const postOrdinary = async (
-  w: Awaited<ReturnType<typeof world>>, token: string,
-): Promise<string> => {
-  const out = await w.team.postMainMessage({
-    requestId: requestId(`ordinary-${token}`), workspaceId: w.beta, projectRef: w.betaRef, body: token,
+/**
+ * One ordinary fact owed at B: a Thread the reader follows, answered by the
+ * Host without naming anyone. A Main fact would only be owed to a Member whose
+ * Main stream Attention covers the Project; a followed Thread is owed to the
+ * follower itself, which is the lane this card is about.
+ */
+const ordinaryFactAtB = async (
+  w: Awaited<ReturnType<typeof world>>, tag: string, token: string,
+): Promise<{ threadRef: string, messageRef: string }> => {
+  const started = await w.team.startThread({
+    kind: 'discussion', requestId: requestId(`${tag}-thread`), workspaceId: w.beta,
+    projectRef: w.betaRef, body: 'a thread the reader follows',
   })
-  if (out.kind !== 'committed') throw new Error('the ordinary Main post did not commit')
-  return String(out.message.messageRef)
+  if (started.kind !== 'committed') throw new Error('the Thread did not commit')
+  const threadRef = started.thread.threadRef
+  await w.team.changeAttentionForAgent(w.originA.agent, {
+    requestId: requestId(`${tag}-follow`), workspaceId: w.beta, threadRef, action: 'follow',
+  })
+  await w.settle()
+  const read = await w.team.readThread({ requestId: requestId(`${tag}-read`), workspaceId: w.beta, threadRef })
+  const replied = await w.team.reply({
+    requestId: requestId(`${tag}-reply`), workspaceId: w.beta, threadRef,
+    body: token, baseRevision: read.thread.revision,
+  })
+  if (replied.kind !== 'committed') throw new Error(`the reply did not commit, received ${replied.kind}`)
+  return { threadRef: String(threadRef), messageRef: String(replied.message.messageRef) }
 }
 
 // ── ordinary: the address's own handle, not the origin gate ────────────────
@@ -157,7 +190,7 @@ const postOrdinary = async (
 it('an ordinary fact owed at B is delivered to B within its window', async () => {
   const w = await world('ordinary')
   const before = w.adapter.requestSessions.filter(id => String(id) === w.sessionB).length
-  const sent = await postOrdinary(w, 'ORDINARY_REACHES_B')
+  const fact = await ordinaryFactAtB(w, 'ordinary', 'ORDINARY_REACHES_B')
   await w.settle()
 
   // The premise the negative below rests on: B really is the address the fact
@@ -166,27 +199,33 @@ it('an ordinary fact owed at B is delivered to B within its window', async () =>
   expect(w.team['executionOwners'].lookup({ memberId: w.memberId, workspaceId: w.beta }),
     'B holds a live execution').toBeDefined()
 
+  // The premise that makes the red below unambiguous: an ordinary batch was
+  // armed AT B. Without it, "no delivery" cannot be told apart from "there was
+  // never a batch" — the card's own precondition for K1.
+  expect(w.armKeys.some(key => key.workspaceId === w.beta),
+    'B own address armed an ordinary batch for this fact').toBe(true)
+
   // Load-bearing: the ordinary lane delivered to B's own Session.
-  expect(w.notices(w.agentB).some(text => text.includes(sent)),
-    'B is handed the notice naming its own ordinary fact').toBe(true)
+  expect(w.handedTo(w.agentB), 'B is handed the notice for its own ordinary fact')
+    .toContain(fact.threadRef)
   expect(w.adapter.requestSessions.filter(id => String(id) === w.sessionB).length,
     'and B runs a request for it').toBeGreaterThan(before)
   // The other address consumes nothing.
-  expect(w.handedTo(w.originA.agent), 'A is handed nothing of it').not.toContain(sent)
+  expect(w.handedTo(w.originA.agent), 'A is handed nothing of it').not.toContain(fact.threadRef)
 })
 
 it('the release consumes the armed batch at B instead of early-returning', async () => {
   const w = await world('release')
-  const sent = await postOrdinary(w, 'RELEASE_CONSUMES')
+  const fact = await ordinaryFactAtB(w, 'release', 'RELEASE_CONSUMES')
   await w.settle()
-  // A qualified attempt consumes the batch: the fact stops being owed at B.
-  // An early return at `:5919` leaves it armed, and the debt still reads 1 —
-  // which is the half that distinguishes this cell from the one above.
-  const debt = w.team.inboxForAgent(w.originA.agent, { workspaceId: w.beta }).items
-    .find(item => item.previewText !== undefined && item.previewText.includes('RELEASE_CONSUMES'))?.unreadCount
-  expect(w.notices(w.agentB).some(text => text.includes(sent)),
-    'the release handed B its own ordinary fact').toBe(true)
-  expect(debt ?? 0, 'and that fact is no longer owed at B').toBe(0)
+  // The scheduler's own armed state is this cell's subject: a qualified attempt
+  // consumes the batch, while the early return at `:5919` leaves it armed for
+  // the next boundary and the ordinary fact is never presented at all. The
+  // delivery assertion sits beside it so this cell is not an internal read.
+  const clock = (w.team as unknown as { ordinaryScheduler: { stateOf: (key: WorkspaceExecutionKey) => { armedSinceMs?: number } } }).ordinaryScheduler
+  const key: WorkspaceExecutionKey = { memberId: w.memberId, workspaceId: w.beta }
+  expect(w.handedTo(w.agentB), 'the release handed B its own ordinary fact').toContain(fact.threadRef)
+  expect(clock.stateOf(key).armedSinceMs, 'and the release consumed the armed batch at B').toBeUndefined()
 })
 
 // ── DM: the recipient's address in the Workspace the call names ────────────
