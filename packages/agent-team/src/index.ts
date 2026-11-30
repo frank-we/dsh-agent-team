@@ -1320,6 +1320,9 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private async convergeAddressExecution(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): Promise<void> {
+    // Stop the Agent before retiring the Binding: a stop that fails then leaves the durable row
+    // active, which a retry can still act on, while the reverse order would record the address as
+    // retired while it was still running.
     const key: WorkspaceExecutionKey = { memberId, workspaceId }
     const live = this.executionHandleAt(key)
     if (live !== undefined) await this.retireMemberGeneration(key, live, live.agent.id)
@@ -5413,9 +5416,6 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  /**
-   * Track one route-writer chain; the promise leaves the set however it ends.
-   */
   private trackRouteWriter(chain: Promise<unknown>): void {
     this.routeWriters.add(chain)
     // Both arms consume the outcome: a rejected chain must not surface elsewhere.
