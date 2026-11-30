@@ -59,7 +59,7 @@ The Member tool editor calls `memberToolOptions` and `submitMemberToolSelection`
 
 A roster read that names a Workspace carries each Member's `execution` for that address; a global catalog read omits it and keeps the origin aggregate.
 
-The Client composes the two once, in one view helper shared by the Agent row and the reference chip. The Member's own lifecycle state decides identity and global actions; the address's projection decides the dot, the failure line and whether its Session may be opened.
+The Client composes the two once, in one view helper shared by the Agent row and the reference chip. The Member's own lifecycle state decides identity and global actions; the address's projection decides the dot, the failure line and whether its Session may be opened. Any other surface that ranks or labels a Member — the mention menu's online-first order included — reads that same view rather than the aggregate.
 
 A projection naming another Workspace is no answer for this one, never a reason to fall back to the aggregate. Opening and recovering send the Workspace being drawn, and a rollover is followed only once the seat's own address reports itself active.
 

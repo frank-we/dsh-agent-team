@@ -30,7 +30,7 @@ The popup offers every Workspace participant a mention can address: lifecycle en
 
 On a Thread the follower set comes from the Human-only `threadObservations` read (first paint plus every thread-scope wake); a Project send has no follow set, so it groups owners, Project members, and the rest.
 
-Every candidate stays pickable, and within a group the order is online first, then handle, so the order no longer drifts with arrival. A typed `@all` is plain text under version 2 and expands to nothing, so it is not offered. Accepted text places the caret precisely; deleting mention text shrinks the notified set.
+Every candidate stays pickable, and within a group the order is online first, then handle, so the order no longer drifts with arrival. Online is the reading Workspace's projection of that Member — the same view the dot beside the row draws — so a Member failing where it originates does not sink here. A typed `@all` is plain text under version 2 and expands to nothing, so it is not offered. Accepted text places the caret precisely; deleting mention text shrinks the notified set.
 
 Only the enrolment group carries weight: its name drops to the secondary label alias through `data-mention-inside`, because a Member outside the Project is the one the pick changes. The group headings carry the structural difference colour cannot — owner, follow, membership — so a Project member outside this Thread is named by its heading rather than dimmed. Below 600px the description is dropped and the grouping stays.
 
