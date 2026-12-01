@@ -811,7 +811,11 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     ...operationBase,
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-added'),
-    data: z.object({ member: memberSchema, projectRefs: z.array(projectRefSchema) }).strict(),
+    data: z.object({
+      member: memberSchema,
+      projectRefs: z.array(projectRefSchema),
+      fork: z.object({ sourceSessionId: sessionIdSchema, throughSeq: z.number().int().nonnegative() }).strict().optional(),
+    }).strict(),
   }).strict(),
   z.object({
     ...operationBase,

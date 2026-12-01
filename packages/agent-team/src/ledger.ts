@@ -1392,7 +1392,7 @@ export class AgentTeamLedger {
       })
       const operation: AgentTeamMemberAddedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/member-added',
-        data: Object.freeze({ member, projectRefs }),
+        data: Object.freeze({ member, projectRefs, ...(request.fork === undefined ? {} : { fork: Object.freeze({ ...request.fork }) }) }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -9142,6 +9142,7 @@ export class AgentTeamLedger {
       || operation.data.member.description !== request.description.trim() || operation.data.member.presetId !== request.presetId.trim()
       || !isDeepStrictEqual(operation.data.member.model ?? undefined, request.member.model ?? undefined)
       || !isDeepStrictEqual(operation.data.member.capabilities ?? undefined, request.member.capabilities ?? undefined)
+      || !isDeepStrictEqual(operation.data.fork ?? undefined, request.fork ?? undefined)
       || !this.sameList(operation.data.projectRefs, this.normalizeUnique(request.projectRefs, 'initial Member Projects'))) this.throwRequestCollision(request.requestId)
   }
 

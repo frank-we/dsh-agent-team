@@ -1770,6 +1770,16 @@ export default class AgentTeam extends TypertRemoteService {
     return inherited
   }
 
+  private assertForkSourceHolder(ledger: AgentTeamLedger, request: AgentTeamAddMemberRequest): void {
+    const fork = request.fork!
+    const taskRef = request.attempt!.taskRef
+    const source = ledger.listMembers().find(member => member.sessionId === fork.sourceSessionId
+      || ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId === fork.sourceSessionId)
+    if (source === undefined) return
+    if (ledger.taskContext(taskRef)?.attempts.some(entry => entry.memberId === source.memberId) !== true) return
+    throw new Error(`Member creation cannot fork Session '${fork.sourceSessionId}' of Member '${source.memberId}': that Member already holds an Attempt on Task '${taskRef}'`)
+  }
+
   private async forkSeedOf(fork: { readonly sourceSessionId: SessionId; readonly throughSeq: number }): Promise<{ readonly seed: readonly SessionEvent[]; readonly throughSeq: number }> {
     const read = await this.sessionReader.read(fork.sourceSessionId)
     if (!read.ok) throw new Error(`the fork source Session '${fork.sourceSessionId}' cannot be read: ${read.failure.kind}: ${read.failure.detail}`)
@@ -1832,6 +1842,7 @@ export default class AgentTeam extends TypertRemoteService {
         state: 'enabled',
       })
       const ledger = this.requireLedger()
+      if (request.fork !== undefined && request.attempt !== undefined) this.assertForkSourceHolder(ledger, request)
       // Creation carries the Host's full baseline resolution in the same
       // operation: the preset scope's real facts resolve once here, a refused
       // baseline creates nothing (the ledger refuses the whole operation), and
