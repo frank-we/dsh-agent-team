@@ -232,6 +232,11 @@ export class MemberRuntime {
     return isDeepStrictEqual(applied.capabilities, capabilities)
   }
 
+  /** Whether this address carries an applied record at all: presence is the proof, and an absent record re-applies. */
+  appliedRecordPresence(key: WorkspaceExecutionKey): 'absent' | 'present' {
+    return this.capabilities.get(addressOf(key))?.applied === undefined ? 'absent' : 'present'
+  }
+
   /** Record the capability intent the live surface now reflects; callers invoke it only after every effect of the apply succeeded. The input is copied into this address's own record, so a caller mutating its object cannot rewrite what was applied. */
   recordAppliedCapabilities(key: WorkspaceExecutionKey, capabilities: AgentTeamMemberCapabilities | undefined): void {
     this.ownCapabilities(key, undefined).applied = {
