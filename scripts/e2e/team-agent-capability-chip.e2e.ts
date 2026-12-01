@@ -30,7 +30,7 @@ it('draws the address capability chip from the Host projection and keeps it in v
   await chip.waitFor()
 
   // The chip's word is one of the two states and that state's own word. The Host's per-address read is deliberately not
-  // asserted: it tracks the live execution handle (absent in scaffolds ⇒ stable `pending`), not the row's roster snapshot.
+  // asserted: it follows the applied record, which an orphaned preset composition drops ⇒ stable `pending`, not the row.
   const shown = await chip.getAttribute('data-team-member-capability')
   expect(shown === 'applied' || shown === 'pending', 'the chip names a real capability state').toBe(true)
   expect((await chip.textContent())?.trim()).toBe(WORD[shown as keyof typeof WORD])
