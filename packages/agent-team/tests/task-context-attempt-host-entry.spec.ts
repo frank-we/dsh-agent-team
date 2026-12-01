@@ -24,8 +24,11 @@
  * known Workspace — not that the Task belongs to it. P4 shows that author shape
  * (actor host/agent-team, attempt carrying `memberId`); P6 shows the existence
  * gate biting on an unknown Workspace while the Task still records by
- * `memberId`. A Task's governance boundary is its Project, so there is no
- * Workspace binding to check against.
+ * `memberId`. A Task's governance boundary is its Project: the ownership
+ * relation exists and is derived (Task → Project → Workspace), and the
+ * thread/claim family enforces it by name; the Task Context entries
+ * deliberately do not, because the `workspaceId` on a write is the caller's
+ * execution address, and a lawful Task may be advanced from a second address.
  */
 import { describe, expect, it } from 'vitest'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
