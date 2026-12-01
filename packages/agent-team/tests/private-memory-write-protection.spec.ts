@@ -141,6 +141,34 @@ describe('private-memory-write-protection', () => {
     stop()
   })
 
+  it('denies the write form of a canonical path while the read forms of that same path pass', async () => {
+    const stub = stubAgent()
+    const stop = installPrivateMemoryWriteProtection(stub.agent, rules())
+    const target = `${ROOT}/notes/a.md`
+
+    // Positive control in the same cell on the same path: without it, "the read is allowed" would also
+    // hold for a hook that never loaded, and the halves below would prove nothing about the form.
+    const write = await decide(stub, bashExec(stub.agent, `printf x > ${target}`))
+    expect(write.guard, 'the write form of the canonical path is refused by the guard').toContain('d02_fixture_publish')
+    expect(write.pre.kind, 'and by pre-execute, which never reaches the next handler').toBe('deny')
+    expect(write.nextCalled).toBe(false)
+
+    // Same agent, same path, read shapes only: no target is collected, so nothing is refused. That is
+    // the deny table's enumeration being narrower than "any mention of the canonical root".
+    for (const command of [
+      `cat ${target}`,
+      `grep -n 'canon' ${target}`,
+      `sed 's/canon/canonical/' ${target}`,
+      `head -n 3 ${target}`,
+    ]) {
+      const read = await decide(stub, bashExec(stub.agent, command))
+      expect(read.guard, `the read form is not a write target: ${command}`).toBeUndefined()
+      expect(read.pre, `and pre-execute allows it: ${command}`).toEqual({ kind: 'allow' })
+      expect(read.nextCalled, `having really called through: ${command}`).toBe(true)
+    }
+    stop()
+  })
+
   it('ignores write-like text inside quoted data and abstains on unresolvable variable targets', async () => {
     const stub = stubAgent()
     const stop = installPrivateMemoryWriteProtection(stub.agent, rules())
