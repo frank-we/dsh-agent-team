@@ -4631,13 +4631,11 @@ export default class AgentTeam extends TypertRemoteService {
     return actor
   }
 
-  /** Refuse a call whose origin execution entry no longer holds a current Binding for this Session: the entry holding this Agent names the key, never the request's Workspace, and a second execution site is refused even with an active Binding of its own. */
+  /** Refuse a call whose entry no longer holds a current Binding for this Session: qualification comes from that entry's own participation and Binding, at any address. */
   private requireCurrentExecution(agent: Agent): void {
     const entry = this.executionOwners.forAgent(agent)
     if (entry === undefined) throw new Error('Agent is not an active Team Member')
     const unqualified = unqualifiedExecution
-    // Origin-only: this entry must be the very handle the Host files under the Member's origin key.
-    if (this.executionHandleFor(entry.key) !== entry.handle) throw new Error(unqualified)
     if (entry.handle.agent !== agent || this.retiringAgents.has(agent)) throw new Error(unqualified)
     try {
       agent.ctx.fiber.assertActive()

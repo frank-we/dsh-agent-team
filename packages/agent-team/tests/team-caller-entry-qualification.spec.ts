@@ -413,7 +413,7 @@ describe('E3 Team caller entry qualification', () => {
     expect(`${live.ok}|${live.kind}`, `the live Agent still writes: ${live.text}`).toBe('true|committed')
   })
 
-  it('E6: a structural entry in another Workspace buys no execution, and the origin entry is the only difference', async () => {
+  it('E6: a member call at a joined address is qualified by that address, one input at a time', async () => {
     const w = await callerWorld('e6')
     const beta = WorkspaceId('workspace:e6-beta')
     w.harness.workspaces.set(beta, { id: beta, path: join(w.harness.root, 'e6-beta-checkout'), attachSession: async () => {} })
@@ -424,66 +424,84 @@ describe('E3 Team caller entry qualification', () => {
     })
     const betaRef = betaProject.project.projectRef
 
-    // A real active Binding in the joined Workspace, written through the ledger's
-    // own Host entry. This is the structural participation a second execution
-    // site would read — a synthetic input, and the contract says it buys nothing.
+    // A real active Binding in the joined Workspace, on this Agent's own Session. Under the
+    // contract this card lands, that Binding is what qualifies a member call there.
+    const sessionId = w.prior.agent.session.id
     const structural = await w.ledger.createExecutionBinding({
       requestId: requestId('e6-bind'), actor: agentTeamHostActor(),
-      memberId: w.memberId, workspaceId: beta, sessionId: w.prior.agent.session.id,
+      memberId: w.memberId, workspaceId: beta, sessionId,
     })
     expect(structural.committed, 'the ledger really carries an active Binding in the joined Workspace').toBe(true)
-    expect(structural.value.binding.state, 'and it really is active').toBe('active')
-    expect(w.ledger.getMember(w.memberId)?.workspaceId, 'the Member still executes in its origin Workspace').toBe(w.workspaceId)
 
     const betaKey = { memberId: w.memberId, workspaceId: beta }
-    let refused: Outcome | undefined
-    let refusedWrote = false
-    let instrument = ''
+    const originBinding = w.ledger.executionBindingOf(w.memberId, w.workspaceId)
+    const originHandle = w.fixture.read()?.agent
+    const call = async (tag: string, body: string) => {
+      const before = mainBodies(w, beta, betaRef).length
+      const settled = await w.team.postMainMessageForAgent(w.prior.agent, postRequest(tag, beta, betaRef, body))
+        .then(value => ({ kind: 'resolved' as const, value }), (error: unknown) => ({ kind: 'threw' as const, error: error as Error }))
+      return { settled, wrote: mainBodies(w, beta, betaRef).length !== before }
+    }
+
+    // Three readings over one world, one Agent, one request: r1 the address qualifies and the
+    // call really writes; r2 flip whether that address holds an active Binding; r3 flip whether
+    // the Binding names this Agent's Session. Every negative reading also asserts no write,
+    // because a refusal that wrote half a message reads the same as a clean refusal otherwise.
+    let r1 = ''
+    let r2 = ''
+    let r3 = ''
     try {
-      // The index files this exact Agent under the joined Workspace: one Agent
-      // under one key, so the origin entry leaves by its own exact handle first.
       expect(w.host.executionOwners.removeExact(w.fixture.key, w.prior), 'the origin entry leaves by its exact handle').toBe(true)
       w.host.executionOwners.install(betaKey, w.prior)
-      const qualifiedInBeta = currentWorkspaceBindingFor({
-        memberId: w.memberId, workspaceId: beta, enabled: true,
-        actualSessionId: w.prior.agent.session.id,
-        binding: w.ledger.executionBindingOf(w.memberId, beta),
+
+      const one = await call('e6-r1', 'e6 r1')
+      r1 = one.settled.kind === 'resolved'
+        ? (one.settled.value.kind === 'committed'
+          ? `committed:${one.settled.value.receipt.operationId !== undefined}:${one.settled.value.message.messageRef !== undefined}:${one.wrote}`
+          : `refused:${one.settled.value.kind}:${one.wrote}`)
+        : `threw:${one.settled.error.message}`
+
+      const held = w.ledger.executionBindingOf(w.memberId, beta)
+      if (held === undefined) throw new Error('the joined address lost its Binding before the second reading')
+      const suspended = await w.ledger.suspendExecutionBinding({
+        requestId: requestId('e6-suspend'), actor: agentTeamHostActor(),
+        memberId: w.memberId, workspaceId: beta,
+        expectedSessionId: held.currentSessionId, expectedGeneration: held.generation,
       })
-      instrument = [
-        w.host.executionOwners.forAgent(w.prior.agent)?.key.workspaceId === beta,
-        qualifiedInBeta !== undefined,
-        w.host.executionHandleFor(betaKey) === undefined,
-        w.prior.agent.ctx.fiber !== undefined,
-      ].join('|')
-      const before = mainBodies(w, beta, betaRef)
-      refused = await outcomeOf(() => w.team.postMainMessageForAgent(w.prior.agent,
-        postRequest('e6-structural', beta, betaRef, 'e6 structural')))
-      refusedWrote = mainBodies(w, beta, betaRef).length !== before.length
+      expect(suspended.committed, 'the harness really suspended that Binding').toBe(true)
+      const two = await call('e6-r2', 'e6 r2')
+      r2 = `${two.settled.kind}|${two.wrote}`
+
+      const resumed = await w.ledger.resumeExecutionBinding({
+        requestId: requestId('e6-resume'), actor: agentTeamHostActor(),
+        memberId: w.memberId, workspaceId: beta,
+        expectedSessionId: suspended.value.binding.currentSessionId, expectedGeneration: suspended.value.binding.generation,
+      })
+      expect(resumed.committed, 'and really resumed it').toBe(true)
+      const replaced = await w.ledger.replaceExecutionBinding({
+        requestId: requestId('e6-replace'), actor: agentTeamHostActor(),
+        memberId: w.memberId, workspaceId: beta,
+        expectedSessionId: resumed.value.binding.currentSessionId, expectedGeneration: resumed.value.binding.generation,
+        sessionId: SessionId('session:e6-other'),
+      })
+      expect(replaced.committed, 'and really moved it onto another Session').toBe(true)
+      const three = await call('e6-r3', 'e6 r3')
+      r3 = `${three.settled.kind}|${three.wrote}`
     } finally {
       w.host.executionOwners.removeExact(betaKey, w.prior)
       w.host.executionOwners.install(w.fixture.key, w.prior)
     }
 
-    // The synthetic input is what it claims to be: the entry is filed in the
-    // joined Workspace, P1 qualifies the Binding there, and the named origin
-    // adapter answers nothing for that key.
-    expect(instrument, 'the structural B input really arrived: the exact Agent is filed in B, B has an active '
-      + 'Binding on this Session, and the origin adapter refuses that key').toBe('true|true|true|true')
-    expect(`${refused?.ok}|${refused?.kind}`,
-      `a structural entry plus an active Binding in B must not start a call, got ${refused?.text}`).toBe('false|threw')
-    expect(refusedWrote, 'and it must write no Main entry in B').toBe(false)
-
-    // CONTROL: the same request, the same Binding in the joined Workspace, the
-    // same Agent — the only difference is which key the live entry is filed
-    // under. That is what keeps this cell about the origin boundary.
-    const fromOrigin = await outcomeOf(() => w.team.postMainMessageForAgent(w.prior.agent,
-      postRequest('e6-origin', beta, betaRef, 'e6 from origin')))
-    expect(`${fromOrigin.ok}|${fromOrigin.kind}`,
-      `the same Agent, filed under its origin key, really writes into the joined Workspace: ${fromOrigin.text}`).toBe('true|committed')
-    expect(mainBodies(w, beta, betaRef).some(body => body.includes('e6 from origin')),
-      'and B really carries that message').toBe(true)
-    expect(w.ledger.executionBindingOf(w.memberId, w.workspaceId)?.generation,
-      'the origin execution is never replaced by this cell').toBe(1)
+    // A fixed prefix: a knife diff on this line names which reading moved, without reading the
+    // whole cell back.
+    console.log(`e6|readings|${r1}|${r2}|${r3}`)
+    expect(r1, 'r1 the address holds an active Binding on this Session, so the call starts and really writes')
+      .toBe('committed:true:true:true')
+    expect(r2, 'r2 the same call is refused once that address holds no active Binding, and writes nothing').toBe('threw|false')
+    expect(r3, 'r3 and refused again once the Binding names a different Session, with nothing written').toBe('threw|false')
+    expect(w.ledger.executionBindingOf(w.memberId, w.workspaceId), 'the origin Binding is untouched by every reading')
+      .toEqual(originBinding)
+    expect(w.fixture.read()?.agent, 'and the origin Agent is still the same live object').toBe(originHandle)
   })
 
   it('E7: a disposed execution the index and the Binding still name does not start a call', async () => {
