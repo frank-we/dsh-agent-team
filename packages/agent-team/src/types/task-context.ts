@@ -26,6 +26,9 @@ export interface AgentTeamResearchCheckpoint {
   readonly goal: string
   readonly acceptanceContract: string
   readonly facts: readonly AgentTeamCheckpointFact[]
+  readonly value?: string | undefined
+  readonly explicitUnknowns?: readonly string[] | undefined
+  readonly nonGoals?: readonly string[] | undefined
 }
 
 export interface AgentTeamInheritedPrefix {

@@ -719,6 +719,9 @@ export const taskCheckpointSchema = z.object({
   goal: z.string().min(1),
   acceptanceContract: z.string().min(1),
   facts: z.array(z.object({ statement: z.string().trim().min(1), source: checkpointSourceSchema }).strict()),
+  value: z.string().min(1).optional(),
+  explicitUnknowns: z.array(z.string().trim().min(1)).optional(),
+  nonGoals: z.array(z.string().trim().min(1)).optional(),
 }).strict()
 
 export const taskAttemptSchema = z.object({
