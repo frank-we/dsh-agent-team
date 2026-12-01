@@ -52,6 +52,7 @@ const EXPECTED_REMOTE_METHODS = [
   'readMessage',
   'readThread',
   'recordTaskArtifact',
+  'recordTaskAttempt',
   'recordTaskCheckpoint',
   'recordTaskRejection',
   'recoverMember',
