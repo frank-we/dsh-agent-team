@@ -3,7 +3,7 @@
  *
  * Five promises, each read from the product face: the spawn's Session inherits no events (①), what it was handed
  * corresponds entry-for-entry to the recorded manifest (②), the two ways of being born stay distinguishable (③), the
- * creation path stays single (④), and the manifest reaches nobody but the spawn (⑤).
+ * two shipped creation points stay named (④), and the manifest reaches nobody but the spawn (⑤).
  *
  * The manifest's marker strings are the only ones in this fixture, and each is long enough that a substring match
  * cannot occur by accident: `spawn-marker-97-fact`, `spawn-marker-97-artifact`, `spawn-marker-97-policy`.
@@ -112,7 +112,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
     expect(spawnInherited).toBe(0)
   })
 
-  it('④ keeps exactly one creation call site in the shipped sources', () => {
+  it('④ keeps the two creation call sites apart, one per responsibility', () => {
     const grep = (pattern: string, paths: readonly string[]): number => {
       try {
         const out = execFileSync('git', ['grep', '-c', '-E', pattern, '--', ...paths], { encoding: 'utf8' })
@@ -128,9 +128,17 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
     expect([...sources].sort()).toEqual(readdirSync('packages', { withFileTypes: true })
       .filter(entry => entry.isDirectory() && existsSync(join('packages', entry.name, 'src')))
       .map(entry => `packages/${entry.name}/src`).sort())
-    expect(grep('agents\\.create\\(\\{', sources)).toBe(1)
-    // The control must be able to come out different: the same ruler on real code lines returns 2.
-    expect(grep('this\\.ctx\\.agents\\.', sources)).toBe(2)
+    // Anchors measure line shape, not responsibility; the total answers how many. The bootstrap point mints a bare
+    // Session and disposes it, the activation point creates and mounts an Agent.
+    expect(grep('agents\\.create\\(\\{ sessionId \\}\\)', sources),
+      'the bootstrap point that mints a bare Session and disposes it').toBe(1)
+    expect(grep('^ *: await this\\.ctx\\.agents\\.create\\(\\{$', sources),
+      'the activation point that creates and mounts an Agent').toBe(1)
+    // A third point turns the total red; an anchor reds only when its own shape is duplicated or changed.
+    expect(grep('agents\\.create\\(\\{', sources)).toBe(2)
+    // The control must be able to come out different: the same ruler counts the three touch points on
+    // `this.ctx.agents` — the bootstrap create, and activation's resume and create.
+    expect(grep('this\\.ctx\\.agents\\.', sources)).toBe(3)
     // And it does not simply match every package.
     expect(grep('agents\\.create\\(', ['packages/client-agent-team/src', 'packages/tool-agent-team/src'])).toBe(0)
   })
