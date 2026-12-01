@@ -2650,24 +2650,30 @@ export default class AgentTeam extends TypertRemoteService {
       // Apply and report the currently accepted member instead (lifecycle calls serialize).
       const current = this.requireLedger().getMember(request.memberId)
       if (current === undefined) throw new Error(`Agent Member '${request.memberId}' no longer exists`)
-      const requestKey = { memberId: request.memberId, workspaceId: current.workspaceId }
-      const active = this.executionHandleFor(requestKey)
-      let effect: AgentTeamMemberEffect = 'deferred:no-live-handle'
-      if (active !== undefined) {
-        effect = 'already-applied'
+      // Candidates are the addresses this Member participates in; one without a live handle (or whose Binding no longer names its Session) is skipped without a write, so a converging address never fails the edit.
+      let liveAddresses = 0
+      let appliedSomewhere = false
+      let generationChanged = false
+      for (const workspaceId of this.requireLedger().workspacesOf(current.memberId)) {
+        const key = { memberId: current.memberId, workspaceId }
+        const active = this.executionHandleAt(key)
+        if (active === undefined) continue
+        if (this.currentWorkspaceBindingFor(current.memberId, workspaceId, active.agent.session.id) === undefined) continue
+        liveAddresses += 1
+        let applied: AgentTeamMemberEffect = 'already-applied'
         if (!isDeepStrictEqual(previous?.model ?? undefined, current.model ?? undefined)) {
-          const selection = this.executionModels.read(requestKey, active.agent)?.selection
+          const selection = this.executionModels.read(key, active.agent)?.selection
           if (selection === undefined) throw new Error(`Agent Member '${current.handle}' has no live model selection`)
           selection.current = current.model ?? this.ctx.agentDefaultModel.currentSelection()
-          effect = 'applied'
+          applied = 'applied'
         }
-        if (!this.memberRuntime.appliedCapabilitiesMatch(requestKey, current.capabilities)) {
+        if (!this.memberRuntime.appliedCapabilitiesMatch(key, current.capabilities)) {
           try {
-            effect = await this.applyCapabilityEdit(active, current)
+            applied = await this.applyCapabilityEdit(active, key, current)
           } catch (error) {
             // The rejection stays loud for the caller; the failure is also kept as a routable, member-visible diagnostic and logged before it escapes.
             const message = error instanceof Error ? error.message : String(error)
-            this.diagnostics.set(requestKey, 'capabilityApply', {
+            this.diagnostics.set(key, 'capabilityApply', {
               class: 'capability-apply' as const,
               sessionId: active.agent.session.id,
               detail: `requestId=${request.requestId} operationId=${result.value.receipt.operationId} stage=apply error=${message}`,
@@ -2678,10 +2684,14 @@ export default class AgentTeam extends TypertRemoteService {
         }
         // The failure slot exists to bridge the gap until the stored intent is
         // actually in force; an already-applied row retires a stale one too.
-        if (this.memberRuntime.appliedCapabilitiesMatch(requestKey, current.capabilities)) {
-          this.diagnostics.clear(requestKey, 'capabilityApply')
+        if (this.memberRuntime.appliedCapabilitiesMatch(key, current.capabilities)) {
+          this.diagnostics.clear(key, 'capabilityApply')
         }
+        if (applied === 'applied') appliedSomewhere = true
+        if (applied === 'deferred:generation-changed') generationChanged = true
       }
+      const effect: AgentTeamMemberEffect = liveAddresses === 0 ? 'deferred:no-live-handle'
+        : generationChanged ? 'deferred:generation-changed' : appliedSomewhere ? 'applied' : 'already-applied'
       return Object.freeze({ receipt: result.value.receipt, status: this.memberStatus(current), effect })
     })
   }
@@ -3103,11 +3113,8 @@ export default class AgentTeam extends TypertRemoteService {
    * Live-apply a capability edit at a turn boundary: the current turn keeps its schemas and catalog; once idle, the next step recomputes them
    * from the new restriction and selection, with the same Session and history. Suspend/remove during the wait cancels the swap.
    */
-  private async applyCapabilityEdit(active: AgentHandle, stored: AgentTeamAgentMember): Promise<'applied' | 'deferred:generation-changed'> {
-    const memberId = stored.memberId
-    // Captured with the handle, before the wait: the answer below is about the
-    // generation this edit was written for, not about whoever holds the key later.
-    const key = { memberId, workspaceId: stored.workspaceId }
+  private async applyCapabilityEdit(active: AgentHandle, key: WorkspaceExecutionKey, stored: AgentTeamAgentMember): Promise<'applied' | 'deferred:generation-changed'> {
+    // The address rides with the handle from its caller, so this is about the generation the edit was written for.
     const started = Date.now()
     const boundary = await this.memberRuntime.awaitTurnBoundary(active)
     if (boundary === 'waited') {
@@ -3127,7 +3134,7 @@ export default class AgentTeam extends TypertRemoteService {
    * so the queued edit must not apply to the generation it originally targeted.
    */
   private generationSwappedDuringWait(key: WorkspaceExecutionKey, waitedOn: AgentHandle, boundary: TurnBoundary): boolean {
-    return boundary === 'waited' && this.executionHandleFor(key) !== waitedOn
+    return boundary === 'waited' && this.executionHandleAt(key) !== waitedOn
   }
 
   /** Irreversibly remove one Member, archive its Session, and delete its private namespace. */
