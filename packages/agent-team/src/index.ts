@@ -200,6 +200,7 @@ import type {
   AgentTeamPutAttachmentRequest,
   AgentTeamPutAttachmentResult,
   AgentTeamRecordTaskArtifactRequest,
+  AgentTeamRecordTaskAttemptRequest,
   AgentTeamRecordTaskCheckpointRequest,
   AgentTeamRecordTaskRejectionRequest,
   AgentTeamRecoverMemberRequest,
@@ -3223,6 +3224,19 @@ export default class AgentTeam extends TypertRemoteService {
       taskRef: request.taskRef,
       actor: agentTeamHostActor(),
       artifact: request.artifact,
+    })
+    return result.value
+  }
+
+  @Remote('recordTaskAttempt')
+  async recordTaskAttempt(request: AgentTeamRecordTaskAttemptRequest): Promise<AgentTeamTaskContextResult> {
+    this.requireAccepting()
+    this.requireWorkspace(request.workspaceId)
+    const result = await this.requireLedger().recordTaskAttempt({
+      requestId: `${request.requestId}:attempt` as AgentTeamRequestId,
+      taskRef: request.taskRef,
+      actor: agentTeamHostActor(),
+      attempt: request.attempt,
     })
     return result.value
   }
