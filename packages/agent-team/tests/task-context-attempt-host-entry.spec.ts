@@ -18,6 +18,14 @@
  * writes under test go through the entry. The refusals name the ledger's own
  * messages, so the red cause is the guard that was supposed to bite — not a
  * wrapper that happens to throw.
+ *
+ * Task Context is not partitioned by Workspace: an attempt's author is its
+ * `memberId`, and `requireWorkspace` guards only that the caller acts from a
+ * known Workspace — not that the Task belongs to it. P4 shows that author shape
+ * (actor host/agent-team, attempt carrying `memberId`); P6 shows the existence
+ * gate biting on an unknown Workspace while the Task still records by
+ * `memberId`. A Task's governance boundary is its Project, so there is no
+ * Workspace binding to check against.
  */
 import { describe, expect, it } from 'vitest'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
