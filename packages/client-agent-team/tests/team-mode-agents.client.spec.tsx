@@ -4,6 +4,7 @@ import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { runtimeWithTeam } from './harness.tsx'
 import { memberCatalogView, memberExecutionView } from '../src/client/memberExecution.ts'
+import { en, zh } from '../src/client/locales.ts'
 
 /** 0.1.7 selection read: the conversation follows the session holding the workspace service's `mainView` reference. */
 function mainViewSessionId(b: Awaited<ReturnType<typeof runtimeWithTeam>>): string | undefined {
@@ -893,6 +894,11 @@ describe('Team member editor partial update payload', () => {
     const foreign = memberExecutionView({ ...pending(), execution: { ...pending().execution, workspaceId: 'w1' } } as never, 'w2' as never)
     expect(foreign.capabilityState).toBeUndefined()
     expect(memberCatalogView(applied() as never).capabilityState).toBeUndefined()
+    // Both languages carry two words, and the two states never share one in either language.
+    for (const table of [zh, en]) {
+      expect(table.capabilityAppliedHere).not.toBe(table.capabilityPendingHere)
+      expect(table.capabilityAppliedHere.length).toBeGreaterThan(0)
+    }
     // The chip rides the row's identity column and states the address's own word, per state.
     b.members.mockImplementation(async () => ({ ok: true, value: [pending()] }))
     b.publishPresence()
