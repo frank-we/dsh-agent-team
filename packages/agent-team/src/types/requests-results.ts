@@ -188,6 +188,27 @@ export interface AgentTeamCheckpointSpawnRequest extends AgentTeamAddMemberReque
   readonly manifest: import('./task-context.ts').AgentTeamInclusionManifest
 }
 
+export interface AgentTeamRecordTaskCheckpointRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  readonly taskRef: AgentTeamTaskRef
+  readonly checkpoint: import('./task-context.ts').AgentTeamResearchCheckpoint
+}
+
+export interface AgentTeamRecordTaskArtifactRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  readonly taskRef: AgentTeamTaskRef
+  readonly artifact: import('./task-context.ts').AgentTeamArtifact
+}
+
+export interface AgentTeamRecordTaskRejectionRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  readonly taskRef: AgentTeamTaskRef
+  readonly rejection: import('./task-context.ts').AgentTeamRejection
+}
+
 /** Human intent to archive one Agent Member: hidden everywhere, data kept. */
 export interface AgentTeamArchiveMemberRequest {
   readonly requestId: AgentTeamRequestId
