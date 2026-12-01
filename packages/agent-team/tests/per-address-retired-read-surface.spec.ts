@@ -119,7 +119,7 @@ it('cell ③: a client sees B stop being an active execution, and A stay one', a
   expect(stillActiveB, 'no read surface still calls B an active execution').toEqual([])
 
   // The paired execution face, read the same moment: the entry is gone.
-  expect(w.team['executionOwners'].lookup(w.keyB)?.handle, 'and the owners entry is gone with it').toBeUndefined()
+  expect(w.team['executionOwners'].lookup(w.keyB) === undefined, 'and the owners entry is gone with it').toBe(true)
   expect(w.ledger.executionBindingOf(w.memberId, w.beta)?.state, 'while the Binding row reads retired')
     .toBe('retired')
 
@@ -128,6 +128,6 @@ it('cell ③: a client sees B stop being an active execution, and A stay one', a
   const afterA = (await clientProjection(w.team, w.harness.workspaceId)).find(entry => entry.member.memberId === w.memberId)
   expect(afterA, 'A is still listed for this Member').toBeDefined()
   expect(afterA?.execution?.availability, 'and A is still an active execution').toBe('active')
-  expect(w.team['executionOwners'].lookup(w.originKey)?.handle, 'with its own owners entry intact')
-    .toBeDefined()
+  expect(w.team['executionOwners'].lookup(w.originKey) !== undefined, 'with its own owners entry intact')
+    .toBe(true)
 })
