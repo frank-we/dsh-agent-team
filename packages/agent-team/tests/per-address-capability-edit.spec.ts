@@ -206,3 +206,29 @@ it('④ keeps the origin-only Member on exactly the outcomes it had before', asy
   const deferred = await w.edit('deferred', { skills: { allow: [] } })
   expect(deferred.effect, 'a Member with no live address keeps the deferred reason').toBe('deferred:no-live-handle')
 })
+
+it('⑥ leaves a stale handle alone when its address already names a replaced Binding', async () => {
+  const w = await world('rollover')
+  const beta = await w.activateBeta('stale')
+  expect(beta, 'the joined address is live').toBeDefined()
+  const before = w.currentMember().capabilities
+  expect(w.readings.appliedRecordPresence(w.betaKey), 'its activation left a record of its own').toBe('present')
+  const held = w.ledger.executionBindingOf(w.memberId, w.beta)!
+  // Roll this address's Binding onto a new Session while the old handle stays installed: the "rollover in progress"
+  // state the Host reports, and the only shape the Binding guard exists for.
+  const replaced = await w.ledger.replaceExecutionBinding({
+    requestId: requestId('rollover-replace'), actor: agentTeamHostActor(), memberId: w.memberId,
+    workspaceId: w.beta, expectedSessionId: held.currentSessionId, expectedGeneration: held.generation,
+    sessionId: SessionId('session:capability-edit-rolled'),
+  })
+  if (!replaced.committed) throw new Error('the rollover did not commit')
+  expect(w.team['executionOwners'].lookup(w.betaKey)?.handle, 'the previous handle is still installed').toBe(beta)
+
+  const result = await w.edit('rollover', NARROW)
+  expect(result.effect, 'the origin address still takes the edit').toBe('applied')
+  expect(w.readings.appliedCapabilitiesMatch(w.originKey, NARROW), 'origin carries the edited intent').toBe(true)
+  // Presence first: the value face reads "no record" exactly as it reads "another value".
+  expect(w.readings.appliedRecordPresence(w.betaKey), 'the stale address kept its record').toBe('present')
+  expect(w.readings.appliedCapabilitiesMatch(w.betaKey, before), 'and the edit did not advance it').toBe(true)
+  expect(w.readings.appliedCapabilitiesMatch(w.betaKey, NARROW), 'the edited intent is not what it holds').toBe(false)
+})
