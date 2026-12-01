@@ -26,9 +26,10 @@
  * gate biting on an unknown Workspace while the Task still records by
  * `memberId`. A Task's governance boundary is its Project: the ownership
  * relation exists and is derived (Task → Project → Workspace), and the
- * thread/claim family enforces it by name; the Task Context entries
- * deliberately do not, because the `workspaceId` on a write is the caller's
- * execution address, and a lawful Task may be advanced from a second address.
+ * thread/claim family enforces it by name, while these entries only check that
+ * the Workspace exists — a family-internal inconsistency, not a documented
+ * design fact. Whether this family should also check ownership depends on what
+ * a write's `workspaceId` means across addresses, which is still open.
  */
 import { describe, expect, it } from 'vitest'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
