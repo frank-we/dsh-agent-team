@@ -1002,11 +1002,10 @@ export function installRouteAdmission(
       throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
     if (unresolved !== undefined) {
+      const detail = durableFailureDetail(agent.session, unresolved, `the route admission '${unresolved.attempt.attemptId}' was prepared and never closed, so the Session stays stopped for explicit recovery`)
+      await pauseAdmission(unresolved.attempt, 'commit-unknown', detail, guard, payload.signal, undefined)
       restoreInput(claimed, payload.signal)
-      throw new MemberRouteAdmissionStop({
-        kind: 'migration-unsafe',
-        detail: durableFailureDetail(agent.session, unresolved, `the route admission '${unresolved.attempt.attemptId}' was prepared and never closed, so the Session stays stopped for explicit recovery`),
-      })
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
     }
     if (deps.retired()) {
       // A retired Member (or a gate whose live binding moved to a successor)

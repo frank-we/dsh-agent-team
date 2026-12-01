@@ -1041,9 +1041,9 @@ export default class AgentTeam extends TypertRemoteService {
       const member = this.memberForAgent(agent)
       if (member === undefined) return
       // A stopped route admission is not a runtime failure: the gate paused the
-      // Session (or left the input pending for a re-read) by its own contract,
-      // and its diagnostic already names the reason. Recording it again as a
-      // runtime error would double-report the same refusal.
+      // Session or left the input pending by contract, and its diagnostic names
+      // the reason — except a retired Member's stop, a lifecycle fact that leaves
+      // none by design. Recording it again would double-report the same refusal.
       if (error instanceof MemberRouteAdmissionStop) {
         this.ctx.logger.info(`agent-team: route admission stopped for ${this.memberScope(member.memberId, agent.id)} (${error.stop.kind}); the input stays ${error.stop.kind === 'migration-unsafe' ? 'paused with its diagnostic' : 'pending for the next preparation'}`)
         return
