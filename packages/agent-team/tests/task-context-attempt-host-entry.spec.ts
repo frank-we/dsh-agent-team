@@ -134,7 +134,7 @@ describe('Task Context Host write entry for attempts', () => {
   })
 
   it('② bites the reverse-order guard through the Host entry, and still commits the other Member\'s implementation', async () => {
-    const { test, pool, ledger, taskRef, threadRef, team } = await boot()
+    const { test, ledger, taskRef, threadRef, team } = await boot()
     try {
       await team.recordTaskCheckpoint({
         requestId: requestId('host-checkpoint-1'), workspaceId: alpha, taskRef, checkpoint: checkpoint(threadRef),
@@ -217,7 +217,7 @@ describe('Task Context Host write entry for attempts', () => {
   })
 
   it('④ carries the same worker\'s repair into revision 2 through the Host entry', async () => {
-    const { test, pool, ledger, taskRef, threadRef, team } = await boot()
+    const { test, ledger, taskRef, threadRef, team } = await boot()
     try {
       await team.recordTaskCheckpoint({
         requestId: requestId('host-checkpoint-1'), workspaceId: alpha, taskRef, checkpoint: checkpoint(threadRef),
