@@ -154,9 +154,10 @@ it('② repairs the joined address when it is the only live one, and never calls
     'the address with no handle kept the record it already had').toBe(originRecordBefore)
 })
 
-it('③ writes nothing at a candidate address that holds no handle, on both readings of "nothing"', async () => {
+it('③a writes no record at a candidate address that never held a handle', async () => {
   const w = await world('absent')
-  // Row one: joined but never activated, so no record exists to be compared with anything.
+  // Joined but never activated, so no record exists to be compared with anything: only the absence reading can
+  // tell "was never written" from "was written with something else".
   expect(w.readings.appliedRecordPresence(w.betaKey), 'the joined address starts with no applied record').toBe('absent')
   const first = await w.edit('absent', NARROW)
   expect(first.effect, 'the origin address is live, so the edit lands there').toBe('applied')
@@ -166,23 +167,25 @@ it('③ writes nothing at a candidate address that holds no handle, on both read
   expect(w.readings.appliedCapabilitiesMatch(w.originKey, NARROW), 'carrying the edited intent').toBe(true)
   expect(w.readings.appliedRecordPresence(w.betaKey),
     'and the handle-less candidate holds none: recording ahead of its next activation would collide with that write').toBe('absent')
+})
 
-  // Row two: an address that was activated once and then lost its handle. Its record survives that removal, so
+it('③b does not advance the surviving record of an address whose handle was taken away', async () => {
+  // An address that was activated once and then lost its handle. Its record survives that removal, so
   // "nothing was written" has to be read as "the value did not move" — presence alone cannot tell them apart.
-  const w2 = await world('absent-after-suspend')
-  const beta = await w2.activateBeta('once')
+  const w = await world('absent-after-suspend')
+  const beta = await w.activateBeta('once')
   expect(beta, 'the joined address was live once').toBeDefined()
-  const before = w2.currentMember().capabilities
-  expect(w2.readings.appliedRecordPresence(w2.betaKey), 'activating it left an applied record behind').toBe('present')
-  await w2.suspendBeta('gone')
-  expect(w2.team['executionOwners'].lookup(w2.betaKey)?.handle, 'and its handle is gone now').toBeUndefined()
-  expect(w2.readings.appliedCapabilitiesMatch(w2.betaKey, before), 'the record still holds what was applied').toBe(true)
+  const before = w.currentMember().capabilities
+  expect(w.readings.appliedRecordPresence(w.betaKey), 'activating it left an applied record behind').toBe('present')
+  await w.suspendBeta('gone')
+  expect(w.team['executionOwners'].lookup(w.betaKey)?.handle, 'and its handle is gone now').toBeUndefined()
+  expect(w.readings.appliedCapabilitiesMatch(w.betaKey, before), 'the record still holds what was applied').toBe(true)
 
-  await w2.edit('after-suspend', NARROW)
-  expect(w2.readings.appliedCapabilitiesMatch(w2.betaKey, before), 'the edit did not advance that record').toBe(true)
+  await w.edit('after-suspend', NARROW)
+  expect(w.readings.appliedCapabilitiesMatch(w.betaKey, before), 'the edit did not advance that record').toBe(true)
   // The other side of the same pair: the edited intent is genuinely different, so "still holds the old value"
   // is a refusal to write and not an edit that changed nothing.
-  expect(w2.readings.appliedCapabilitiesMatch(w2.betaKey, NARROW), 'and the edited intent is not what it holds').toBe(false)
+  expect(w.readings.appliedCapabilitiesMatch(w.betaKey, NARROW), 'and the edited intent is not what it holds').toBe(false)
 })
 
 it('④ keeps the origin-only Member on exactly the outcomes it had before', async () => {
