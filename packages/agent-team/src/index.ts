@@ -47,7 +47,7 @@ import type {
 } from './types/profile.ts'
 import { ExecutionModels, type ExecutionModelRefs } from './execution-models.ts'
 import { inheritedPrefixOfSession } from './inherited-prefix.ts'
-import type { AgentTeamInclusionManifest, AgentTeamInheritedPrefix } from './types/task-context.ts'
+import type { AgentTeamInclusionManifest, AgentTeamInheritedPrefix, AgentTeamTaskContextResult } from './types/task-context.ts'
 import { ProfileApplications, captureFrom, profileInstallerFrom, type AgentTeamProfileInstaller } from './profile/profile-application.ts'
 import type { AgentTeamProfileExecutionCapture } from './types/profile-application.ts'
 import { resolveEffectiveProfile } from './profile/effective-profile.ts'
@@ -199,6 +199,9 @@ import type {
   AgentTeamPromoteThreadResult,
   AgentTeamPutAttachmentRequest,
   AgentTeamPutAttachmentResult,
+  AgentTeamRecordTaskArtifactRequest,
+  AgentTeamRecordTaskCheckpointRequest,
+  AgentTeamRecordTaskRejectionRequest,
   AgentTeamRecoverMemberRequest,
   AgentTeamRecoverMemberResult,
   AgentTeamDmRequest,
@@ -3195,6 +3198,45 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireWorkspace(request.workspaceId)
     const result = await this.requireLedger().transferTask({ ...request, actor: agentTeamHumanActor() })
     this.emitCommittedOutcome(result)
+    return result.value
+  }
+
+  @Remote('recordTaskCheckpoint')
+  async recordTaskCheckpoint(request: AgentTeamRecordTaskCheckpointRequest): Promise<AgentTeamTaskContextResult> {
+    this.requireAccepting()
+    this.requireWorkspace(request.workspaceId)
+    const result = await this.requireLedger().recordTaskCheckpoint({
+      requestId: `${request.requestId}:checkpoint` as AgentTeamRequestId,
+      taskRef: request.taskRef,
+      actor: agentTeamHostActor(),
+      checkpoint: request.checkpoint,
+    })
+    return result.value
+  }
+
+  @Remote('recordTaskArtifact')
+  async recordTaskArtifact(request: AgentTeamRecordTaskArtifactRequest): Promise<AgentTeamTaskContextResult> {
+    this.requireAccepting()
+    this.requireWorkspace(request.workspaceId)
+    const result = await this.requireLedger().recordTaskArtifact({
+      requestId: `${request.requestId}:artifact` as AgentTeamRequestId,
+      taskRef: request.taskRef,
+      actor: agentTeamHostActor(),
+      artifact: request.artifact,
+    })
+    return result.value
+  }
+
+  @Remote('recordTaskRejection')
+  async recordTaskRejection(request: AgentTeamRecordTaskRejectionRequest): Promise<AgentTeamTaskContextResult> {
+    this.requireAccepting()
+    this.requireWorkspace(request.workspaceId)
+    const result = await this.requireLedger().recordTaskRejection({
+      requestId: `${request.requestId}:rejection` as AgentTeamRequestId,
+      taskRef: request.taskRef,
+      actor: agentTeamHostActor(),
+      rejection: request.rejection,
+    })
     return result.value
   }
 
