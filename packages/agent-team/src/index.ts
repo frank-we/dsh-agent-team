@@ -4785,7 +4785,7 @@ export default class AgentTeam extends TypertRemoteService {
         capturedSessionId: activationSessionId,
         capturedAgent: activationAgent,
         capturedScopeAlive: activationScopeAlive(),
-        liveAgent: this.executionHandleFor(key)?.agent,
+        liveAgent: this.executionHandleAt(key)?.agent,
       })
       const setup = async (agentCtx: Context, agent: Agent) => {
         activationAgent = agent
