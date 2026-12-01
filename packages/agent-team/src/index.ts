@@ -1563,8 +1563,8 @@ export default class AgentTeam extends TypertRemoteService {
     return entry === undefined ? undefined : this.requireLedger().getMember(entry.key.memberId)
   }
 
-  members(): readonly AgentTeamAgentMemberStatus[] {
-    return this.requireLedger().listMembers().map(member => this.memberStatus(member))
+  members(addressWorkspaceId?: WorkspaceId): readonly AgentTeamAgentMemberStatus[] {
+    return this.requireLedger().listMembers().map(member => this.memberStatus(member, addressWorkspaceId))
   }
 
   /** Read-only navigation lookup for branded Task refs found in message bodies. */
@@ -1610,7 +1610,7 @@ export default class AgentTeam extends TypertRemoteService {
   membersForClient(request: AgentTeamMembersRequest): readonly AgentTeamClientMemberStatus[] {
     if (request.workspaceId !== undefined) this.requireWorkspace(request.workspaceId)
     const ledger = this.requireLedger()
-    return this.members()
+    return this.members(request.workspaceId)
       .filter(status => request.workspaceId === undefined || ledger.participatesIn(status.member.memberId, request.workspaceId))
       .map(({ member: { privateMemoryPath: _privateMemoryPath, ...member }, ...status }) => {
         const workspaceIds = ledger.workspacesOf(member.memberId)
@@ -5276,11 +5276,11 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * The states with no live surface at all. Each reports a literal `pending`
-   * capability: no apply can be in force there, and a literal cannot inherit a
-   * stale applied-record left behind by a torn-down surface.
+   * The states with no live surface at all, each a literal `pending` that no apply
+   * can contradict and no torn-down surface can leak into. Past them the comparison
+   * runs against the asking address, so an address with no applied record reads `pending`.
    */
-  private memberStatus(member: AgentTeamAgentMember): AgentTeamAgentMemberStatus {
+  private memberStatus(member: AgentTeamAgentMember, addressWorkspaceId?: WorkspaceId): AgentTeamAgentMemberStatus {
     if (member.state !== 'enabled') {
       return Object.freeze({ member, availability: member.state, presence: 'unavailable', capabilityState: 'pending' })
     }
@@ -5288,7 +5288,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (failures?.activation !== undefined) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState: 'pending', diagnostic: failures.activation })
     const handle = this.executionHandleOfMember(member.memberId)
     if (handle === undefined) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState: 'pending' })
-    const capabilityKey = { memberId: member.memberId, workspaceId: member.workspaceId }
+    const capabilityKey = { memberId: member.memberId, workspaceId: addressWorkspaceId ?? member.workspaceId }
     const capabilityState: 'applied' | 'pending' = this.memberRuntime.appliedCapabilitiesMatch(capabilityKey, member.capabilities) ? 'applied' : 'pending'
     // A rollover commits its ledger binding before the old generation retires
     // and the new one activates; during that window the live handle still runs
