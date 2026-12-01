@@ -161,9 +161,13 @@ it('格 2: the origin address still activates after its generation is withdrawn,
   // accessors answer the same handle, so the swap is a strict no-op there and no
   // assertion inside a spec can pin that equality: it is carried by the two-tree
   // program instead (one spec blob, base src and this src, equal readings).
-  // The knife that reds this cell is `liveAgent: {} as never` at `:4788`, which
-  // makes the lease refuse every activation including this one — the review this
-  // cell leans on is the changed line, not a bystander.
+  // The knife that reds this cell is a fixture knife, not a source mutation:
+  // replace the withdrawal above with a plain `recover(originKey, 'steer')` and
+  // this cell fails on the assertion above with "expected +0 to be 1" — the
+  // recovery then never enters `activateMember`, which is exactly what that
+  // assertion reads. A source knife (`liveAgent: {} as never` at `:4788`) does
+  // not count: it refuses the fixture's own activation, `world()` throws on a
+  // missing handle, and no assertion in either cell ever runs.
   expect(notifyMember.mock.calls.filter(args => activationCause(args)).length,
     'both addresses publish exactly one activation notice').toBe(2)
 }, 120_000)

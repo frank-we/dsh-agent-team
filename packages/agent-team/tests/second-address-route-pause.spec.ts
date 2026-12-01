@@ -162,10 +162,15 @@ it('格 2: the pause is projected once more than an ordinary turn, at every addr
   const paused = await turnAt(w, w.betaKey, 'a turn at the second address')
   expect(paused.paused, 'the metered turn pauses').toBe(true)
   // The pause emits one extra member round: `emitMemberPresenceChanged` walks every
-  // Workspace the Member participates in, so the extra round is two endpoints. What
-  // is measured is one named round — the pause's own — not "some emit happened":
-  // the endpoint already emits on the baseline turn, so a bare "> 0" would pass
-  // without any of this work.
+  // Workspace the Member participates in, so the extra round is one endpoint per
+  // address. What is measured is one named round — the pause's own — not "some emit
+  // happened": the endpoint already emits on the baseline turn, so a bare "> 0"
+  // would pass without any of this work.
+  //
+  // The `+ 2` encodes this fixture's shape, not a rule: this Member participates in
+  // exactly two Workspaces (its origin and the second address). A future world with
+  // a third address makes this cell fail rather than merely weaken — a false red,
+  // which is the safe direction, and the fix then is the number, not the assertion.
   expect(paused.presenceEmits, 'the pause adds exactly one member round over the baseline turn')
     .toBe(ordinary.presenceEmits + 2)
 }, 120_000)
@@ -186,8 +191,10 @@ it('格 3: the pause lease review stops reading a missing handle at the second a
   // one, so the verdict passes either way. Written as an argument reading so that
   // nobody later reads it as a refusal.
   expect(leaseArguments.length, 'the lease review ran during the paused turn').toBeGreaterThan(0)
-  expect(leaseArguments.some(defined => defined), 'at least one review saw a mounted handle at this address')
-    .toBe(true)
+  // `every`, not `some`: within one turn every review reads the same address through
+  // the same read, so the two agree here — and in the one world where they diverge
+  // (an origin review slipping into the window, where For ≡ At answers a handle)
+  // `some` would pass while `every` fails, which is the reading this cell wants.
   expect(leaseArguments.every(defined => defined), 'and none of them read the address as empty')
     .toBe(true)
 }, 120_000)

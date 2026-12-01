@@ -112,19 +112,36 @@ it('格 1: an operator recovery steers the address the request names', async () 
   expect(countOf(w.betaAgent(), OPERATOR), '格 1: the second address holds the operator continuation').toBe(1)
 }, 120_000)
 
-it('格 3: the same recovery leaves the origin address without a continuation', async () => {
+it('格 3: a recovery at the second address never steers the origin Agent', async () => {
   const w = await world('no-crosstalk')
   await w.recover(w.betaKey, 'activate')
-  const originBefore = countOf(w.originAgent(), OPERATOR)
+  const beta = w.owners.lookup(w.betaKey)!.handle.agent
+  const origin = w.owners.lookup(w.originKey)!.handle.agent
+  // Two instruments, and the control is a different one from 格 1's: a spy on
+  // each Agent's own `steer`. 格 1 reads the continuation the Session ends up
+  // holding, so no single assertion is shared by the two cells.
+  const betaSteered = vi.spyOn(beta, 'steer')
+  const originSteered = vi.spyOn(origin, 'steer')
+
   await w.recover(w.betaKey, 'steer')
-  // The control: this counter can read a continuation at all, on a run that has one.
-  expect(countOf(w.betaAgent(), OPERATOR), 'control: the named address really was steered').toBe(1)
-  expect(countOf(w.originAgent(), OPERATOR), '格 3: the origin address holds none').toBe(originBefore)
+  expect(betaSteered.mock.calls.length, 'control: this round steered the second address itself').toBe(1)
+  expect(originSteered.mock.calls.length, '格 3: and never steered the origin Agent').toBe(0)
+
+  // The origin spy is live on this very Agent: steering the origin afterwards
+  // makes it read 1, so the 0 above is a refusal and not a dead instrument.
+  await w.recover(w.originKey, 'origin-probe')
+  expect(originSteered.mock.calls.length, 'the origin spy reads a steer when the origin really is steered').toBe(1)
 }, 120_000)
 
 it('格 4: the origin recovery still steers the origin once and nobody else', async () => {
   const w = await world('origin')
+  // The second address is activated FIRST, so the last assertion below can be
+  // false: with no live Agent there, counting its continuations would read 0
+  // whatever the origin recovery did.
+  await w.recover(w.betaKey, 'activate')
+  expect(w.betaAgent(), 'the second address really holds a live Agent').toBeDefined()
   const before = countOf(w.originAgent(), OPERATOR)
+
   await w.recover(w.originKey, 'steer')
   expect(countOf(w.originAgent(), OPERATOR), '格 4: the origin recovery steers exactly once').toBe(before + 1)
   expect(countOf(w.betaAgent(), OPERATOR), '格 4: and the second address holds none').toBe(0)
