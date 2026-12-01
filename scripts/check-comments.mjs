@@ -491,11 +491,20 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // itself a comment in this file. The zero-slack debt the previous entry named is unchanged and still belongs to
 // condensing `scripts/e2e/team-journey.e2e.ts`, not to this change. Counting, traversal, exclusions and citation
 // rules are unchanged.
+// 2026-12-01 (#20 capability chip): one new `scripts/e2e/` scenario carries what its code cannot — that
+// the chip is measured by its text range rather than its element box (the span stretches to its grid
+// track exactly as the handle beside it does, so a box check passes while the drawn word runs under the
+// row's own action), that the row menu is hover-revealed so every box read happens in the state a reader
+// sees, and that one word per state is the whole point (a clipped or borrowed sentence reads as the other
+// state). `scripts` re-measures at 4393 — 4365 plus that file's 19 plus this nine-line entry — and the
+// row records the measured count, as every earlier raise here has. The zero-slack debt named above is
+// unchanged and still belongs to condensing `scripts/e2e/team-journey.e2e.ts`, not to this change.
+// Counting, traversal, exclusions and citation rules are unchanged.
 const COMMENT_BUDGETS = {
   'packages/agent-team/src': 6200,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4365,
+  'scripts': 4393,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'

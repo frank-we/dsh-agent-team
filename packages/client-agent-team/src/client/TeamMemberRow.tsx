@@ -2,8 +2,15 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AgentTeamClientMemberStatus } from '@contexera/dsh-agent-team/types'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamMemberAvatar } from './TeamMemberAvatar.tsx'
-import type { PresenceFacts } from './TeamPresenceDot.tsx'
+import type { MemberExecutionView } from './memberExecution.ts'
 import css from './member-row.module.css'
+
+/**
+ * The address facts a row draws from: the shape every derived view carries, so a roster status cannot satisfy it —
+ * `openable` exists on a view alone. That is what forces a surface with no address to compose through
+ * `memberCatalogView` instead of handing the Member-wide aggregate in as if it were this address's answer.
+ */
+export type RowAddressFacts = Pick<MemberExecutionView, 'presence' | 'diagnostic' | 'capabilityState' | 'openable'>
 
 export interface TeamMemberAction {
   readonly label: string
@@ -19,8 +26,8 @@ export interface TeamMemberAction {
  */
 export function TeamMemberIdentity({ status, presence, name, className, note, t }: {
   readonly status: AgentTeamClientMemberStatus
-  /** The reading Workspace's own presence facts, so the dot and the label describe the address this row draws. */
-  readonly presence?: PresenceFacts | undefined
+  /** This address's own facts, so the dot, the label and the capability chip describe the address this row draws. */
+  readonly presence?: RowAddressFacts | undefined
   readonly name?: string | undefined
   readonly className?: string | undefined
   /**
@@ -31,10 +38,13 @@ export function TeamMemberIdentity({ status, presence, name, className, note, t 
   readonly note?: readonly string[] | undefined
   readonly t: TeamSidebarProps['t']
 }) {
+  const capabilityState = presence?.capabilityState
   return <>
     <TeamMemberAvatar status={status} {...(presence === undefined ? {} : { presence })} t={t} />
     <span className={className === undefined ? css.copy : `${css.copy} ${className}`}>
       <strong>{name ?? `@${status.member.handle.replace(/^@/, '')}`}</strong>
+      {/* Only a view that named this address carries the field, so its absence is this address having no answer. */}
+      {capabilityState === undefined ? null : <span className={css.capability} data-team-member-capability={capabilityState}>{t(capabilityState === 'applied' ? 'capabilityAppliedHere' : 'capabilityPendingHere')}</span>}
       <small>{status.member.description}</small>
       {note?.map(line => <small key={line}>{line}</small>)}
     </span>
@@ -45,11 +55,12 @@ export function TeamMemberIdentity({ status, presence, name, className, note, t 
 export function TeamMemberRow({ status, presence, action, error, className, t }: {
   readonly status: AgentTeamClientMemberStatus
   /**
-   * The presence facts of the address this row draws. Required, with no default: a default would silently restore the
+   * The address facts of the address this row draws. Required, with no default: a default would silently restore the
    * Member-wide aggregate for whichever surface forgets to pass one, which is the read this channel exists to stop. A
-   * surface with no address to speak from passes the aggregate itself and says why.
+   * surface with no address composes `memberCatalogView` instead: the catalog names no Workspace, so its view carries
+   * no capability state, and the row keeps silent about this address rather than speaking in borrowed words.
    */
-  readonly presence: PresenceFacts
+  readonly presence: RowAddressFacts
   readonly action?: TeamMemberAction | undefined
   readonly error?: string | undefined
   readonly className?: string | undefined

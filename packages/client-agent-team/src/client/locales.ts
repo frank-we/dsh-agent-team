@@ -37,6 +37,9 @@ export const zh = {
   statusWorking: '工作中',
   statusError: '错误',
   statusUnavailable: '不可用',
+  // 任职面的能力词只描述这个地址：读数没点名这里，行就不替别的地址作答。
+  capabilityAppliedHere: '配置已在此生效',
+  capabilityPendingHere: '配置待在此生效',
   addProject: '新建项目',
   taskBoard: '任务看板',
   taskBoardHint: '所有项目中待处理、进行中和待验收的任务',
@@ -568,6 +571,9 @@ export const en = {
   statusWorking: 'Working',
   statusError: 'Error',
   statusUnavailable: 'Unavailable',
+  // Address-scoped capability words speak for this address only; a read that named no address leaves the row silent.
+  capabilityAppliedHere: 'Configuration applied here',
+  capabilityPendingHere: 'Configuration pending here',
   addProject: 'New Project',
   taskBoard: 'Task board',
   taskBoardHint: 'To do, in progress, and awaiting acceptance across Projects',

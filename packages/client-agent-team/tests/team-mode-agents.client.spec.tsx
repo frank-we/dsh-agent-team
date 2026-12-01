@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import { runtimeWithTeam } from './harness.tsx'
-import { memberExecutionView } from '../src/client/memberExecution.ts'
+import { memberCatalogView, memberExecutionView } from '../src/client/memberExecution.ts'
+import { en, zh } from '../src/client/locales.ts'
 
 /** 0.1.7 selection read: the conversation follows the session holding the workspace service's `mainView` reference. */
 function mainViewSessionId(b: Awaited<ReturnType<typeof runtimeWithTeam>>): string | undefined {
@@ -870,6 +871,74 @@ describe('Team member editor partial update payload', () => {
     expect('model' in payload).toBe(false)
     expect('capabilities' in payload).toBe(false)
     expect(b.submitMemberModelTarget).not.toHaveBeenCalled()
+  })
+
+  it('names this address\u2019s capability state on the row, and never another address\u2019s', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    // One Member, one roster, two reads: origin applied, this Workspace pending — the same roster row as #19's
+    // ①pub world, read twice through the Client's composition.
+    const applied = () => ({ ...b.status('member:builder', 'w1', 'builder', 'available'), capabilityState: 'applied' as const, execution: { ...b.status('member:builder', 'w1', 'builder', 'available').execution, workspaceId: 'w1' } })
+    const pending = () => ({
+      ...b.status('member:builder', 'w1', 'builder', 'available'), workspaceIds: ['w1', 'w2'], capabilityState: 'pending' as const,
+      execution: { ...b.status('member:builder', 'w1', 'builder', 'available').execution, workspaceId: 'w2' },
+    })
+    const appliedView = memberExecutionView(applied() as never, 'w1' as never)
+    expect(appliedView.capabilityState).toBe('applied')
+    // The view may only speak when the read named this address: a foreign projection is this address having no answer.
+    const scoped = memberExecutionView(pending() as never, 'w2' as never)
+    expect(scoped.capabilityState).toBe('pending')
+    // A scoped read answers with this address's own word even when the roster row carries another word: the two reads
+    // of one row must not agree by accident, so the same row read at this address answers with this address's value.
+    const selfWord = memberExecutionView({ ...pending(), capabilityState: 'applied' } as never, 'w2' as never)
+    expect(selfWord.capabilityState).toBe('applied')
+    const foreign = memberExecutionView({ ...pending(), execution: { ...pending().execution, workspaceId: 'w1' } } as never, 'w2' as never)
+    expect(foreign.capabilityState).toBeUndefined()
+    expect(memberCatalogView(applied() as never).capabilityState).toBeUndefined()
+    // Both languages carry two words, and the two states never share one in either language.
+    for (const table of [zh, en]) {
+      expect(table.capabilityAppliedHere).not.toBe(table.capabilityPendingHere)
+      expect(table.capabilityAppliedHere.length).toBeGreaterThan(0)
+    }
+    // The chip rides the row's identity column and states the address's own word, per state.
+    b.members.mockImplementation(async () => ({ ok: true, value: [pending()] }))
+    b.publishPresence()
+    // The refresh remounts the row list, so the chip is waited on in the container and the row read from it.
+    const chip = await waitFor(() => {
+      const found = b.view.container.querySelector('[data-team-member-capability]')
+      expect(found).toBeTruthy()
+      return found as HTMLElement
+    })
+    expect(chip.closest('[data-agent-row]')!.textContent).toContain('builder')
+    expect(chip.getAttribute('data-team-member-capability')).toBe('pending')
+    // The word is per state, not one sentence both states borrow: each reading names its own.
+    expect(chip.textContent).toBe('配置待在此生效')
+    b.members.mockImplementation(async () => ({ ok: true, value: [{ ...pending(), capabilityState: 'applied' } as never] }))
+    b.publishPresence()
+    await waitFor(() => {
+      const found = b.view.container.querySelector('[data-team-member-capability]')
+      expect(found?.getAttribute('data-team-member-capability')).toBe('applied')
+    })
+    expect(b.view.container.querySelector('[data-team-member-capability]')!.textContent).toBe('配置已在此生效')
+    await b.runtime.dispose()
+  })
+
+  it('leaves the catalog roster silent about a state no address here answered, while the row keeps its facts', async () => {
+    // The import dialog reads the Member-wide catalog: the rows it draws are by definition not in this Workspace, so
+    // this address holds no projection for them, and the chip must not borrow the origin aggregate's word.
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
+    await b.view.findByText('builder')
+    const applied = { ...b.status('member:builder', 'w1', 'builder', 'available'), capabilityState: 'applied' as const }
+    b.members.mockImplementation(async () => ({ ok: true, value: [applied] }))
+    fireEvent.click(b.view.getByRole('button', { name: '添加 Agent' }))
+    fireEvent.click(b.view.getByRole('button', { name: '从其他 Workspace 引入' }))
+    const dialog = await b.view.findByRole('dialog', { name: '添加 Agent' })
+    const builder = (await within(dialog).findByText('@builder')).closest('[data-team-member-row]') as HTMLElement
+    expect(builder.querySelector('[data-team-member-capability]')).toBeNull()
+    // The catalog view still carries the facts the row owes its reader: presence and the openability gate.
+    const catalog = memberCatalogView(applied as never)
+    expect(catalog.presence).toBe('available')
+    expect(catalog.openable).toBe(false)
+    await b.runtime.dispose()
   })
 })
 

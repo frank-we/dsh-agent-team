@@ -44,6 +44,22 @@
   white-space: nowrap;
 }
 
+/* This address's capability word, under the handle: pending reads as a waiting state, applied as settled, so the two
+   never share one tone that would let a not-yet-applied row pass as ready. It clips like its siblings in this column: a
+   long word must never run under the row's action. */
+.capability {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capability[data-team-member-capability='pending'] {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
 /* One width in both directions: the label changes between add and remove, the shape does not. */
 .action {
   justify-self: end;

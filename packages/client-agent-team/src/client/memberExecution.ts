@@ -18,6 +18,11 @@ export interface MemberExecutionView {
   readonly sessionId?: AgentTeamClientMemberStatus['sessions'][number]['sessionId']
   /** Whether the row may open that Session: a live address with a Session, never an optimistic guess. */
   readonly openable: boolean
+  /**
+   * This address's own capability state, present only when the read named this Workspace and its projection arrived.
+   * Absent is this address having no answer — never a licence to repeat the Member-wide aggregate in its place.
+   */
+  readonly capabilityState?: AgentTeamClientMemberStatus['capabilityState']
 }
 
 /**
@@ -48,6 +53,7 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
     ...(diagnostic === undefined ? {} : { diagnostic }),
     ...(sessionId === undefined ? {} : { sessionId }),
     openable: scoped.availability === 'active' && sessionId !== undefined,
+    capabilityState: status.capabilityState,
   }
 }
 
