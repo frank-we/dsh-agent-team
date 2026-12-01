@@ -130,20 +130,40 @@ it('格 1: an activation whose address was taken over abandons at the recheck, a
     'control: this counter reads a notice on a run that publishes one').toBe(1)
 }, 120_000)
 
-it('格 2: the origin journey is unchanged — one activation notice, one operator steer, same handle', async () => {
-  const w = await world('origin-unchanged')
+it('格 2: the origin address still activates after its generation is withdrawn, through the same lease review', async () => {
+  const w = await world('origin-activates')
   const notifyMember = vi.spyOn(w.team as unknown as NotifyMemberSurface, 'notifyMember')
+  const activateMember = vi.spyOn(
+    w.team as unknown as { activateMember: (...args: unknown[]) => Promise<void> }, 'activateMember')
   await w.recover(w.betaKey, 'activate')
   expect(notifyMember.mock.calls.filter(args => activationCause(args)).length,
     'the second address activates exactly once when nobody takes it over').toBe(1)
 
-  // The origin address: the same activation entry, keyed at the origin, still ends
-  // with the very Agent it started with. This is the protection reading — it is
-  // equal on the base head and on this one, so it cannot red on its own; its
-  // discriminating knife is `liveAgent: {} as never` at `:4788`, which makes the
-  // lease refuse every activation, including the origin one, and reds this cell.
-  const originBefore = w.owners.lookup(w.originKey)?.handle
-  await w.recover(w.originKey, 'steer')
-  expect(w.owners.lookup(w.originKey)?.handle, 'the origin address keeps the very same Agent').toBe(originBefore)
-  expect(w.owners.lookup(w.originKey)?.handle, 'and it is the Agent the Member started on').toBe(w.originHandle)
+  // The origin half must run the code this card changed. A recovery against a live
+  // origin handle only steers: it never enters `activateMember`, so asserting on
+  // what that run leaves behind reads an object no edit can move. Withdrawing the
+  // generation first is what makes the origin recovery activate, and that
+  // activation is reviewed by the same lease at `:4788`.
+  const withdrawn = w.owners.lookup(w.originKey)?.handle
+  expect(withdrawn, 'the origin address starts this half with a live generation').toBe(w.originHandle)
+  await withdrawn!.dispose()
+  if (w.owners.lookup(w.originKey) !== undefined) w.owners.removeExact(w.originKey, withdrawn!)
+  await w.recover(w.originKey, 'activate')
+
+  const originActivations = activateMember.mock.calls.filter(args =>
+    (args[4] as { address?: { workspaceId: unknown } } | undefined)?.address?.workspaceId === w.originKey.workspaceId)
+  expect(originActivations.length, 'the origin recovery really enters activateMember at the origin address').toBe(1)
+  const reinstalled = w.owners.lookup(w.originKey)?.handle
+  expect(reinstalled, 'and the origin address runs an Agent again').toBeDefined()
+  expect(reinstalled === withdrawn, 'a fresh generation, not the withdrawn one coming back').toBe(false)
+  // What this cell guards is that the origin activation path is not broken by the
+  // change — not that its readings are byte-for-byte equal. At the origin both
+  // accessors answer the same handle, so the swap is a strict no-op there and no
+  // assertion inside a spec can pin that equality: it is carried by the two-tree
+  // program instead (one spec blob, base src and this src, equal readings).
+  // The knife that reds this cell is `liveAgent: {} as never` at `:4788`, which
+  // makes the lease refuse every activation including this one — the review this
+  // cell leans on is the changed line, not a bystander.
+  expect(notifyMember.mock.calls.filter(args => activationCause(args)).length,
+    'both addresses publish exactly one activation notice').toBe(2)
 }, 120_000)
