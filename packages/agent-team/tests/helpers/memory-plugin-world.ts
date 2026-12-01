@@ -138,6 +138,20 @@ export interface MemoryPluginWorld {
   /** Switch what `currentDirectory()` answers, for target recognition and the held window. */
   setCurrentDirectory(path: string): void
   /**
+   * Switch the ADDRESS the qualification port answers for every Agent from now on (#104 cell ②).
+   *
+   * The port is test-owned, so this is the only way to make the same Agent qualify to a second
+   * address: `runtime.execute` compares the capture it took at `install` against a fresh one, and
+   * `sameCapture` includes `binding.workspaceId`. Passing `undefined` restores the origin address.
+   *
+   * WHICH AXIS. This switches the **address axis** (`binding.workspaceId`), not the session axis:
+   * `agentA`/`agentB` differ by `binding.currentSessionId` and stay one address, which is why #104
+   * cell ⑦ (note vs index) can keep using them while cell ② has to switch the qualified address.
+   * NOTE for later cards: the address axis is now switchable — anything that assumes `qualify()`
+   * always answers the boot Workspace must leave it alone (the default `undefined` does that).
+   */
+  setQualifiedAddress(workspaceId: AgentTeamWorkspaceExecutionBinding['workspaceId'] | undefined): void
+  /**
    * Make `processPathFromHostPath` answer `undefined` for exactly `hostPath`, delegating every other
    * path to the real `FsLocal`. A real provider maps an absolute host path identically, so this is the
    * only way to reach the plugin's "cannot map this root" branch; returns the restore function.
@@ -182,6 +196,8 @@ export async function memoryPluginWorld(options: {
   const callerControllers = new Map<Agent, AbortController>()
   const generations = new Map<Agent, number>()
   let currentDirectory = boot.root
+  // #104 cell ②: `undefined` means "the origin address", which is what every earlier card assumes.
+  let qualifiedAddress: AgentTeamWorkspaceExecutionBinding['workspaceId'] | undefined
   let restored = false
   const restoreProvider = async (): Promise<void> => {
     if (restored) return
@@ -230,9 +246,14 @@ export async function memoryPluginWorld(options: {
 
     const qualifiedRoot = options.canonicalRootOverride ?? canonicalRoot
     const generationOf = (agent: Agent): number => generations.get(agent) ?? binding.generation
-    const bindingOf = (agent: Agent): AgentTeamWorkspaceExecutionBinding => agent === agentA
-      ? { ...binding, generation: generationOf(agent) }
-      : { ...binding, currentSessionId: agent.session.id, generation: generationOf(agent) }
+    const bindingOf = (agent: Agent): AgentTeamWorkspaceExecutionBinding => {
+      // #104 cell ②: the port answers whatever address the switch names, so one Agent can be
+      // qualified to a second address and the capture comparison has something to disagree about.
+      const address = qualifiedAddress === undefined ? binding.workspaceId : qualifiedAddress
+      return agent === agentA
+        ? { ...binding, workspaceId: address, generation: generationOf(agent) }
+        : { ...binding, workspaceId: address, currentSessionId: agent.session.id, generation: generationOf(agent) }
+    }
 
     const targetOf = (agent: Agent): TeamMemoryTarget | undefined => {
       const qualifier = qualifiers.get(agent)
@@ -320,6 +341,9 @@ export async function memoryPluginWorld(options: {
       },
       setCurrentDirectory: path => {
         currentDirectory = path
+      },
+      setQualifiedAddress: workspaceId => {
+        qualifiedAddress = workspaceId
       },
       unmapHostPath: hostPath => {
         const provider = fs as unknown as { processPathFromHostPath: (value: string) => string | undefined }
