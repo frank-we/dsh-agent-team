@@ -856,7 +856,13 @@ function sameCheckpoint(left: AgentTeamResearchCheckpoint | undefined, right: Ag
   if (left.checkpointId !== right.checkpointId || left.revision !== right.revision) return false
   if (left.goal !== right.goal || left.acceptanceContract !== right.acceptanceContract) return false
   if (left.facts.length !== right.facts.length) return false
-  return left.facts.every((fact, index) => fact.statement === right.facts[index]?.statement && sameSource(fact.source, right.facts[index]?.source))
+  if (!left.facts.every((fact, index) => fact.statement === right.facts[index]?.statement && sameSource(fact.source, right.facts[index]?.source))) return false
+  if (left.value !== right.value) return false
+  if (left.explicitUnknowns?.length !== right.explicitUnknowns?.length) return false
+  if (left.explicitUnknowns !== undefined && left.explicitUnknowns.some((entry, index) => entry !== right.explicitUnknowns?.[index])) return false
+  if (left.nonGoals?.length !== right.nonGoals?.length) return false
+  if (left.nonGoals !== undefined && left.nonGoals.some((entry, index) => entry !== right.nonGoals?.[index])) return false
+  return true
 }
 
 function sameAttempt(left: AgentTeamAttempt | undefined, right: AgentTeamAttempt | undefined): boolean {
@@ -880,6 +886,9 @@ function freezeCheckpoint(checkpoint: AgentTeamResearchCheckpoint): AgentTeamRes
     checkpointId: checkpoint.checkpointId, revision: checkpoint.revision,
     goal: checkpoint.goal, acceptanceContract: checkpoint.acceptanceContract,
     facts: Object.freeze(checkpoint.facts.map(fact => Object.freeze({ statement: fact.statement, source: Object.freeze({ ...fact.source }) as typeof fact.source }))),
+    value: checkpoint.value,
+    explicitUnknowns: checkpoint.explicitUnknowns === undefined ? undefined : Object.freeze([...checkpoint.explicitUnknowns]),
+    nonGoals: checkpoint.nonGoals === undefined ? undefined : Object.freeze([...checkpoint.nonGoals]),
   })
 }
 
