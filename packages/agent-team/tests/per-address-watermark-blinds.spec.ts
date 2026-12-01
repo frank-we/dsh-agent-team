@@ -20,6 +20,7 @@ import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { splitInboxLanes } from '../src/notification-lanes.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
+import type { ExecutionNotifications, NotificationExecutionOwner } from '../src/execution-notifications.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-boot.ts'
 import type { MemberBootResult } from './helpers/member-boot.ts'
 import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
@@ -33,18 +34,18 @@ afterEach(async () => {
 })
 
 /** The Module entry this cell needs; a missing Module is "待入口", never a behaviour red. */
-function moduleOf(team: unknown): Record<string, Function> {
+function moduleOf(team: unknown): ExecutionNotifications {
   const module = (team as Record<string, unknown>)['notifications']
   if (module === undefined) {
     throw new Error('待入口: the Host does not own an ExecutionNotifications module (73 §3.1)')
   }
-  return module as Record<string, Function>
+  return module as ExecutionNotifications
 }
 
-function ownerFor(team: unknown, key: WorkspaceExecutionKey, agent: Agent): unknown {
+function ownerFor(team: unknown, key: WorkspaceExecutionKey, agent: Agent): NotificationExecutionOwner {
   const capture = (team as Record<string, unknown>)['notificationOwnerFor']
   if (capture === undefined) throw new Error('待入口: the Host does not expose notificationOwnerFor yet (73 §3.2)')
-  return (capture as (k: WorkspaceExecutionKey, a?: Agent) => unknown).call(team, key, agent)
+  return (capture as (k: WorkspaceExecutionKey, a?: Agent) => NotificationExecutionOwner).call(team, key, agent)
 }
 
 /** One Member with two execution addresses: A the origin, B a real second Workspace. */
@@ -85,7 +86,7 @@ async function twoAddresses() {
   team['executionOwners'].install(keyB, created)
   // The record is published WITH the execution, or every read answers "not this address"
   // and the world measures its own omission instead of the product.
-  moduleOf(team)['install'](keyB, created.agent)
+  moduleOf(team).install(keyB, created.agent)
   return {
     team, memberId, keyA, keyB, agentA, agentB: created.agent,
     alphaRef: alpha.project.projectRef as AgentTeamProjectRef,
@@ -95,26 +96,28 @@ async function twoAddresses() {
 it('cell ⑤: a consumption on A leaves B with no lane state at all', async () => {
   const w = await twoAddresses()
   const notifications = moduleOf(w.team)
-  notifications['install'](w.keyA, w.agentA)
+  notifications.install(w.keyA, w.agentA)
 
   // Positive-control baseline on A and the negative subject's baseline on B, both taken
   // BEFORE anything consumes: "did not move" needs a before, not an assumption.
-  expect(notifications['read'](w.keyB, w.agentB)?.delivery,
+  expect(notifications.read(w.keyB, w.agentB)?.delivery,
     'B starts with no delivery state of its own').toBeUndefined()
-  expect(notifications['read'](w.keyB, w.agentB)?.attempts,
+  expect(notifications.read(w.keyB, w.agentB)?.attempts,
     'and no attempts of its own').toEqual({})
 
   const ownerA = ownerFor(w.team, w.keyA, w.agentA)
   const lanes = splitInboxLanes(w.team['notificationMaterialFor'](w.keyA))
-  const plan = notifications['plan'](ownerA, lanes)
+  const plan = notifications.plan(ownerA, lanes)
   expect(plan, 'the Host plans A from A material').toBeDefined()
-  const first = notifications['beginDelivery'](ownerA, 'timely', plan.timely, [])
+  if (plan === undefined) throw new Error('the Host planned no lanes for A')
+  const first = notifications.beginDelivery(ownerA, 'timely', plan.timely, [])
   expect(first, 'A really consumes its timely lane').toBeDefined()
+  if (first === undefined) throw new Error('A consumed no timely lane')
   expect(first.attempt, 'and this is a real attempt, not a no-op').toBe(1)
 
   // The consumption landed on A: the positive control. Without this the next assertion
   // would be green even if nothing had happened at all.
-  const afterA = notifications['read'](w.keyA, w.agentA)
+  const afterA = notifications.read(w.keyA, w.agentA)
   expect(afterA?.delivery?.timely, 'A now carries its own timely coverage').toBeDefined()
   expect(afterA?.delivery?.timely?.covered, 'covering exactly what the plan delivered')
     .toBe(plan.timely.delivered)
@@ -122,7 +125,7 @@ it('cell ⑤: a consumption on A leaves B with no lane state at all', async () =
 
   // The claim: A's consumption wrote nothing into B. A watermark stored per Member would
   // show A's value here — that is the card's counter-example, and it must red this cell.
-  const afterB = notifications['read'](w.keyB, w.agentB)
+  const afterB = notifications.read(w.keyB, w.agentB)
   expect(afterB?.delivery, 'B gained no delivery state from A consuming').toBeUndefined()
   expect(afterB?.attempts, 'and no attempt count').toEqual({})
   // RESTATEMENT of the line above, kept on purpose and NOT counted as a second discriminator
@@ -133,8 +136,8 @@ it('cell ⑤: a consumption on A leaves B with no lane state at all', async () =
     .not.toBe(afterA?.delivery?.timely?.covered)
 
   // A second consumption keeps the two lanes apart the same way: A moves on, B still nothing.
-  const second = notifications['beginDelivery'](ownerA, 'ordinary', plan.ordinary, [])
+  const second = notifications.beginDelivery(ownerA, 'ordinary', plan.ordinary, [])
   expect(second?.attempt, 'A spends its own ordinary attempt').toBe(1)
-  expect(notifications['read'](w.keyA, w.agentA)?.attempts.ordinary, 'A carries it').toBe(1)
-  expect(notifications['read'](w.keyB, w.agentB)?.attempts, 'B still carries no lane at all').toEqual({})
+  expect(notifications.read(w.keyA, w.agentA)?.attempts.ordinary, 'A carries it').toBe(1)
+  expect(notifications.read(w.keyB, w.agentB)?.attempts, 'B still carries no lane at all').toEqual({})
 })
