@@ -22,24 +22,17 @@
 import { describe, expect, it } from 'vitest'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
 import { alpha, harness, requestId } from './helpers/host-harness.ts'
-import { agentTeamHostActor } from '../src/ledger.ts'
-import type { AgentTeamLedger, AgentTeamLedgerResult } from '../src/ledger.ts'
+import type { AgentTeamLedger } from '../src/ledger.ts'
 import type { AgentTeamOperation } from '../src/types/operations.ts'
 import type { TeamHarness } from './helpers/host-harness.ts'
 import type { AgentTeamTaskRef, AgentTeamThreadRef } from '../src/types/entities.ts'
 import type { AgentTeamInheritedPrefix } from '../src/types/task-context.ts'
 
-const host = agentTeamHostActor()
-
 /** The Host entry under test, reached through the public Remote surface. */
 type HostEntries = {
+  recordTaskCheckpoint(request: unknown): Promise<unknown>
   recordTaskAttempt(request: unknown): Promise<unknown>
   recordTaskRejection(request: unknown): Promise<unknown>
-}
-
-const committed = <T>(result: AgentTeamLedgerResult<T>): T => {
-  if (!result.committed) throw new Error('expected a committed ledger result')
-  return result.value
 }
 
 const boot = async (): Promise<{
@@ -106,9 +99,9 @@ describe('Task Context Host write entry for attempts', () => {
   it('① bites the self-review guard through the Host entry, and still commits an independent review', async () => {
     const { test, pool, ledger, taskRef, threadRef, team } = await boot()
     try {
-      committed(await ledger.recordTaskCheckpoint({
-        requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef),
-      }))
+      await team.recordTaskCheckpoint({
+        requestId: requestId('host-checkpoint-1'), workspaceId: alpha, taskRef, checkpoint: checkpoint(threadRef),
+      })
 
       const implemented = await team.recordTaskAttempt({
         requestId: requestId('host-attempt-implementation'), workspaceId: alpha, taskRef,
@@ -143,9 +136,9 @@ describe('Task Context Host write entry for attempts', () => {
   it('② bites the reverse-order guard through the Host entry, and still commits the other Member\'s implementation', async () => {
     const { test, pool, ledger, taskRef, threadRef, team } = await boot()
     try {
-      committed(await ledger.recordTaskCheckpoint({
-        requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef),
-      }))
+      await team.recordTaskCheckpoint({
+        requestId: requestId('host-checkpoint-1'), workspaceId: alpha, taskRef, checkpoint: checkpoint(threadRef),
+      })
 
       // The other write order: the review lands first, so the implementer set is
       // empty at that moment. Which attempt lands first must not decide the verdict.
@@ -177,9 +170,9 @@ describe('Task Context Host write entry for attempts', () => {
   it('③ bites the revision-skip guard through the Host entry, and still commits the repair it allows', async () => {
     const { test, pool, ledger, taskRef, threadRef, team } = await boot()
     try {
-      committed(await ledger.recordTaskCheckpoint({
-        requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef),
-      }))
+      await team.recordTaskCheckpoint({
+        requestId: requestId('host-checkpoint-1'), workspaceId: alpha, taskRef, checkpoint: checkpoint(threadRef),
+      })
       await team.recordTaskAttempt({
         requestId: requestId('host-attempt-implementation'), workspaceId: alpha, taskRef,
         attempt: attempt('attempt:implementation', 'member:implementer'),
@@ -226,9 +219,9 @@ describe('Task Context Host write entry for attempts', () => {
   it('④ carries the same worker\'s repair into revision 2 through the Host entry', async () => {
     const { test, pool, ledger, taskRef, threadRef, team } = await boot()
     try {
-      committed(await ledger.recordTaskCheckpoint({
-        requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef),
-      }))
+      await team.recordTaskCheckpoint({
+        requestId: requestId('host-checkpoint-1'), workspaceId: alpha, taskRef, checkpoint: checkpoint(threadRef),
+      })
       await team.recordTaskAttempt({
         requestId: requestId('host-attempt-implementation'), workspaceId: alpha, taskRef,
         attempt: attempt('attempt:implementation', 'member:worker'),
@@ -269,9 +262,9 @@ describe('Task Context Host write entry for attempts', () => {
   it('⑤ keeps the attempts in the order they landed, not in revision order', async () => {
     const { test, ledger, taskRef, threadRef, team } = await boot()
     try {
-      committed(await ledger.recordTaskCheckpoint({
-        requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef),
-      }))
+      await team.recordTaskCheckpoint({
+        requestId: requestId('host-checkpoint-1'), workspaceId: alpha, taskRef, checkpoint: checkpoint(threadRef),
+      })
       // A review of revision 2 may land before revision 1 was implemented: reviewing a
       // revision no Member produced is legal on its own.
       await team.recordTaskAttempt({
