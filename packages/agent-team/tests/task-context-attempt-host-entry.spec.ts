@@ -253,13 +253,39 @@ describe('Task Context Host write entry for attempts', () => {
       const worker = context.attempts.filter(entry => entry.memberId === 'member:worker')
       expect(worker.map(entry => entry.candidateRevision)).toEqual([1, 2])
       expect(worker.map(entry => entry.memberId)).toEqual(['member:worker', 'member:worker'])
-      // The whole Task's attempts, in the order they were appended — not sorted by revision.
+      // The whole Task's attempts, in the order they were appended.
       expect(context.attempts.map(entry => [entry.kind, entry.candidateRevision])).toEqual([
         ['implementation', 1],
         ['verification', 1],
         ['repair', 2],
       ])
-      expect([...new Set(context.attempts.map(entry => entry.candidateRevision))].sort()).toEqual([1, 2])
+      expect(new Set(context.attempts.map(entry => entry.candidateRevision))).toEqual(new Set([1, 2]))
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('⑤ keeps the attempts in the order they landed, not in revision order', async () => {
+    const { test, ledger, taskRef, threadRef, team } = await boot()
+    try {
+      committed(await ledger.recordTaskCheckpoint({
+        requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef),
+      }))
+      // A review of revision 2 may land before revision 1 was implemented: reviewing a
+      // revision no Member produced is legal on its own.
+      await team.recordTaskAttempt({
+        requestId: requestId('host-attempt-verifier-2'), workspaceId: alpha, taskRef,
+        attempt: attempt('attempt:verifier-2', 'member:reviewer', { kind: 'verification', candidateRevision: 2 }),
+      })
+      await team.recordTaskAttempt({
+        requestId: requestId('host-attempt-implementation-1'), workspaceId: alpha, taskRef,
+        attempt: attempt('attempt:implementation-1', 'member:implementer'),
+      })
+
+      // The revision values read 2 then 1. A projection that sorted by revision would
+      // read 1 then 2, so this is the order of the landings, not an ordering rule.
+      expect(ledger.taskContext(taskRef)?.attempts.map(entry => entry.candidateRevision)).toEqual([2, 1])
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
