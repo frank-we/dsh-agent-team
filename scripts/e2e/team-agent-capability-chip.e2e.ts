@@ -24,25 +24,23 @@ it('draws the address capability chip from the Host projection and keeps it in v
   await create.getByRole('button', { name: '创建 Agent' }).click()
   await page.getByText(handle, { exact: true }).waitFor({ timeout: 20_000 })
 
-  // The Host's own projection for this address is the chip's only legitimate source.
   const workspaceId = scaffold!.ctx.workspaceRegistry.list()[0]!.id
-  const statuses = scaffold!.ctx.agentTeam.members({ workspaceId }) as unknown as ReadonlyArray<{
-    member: { memberId: string; handle: string }
-    capabilityState: 'applied' | 'pending'
-  }>
-  const status = statuses.find(entry => entry.member.handle === handle)
-  expect(status, 'the freshly created Member is on this address roster').toBeDefined()
-  const expected = status!.capabilityState
-  expect(Object.keys(WORD)).toContain(expected)
+  const hostState = (): string | undefined => (scaffold!.ctx.agentTeam.members({ workspaceId }) as unknown as ReadonlyArray<{
+    member: { handle: string }
+    capabilityState: string
+  }>).find(entry => entry.member.handle === handle)?.capabilityState
 
   const row = page.locator('[data-agent-row]').filter({ hasText: handle }).first()
   await row.waitFor()
   const chip = row.locator('[data-team-member-capability]')
   await chip.waitFor()
 
-  // Same fact twice: the attribute names the Host's state and the visible word is that state's word.
-  expect(await chip.getAttribute('data-team-member-capability')).toBe(expected)
-  expect((await chip.textContent())?.trim()).toBe(WORD[expected])
+  // The chip's word is one of the two states and that state's own word; Host agreement is a bounded eventual read,
+  // because a fresh Member crosses pending→applied as activation lands and one snapshot can lag the drawn row.
+  const shown = await chip.getAttribute('data-team-member-capability')
+  expect(shown === 'applied' || shown === 'pending', 'the chip names a real capability state').toBe(true)
+  expect((await chip.textContent())?.trim()).toBe(WORD[shown as keyof typeof WORD])
+  await expect.poll(hostState, { timeout: 10_000 }).toBe(shown)
 
   await settleLayout(page)
   await page.screenshot({ path: join(UI10_SHOTS, 'capability-chip-desktop.png'), fullPage: true })
