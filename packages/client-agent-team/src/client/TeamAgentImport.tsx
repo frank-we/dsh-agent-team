@@ -4,6 +4,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import type { AgentTeamClientMemberStatus, AgentTeamJoinWorkspaceRequest } from '@contexera/dsh-agent-team/types'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamMemberRow } from './TeamMemberRow.tsx'
+import { memberCatalogView } from './memberExecution.ts'
 import { mintRequestId } from './requests.ts'
 import css from './create.module.css'
 
@@ -67,8 +68,9 @@ export function TeamAgentImport({ workspaceId, loadMembers, joinWorkspace, onJoi
     {!loading && members.length > 0 && <div className={css.roster}>
       {/* The catalog read names no Workspace, and the rows it returns are by definition not in this one
           (`!workspaceIds.includes(workspaceId)`), so this address holds no projection for them. The aggregate is the
-          only fact that exists here: an address-scoped read would draw every importable Member as unavailable. */}
-      {members.map(status => <TeamMemberRow key={status.member.memberId} status={status} presence={status} t={t} action={{
+          only fact that exists here: an address-scoped read would draw every importable Member as unavailable, and the
+          catalog view carries no capability state, so these rows stay silent about a state no address here answered. */}
+      {members.map(status => <TeamMemberRow key={status.member.memberId} status={status} presence={memberCatalogView(status)} t={t} action={{
         label: pending === status.member.memberId ? t('importingAgent') : t('importAgent'),
         disabled: pending !== undefined,
         onSelect: () => { void join(status) },
