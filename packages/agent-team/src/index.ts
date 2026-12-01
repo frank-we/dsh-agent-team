@@ -2743,6 +2743,18 @@ export default class AgentTeam extends TypertRemoteService {
       visibleToolNames: context => this.ctx.tools.schemas(context.agent).map(schema => schema.name),
       memberPresetId: memberId => this.requireLedger().getMember(memberId)?.presetId,
       skillSelection: context => this.memberRuntime.skillSelectionOf(context.key, context.agent),
+    }, {
+      install: (context, model) => {
+        const selection = this.executionModels.read(context.key, context.agent)?.selection
+        if (selection === undefined) {
+          throw new Error('the address lost its live model selection between the read and the install')
+        }
+        selection.current = {
+          provider: model.provider,
+          model: model.model,
+          ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort as ReasoningEffortId }),
+        }
+      },
     })
   }
 

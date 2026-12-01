@@ -1061,14 +1061,13 @@ export function installRouteAdmission(
       return error instanceof Error ? error : new Error(String(error))
     }
     if (assembled !== undefined && !sameSelection(assembled, frozen.route)) {
-      // The prompt above this request was assembled under another selection:
-      // sending would pair the frozen route with a stale assembly. The input
-      // stays pending; the next turn assembles under the frozen target.
+      // The prompt above this request was assembled under another selection;
+      // sending would pair the frozen route with a stale assembly. This request
+      // opened no attempt, so the pause below is the RAM half of the exit.
+      const diverged = `the step's assembly captured '${assembled.provider}/${assembled.model}' while the admission froze '${frozen.route.provider}/${frozen.route.model}'`
+      await pauseAdmission(undefined, 'target-changed', diverged, guard, payload.signal, undefined)
       restoreInput(claimed, payload.signal)
-      throw new MemberRouteAdmissionStop({
-        kind: 'route-diverged',
-        detail: `the step's assembly captured '${assembled.provider}/${assembled.model}' while the admission froze '${frozen.route.provider}/${frozen.route.model}'`,
-      })
+      throw new MemberRouteAdmissionStop({ kind: 'route-diverged', detail: diverged })
     }
     const early = stopOnFrozenChange()
     if (early !== undefined) {

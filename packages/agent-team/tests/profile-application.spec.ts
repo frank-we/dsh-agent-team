@@ -355,12 +355,20 @@ describe('profile install readings', () => {
     ...overrides,
   })
 
-  it('reports a pinned model applied only when the live selection is deep-equal to it', () => {
-    expect(profileInstallerFrom(readings()).model(context, pinned)).toStrictEqual({ state: 'applied' })
-    const drifted = profileInstallerFrom(readings({
-      modelSelection: () => ({ current: { provider: 'p', model: 'other' } }),
-    }))
-    expect(drifted.model(context, pinned)).toMatchObject({ state: 'failed' })
+  it('installs a pinned model onto the live selection instead of only comparing it', () => {
+    const live = { current: { provider: 'p', model: 'other' } as { provider: string; model: string } | undefined }
+    const writes = {
+      install: (_context: unknown, model: { provider: string; model: string }) => {
+        live.current = { provider: model.provider, model: model.model }
+      },
+    }
+    const installer = profileInstallerFrom(readings({ modelSelection: () => live }), writes)
+    expect(installer.model(context, pinned)).toStrictEqual({ state: 'applied' })
+    expect(live.current, 'the configure model is what the live selection now holds').toStrictEqual({ provider: 'p', model: 'm' })
+
+    // A vintage installer built without the port must not fall back to comparing:
+    // "no write port" and "cannot install" would read the same otherwise.
+    expect(profileInstallerFrom(readings()).model(context, pinned)).toMatchObject({ state: 'failed' })
   })
 
   it('refuses to call an inherited model installed, and says that is what it is', () => {
@@ -370,8 +378,10 @@ describe('profile install readings', () => {
   })
 
   it('reports an address that carries no live selection as failed instead of applied', () => {
-    const outcome = profileInstallerFrom(readings({ modelSelection: () => undefined })).model(context, pinned)
+    const writes = { install: () => { throw new Error('the port must not be reached without a live selection') } }
+    const outcome = profileInstallerFrom(readings({ modelSelection: () => undefined }), writes).model(context, pinned)
     expect(outcome).toMatchObject({ state: 'failed' })
+    expect(outcome.detail).toContain('no live model selection to read')
   })
 
   it('reports tools applied only when every configured name is visible at this address', () => {

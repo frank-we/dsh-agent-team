@@ -361,32 +361,32 @@ export interface AgentTeamProfileInstallReadings {
   readonly skillSelection?: (context: AgentTeamProfileInstallContext) => readonly string[] | undefined
 }
 
-function sameModelSelection(current: unknown, model: AgentTeamAgentProfileModel): boolean {
-  if (model.kind !== 'pinned') return false
-  const target = {
-    provider: model.provider,
-    model: model.model,
-    ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort }),
-  }
-  return isDeepStrictEqual(current, target)
+export type AgentTeamPinnedProfileModel = Extract<AgentTeamAgentProfileModel, { readonly kind: 'pinned' }>
+
+export interface AgentTeamProfileModelWritePort {
+  install(context: AgentTeamProfileInstallContext, model: AgentTeamPinnedProfileModel): void
 }
 
-export function profileInstallerFrom(readings: AgentTeamProfileInstallReadings): AgentTeamProfileInstaller {
+export function profileInstallerFrom(
+  readings: AgentTeamProfileInstallReadings,
+  modelWrites?: AgentTeamProfileModelWritePort,
+): AgentTeamProfileInstaller {
   return {
     model: (context, model) => {
-      const selection = readings.modelSelection(context)
-      if (selection === undefined) {
+      if (readings.modelSelection(context) === undefined) {
         return Object.freeze({ state: 'failed', detail: 'this address has no live model selection to read' })
       }
       if (model.kind === 'inherit-host-default') {
         return Object.freeze({ state: 'failed', detail: 'an inherited model is not an installed one' })
       }
-      return sameModelSelection(selection.current, model)
-        ? Object.freeze({ state: 'applied' })
-        : Object.freeze({
+      if (modelWrites === undefined) {
+        return Object.freeze({
           state: 'failed',
-          detail: 'the live selection does not reflect the configured provider and model',
+          detail: 'this installer holds no write port, so the configured model cannot be installed on the live selection',
         })
+      }
+      modelWrites.install(context, model)
+      return Object.freeze({ state: 'applied' })
     },
     skills: (context, skills) => {
       if (readings.skillSelection === undefined) {
