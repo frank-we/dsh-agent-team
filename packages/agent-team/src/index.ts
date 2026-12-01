@@ -2413,7 +2413,30 @@ export default class AgentTeam extends TypertRemoteService {
     return [...agent.inbox.nextTurn, ...agent.inbox.nextStep].filter(message => this.isOrdinaryInput(message))
   }
 
+  private async openExecutionBindingFor(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): Promise<void> {
+    const ledger = this.requireLedger()
+    if (ledger.executionBindingOf(memberId, workspaceId) !== undefined) return
+    if (!ledger.participatesIn(memberId, workspaceId)) return
+    const member = ledger.getMember(memberId)
+    if (member === undefined || member.state !== 'enabled') return
+    const sessionId = this.newAddressSessionId()
+    const bootstrap = await this.ctx.agents.create({ sessionId })
+    await this.disposeWithWakeGuard(bootstrap)
+    const created = await ledger.createExecutionBinding({
+      requestId: `agent-team:address-binding:${JSON.stringify([memberId, workspaceId, sessionId])}` as AgentTeamRequestId,
+      actor: agentTeamHostActor(), memberId, workspaceId, sessionId,
+    })
+    if (created.committed) this.emitCommitted(created.value.receipt)
+  }
+
+  private newAddressSessionId(): SessionId {
+    return `session:${randomUUID()}` as SessionId
+  }
+
   private async activateSelectedTarget(memberId: AgentTeamMemberId, address?: WorkspaceExecutionKey): Promise<void> {
+    if (address !== undefined && address.workspaceId !== this.requireLedger().getMember(memberId)?.workspaceId) {
+      await this.openExecutionBindingFor(memberId, address.workspaceId)
+    }
     const resolved = this.resolveActivationSource(memberId, address)
     if (resolved.kind !== 'ready') {
       this.ctx.logger.warn(`agent-team: ${this.memberScope(memberId)} cannot activate: ${resolved.detail}`)
