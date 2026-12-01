@@ -2650,7 +2650,7 @@ export default class AgentTeam extends TypertRemoteService {
       // Apply and report the currently accepted member instead (lifecycle calls serialize).
       const current = this.requireLedger().getMember(request.memberId)
       if (current === undefined) throw new Error(`Agent Member '${request.memberId}' no longer exists`)
-      // Candidates are the addresses this Member participates in; one without a live handle (or whose Binding no longer names its Session) is skipped without a write, so a converging address never fails the edit.
+      // Candidates are the addresses this Member participates in; one without a live handle (or whose Binding no longer names its Session) is skipped without a write, so a converging address never fails the edit — and one whose leave committed while this loop was waiting is skipped inside the apply, since only a fresh participation read can still see the withdrawal.
       let liveAddresses = 0
       let appliedSomewhere = false
       let generationChanged = false
@@ -2669,7 +2669,9 @@ export default class AgentTeam extends TypertRemoteService {
         }
         if (!this.memberRuntime.appliedCapabilitiesMatch(key, current.capabilities)) {
           try {
-            applied = await this.applyCapabilityEdit(active, key, current)
+            const outcome = await this.applyCapabilityEdit(active, key, current)
+            if (outcome === 'skipped:participation-withdrawn') { liveAddresses -= 1; continue }
+            applied = outcome
           } catch (error) {
             // The rejection stays loud for the caller; the failure is also kept as a routable, member-visible diagnostic and logged before it escapes.
             const message = error instanceof Error ? error.message : String(error)
@@ -3111,9 +3113,9 @@ export default class AgentTeam extends TypertRemoteService {
 
   /**
    * Live-apply a capability edit at a turn boundary: the current turn keeps its schemas and catalog; once idle, the next step recomputes them
-   * from the new restriction and selection, with the same Session and history. Suspend/remove during the wait cancels the swap.
+   * from the new restriction and selection, with the same Session and history. Suspend/remove during the wait cancels the swap; a leave that committed meanwhile withdraws the address instead of taking the edit.
    */
-  private async applyCapabilityEdit(active: AgentHandle, key: WorkspaceExecutionKey, stored: AgentTeamAgentMember): Promise<'applied' | 'deferred:generation-changed'> {
+  private async applyCapabilityEdit(active: AgentHandle, key: WorkspaceExecutionKey, stored: AgentTeamAgentMember): Promise<'applied' | 'deferred:generation-changed' | 'skipped:participation-withdrawn'> {
     // The address rides with the handle from its caller, so this is about the generation the edit was written for.
     const started = Date.now()
     const boundary = await this.memberRuntime.awaitTurnBoundary(active)
@@ -3123,6 +3125,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.info(`agent-team: member '${stored.handle}' session '${stored.sessionId}' stage 'wait-turn' waited ${Date.now() - started}ms for its turn boundary before applying the stored configuration`)
     }
     if (this.generationSwappedDuringWait(key, active, boundary)) return 'deferred:generation-changed'
+    if (!this.requireLedger().participatesIn(key.memberId, key.workspaceId)) return 'skipped:participation-withdrawn'
     this.memberRuntime.reapplyMemberToolPolicy(stored, key, active.agent.ctx)
     this.memberRuntime.swapSkillSelection(key, stored.capabilities?.skills?.allow)
     this.memberRuntime.recordAppliedCapabilities(key, stored.capabilities)
