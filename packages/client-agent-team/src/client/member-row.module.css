@@ -57,7 +57,7 @@
 }
 
 .capability[data-team-member-capability='pending'] {
-  color: var(--dsw-alias-state-warning-primary);
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 /* One width in both directions: the label changes between add and remove, the shape does not. */
