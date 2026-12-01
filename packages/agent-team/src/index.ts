@@ -4896,7 +4896,7 @@ export default class AgentTeam extends TypertRemoteService {
               capturedSessionId: agent.session.id,
               capturedAgent: agent,
               capturedScopeAlive: activationScopeAlive(),
-              liveAgent: this.executionHandleFor(key)?.agent,
+              liveAgent: this.executionHandleAt(key)?.agent,
             })) return
             // The pause is a durable fact of the member's route attempt in the
             // Team ledger, and this RAM mirror is the projection's live view of
@@ -4904,7 +4904,7 @@ export default class AgentTeam extends TypertRemoteService {
             // instead of resuming, and only explicit recovery (M06's surface)
             // clears it.
             this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail })
-            const live = this.executionHandleFor(key)
+            const live = this.executionHandleAt(key)
             if (live !== undefined) this.emitMemberPresenceChanged({ ...member, sessionId: live.agent.session.id })
           },
           onResume: () => {
