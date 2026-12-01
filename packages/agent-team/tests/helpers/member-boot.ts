@@ -220,6 +220,11 @@ export interface MemberBootResult {
  * Runner-neutral: no vitest import, no automatic teardown, no medium deletion
  * until the caller invokes the returned `dispose()`.
  */
+// A Workspace record survives a reboot of the same root: the real registry persists its
+// records (dsh-workspace reloads them in `[Service.init]`), so a reopen must not make every
+// non-default address look deleted to the leave sweep.
+const workspaceRegistryByRoot = new Map<string, Map<string, { id: unknown; path: string; attachSession: () => Promise<void> }>>()
+
 export async function bootMemberHarness(
   adapter: LlmAdapter = new EmptyAdapter(),
   persistenceBackend: PersistenceBackend = 'jsonl',
@@ -376,10 +381,11 @@ export async function bootMemberHarness(
   const workspaceId = WorkspaceId('workspace:member-test')
   const archived: SessionId[] = []
   const archiveFailures = { remaining: 0 }
-  const workspaces = new Map([[workspaceId, { id: workspaceId, path: checkout, attachSession: async () => {} }]])
+  const workspaces = (workspaceRegistryByRoot.get(root) ?? new Map([[workspaceId, { id: workspaceId, path: checkout, attachSession: async () => {} }]])) as Map<WorkspaceId, { id: WorkspaceId; path: string; attachSession: () => Promise<void> }>
+  workspaceRegistryByRoot.set(root, workspaces as unknown as Map<string, { id: unknown; path: string; attachSession: () => Promise<void> }>)
   ctx.provide('workspaceRegistry', {
     get: (id: WorkspaceId) => workspaces.get(id),
-    list: () => [],
+    list: () => [...workspaces.values()],
     get archivedSessionIds(): readonly SessionId[] { return archived },
     archiveSession: async (sessionId: SessionId) => {
       if (archived.includes(sessionId)) return

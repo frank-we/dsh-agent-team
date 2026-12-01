@@ -1311,11 +1311,27 @@ export default class AgentTeam extends TypertRemoteService {
         this.ctx.logger.warn(`agent-team: workspace '${workspaceId}' is gone; withdrawing member '${member.handle}' from it`)
         try {
           await ledger.leaveWorkspace({ requestId: randomUUID() as AgentTeamRequestId, workspaceId, memberId: member.memberId, actor: agentTeamHumanActor() })
+          await this.convergeAddressExecution(member.memberId, workspaceId)
         } catch (error) {
           this.ctx.logger.warn(`agent-team: failed to withdraw member '${member.handle}' from deleted workspace '${workspaceId}': ${error instanceof Error ? error.message : String(error)}`)
         }
       }
     }
+  }
+
+  private async convergeAddressExecution(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): Promise<void> {
+    // Stop the Agent before retiring the Binding: a stop that fails then leaves the durable row
+    // active, which a retry can still act on, while the reverse order would record the address as
+    // retired while it was still running.
+    const key: WorkspaceExecutionKey = { memberId, workspaceId }
+    const live = this.executionHandleAt(key)
+    if (live !== undefined) await this.retireMemberGeneration(key, live, live.agent.id)
+    const binding = this.requireLedger().executionBindingOf(memberId, workspaceId)
+    if (binding === undefined || binding.state !== 'active') return
+    await this.requireLedger().retireExecutionBinding({
+      requestId: randomUUID() as AgentTeamRequestId, actor: agentTeamHostActor(), memberId, workspaceId,
+      expectedSessionId: binding.currentSessionId, expectedGeneration: binding.generation,
+    })
   }
 
   private optionalToolConflicts(memberId: AgentTeamMemberId): ReadonlySet<string> {
@@ -3152,6 +3168,7 @@ export default class AgentTeam extends TypertRemoteService {
     const actor = this.humanCall(request.workspaceId)
     const result = await this.requireLedger().leaveWorkspace({ ...request, actor })
     if (result.committed) this.emitCommitted(result.value.receipt)
+    await this.convergeAddressExecution(request.memberId, request.workspaceId)
     return result.value
   }
 
@@ -5385,9 +5402,6 @@ export default class AgentTeam extends TypertRemoteService {
     }
   }
 
-  /**
-   * Track one route-writer chain; the promise leaves the set however it ends.
-   */
   private trackRouteWriter(chain: Promise<unknown>): void {
     this.routeWriters.add(chain)
     // Both arms consume the outcome: a rejected chain must not surface elsewhere.
