@@ -103,6 +103,7 @@ export interface AgentTeamMemberAddedOperation extends AgentTeamOperationBase {
   readonly data: {
     readonly member: AgentTeamAgentMember
     readonly projectRefs: readonly AgentTeamProjectRef[]
+    readonly fork?: { readonly sourceSessionId: SessionId; readonly throughSeq: number }
   }
 }
 
