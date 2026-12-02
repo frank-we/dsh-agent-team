@@ -3,6 +3,15 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, it } from 'vitest'
 import { chromium, type Browser } from 'playwright'
 import { launchWebScaffold, type WebScaffold } from './scaffold.ts'
+interface AddressBindingRow { readonly currentSessionId: string; readonly state: string }
+interface AddressLedgerFace { executionBindingOf(memberId: string, workspaceId: string): AddressBindingRow | undefined }
+const addressBindingOf = (team: unknown, memberId: string, workspaceId: string): AddressBindingRow | undefined =>
+  (team as { ledger: AddressLedgerFace }).ledger.executionBindingOf(memberId, workspaceId)
+const addressSessionOf = (team: unknown, memberId: string, workspaceId: string): string => {
+  const bound = addressBindingOf(team, memberId, workspaceId)
+  if (bound === undefined) throw new Error(`Member '${memberId}' has no Binding in Workspace '${workspaceId}'`)
+  return bound.currentSessionId
+}
 
 const TEAM_ROOT = '__TEAM_ROOT__'
 const HOME = '__HOME__'
@@ -88,7 +97,9 @@ beforeAll(async () => {
   const memberOf = (handle: string) => team.members({ workspaceId: workspace.id }).find(candidate => candidate.member.handle === handle)
   const agentFor = (handle: string) => {
     const entry = memberOf(handle)
-    return entry === undefined ? undefined : scaffold.ctx.agents.get(entry.member.sessionId)
+    if (entry === undefined) return undefined
+    const bound = addressBindingOf(team, String(entry.member.memberId), String(workspace.id))
+    return bound === undefined ? undefined : scaffold.ctx.agents.get(bound.currentSessionId as never)
   }
   // Activation lands asynchronously (handle-based persistence, then the awaited
   // AgentLoop create), so the handle is polled for rather than assumed.

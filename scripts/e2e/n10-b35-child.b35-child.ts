@@ -26,6 +26,15 @@
  * The first stdout line of every role is its JSON report; everything else is
  * stderr diagnostics.
  */
+interface AddressBindingRow { readonly currentSessionId: string; readonly state: string }
+interface AddressLedgerFace { executionBindingOf(memberId: string, workspaceId: string): AddressBindingRow | undefined }
+const addressBindingOf = (team: unknown, memberId: string, workspaceId: string): AddressBindingRow | undefined =>
+  (team as { ledger: AddressLedgerFace }).ledger.executionBindingOf(memberId, workspaceId)
+const addressSessionOf = (team: unknown, memberId: string, workspaceId: string): string => {
+  const bound = addressBindingOf(team, memberId, workspaceId)
+  if (bound === undefined) throw new Error(`Member '${memberId}' has no Binding in Workspace '${workspaceId}'`)
+  return bound.currentSessionId
+}
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { loadLayeredEnv } from '@deepseek-ai/dsh-app-boot'
 import { readFile, readdir, stat, chmod } from 'node:fs/promises'
@@ -763,11 +772,12 @@ async function main(): Promise<void> {
     if (foundProject === undefined) throw new Error('the original Project is missing from the ledger')
     projectRef = foundProject.projectRef
     const statuses = scope.agentTeam.members({ workspaceId: workspaceId as never }) as ReadonlyArray<{
-      member: { sessionId: string; memberId: string }; availability?: string
+      member: { memberId: string }; availability?: string
     }>
-    const foundMember = statuses.find(status => status.member.sessionId !== undefined)
+    const foundMember = statuses.find(status =>
+      addressBindingOf(scope.agentTeam, String(status.member.memberId), String(workspaceId)) !== undefined)
     if (foundMember === undefined) throw new Error('the original Member is missing from the ledger')
-    sessionId = foundMember.member.sessionId
+    sessionId = addressSessionOf(scope.agentTeam, String(foundMember.member.memberId), String(workspaceId)) as never
     memberId = String(foundMember.member.memberId)
     report.reusedOriginalProject = projectRef
     report.reusedOriginalMember = String(sessionId)
@@ -791,7 +801,7 @@ async function main(): Promise<void> {
       requestId: `${role}-${mode}-member` as never, workspaceId: workspaceId as never,
       handle: 'b35-worker', description: `B35 ${role} ${mode} worker`, presetId: 'team-member',
     })
-    sessionId = member.status.member.sessionId
+    sessionId = addressSessionOf(scope.agentTeam, String(member.status.member.memberId), String(workspaceId)) as never
     memberId = String(member.status.member.memberId)
   }
   const agent = ctx.agents.get(sessionId)
@@ -1045,11 +1055,14 @@ async function main(): Promise<void> {
           memberId: memberId as never, workspaceId: workspaceId as never,
         }) as { application?: unknown }).application
         memberDiagnostics = (scope.agentTeam.members({ workspaceId: workspaceId as never }) as ReadonlyArray<{
-          member: { sessionId?: string }; diagnostic?: unknown
-        }>).map(entry => ({
-          sessionId: entry.member.sessionId === undefined ? null : String(entry.member.sessionId),
-          diagnostic: entry.diagnostic ?? null,
-        }))
+          member: { memberId: string }; diagnostic?: unknown
+        }>).map(entry => {
+          const bound = addressBindingOf(scope.agentTeam, String(entry.member.memberId), String(workspaceId))
+          return {
+            ...(bound === undefined ? {} : { sessionId: bound.currentSessionId }),
+            diagnostic: entry.diagnostic ?? null,
+          }
+        })
         const inbox = scope.agentTeam.inboxForAgent(agent!, { workspaceId: workspaceId as never }) as {
           items?: ReadonlyArray<{ thread?: { threadRef?: unknown }; unreadCount?: unknown }>
         }
