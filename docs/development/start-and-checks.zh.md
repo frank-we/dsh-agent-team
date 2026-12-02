@@ -33,6 +33,7 @@ npm run check:core-skills
 npm run check:boundaries
 npm run check:memory-steps
 npm run check:versions
+npm run check:session-reads
 npm run check:facades
 npm test
 npm run build
@@ -55,8 +56,9 @@ git diff --check HEAD
 - `npm run check:versions`：把已认证版本一致性变成机械检查。CI tag、setup tag、开发指南、README、架构文档、兼容性基线、bug 报告占位符必须声明同一个 DSH 基线，双语都要。该基线必须是每个 `@deepseek-ai/dsh-*` peer 区间的下界。它只断言互相一致，从不写死版本号。在任何 release lane 上都不用改门。动过任何版本字符串后单独跑它。
 - `npm run check:comments`：把两条注释规则变成机械检查，范围是 `packages/*/src` 与 `scripts/`，排除 `vendor/`。第一，每个 scope 的注释行预算，记录在脚本头部。第二，注释不得引用 `.scratch/`、工作项编号或验收标准：发布包的读者打不开它们，且工作历史不是权威。裸的 `issue #<n>` 可以保留，它指向真实的 GitHub issue；`Task #<n>` 也一样，它是已文档化的 Team 实体。
 - `npm run check:facades`：只比不写。按相邻 Harness checkout 重算 path facades。已提交的 `tsconfig*.json` 或 `.generated-harness` 标记只要与生成结果不同就报错。给 `scripts/sync-paths.mjs` 加了 subpath，就不可能不带上重新生成的 facades。它由 `npm test` 捆绑执行。全新 clone 必须先重新生成 facades，见 [`environments-and-install.zh.md`](./environments-and-install.zh.md)。
-- `npm test`：先生成 Typert、跑 `check:facades`、`check:docs`、`check:core-skills`、`check:boundaries`、`check:memory-steps`、`check:versions`、`check:comments` 与 `check:execution-identity`。再运行 Vitest。
+- `npm test`：先生成 Typert、跑 `check:facades`、`check:docs`、`check:core-skills`、`check:boundaries`、`check:memory-steps`、`check:versions`、`check:comments`、`check:execution-identity` 与 `check:session-reads`。再运行 Vitest。
 - `check:execution-identity`：按内容锚取出 `requireCurrentExecution` 那一段，若段内**代码行**把 `executionHandleFor` 或 `executionHandleAt` 与 entry 自己的 handle 相比则失败。那种比较要么是只认 origin 的拒绝、要么是恒真，两种都在这里落地过；注释行只作信息打印，不算这条读数。
+- `npm run check:session-reads`：不许再读已删的名册 `member.sessionId` 字段，覆盖它扫的四族写法：点访问（含 `?.`／`!.`）、`['sessionId']` 方括号、`['member']['sessionId']` 成对括号、`in` 运算符。它是静态模式扫描，不是能感知类型的读取检测器。Client 页面须经 `rosterAddressKey(` 读成员；期望值须含逐文件计数与**行号多重集**。射程＝三个 `src` 根＋`scripts/`，跳过 `vendor/`（上游 fork，同 `check:comments`）与尺自身（按精确路径）。`scripts/` 下 31 个 `.mjs` 在 `tsc` 之外，而 `npm test` 不跑 `tsc`。
 - `test:window`：取全量窗口锁并写出记录行。一次**要进报告**的全量读数须走它——裸 `vitest run` 的读数不带窗口，说不出量的是哪棵树、也说不出当时有没有别人在跑。
 - Client 测试台（`packages/client-agent-team/tests/harness.tsx`）会让「渲染中的 shipped slot entry 崩过」的 spec 直接失败。shipped error boundary 会把异常吞掉、只经 `console.error` 报告，没有这道护栏时页面已经消失而套件仍然全绿。该测试台同时补齐 jsdom 缺的浏览器 API（`ResizeObserver`、`document.fonts`）与完整的 `conversation` service 面。缺一个 observable 成员不是「少一个方法」，而是 renderer hook cache 里的 `WeakMap.set(undefined)` 抛错。
 - Vitest 通过 `scripts/isolate-dsh-home.setup.ts` 给每个测试文件一次性 `DSH_HOME`。隔离的是各 Member activation 的 `$DSH_HOME/agent-team/members/member:*` 私有 memory。需要特定 home 的测试自行保存/恢复该变量（见 `member-lifecycle.spec.ts`）。启动不会自动清理账本不认识的 Member 目录。显式 Member remove 才删除该 Member 的私有 memory。介质重置后的旧目录须由操作者手动删除 `member:` 目录。
