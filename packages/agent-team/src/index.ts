@@ -1807,6 +1807,7 @@ export default class AgentTeam extends TypertRemoteService {
     return this.enqueueAddition(request.requestId, async () => {
       const recorded = await this.requireLedger().recordTaskManifest({
         requestId: `${request.requestId}:manifest` as AgentTeamRequestId,
+        workspaceId: request.workspaceId,
         taskRef: request.taskRef,
         actor: agentTeamHostActor(),
         manifest: request.manifest,
@@ -1868,6 +1869,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (inheritedPrefix !== undefined && request.attempt !== undefined) {
         const recorded = await ledger.recordTaskAttempt({
           requestId: `${request.requestId}:attempt` as typeof request.requestId,
+          workspaceId: request.workspaceId,
           taskRef: request.attempt.taskRef,
           actor: agentTeamHostActor(),
           attempt: {
@@ -3219,6 +3221,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireWorkspace(request.workspaceId)
     const result = await this.requireLedger().recordTaskCheckpoint({
       requestId: `${request.requestId}:checkpoint` as AgentTeamRequestId,
+      workspaceId: request.workspaceId,
       taskRef: request.taskRef,
       actor: agentTeamHostActor(),
       checkpoint: request.checkpoint,
@@ -3232,6 +3235,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireWorkspace(request.workspaceId)
     const result = await this.requireLedger().recordTaskArtifact({
       requestId: `${request.requestId}:artifact` as AgentTeamRequestId,
+      workspaceId: request.workspaceId,
       taskRef: request.taskRef,
       actor: agentTeamHostActor(),
       artifact: request.artifact,
@@ -3245,6 +3249,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireWorkspace(request.workspaceId)
     const result = await this.requireLedger().recordTaskAttempt({
       requestId: `${request.requestId}:attempt` as AgentTeamRequestId,
+      workspaceId: request.workspaceId,
       taskRef: request.taskRef,
       actor: agentTeamHostActor(),
       attempt: request.attempt,
@@ -3258,6 +3263,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireWorkspace(request.workspaceId)
     const result = await this.requireLedger().recordTaskRejection({
       requestId: `${request.requestId}:rejection` as AgentTeamRequestId,
+      workspaceId: request.workspaceId,
       taskRef: request.taskRef,
       actor: agentTeamHostActor(),
       rejection: request.rejection,

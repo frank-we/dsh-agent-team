@@ -59,7 +59,7 @@ async function world() {
 }
 
 const checkpointOf = (boot: MemberBootResult, taskRef: unknown) => ({
-  requestId: requestId('spawn-checkpoint'), taskRef,
+  requestId: requestId('spawn-checkpoint'), workspaceId: boot.workspaceId, taskRef,
   actor: { kind: 'host', handle: 'agent-team' },
   checkpoint: { checkpointId: 'checkpoint:spawn-1', revision: 1, goal: 'spawn one Member', acceptanceContract: 'no transcript', facts: [] },
 })

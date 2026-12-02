@@ -54,7 +54,7 @@ async function bootTaskWorld() {
     const started = await team.startThread({ kind: 'task', requestId: requestId('fork-thread'), workspaceId, projectRef, body: 'fork source lineage' })
     const taskRef = started.task?.taskRef as AgentTeamTaskRef | undefined
     if (taskRef === undefined) throw new Error('startThread produced no Task')
-    const checkpoint = await ledger.recordTaskCheckpoint({ requestId: requestId('fork-checkpoint'), taskRef, actor: { kind: 'host', handle: 'agent-team' },
+    const checkpoint = await ledger.recordTaskCheckpoint({ requestId: requestId('fork-checkpoint'), workspaceId, taskRef, actor: { kind: 'host', handle: 'agent-team' },
       checkpoint: { checkpointId: 'checkpoint:fork', revision: 1, goal: 'record the fork source', acceptanceContract: 'the ledger holds the fork source',
         facts: [{ statement: 'the Task started from a Thread', source: { kind: 'thread', threadRef: started.thread.threadRef } }] as never } })
     if (!checkpoint.committed) throw new Error('the Checkpoint was refused')
@@ -136,11 +136,11 @@ describe('the fork source Session is a durable fact with a write-side gate', () 
 
   it('refuses to cast a Member from the Session of a Member holding an Attempt on the same Task', async () => {
     const world = await bootTaskWorld()
-    const { ledger, taskRef, addMember, attemptOf } = world
+    const { ledger, workspaceId, taskRef, addMember, attemptOf } = world
     try {
       const holder = await addMember('holder')
       const holderMemberId = holder.status.member.memberId
-      const recorded = await ledger.recordTaskAttempt({ requestId: requestId('fork-holder-attempt'), taskRef, actor: { kind: 'host', handle: 'agent-team' },
+      const recorded = await ledger.recordTaskAttempt({ requestId: requestId('fork-holder-attempt'), workspaceId, taskRef, actor: { kind: 'host', handle: 'agent-team' },
         attempt: attemptOf(holderMemberId, 'implementation', 1) as never })
       if (!recorded.committed) throw new Error('the holder Attempt was refused')
       const failure = await addMember('blocked', {
@@ -156,10 +156,10 @@ describe('the fork source Session is a durable fact with a write-side gate', () 
 
   it('keeps a fork of a Member without Attempts and an Attempt-less fork open', async () => {
     const world = await bootTaskWorld()
-    const { ledger, taskRef, addMember, attemptOf } = world
+    const { ledger, workspaceId, taskRef, addMember, attemptOf } = world
     try {
       const holder = await addMember('holder')
-      const recorded = await ledger.recordTaskAttempt({ requestId: requestId('fork-holder-attempt'), taskRef, actor: { kind: 'host', handle: 'agent-team' },
+      const recorded = await ledger.recordTaskAttempt({ requestId: requestId('fork-holder-attempt'), workspaceId, taskRef, actor: { kind: 'host', handle: 'agent-team' },
         attempt: attemptOf(holder.status.member.memberId, 'verification', 1) as never })
       if (!recorded.committed) throw new Error('the holder Attempt was refused')
       const bystander = await addMember('bystander')
