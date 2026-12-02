@@ -3,10 +3,16 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const SCOPES = ['packages/agent-team/src', 'packages/client-agent-team/src', 'packages/tool-agent-team/src']
+const SCOPES = ['packages/agent-team/src', 'packages/client-agent-team/src', 'packages/tool-agent-team/src', 'scripts']
 const WIRING_SCOPE = 'packages/client-agent-team/src'
-const READING = /member\.sessionId/g
+const SELF = 'scripts/check-member-session-id-reads.mjs'
+const READINGS = [
+  /member\.sessionId/g,
+  /\[\s*(?:'member'|"member")\s*\]\s*\[\s*(?:'sessionId'|"sessionId")\s*\]/g,
+  /(?:'sessionId'|"sessionId")\s+in\b/g,
+]
 const WIRING = /rosterAddressKey\(/g
+const BASELINE_WIRING = /rosterSessionKey\(/g
 const DEFINITION = /export const rosterAddressKey\b/
 const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/
 const SOURCE_FILE = /\.(?:ts|tsx|mts|mjs)$/
@@ -31,18 +37,22 @@ function sourceFiles(directory) {
   return found
 }
 
+const asRelative = (file) => relative(root, file).replaceAll('\\', '/')
+
 const missing = [...SCOPES, WIRING_SCOPE].filter(scope => !existsSync(join(root, scope)))
 if (missing.length > 0) {
   console.error(`member.sessionId reads — scope directory missing under ${root}: ${missing.join(', ')}`)
   process.exit(1)
 }
 
-function scan(scopes, pattern) {
+function scan(scopes, patterns) {
   const hits = []
   for (const scope of scopes) {
     for (const file of sourceFiles(join(root, scope)).sort()) {
+      if (asRelative(file) === SELF) continue
       for (const [index, line] of readFileSync(file, 'utf8').split('\n').entries()) {
-        const found = line.match(pattern)?.length ?? 0
+        let found = 0
+        for (const pattern of patterns) found += line.match(pattern)?.length ?? 0
         for (let hit = 0; hit < found; hit += 1) hits.push({ file, line: index + 1, text: line })
       }
     }
@@ -53,7 +63,7 @@ function scan(scopes, pattern) {
 const rows = new Map()
 let codeTotal = 0
 let commentTotal = 0
-for (const reading of scan(SCOPES, READING)) {
+for (const reading of scan(SCOPES, READINGS)) {
   const comment = COMMENT_LINE.test(reading.text)
   const row = rows.get(reading.file) ?? { code: 0, comment: 0, lines: [] }
   if (comment) row.comment += 1
@@ -72,33 +82,59 @@ if (total === 0) {
   process.exit(1)
 }
 
-console.log(`member.sessionId reads — production source only: ${SCOPES.join(', ')}`)
-console.log('  excluded: tests/, scripts/, lib/, dist/, node_modules/, and any vendor/ directory')
-for (const [file, row] of [...rows].sort((left, right) => left[0].localeCompare(right[0]))) {
-  console.log(`  ${relative(root, file).replaceAll('\\', '/')}  ${row.code + row.comment} (code ${row.code}, comment ${row.comment}) at line ${row.lines.join(',')}`)
+console.log(`member.sessionId reads — production source and scripts: ${SCOPES.join(', ')}`)
+console.log(`  excluded: tests/, lib/, dist/, node_modules/, vendor/, and the checker itself (${SELF})`)
+for (const [file, row] of [...rows].sort((left, right) => asRelative(left[0]).localeCompare(asRelative(right[0])))) {
+  console.log(`  ${asRelative(file)}  ${row.code + row.comment} (code ${row.code}, comment ${row.comment}) at line ${row.lines.join(',')}`)
 }
 console.log(`  reads: ${total} occurrence(s) in ${filesWithMatches} file(s) — code ${codeTotal}, comment ${commentTotal}`)
 
 const PAGE_FILES = sourceFiles(join(root, WIRING_SCOPE, 'client')).filter(file => file.endsWith('.tsx'))
-const pageHits = (pattern) => PAGE_FILES.filter(file => pattern.test(readFileSync(file, 'utf8')))
-const callers = pageHits(/rosterAddressKey\(/g).map(file => relative(root, file).replaceAll('\\', '/'))
-const baseline = pageHits(/rosterSessionKey\(/g).map(file => relative(root, file).replaceAll('\\', '/'))
+const pageHits = (pattern) => PAGE_FILES.filter(file => readFileSync(file, 'utf8').match(pattern) !== null)
+const callers = pageHits(WIRING).map(asRelative)
+const baseline = pageHits(BASELINE_WIRING).map(asRelative)
 const definitionFile = join(root, WIRING_SCOPE, 'client', 'refs.ts')
-const definitions = /export const rosterAddressKey\b/.test(readFileSync(definitionFile, 'utf8')) ? 1 : 0
+const definitionText = existsSync(definitionFile) ? readFileSync(definitionFile, 'utf8') : ''
+const definitions = DEFINITION.test(definitionText) ? 1 : 0
+const controls = /export const rosterSessionKey\b/.test(definitionText) ? 1 : 0
 const callSites = callers.length
 console.log(`  wiring pages: ${callSites} file(s) calling rosterAddressKey( — ${callers.length === 0 ? 'none' : callers.join(', ')}`)
-console.log(`  wiring definition: ${definitions} in ${relative(root, definitionFile).replaceAll('\\', '/')}`)
-console.log(`  wiring control: rosterSessionKey definition present in refs.ts — ${/export const rosterSessionKey\b/.test(readFileSync(definitionFile, 'utf8')) ? 1 : 0} (the file read works)`)
+console.log(`  wiring definition: ${definitions} in ${asRelative(definitionFile)}`)
+console.log(`  wiring control: rosterSessionKey definition present in refs.ts — ${controls} (the file read works)`)
 console.log(`  wiring invariant: ${baseline.length} page(s) still call rosterSessionKey( directly — the parent commit reads 2, a page re-wired straight to it would read above 0`)
+
+if (definitions !== 1 || controls !== 1) {
+  console.error(`member.sessionId reads — wiring instrument failure: ${asRelative(definitionFile)} must export both rosterAddressKey and rosterSessionKey (read ${definitions} and ${controls}); the definition and control readings above cannot be trusted.`)
+  process.exit(1)
+}
+
+if (baseline.length > 0) {
+  console.error(`member.sessionId reads — wiring invariant broken: ${baseline.join(', ')} call${baseline.length === 1 ? 's' : ''} rosterSessionKey( directly. Read the Member through rosterAddressKey( for the address the roster was read from.`)
+  process.exit(1)
+}
+
 if (expectation !== undefined) {
-  const [expectedTotal, expectedFiles, expectedCallSites] = expectation.split('/')
-  const measured = `${total}/${filesWithMatches}${expectedCallSites === undefined ? '' : `/${callSites}/${definitions}`}`
-  const mismatch = Number(expectedTotal) !== total
-    || Number(expectedFiles) !== filesWithMatches
-    || (expectedCallSites !== undefined && (Number(expectedCallSites) !== callSites || definitions !== 1))
-  if (mismatch) {
-    console.error(`member.sessionId reads — MISMATCH: expected ${expectation}, measured ${measured}`)
+  const expected = new Map()
+  for (const chunk of expectation.split(',')) {
+    const equals = chunk.lastIndexOf('=')
+    if (equals <= 0) {
+      console.error(`member.sessionId reads — unreadable --expect entry '${chunk}': each entry is <path>=<code>/<comment>.`)
+      process.exit(1)
+    }
+    expected.set(chunk.slice(0, equals).trim(), chunk.slice(equals + 1).trim())
+  }
+  const measured = new Map([...rows].map(([file, row]) => [asRelative(file), `${row.code}/${row.comment}`]))
+  const problems = []
+  for (const [path, count] of expected) {
+    const actual = measured.get(path)
+    if (actual !== count) problems.push(`${path}: expected ${count}, measured ${actual ?? 'no read'}`)
+  }
+  for (const [path, count] of measured) {
+    if (!expected.has(path)) problems.push(`${path}: expected no read, measured ${count}`)
+  }
+  if (problems.length > 0) {
+    console.error(`member.sessionId reads — MISMATCH (per file): ${problems.join('; ')}`)
     process.exit(1)
   }
-  console.log(`  expected ${expectation}: matched (${measured})`)
+  console.log(`  expected per file: matched (${expected.size} file(s), ${total} occurrence(s))`)
 }
