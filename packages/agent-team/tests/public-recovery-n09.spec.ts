@@ -18,6 +18,7 @@
  * (N02's method); the recovery reads only the public durable mediums.
  */
 
+import { originSessionFor } from './helpers/member-session.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
@@ -1055,7 +1056,7 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
         presetId: 'team-member', projectRefs: [project.project.projectRef],
       })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(test.ctx.agentTeam, added.status.member)
       const agent = test.ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -1103,8 +1104,8 @@ describe('N09 F09/F10 — flush failure stops the recovery path; only a successf
 
       const successor = await vi.waitFor(() => {
         const current = test.ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!
-        if (current.member.sessionId === sessionId) throw new Error('the swap has not applied yet')
-        return current.member.sessionId
+        if (originSessionFor(test.ctx.agentTeam, current.member) === sessionId) throw new Error('the swap has not applied yet')
+        return originSessionFor(test.ctx.agentTeam, current.member)
       }, { timeout: 20_000 })
       const successorRequests = () => adapter.requests.filter(request => request.sessionId === successor)
       await vi.waitFor(() => {
@@ -2469,7 +2470,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('m3m-member'), workspaceId,
       handle: 'recovered-pending', description: 'reads recovered notices', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const memberId = String(added.status.member.memberId)
     const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3m-thread'), workspaceId,
       projectRef, kind: 'discussion', body: 'Recovery anchor' })
@@ -2626,7 +2627,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('m3m-t-member'), workspaceId,
       handle: 'recovered-timely', description: 'reads recovered timely notices', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const memberId = String(added.status.member.memberId)
     const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3m-t-thread'), workspaceId,
       projectRef, kind: 'discussion', body: 'Timely anchor' })
@@ -2717,7 +2718,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('m3m-l-member'), workspaceId,
       handle: 'two-lane', description: 'owes both lanes', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const memberId = String(added.status.member.memberId)
     const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3m-l-thread'), workspaceId,
       projectRef, kind: 'discussion', body: 'Lane anchor' })
@@ -2805,7 +2806,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('m3m-f-member'), workspaceId,
       handle: 'delivery-identity', description: 'spends delivery identities', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const memberId = String(added.status.member.memberId)
     const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3m-f-thread'), workspaceId,
       projectRef, kind: 'discussion', body: 'Identity anchor' })
@@ -2874,7 +2875,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       // A second Member keeps its own non-empty counter across A's lifecycle.
       const second = await ctx.agentTeam.addMember({ requestId: requestId('m3m-f-member-b'), workspaceId,
         handle: 'delivery-identity-b', description: 'second delivery runtime', presetId: 'team-member', projectRefs: [projectRef] })
-      const agentB = ctx.agents.get(second.status.member.sessionId)!
+      const agentB = ctx.agents.get(originSessionFor(ctx.agentTeam, second.status.member))!
       const memberBId = String(second.status.member.memberId)
       const threadB = await ctx.agentTeam.startThread({ requestId: requestId('m3m-f-thread-b'), workspaceId,
         projectRef, kind: 'discussion', body: 'Identity anchor B' })
@@ -3315,7 +3316,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       requestId: requestId('m3b1-second'), workspaceId: test.workspaceId, handle: 'second-worker',
       description: 'another Session holding the same message', presetId: 'team-member', projectRefs: [],
     })
-    const secondAgent = test.ctx.agents.get(second.status.member.sessionId)!
+    const secondAgent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, second.status.member))!
     await secondAgent.whenIdle()
     secondAgent.inbox.splice('next-turn', 0, 0, [original!])
     expect([...secondAgent.inbox.nextStep, ...secondAgent.inbox.nextTurn].some(message => message.id === original!.id)).toBe(true)
@@ -3461,7 +3462,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3d1-member'), workspaceId,
         handle: 'reminder-worker', description: 'holds the reminder', presetId: 'team-member', projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Check pending work.' }], source: { kind: 'user' } }))
       await adapter.started.promise
       await ctx.agentTeam.addProjectOwner({ requestId: requestId('m3d1-owner'), workspaceId, projectRef, memberId: added.status.member.memberId })
@@ -3766,7 +3767,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3e3-member'), workspaceId,
         handle: 'ordinary-reader', description: 'reads ordinary Thread work', presetId: 'team-member', projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       const discussion = await ctx.agentTeam.startThread({ requestId: requestId('m3e3-discussion'), workspaceId,
         projectRef, kind: 'discussion', body: 'Ordinary discussion anchor' })
@@ -3876,7 +3877,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3e3-main-member'), workspaceId,
         handle: 'main-reader', description: 'reads both Main streams', presetId: 'team-member',
         projectRefs: [alphaRef, betaRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3e3-alpha-follow'), workspaceId, projectRef: alphaRef, action: 'follow' })
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3e3-beta-follow'), workspaceId, projectRef: betaRef, action: 'follow' })
@@ -4017,7 +4018,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3f-member'), workspaceId,
         handle: 'stale-reader', description: 'reads the Main stream', presetId: 'team-member', projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3f-follow'), workspaceId, projectRef, action: 'follow' })
       await ctx.agentTeam.postMainMessage({ requestId: requestId('m3f-main-one'), workspaceId, projectRef, body: 'First ordinary Main update' })
@@ -4090,7 +4091,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const timelyRef = timelyProject.project.projectRef
       const timelyMember = await ctx.agentTeam.addMember({ requestId: requestId('m3f-timely-member'), workspaceId,
         handle: 'stale-mentioned', description: 'is mentioned', presetId: 'team-member', projectRefs: [timelyRef] })
-      const timelyAgent = ctx.agents.get(timelyMember.status.member.sessionId)!
+      const timelyAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, timelyMember.status.member))!
       const timelyMemberId = String(timelyMember.status.member.memberId)
       const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3f-timely-thread'), workspaceId,
         projectRef: timelyRef, kind: 'discussion', body: 'Mention anchor' })
@@ -4145,7 +4146,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3g-member'), workspaceId,
         handle: 'partial-mentioned', description: 'is mentioned', presetId: 'team-member', projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3g-thread'), workspaceId,
         projectRef, kind: 'discussion', body: 'Partial anchor' })
@@ -4247,7 +4248,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3g-main-member'), workspaceId,
         handle: 'partial-main', description: 'reads both Main streams', presetId: 'team-member',
         projectRefs: [alphaRef, betaRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3g-alpha-follow'), workspaceId, projectRef: alphaRef, action: 'follow' })
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3g-beta-follow'), workspaceId, projectRef: betaRef, action: 'follow' })
@@ -4328,7 +4329,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3i-member'), workspaceId,
         handle: 'unproved-reader', description: 'is mentioned', presetId: 'team-member', projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       // A real ordinary neighbour lane, delivered and presented: the timely change must not touch it.
       const neighbour = await ctx.agentTeam.startThread({ requestId: requestId('m3i-neighbour'), workspaceId,
@@ -4436,7 +4437,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3ib-member'), workspaceId,
         handle: 'short-reader', description: 'is mentioned', presetId: 'team-member', projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       const mention = await ctx.agentTeam.startThread({ requestId: requestId('m3ib-thread'), workspaceId,
         projectRef, kind: 'discussion', body: '@short-reader first summons' })
@@ -4503,7 +4504,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3h-member'), workspaceId,
         handle: 'route-reader', description: 'reads ordinary Thread routes', presetId: 'team-member', projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       // Route A: a discussion Thread owing two ordinary Messages.
       const discussion = await ctx.agentTeam.startThread({ requestId: requestId('m3h-discussion'), workspaceId,
@@ -4647,7 +4648,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3h-main-member'), workspaceId,
         handle: 'main-route-reader', description: 'reads ordinary Main routes', presetId: 'team-member',
         projectRefs: [alphaRef, betaRef, cardRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       for (const ref of [alphaRef, betaRef, cardRef]) {
         await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId(`m3h-main-follow-${ref}`), workspaceId,
@@ -4728,7 +4729,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3n-member'), workspaceId,
         handle: 'mixed-main-reader', description: 'reads a card-bearing Main route', presetId: 'team-member',
         projectRefs: [countedRef, mixedRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       for (const ref of [countedRef, mixedRef]) {
         await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId(`m3n-follow-${ref}`), workspaceId,
@@ -4819,7 +4820,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3n-u-member'), workspaceId,
         handle: 'unproved-card-reader', description: 'reads an unproved card route', presetId: 'team-member',
         projectRefs: [countedRef, mixedRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       for (const ref of [countedRef, mixedRef]) {
         await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId(`m3n-u-follow-${ref}`), workspaceId,
@@ -4942,11 +4943,11 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3ha-reader'), workspaceId,
         handle: 'activity-reader', description: 'follows the Task', presetId: 'team-member', projectRefs: [projectRef] })
-      const reader = ctx.agents.get(added.status.member.sessionId)!
+      const reader = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const readerId = String(added.status.member.memberId)
       const worker = await ctx.agentTeam.addMember({ requestId: requestId('m3ha-worker'), workspaceId,
         handle: 'activity-worker', description: 'claims the Task', presetId: 'team-member', projectRefs: [projectRef] })
-      const workerAgent = ctx.agents.get(worker.status.member.sessionId)!
+      const workerAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, worker.status.member))!
       // A second complete route, so a partial covered range is observable.
       const discussion = await ctx.agentTeam.startThread({ requestId: requestId('m3ha-discussion'), workspaceId,
         projectRef, kind: 'discussion', body: 'Activity neighbour anchor' })
@@ -5066,7 +5067,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3f-neg-member'), workspaceId,
         handle: 'stale-negative', description: 'reads Main and is mentioned', presetId: 'team-member',
         projectRefs: [projectRef, mentionRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('m3f-neg-follow'), workspaceId, projectRef, action: 'follow' })
       // Only Date is faked, and only around the two commits: the polling below
@@ -5165,7 +5166,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3j-member'), workspaceId,
         handle: 'ordinary-unproved', description: 'reads ordinary routes', presetId: 'team-member',
         projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       // A real timely neighbour, presented and settled: the ordinary verdict below
       // must never touch this lane.
@@ -5344,7 +5345,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3jc-member'), workspaceId,
         handle: 'short-ordinary', description: 'reads both Main streams', presetId: 'team-member',
         projectRefs: [alphaRef, betaRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       for (const [ref, key] of [[alphaRef, 'alpha'], [betaRef, 'beta']] as const) {
         await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId(`m3jc-follow-${key}`), workspaceId,
@@ -5567,7 +5568,7 @@ describe('M05 P2 — the operator recovery applies this read\'s result once, and
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('m3l-o-member'), workspaceId,
         handle: 'parked-ordinary', description: 'reads ordinary routes', presetId: 'team-member', projectRefs: [projectRef] })
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const memberId = String(added.status.member.memberId)
       const thread = await ctx.agentTeam.startThread({ requestId: requestId('m3l-o-thread'), workspaceId,
         projectRef, kind: 'discussion', body: 'Ordinary anchor' })

@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
@@ -22,7 +23,7 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       const { ctx, workspaceId, pressureState, teamFiber } = await realHarness(adapter)
       const added = await ctx.agentTeam.addMember({ requestId: requestId('boot-wake-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -38,8 +39,8 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
 
       const successor = await vi.waitFor(() => {
         const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-        if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
-        return current.member.sessionId
+        if (current === undefined || originSessionFor(ctx.agentTeam, current.member) === sessionId) throw new Error('swap not applied yet')
+        return originSessionFor(ctx.agentTeam, current.member)
       }, { timeout: 20_000 })
       expect(ctx.agents.get(successor)).toBeDefined()
       expect(ctx.agents.get(sessionId)).toBeUndefined()
@@ -56,7 +57,7 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       const { ctx, workspaceId, pressureState, teamFiber } = await realHarness(adapter)
       const added = await ctx.agentTeam.addMember({ requestId: requestId('boot-pending-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -92,7 +93,7 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       }, { timeout: 20_000 })
       // The pending input is the reason this cold, large Session was kept: a
       // generation holding accepted work is never swapped away from it.
-      expect(ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)?.member.sessionId).toBe(sessionId)
+      expect(originSessionFor(ctx.agentTeam, ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!.member)).toBe(sessionId)
       expect(resumed.inbox.nextTurn.map(message => JSON.stringify(message.content))).toContain(JSON.stringify([{ type: 'text', text: 'pending ordinary input across the restart' }]))
       expect(ctx.agentTeam['ledger']!.lastTransitionForMember(memberId)).toBeUndefined()
     } finally {
@@ -108,7 +109,7 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       const { ctx, workspaceId, pressureState } = await realHarness(adapter)
       const added = await ctx.agentTeam.addMember({ requestId: requestId('resume-wake-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -125,13 +126,15 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       const resumed = await ctx.agentTeam.resumeMember({ requestId: requestId('resume-wake'), memberId })
       const successor = await vi.waitFor(() => {
         const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-        if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
-        return current.member.sessionId
+        if (current === undefined || originSessionFor(ctx.agentTeam, current.member) === sessionId) throw new Error('swap not applied yet')
+        return originSessionFor(ctx.agentTeam, current.member)
       }, { timeout: 20_000 })
       expect(String(successor)).toMatch(/^agent-team-recycle-[0-9a-f]{64}$/)
       expect(ctx.agents.get(successor)).toBeDefined()
       await waitForArchive(ctx, sessionId)
-      expect(resumed.status.member.sessionId).toBe(sessionId)
+      // The swap runs inside the request's own frame, so the address has already left the Session the resume
+      // started from: the archived generation is no longer what the Member resolves to.
+      expect(originSessionFor(ctx.agentTeam, resumed.status.member), 'the address left the archived Session').not.toBe(sessionId)
     } finally {
       vi.useRealTimers()
     }
@@ -145,7 +148,7 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       const { ctx, workspaceId, pressureState, teamFiber } = await realHarness(adapter)
       const added = await ctx.agentTeam.addMember({ requestId: requestId('boot-warm-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -161,7 +164,7 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
         const live = ctx.agents.get(sessionId)
         if (live === undefined) throw new Error('not reactivated yet')
       }, { timeout: 20_000 })
-      expect(ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)?.member.sessionId).toBe(sessionId)
+      expect(originSessionFor(ctx.agentTeam, ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!.member)).toBe(sessionId)
     } finally {
       vi.useRealTimers()
     }
@@ -176,7 +179,7 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       const project = await ctx.agentTeam.createProject({ requestId: requestId('f5-window-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('f5-window-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -190,7 +193,7 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
       const sampled: string[] = []
       const stopSampling = ctx.on('agent-team/committed', () => {
         const row = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-        if (row === undefined || row.member.sessionId === sessionId) return
+        if (row === undefined || originSessionFor(ctx.agentTeam, row.member) === sessionId) return
         sampled.push(`${row.availability}:${row.diagnostic?.class ?? 'none'}`)
       })
       try {
@@ -198,8 +201,8 @@ describe('Agent Team cold-generation activation (ticket 05)', () => {
         await ctx.agentTeam.startThread({ kind: 'discussion', requestId: requestId('f5-window-message'), workspaceId, projectRef: project.project.projectRef, body: '@builder Please pick this up now' })
         const successor = await vi.waitFor(() => {
           const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-          if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
-          return current.member.sessionId
+          if (current === undefined || originSessionFor(ctx.agentTeam, current.member) === sessionId) throw new Error('swap not applied yet')
+          return originSessionFor(ctx.agentTeam, current.member)
         }, { timeout: 20_000 })
         await waitForArchive(ctx, sessionId)
         await vi.waitFor(() => {

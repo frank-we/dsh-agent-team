@@ -77,11 +77,11 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'replace-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'replace-create')
       const head = operationCount(ledger)
       const request = { requestId: requestId('replace-once'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:replacement') }
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:replacement') }
 
       const out = await ledger.replaceExecutionBinding(request)
       expect(out.committed).toBe(true)
@@ -99,12 +99,12 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'same-session-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'same-session-create')
       const out = await ledger.replaceExecutionBinding({ requestId: requestId('same-session-replace'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: member.sessionId })
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionId })
       expect(out.value.binding.generation, 'a same-Session replacement is not a no-op').toBe(2)
-      expect(out.value.binding.currentSessionId).toBe(member.sessionId)
+      expect(out.value.binding.currentSessionId).toBe(ledger.durableMemberSessionOf(member))
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)).toEqual(out.value.binding)
     } finally { await cleanup(test) }
   })
@@ -113,12 +113,12 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'retire-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'retire-create')
       const out = await ledger.retireExecutionBinding({ requestId: requestId('retire-once'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1 })
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1 })
       expect(out.committed).toBe(true)
-      expect(out.value.binding).toEqual({ memberId: member.memberId, workspaceId: alpha, currentSessionId: member.sessionId, generation: 1, state: 'retired' })
+      expect(out.value.binding).toEqual({ memberId: member.memberId, workspaceId: alpha, currentSessionId: ledger.durableMemberSessionOf(member), generation: 1, state: 'retired' })
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha), 'a retired Binding stays queryable').toEqual(out.value.binding)
     } finally { await cleanup(test) }
   })
@@ -127,15 +127,15 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('transitions-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
       const betaSession = sessionOf('session:member-in-beta')
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'transitions-bind-alpha')
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'transitions-bind-alpha')
       await createRequest(ledger, member.memberId, beta, betaSession, 'transitions-bind-beta')
       const facts = otherFacts(ledger)
 
       await ledger.replaceExecutionBinding({ requestId: requestId('transitions-replace-alpha'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:alpha-next') })
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:alpha-next') })
       await ledger.retireExecutionBinding({ requestId: requestId('transitions-retire-beta'), actor: host, memberId: member.memberId,
         workspaceId: beta, expectedSessionId: betaSession, expectedGeneration: 1 })
 
@@ -152,10 +152,10 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'rollback-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'rollback-create')
       const second = { requestId: requestId('rollback-replace-2'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:gen2') }
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:gen2') }
       const firstOut = await ledger.replaceExecutionBinding(second)
       const third = { requestId: requestId('rollback-replace-3'), actor: host, memberId: member.memberId, workspaceId: alpha,
         expectedSessionId: sessionOf('session:gen2'), expectedGeneration: 2, sessionId: sessionOf('session:gen3') }
@@ -176,10 +176,10 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'retire-replay-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'retire-replay-create')
       const request = { requestId: requestId('retire-replay'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1 }
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1 }
       const first = await ledger.retireExecutionBinding(request)
       const head = operationCount(ledger)
 
@@ -203,10 +203,10 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'collide-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'collide-create')
       const request = { requestId: requestId('collide-replace'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:collide') }
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:collide') }
       await ledger.replaceExecutionBinding(request)
       const head = operationCount(ledger)
       const collision = /was reused with a different operation or payload/
@@ -226,13 +226,13 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness(pool)
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'put-fail-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'put-fail-create')
       const before = bindingOf(ledger, member.memberId, alpha)
       const head = operationCount(ledger)
 
       const replace = { requestId: requestId('put-fail-replace'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:put-fail') }
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:put-fail') }
       pool.injectedWriteFailuresRemaining = 1
       await expect(ledger.replaceExecutionBinding(replace)).rejects.toThrow(/injected write failure/)
       expect(bindingOf(ledger, member.memberId, alpha), 'a refused put leaves the live Binding unchanged').toEqual(before)
@@ -263,10 +263,10 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'race-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'race-create')
       const head = operationCount(ledger)
-      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1 }
+      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1 }
       const settled = await Promise.allSettled([
         ledger.replaceExecutionBinding({ ...base, requestId: requestId('race-replace-a'), sessionId: sessionOf('session:race-a') }),
         ledger.replaceExecutionBinding({ ...base, requestId: requestId('race-replace-b'), sessionId: sessionOf('session:race-b') }),
@@ -285,11 +285,11 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'guard-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'guard-create')
       const before = bindingOf(ledger, member.memberId, alpha)
       const head = operationCount(ledger)
-      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:guarded') }
+      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:guarded') }
 
       await expect(ledger.replaceExecutionBinding({ ...base, requestId: requestId('guard-not-host'), actor: agentTeamHumanActor() as unknown as AgentTeamHostActor }))
         .rejects.toThrow(/requires Host authority/)
@@ -325,23 +325,23 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       const second = await addLedgerMember(ledger, undefined)
       const head = operationCount(ledger)
       await expect(ledger.replaceExecutionBinding({ requestId: requestId('absent-replace'), actor: host, memberId: first.member.memberId,
-        workspaceId: alpha, expectedSessionId: first.member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:absent') }))
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(first.member), expectedGeneration: 1, sessionId: sessionOf('session:absent') }))
         .rejects.toThrow(/has no Binding/)
       await expect(ledger.retireExecutionBinding({ requestId: requestId('absent-retire'), actor: host, memberId: second.member.memberId,
-        workspaceId: alpha, expectedSessionId: second.member.sessionId, expectedGeneration: 1 }))
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(second.member), expectedGeneration: 1 }))
         .rejects.toThrow(/has no Binding/)
       expect(operationCount(ledger)).toBe(head)
       expect(bindingOf(ledger, first.member.memberId, alpha)).toBeUndefined()
 
-      await createRequest(ledger, first.member.memberId, alpha, first.member.sessionId, 'retired-create')
+      await createRequest(ledger, first.member.memberId, alpha, ledger.durableMemberSessionOf(first.member), 'retired-create')
       await ledger.retireExecutionBinding({ requestId: requestId('retired-retire'), actor: host, memberId: first.member.memberId,
-        workspaceId: alpha, expectedSessionId: first.member.sessionId, expectedGeneration: 1 })
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(first.member), expectedGeneration: 1 })
       const retiredHead = operationCount(ledger)
       const retired = bindingOf(ledger, first.member.memberId, alpha)
       await expect(ledger.replaceExecutionBinding({ requestId: requestId('revive'), actor: host, memberId: first.member.memberId,
-        workspaceId: alpha, expectedSessionId: first.member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:revive') }))
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(first.member), expectedGeneration: 1, sessionId: sessionOf('session:revive') }))
         .rejects.toThrow(/cannot replace a retired Binding/)
-      await expect(createRequest(ledger, first.member.memberId, alpha, first.member.sessionId, 'retired-recreate'))
+      await expect(createRequest(ledger, first.member.memberId, alpha, ledger.durableMemberSessionOf(first.member), 'retired-recreate'))
         .rejects.toThrow(/already has a Binding/)
       expect(operationCount(ledger)).toBe(retiredHead)
       expect(bindingOf(ledgerAtBoot(test), first.member.memberId, alpha)).toEqual(retired)
@@ -352,16 +352,16 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('cleanup-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
       const betaSession = sessionOf('session:cleanup-beta')
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'cleanup-bind-alpha')
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'cleanup-bind-alpha')
       await createRequest(ledger, member.memberId, beta, betaSession, 'cleanup-bind-beta')
 
       await ledger.suspendMember({ requestId: requestId('cleanup-suspend'), actor: agentTeamHumanActor(), memberId: member.memberId })
       expect(ledger.participatesIn(member.memberId, beta)).toBe(true)
       const suspended = await ledger.retireExecutionBinding({ requestId: requestId('cleanup-retire-suspended'), actor: host,
-        memberId: member.memberId, workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1 })
+        memberId: member.memberId, workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1 })
       expect(suspended.committed).toBe(true)
       expect(suspended.value.binding.state).toBe('retired')
 
@@ -374,13 +374,13 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       expect(departed.value.binding).toEqual({ memberId: member.memberId, workspaceId: beta, currentSessionId: betaSession, generation: 1, state: 'retired' })
 
       const archivedMember = (await addLedgerMember(ledger, undefined)).member
-      await createRequest(ledger, archivedMember.memberId, alpha, archivedMember.sessionId, 'cleanup-bind-archived')
+      await createRequest(ledger, archivedMember.memberId, alpha, ledger.durableMemberSessionOf(archivedMember), 'cleanup-bind-archived')
       await ledger.archiveMember({ requestId: requestId('cleanup-archive'), actor: agentTeamHumanActor(), memberId: archivedMember.memberId })
       expect(ledger.getMember(archivedMember.memberId)?.state).toBe('archived')
       const archived = await ledger.retireExecutionBinding({ requestId: requestId('cleanup-retire-archived'), actor: host,
-        memberId: archivedMember.memberId, workspaceId: alpha, expectedSessionId: archivedMember.sessionId, expectedGeneration: 1 })
+        memberId: archivedMember.memberId, workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(archivedMember), expectedGeneration: 1 })
       expect(archived.committed).toBe(true)
-      expect(archived.value.binding).toEqual({ memberId: archivedMember.memberId, workspaceId: alpha, currentSessionId: archivedMember.sessionId, generation: 1, state: 'retired' })
+      expect(archived.value.binding).toEqual({ memberId: archivedMember.memberId, workspaceId: alpha, currentSessionId: ledger.durableMemberSessionOf(archivedMember), generation: 1, state: 'retired' })
 
       const cold = ledgerAtBoot(test)
       expect(bindingOf(cold, member.memberId, alpha)?.state).toBe('retired')
@@ -394,11 +394,11 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'retire-guard-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'retire-guard-create')
       const before = bindingOf(ledger, member.memberId, alpha)
       const head = operationCount(ledger)
-      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1 }
+      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1 }
 
       await expect(ledger.retireExecutionBinding({ ...base, requestId: requestId('retire-guard-not-host'), actor: agentTeamHumanActor() as unknown as AgentTeamHostActor }))
         .rejects.toThrow(/requires Host authority/)
@@ -418,10 +418,10 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'parser-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'parser-create')
       await ledger.replaceExecutionBinding({ requestId: requestId('parser-replace'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:parser-next') })
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:parser-next') })
       await ledger.retireExecutionBinding({ requestId: requestId('parser-retire'), actor: host, memberId: member.memberId, workspaceId: alpha,
         expectedSessionId: sessionOf('session:parser-next'), expectedGeneration: 2 })
 
@@ -492,14 +492,14 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      const other = (await addLedgerMember(ledger, undefined)).member
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      const { member: other, sessionId: otherSessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('replay-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: other.memberId })
-      await createRequest(ledger, other.memberId, alpha, other.sessionId, 'replay-other-alpha')
+      await createRequest(ledger, other.memberId, alpha, ledger.durableMemberSessionOf(other), 'replay-other-alpha')
       await createRequest(ledger, other.memberId, beta, sessionOf('session:replay-other-beta'), 'replay-other-beta')
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'replay-create')
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'replay-create')
       await ledger.replaceExecutionBinding({ requestId: requestId('replay-replace'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:replay-next') })
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:replay-next') })
       await ledger.retireExecutionBinding({ requestId: requestId('replay-retire'), actor: host, memberId: member.memberId, workspaceId: alpha,
         expectedSessionId: sessionOf('session:replay-next'), expectedGeneration: 2 })
       expect(() => ledgerAtBoot(test), 'the untouched history must replay').not.toThrow()
@@ -550,7 +550,7 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       })
 
       await ledger.suspendMember({ requestId: requestId('replay-suspend'), actor: agentTeamHumanActor(), memberId: other.memberId })
-      const suspendedId = await append(appended({ sessionId: other.sessionId, generation: 1 },
+      const suspendedId = await append(appended({ sessionId: otherSessionId, generation: 1 },
         { memberId: other.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:twin'), generation: 2, state: 'active' }), 'suspended')
       expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === suspendedId)?.[1]).success, 'the forged replacement must be parser-legal').toBe(true)
       expect(() => ledgerAtBoot(test), 'a suspended Member cannot have replaced a Binding').toThrow(/invalid Member Binding replacement/)
@@ -564,7 +564,7 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       expect(() => ledgerAtBoot(test), 'a Member that left the Workspace cannot have replaced its Binding').toThrow(/invalid Member Binding replacement/)
       await table.delete(departedId)
 
-      const activePrior = { sessionId: other.sessionId, generation: 1 }
+      const activePrior = { sessionId: otherSessionId, generation: 1 }
       const stateId = await append(appended(activePrior,
         { memberId: other.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:twin'), generation: 2, state: 'suspended' }), 'state')
       expect(() => ledgerAtBoot(test), 'a replacement can only produce an active Binding').toThrow(/invalid Member Binding replacement/)
@@ -596,12 +596,12 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('scope-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'scope-bind-alpha')
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'scope-bind-alpha')
       const facts = otherFacts(ledger)
       await ledger.replaceExecutionBinding({ requestId: requestId('scope-replace'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:scope-next') })
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:scope-next') })
       await ledger.retireExecutionBinding({ requestId: requestId('scope-retire'), actor: host, memberId: member.memberId, workspaceId: alpha,
         expectedSessionId: sessionOf('session:scope-next'), expectedGeneration: 2 })
 
@@ -619,12 +619,12 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       expect(bindingOf(ledger, member.memberId, alpha)).toBeUndefined()
       expect(recordsOf(test).filter(([, operation]) => operation.kind.startsWith('team/member-binding-')).length, 'no Binding record is invented on boot').toBe(0)
       const head = operationCount(ledger)
       await expect(ledger.replaceExecutionBinding({ requestId: requestId('backfill-replace'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:backfill') }))
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:backfill') }))
         .rejects.toThrow(/has no Binding/)
       expect(operationCount(ledger)).toBe(head)
       expect(ledgerAtBoot(test).executionBindingOf(member.memberId, alpha)).toBeUndefined()
@@ -639,10 +639,10 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       const first = await sqliteHarness(path)
       harnesses.push(first)
       const ledger = ledgerAtBoot(first)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'sqlite-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, ledger.durableMemberSessionOf(member), 'sqlite-create')
       const replaced = await ledger.replaceExecutionBinding({ requestId: requestId('sqlite-replace'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next') })
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next') })
       const retired = await ledger.retireExecutionBinding({ requestId: requestId('sqlite-retire'), actor: host, memberId: member.memberId,
         workspaceId: alpha, expectedSessionId: sessionOf('session:sqlite-next'), expectedGeneration: 2 })
       const bindingKinds = recordsOf(first).filter(([, operation]) => operation.kind.startsWith('team/member-binding-')).map(([, operation]) => operation.kind)
@@ -656,7 +656,7 @@ describe('durable Workspace Execution Binding replacement and retirement', () =>
       const reopened = recordsOf(second).filter(([, operation]) => operation.kind.startsWith('team/member-binding-'))
       expect(reopened.map(([, operation]) => operation.kind), 'the reopened medium holds exactly the three Binding records').toEqual(bindingKinds)
       const replayedReplace = await replay.replaceExecutionBinding({ requestId: requestId('sqlite-replace'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next') })
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next') })
       expect(replayedReplace.committed).toBe(false)
       expect(replayedReplace.value.receipt).toEqual(replaced.value.receipt)
       expect(replayedReplace.value.binding).toEqual(replaced.value.binding)

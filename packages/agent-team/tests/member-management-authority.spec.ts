@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanups as hostCleanups, realHarness, requestId as hostRequestId } from './helpers/member-harness.ts'
 import { Context } from '@deepseek-ai/cordis'
@@ -65,9 +66,9 @@ async function addMember(ledger: AgentTeamLedger, projectRef: AgentTeamProjectRe
     requestId: requestId(`ledger-member-${memberId}`), workspaceId: alpha, handle, description: `${handle} member`, presetId: 'team-member',
     projectRefs: [projectRef], actor: agentTeamHumanActor(),
     member: {
-      memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle, description: `${handle} member`,
+      memberId, workspaceId: alpha, handle, description: `${handle} member`,
       presetId: 'team-member', privateMemoryPath: `/tmp/${handle}`, state: 'enabled' as const,
-    },
+    }, sessionId: SessionId(`session:${memberId}`),
   })
   return { kind: 'member', memberId, handle }
 }
@@ -489,7 +490,7 @@ describe('management authority through the Host entries', () => {
     const target = await ctx.agentTeam.addMember({ requestId: hostRequestId('mgmt-target'), workspaceId,
       handle: 'target', description: 'Managed peer', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     return { ctx, workspaceId, hostDefaultState, managerId: manager.status.member.memberId,
-      targetId: target.status.member.memberId, managerAgent: ctx.agents.get(manager.status.member.sessionId)! }
+      targetId: target.status.member.memberId, managerAgent: ctx.agents.get(originSessionFor(ctx.agentTeam, manager.status.member))! }
   }
 
   it('H3 answers an empty grant set before anything is granted, and one grant after the Remote writes it', async () => {

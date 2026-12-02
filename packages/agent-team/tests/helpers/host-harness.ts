@@ -20,7 +20,8 @@ import { SqliteStorageBackend } from '../../src/vendor/storage-sqlite/index.ts'
 import AgentTeam from '../../src/index.ts'
 import { agentTeamDomainSpec } from '../../src/spec.ts'
 import { AgentTeamLedger, agentTeamHumanActor } from '../../src/ledger.ts'
-import type { AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId, AgentTeamTask } from '../../src/types.ts'
+import { projectMember, storedMember } from '../../src/types/entities.ts'
+import type { AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId, AgentTeamTask, StoredAgentTeamMember } from '../../src/types.ts'
 
 export interface TeamHarness {
   readonly ctx: Context
@@ -106,21 +107,21 @@ export async function addLedgerMember(
   memberId = `member:agent-${crypto.randomUUID()}`,
   description = 'Test Agent',
   handle = memberId.slice('member:'.length),
-): Promise<{ readonly member: AgentTeamAgentMember; readonly actor: AgentTeamMemberActor }> {
-  const member: AgentTeamAgentMember = {
+): Promise<{ readonly member: AgentTeamAgentMember; readonly sessionId: SessionId; readonly actor: AgentTeamMemberActor }> {
+  const stored = storedMember({
     memberId: memberId as never,
-    sessionId: SessionId(`session:${memberId}`),
     workspaceId: alpha,
     handle,
     description,
     presetId: 'team-member',
     privateMemoryPath: `/tmp/${memberId}`,
     state: 'enabled',
-  }
-  await ledger.addMember({ requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, handle: member.handle,
-    description: member.description, presetId: member.presetId, workspaceId: alpha,
+  }, SessionId(`session:${memberId}`))
+  await ledger.addMember({ requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member: stored, sessionId: stored.sessionId, handle: stored.handle,
+    description: stored.description, presetId: stored.presetId, workspaceId: alpha,
     projectRefs: projectRef === undefined ? [] : [projectRef as never] })
-  return { member, actor: { kind: 'member', memberId: member.memberId, handle: member.handle } }
+  // The Member a test holds is the runtime shape: the seeded Session travels beside it, never inside.
+  return { member: projectMember(stored), sessionId: stored.sessionId, actor: { kind: 'member', memberId: stored.memberId, handle: stored.handle } }
 }
 
 /** Starting a Thread is a Project owner's act; the Human grants the standing. */

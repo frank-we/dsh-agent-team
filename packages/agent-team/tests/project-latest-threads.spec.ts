@@ -63,8 +63,8 @@ async function seedClockLedger(pool: MemoryMediaPool, occurredAt: () => string):
   const memberId = `member:agent-${Math.random().toString(36).slice(2)}` as AgentTeamAgentMember['memberId']
   await ledger.addMember({ requestId: requestId('add'), actor: human, handle: 'worker', description: '',
     presetId: 'team-member', workspaceId: alpha, projectRefs: [projectRef],
-    member: { memberId, sessionId: SessionId('session:worker'), workspaceId: alpha, handle: 'worker', description: '',
-      presetId: 'team-member', privateMemoryPath: '/tmp/worker', state: 'enabled' } })
+    member: { memberId, workspaceId: alpha, handle: 'worker', description: '',
+      presetId: 'team-member', privateMemoryPath: '/tmp/worker', state: 'enabled' }, sessionId: SessionId('session:worker') })
   return { ledger, projectRef, agent: { kind: 'member', memberId, handle: 'worker' }, latest: new ProjectLatestThreads({ ledger: () => ledger }) }
 }
 

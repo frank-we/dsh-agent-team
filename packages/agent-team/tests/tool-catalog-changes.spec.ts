@@ -12,7 +12,8 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../src/index.ts'
 import { AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
 import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
-import type { AgentTeamAgentMember, AgentTeamMemberId, AgentTeamToolSelectionVersion } from '../src/types.ts'
+import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamMemberId, AgentTeamToolSelectionVersion } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { provideAgentPresetStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
 import { changeBaseline, nextChange } from './helpers/change-stream.ts'
@@ -52,10 +53,9 @@ function ledgerOf(team: AgentTeam): AgentTeamLedger {
 }
 async function legacyMember(team: AgentTeam, label: string): Promise<AgentTeamAgentMember> {
   const ledger = ledgerOf(team)
-  const member: AgentTeamAgentMember = { memberId: `member:${label}` as AgentTeamMemberId, sessionId: `session:${label}` as never,
-    workspaceId: alpha, handle: label, description: '', presetId: 'team-member', privateMemoryPath: `/tmp/${label}`,
-    state: 'enabled', capabilities: { tools: { allow: [] } } }
-  await ledger.addMember({ requestId: requestId(`add-${label}`), actor: agentTeamHumanActor(), member,
+  const member: StoredAgentTeamMember = storedMember({ memberId: `member:${label}` as AgentTeamMemberId, workspaceId: alpha, handle: label, description: '', presetId: 'team-member', privateMemoryPath: `/tmp/${label}`,
+    state: 'enabled', capabilities: { tools: { allow: [] } } }, `session:${label}` as never)
+  await ledger.addMember({ requestId: requestId(`add-${label}`), actor: agentTeamHumanActor(), member, sessionId: member.sessionId,
     workspaceId: alpha, handle: label, description: '', presetId: 'team-member', projectRefs: [] })
   return member
 }

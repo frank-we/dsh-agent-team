@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * M05 fourth-round rework journeys — cancelling a normal is classified by what
  * its own request really did (§18.1), never by the phase it ran in or by the
@@ -147,8 +148,8 @@ const setup = async (tag: string, root?: string): Promise<Journey> => {
       handle: tag, description: '', presetId: 'team-member', projectRefs: [],
     })
     : undefined
-  const status = added === undefined ? harness.ctx.agentTeam.members()[0]! : { member: { memberId: added.status.member.memberId, sessionId: added.status.member.sessionId } }
-  const agent = harness.ctx.agents.get(status.member.sessionId)!
+  const status = added === undefined ? harness.ctx.agentTeam.members()[0]! : { member: { memberId: added.status.member.memberId, sessionId: originSessionFor(harness.ctx.agentTeam, added.status.member) } }
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, status.member))!
   return { harness, adapter, team: harness.ctx.agentTeam, memberId: status.member.memberId, agent }
 }
 

@@ -7,6 +7,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
 import { addLedgerMember, alpha, committed, harness, ledgerAtBoot, requestId, storedPool, type TeamHarness } from './helpers/host-harness.ts'
 import type { AgentTeamHostActor, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -51,8 +52,8 @@ describe('AgentTeam legacy session-transition records', () => {
     const head = ledger.status().sequence
     const previousOperationId = [...test.facility.get('agent_team')!.table('operations').keys()].at(-1) as AgentTeamOperationId
     await appendRecord(test, rolledOverRecord(head + 1, previousOperationId, actor, {
-      member: { ...member, sessionId: newSessionId },
-      previousSessionId: member.sessionId,
+      member: storedMember(member, newSessionId),
+      previousSessionId: ledger.durableMemberSessionOf(member),
       newSessionId,
       handoffEventSeq: 42 as never,
       trigger: 'model',
@@ -62,9 +63,10 @@ describe('AgentTeam legacy session-transition records', () => {
     // The recorded envelope moves exactly the binding; identity and memory stay.
     expect(replayed.getMember(member.memberId)).toMatchObject({
       memberId: member.memberId, handle: member.handle, state: 'enabled',
-      privateMemoryPath: member.privateMemoryPath, sessionId: newSessionId,
+      privateMemoryPath: member.privateMemoryPath,
     })
-    expect(replayed.previousSessionForMember(member.memberId)).toBe(member.sessionId)
+    expect(replayed.storedSessionOf(member.memberId), 'the record carries the moved Session').toBe(newSessionId)
+    expect(replayed.previousSessionForMember(member.memberId)).toBe(ledger.durableMemberSessionOf(member))
     expect(() => replayed.validate()).not.toThrow()
   })
 
@@ -77,12 +79,12 @@ describe('AgentTeam legacy session-transition records', () => {
     const head = ledger.status().sequence
     const previousOperationId = [...test.facility.get('agent_team')!.table('operations').keys()].at(-1) as AgentTeamOperationId
     await appendRecord(test, rolledOverRecord(head + 1, previousOperationId, actor, {
-      member: { ...member, sessionId: newSessionId },
-      previousSessionId: member.sessionId,
+      member: storedMember(member, newSessionId),
+      previousSessionId: ledger.durableMemberSessionOf(member),
       newSessionId,
       handoffEventSeq: 5 as never,
       trigger: 'model',
-      sourceSessionId: member.sessionId,
+      sourceSessionId: ledger.durableMemberSessionOf(member),
       sourceThroughSeq: 30 as never,
       checkpointRef: `context-checkpoint-${'a'.repeat(64)}` as never,
     }))
@@ -111,8 +113,8 @@ describe('AgentTeam legacy session-transition records', () => {
     const head = ledger.status().sequence
     const previousOperationId = [...test.facility.get('agent_team')!.table('operations').keys()].at(-1) as AgentTeamOperationId
     await appendRecord(test, rolledOverRecord(head + 1, previousOperationId, other, {
-      member: { ...member, sessionId: newSessionId },
-      previousSessionId: member.sessionId,
+      member: storedMember(member, newSessionId),
+      previousSessionId: ledger.durableMemberSessionOf(member),
       newSessionId,
       handoffEventSeq: 1 as never,
       trigger: 'model',

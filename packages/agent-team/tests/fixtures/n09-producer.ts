@@ -1,3 +1,4 @@
+import { originSessionFor } from '../helpers/member-session.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 
@@ -64,7 +65,7 @@ async function main(): Promise<void> {
       requestId: requestId(`${tag}-member`), workspaceId: boot.workspaceId, handle: 'claimed-worker', description: `N09 ${tag}`,
       presetId: 'team-member', projectRefs: [projectRef],
     })
-    const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+    const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member.status.member))!
     const preStepGate = Promise.withResolvers<void>()
     let preStepEnteredSettled = false
     boot.ctx.on('agent/pre-step', async ({ agent: subject }, next) => {
@@ -131,7 +132,7 @@ async function main(): Promise<void> {
       requestId: requestId(`${tag}-member`), workspaceId: boot.workspaceId, handle: 'control-worker', description: `N09 ${tag}`,
       presetId: 'team-member', projectRefs: [projectRef],
     })
-    const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+    const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member.status.member))!
     const ledger = boot.ctx.agentTeam['ledger']!
     const actor = { kind: 'member' as const, memberId: member.status.member.memberId, handle: 'control-worker' }
 
@@ -220,7 +221,7 @@ async function main(): Promise<void> {
       requestId: requestId(`${tag}-member`), workspaceId: boot.workspaceId, handle: 'omitted-worker', description: `N09 ${tag}`,
       presetId: 'team-member', projectRefs: [projectRef],
     })
-    const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+    const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member.status.member))!
     const first = await boot.ctx.agentTeam.startThread({
       requestId: requestId(`${tag}-thread`), workspaceId: boot.workspaceId, projectRef, kind: 'discussion', body: '@omitted-worker first body',
     })

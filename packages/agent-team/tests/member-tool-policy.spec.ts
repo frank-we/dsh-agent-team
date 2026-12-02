@@ -1,8 +1,10 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { storedMember } from '../src/types/entities.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ToolCallId, createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -218,7 +220,7 @@ async function addMember(ctx: Context, workspaceId: WorkspaceId, handle: string,
     presetId: 'team-member', projectRefs: [], ...(capabilities === undefined ? {} : { capabilities }),
   })
   expect(added.status.availability).toBe('active')
-  return { memberId: added.status.member.memberId, sessionId: added.status.member.sessionId, privateMemoryPath: added.status.member.privateMemoryPath }
+  return { memberId: added.status.member.memberId, sessionId: originSessionFor(ctx.agentTeam, added.status.member), privateMemoryPath: added.status.member.privateMemoryPath } as never
 }
 
 function liveAgent(ctx: Context, facts: MemberFacts): Agent {
@@ -336,7 +338,7 @@ describe('Agent Team member tool policy', () => {
     // The failed activation published nothing: its scope is gone, and the
     // identity-scoped cleanup released the registration it had installed, so
     // nothing of it survives for the next Agent to adopt.
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     const memberId = added.status.member.memberId
 
     // The same Member recovers in this process through the same preset.
@@ -344,7 +346,7 @@ describe('Agent Team member tool policy', () => {
       requestId: requestId('t21-recover'), workspaceId, memberId,
     })
     expect(restarted.status.availability).toBe('active')
-    const agent = liveAgent(ctx, { memberId, sessionId: restarted.status.member.sessionId, privateMemoryPath: '' })
+    const agent = liveAgent(ctx, { memberId, sessionId: originSessionFor(ctx.agentTeam, { memberId } as never), privateMemoryPath: '' } as never)
 
     // A tool registered on the recovered Agent's own scope after its setup: the
     // Member's own guard rejects it directly and nested, and its prompt filter
@@ -866,7 +868,7 @@ describe('Agent Team member tool policy', () => {
     })
     expect(pinned.effect).toBe('applied')
     expect(pinned.status.member.model).toEqual({ provider: 'mock', model: 'pinned' })
-    expect(pinned.status.member.sessionId).toBe(member.sessionId)
+    expect(originSessionFor(ctx.agentTeam, pinned.status.member)).toBe(originSessionFor(ctx.agentTeam, member))
     expect(pinned.status.capabilityState).toBe('applied')
 
     // The migration runs inside the first post-pin turn: the summary carries
@@ -978,7 +980,7 @@ describe('Agent Team member tool policy', () => {
     const settled = await edit
     expect(settled.effect).toBe('applied')
     expect(settled.status.capabilityState).toBe('applied')
-    expect(settled.status.member.sessionId).toBe(member.sessionId)
+    expect(originSessionFor(ctx.agentTeam, settled.status.member)).toBe(originSessionFor(ctx.agentTeam, member))
     await turnDone
     expect(await catalogNames(ctx, agent)).toEqual(['alpha', 'beta'])
     ctx.agentTeam.validateLedger()

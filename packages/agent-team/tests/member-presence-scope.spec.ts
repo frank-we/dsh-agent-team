@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
@@ -23,7 +24,7 @@ describe('Agent Team presence-scope invalidation (issue #21)', () => {
   it('wakes only presence waiters on Agent running/idle and leaves workspace and scope-less waiters parked', async () => {
     const { ctx, workspaceId } = await realHarness(new EmptyAdapter())
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('presence-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     // Presence versions are their own domain, so a presence waiter is parked
     // with a cursor sampled from the presence scope itself.
     const presenceBaseline = await changeBaseline(ctx.agentTeam, { kind: 'presence', workspaceId })
@@ -59,7 +60,7 @@ describe('Agent Team presence-scope invalidation (issue #21)', () => {
   it('reports Agent runtime failures through the presence scope only', async () => {
     const { ctx, workspaceId } = await realHarness(new EmptyAdapter())
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('presence-error-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const presenceBaseline = await changeBaseline(ctx.agentTeam, { kind: 'presence', workspaceId })
     const presenceWaiter = nextChange(ctx.agentTeam, { kind: 'presence', workspaceId })
     const unscopedWaiter = nextChange(ctx.agentTeam)

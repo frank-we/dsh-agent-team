@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { pathToFileURL } from 'node:url'
@@ -137,7 +138,7 @@ describe('Agent Team display-fact updates', () => {
     expect(edited.status.member.handle).toBe('architect')
     expect(edited.status.member.model).toEqual({ provider: 'mock', model: 'pinned' })
     expect(edited.status.member.presetId).toBe(builder.status.member.presetId)
-    expect(edited.status.member.sessionId).toBe(builder.status.member.sessionId)
+    expect(originSessionFor(ctx.agentTeam, edited.status.member)).toBe(originSessionFor(ctx.agentTeam, builder.status.member))
     expect(edited.status.member.privateMemoryPath).toBe(builder.status.member.privateMemoryPath)
 
     // Handle uniqueness covers every other live Member, case-insensitively;

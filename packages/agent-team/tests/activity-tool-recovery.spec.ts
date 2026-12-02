@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
@@ -40,7 +41,7 @@ describe('a complete Activity rejection lets the writer reconsider without a rea
     const member = await test.ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId: test.workspaceId,
       handle: 'builder', description: 'Verifies releases', presetId: 'team-member', projectRefs: [projectRef] })
     const memberId = member.status.member.memberId
-    const agent = test.ctx.agents.get(member.status.member.sessionId)!
+    const agent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, member.status.member))!
     await test.ctx.agentTeam.addProjectOwner({ requestId: requestId('owner'), workspaceId: test.workspaceId, projectRef, memberId })
     const started = await test.ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('thread'),
       workspaceId: test.workspaceId, projectRef, body: 'Verify the signed installer' })

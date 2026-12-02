@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * N03 — maintenance & cancel must not let ordinary candidates preempt user work.
  *
@@ -29,7 +30,7 @@ afterEach(() => { /* boot dispose awaited per test */ })
 async function makeIdleMember(boot: Awaited<ReturnType<typeof bootMemberHarness>>, adapter: ScriptedAdapter, handle: string): Promise<Agent> {
   const project = await boot.ctx.agentTeam.createProject({ requestId: requestId(`${handle}-project`), workspaceId: boot.workspaceId, name: `N03 ${handle}`, description: 'admission' })
   const member = await boot.ctx.agentTeam.addMember({ requestId: requestId(`${handle}-member`), workspaceId: boot.workspaceId, handle, description: 'n03', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-  const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+  const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member.status.member))!
   await agent.whenIdle()
   return agent
 }
@@ -218,7 +219,7 @@ describe('N03 P03 — keepInbox cancel aborts active but preserves pending; noti
       // user is admitted on resume"; that resume-and-send layer is what §18.3
       // voids, and the input, notification and identity assertions above are the
       // layers that stand.)
-      const memberId = boot.ctx.agentTeam.members().find(status => status.member.sessionId === agent.session.id)!.member.memberId
+      const memberId = boot.ctx.agentTeam.members().find(status => originSessionFor(boot.ctx.agentTeam, status.member) === agent.session.id)!.member.memberId
       adapter.enqueue(textResponse('p03 resume done'))
       const wake = new CandidateController('P03 resume wake body', 'p03-wake')
       wake.deliverFollowup(agent)
@@ -279,7 +280,7 @@ describe('N03 P04 — default cancel clears pending; admitted carried user survi
       // asserted above: the original Session basis (the carried user is a durable
       // user/message), the default cancel clearing the pending probe, the probe
       // never admitted and never reaching the adapter.
-      const memberId = boot.ctx.agentTeam.members().find(status => status.member.sessionId === agent.session.id)!.member.memberId
+      const memberId = boot.ctx.agentTeam.members().find(status => originSessionFor(boot.ctx.agentTeam, status.member) === agent.session.id)!.member.memberId
       adapter.enqueue(textResponse('p04 continuation done'))
       const continuation = new CandidateController('P04 continuation body', 'p04-cont')
       continuation.deliverFollowup(agent)

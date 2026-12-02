@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
@@ -44,7 +45,7 @@ async function discussion(kind: 'discussion' | 'task' = 'discussion') {
     name: 'Install checks', description: 'Reproduce an installation failure' })
   const member = await test.ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId: test.workspaceId,
     handle: 'builder', description: 'Checks installation', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-  const agent = test.ctx.agents.get(member.status.member.sessionId)!
+  const agent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, member.status.member))!
   const started = await test.ctx.agentTeam.startThread({ kind, requestId: requestId('thread'),
     workspaceId: test.workspaceId, projectRef: project.project.projectRef,
     body: 'Windows installation investigation. '.repeat(4) + 'Keep paths containing spaces in the reproduction.' })
@@ -152,7 +153,7 @@ describe('Thread read uses the current Session context', () => {
     const projectRef = anchor.projectRef
     const peer = await ctx.agentTeam.addMember({ requestId: requestId('peer'), workspaceId,
       handle: 'packager', description: 'Builds the signed package', presetId: 'team-member', projectRefs: [projectRef] })
-    const peerAgent = ctx.agents.get(peer.status.member.sessionId)!
+    const peerAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, peer.status.member))!
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('pause-follow'), workspaceId, threadRef, action: 'unfollow' })
     const peerRead = await ctx.agentTeam.readThreadForAgent(peerAgent, { requestId: requestId('peer-read'), workspaceId, threadRef })
     const peerClaim = await ctx.agentTeam.changeClaimForAgent(peerAgent, { requestId: requestId('peer-claim'), workspaceId,

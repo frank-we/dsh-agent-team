@@ -1,3 +1,4 @@
+import { originSessionFor } from '../helpers/member-session.ts'
 /**
  * Reusable N02 pending-save scenario: build a real Team project/member over the
  * runner-neutral boot, occupy the running Member, deliver a real Team Thread
@@ -103,7 +104,7 @@ export async function drivePendingBarrier(boot: MemberBootResult, adapter: Gated
     requestId: requestId(`${tag}-member`), workspaceId, handle: 'pending-worker', description: `N02 ${tag} worker`,
     presetId: 'team-member', projectRefs: [projectRef],
   })
-  const agent = ctx.agents.get(member.status.member.sessionId)!
+  const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, member.status.member))!
   const sessionId = String(agent.session.id)
 
   agent.followup(userMessage('occupancy seed for the pending Member'))
@@ -199,7 +200,7 @@ export async function driveClaimedRejectBarrier(boot: MemberBootResult, tag: str
     requestId: requestId(`${tag}-member`), workspaceId, handle: 'reject-worker', description: `N02 ${tag} rejecter`,
     presetId: 'team-member', projectRefs: [projectRef],
   })
-  const agent = ctx.agents.get(member.status.member.sessionId)!
+  const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, member.status.member))!
   const sessionId = String(agent.session.id)
 
   const claimedIds: string[] = []

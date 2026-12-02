@@ -59,9 +59,9 @@ async function commitMemberRecordDirectlyOnLedger(ledger: AgentTeamLedger, proje
     requestId: requestId(`ledger-member-${memberId}`), workspaceId: alpha, handle, description: 'Reads work', presetId: 'team-member',
     projectRefs: [projectRef], actor: agentTeamHumanActor(),
     member: {
-      memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle, description: 'Reads work',
+      memberId, workspaceId: alpha, handle, description: 'Reads work',
       presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' as const,
-    },
+    }, sessionId: SessionId(`session:${memberId}`),
   })
   return { kind: 'member', memberId, handle }
 }
@@ -372,9 +372,9 @@ describe('ledger change scope and affected member derivation', () => {
       requestId: requestId('iso-member'), workspaceId: alpha, handle: 'follower', description: 'Follows work', presetId: 'team-member',
       projectRefs: [created.project.projectRef], actor: agentTeamHumanActor(),
       member: {
-        memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle: 'follower',
+        memberId, workspaceId: alpha, handle: 'follower',
         description: 'Follows work', presetId: 'team-member', privateMemoryPath: '/tmp/follower', state: 'enabled' as const,
-      },
+      }, sessionId: SessionId(`session:${memberId}`),
     })
     await ledger.changeAttention({ requestId: requestId('iso-follow'), workspaceId: alpha, taskRef: started.value.task!.taskRef, action: 'follow', actor: { kind: 'member', memberId, handle: 'follower' } })
 

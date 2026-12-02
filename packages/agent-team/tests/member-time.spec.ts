@@ -13,7 +13,7 @@ import { agentTeamDomainSpec } from '../src/spec.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { fabricateLegacyThreadReadSnapshot } from './helpers/legacy-thread-read.ts'
 import { provideAgentPresetStub, provideLoaderStub, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
-import type {
+import type { StoredAgentTeamMember,
   AgentTeamAgentMember,
   AgentTeamMemberActor,
   AgentTeamOperation,
@@ -22,6 +22,7 @@ import type {
   AgentTeamTask,
   AgentTeamThreadReadResult,
 } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 
 const alpha = WorkspaceId('workspace:alpha')
@@ -83,17 +84,16 @@ async function addLedgerMember(
   projectRef: string | undefined,
   memberId = `member:agent-${crypto.randomUUID()}`,
 ): Promise<{ readonly member: AgentTeamAgentMember; readonly actor: AgentTeamMemberActor }> {
-  const member: AgentTeamAgentMember = {
+  const member: StoredAgentTeamMember = storedMember({
     memberId: memberId as never,
-    sessionId: SessionId(`session:${memberId}`),
     workspaceId: alpha,
     handle: memberId.slice('member:'.length),
     description: 'Test Agent',
     presetId: 'team-member',
     privateMemoryPath: `/tmp/${memberId}`,
     state: 'enabled',
-  }
-  await ledger.addMember({ requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, handle: member.handle,
+  }, SessionId(`session:${memberId}`))
+  await ledger.addMember({ requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, sessionId: member.sessionId, handle: member.handle,
     description: member.description, presetId: member.presetId, workspaceId: alpha,
     projectRefs: projectRef === undefined ? [] : [projectRef as never] })
   return { member, actor: { kind: 'member', memberId: member.memberId, handle: member.handle } }

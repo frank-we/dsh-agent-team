@@ -1,3 +1,4 @@
+import type { SessionId } from '@deepseek-ai/dsh-session'
 // @vitest-environment jsdom
 /**
  * A Member row draws the presence of the address the reader stands in, not the Member's origin aggregate.
@@ -73,14 +74,13 @@ function row(options: { readonly memberId: string; readonly handle: string; read
       description: `${options.handle} description`,
       presetId: 'team-member',
       state: 'enabled',
-      sessionId: `session:${options.handle}` as AgentTeamClientMemberStatus['member']['sessionId'],
     },
     availability: 'unavailable',
     presence: 'error',
     diagnostic: ORIGIN_FAILURE,
     capabilityState: 'applied',
     workspaceIds: [ORIGIN, READING],
-    sessions: [{ workspaceId: ORIGIN, sessionId: `session:${options.handle}` as AgentTeamClientMemberStatus['member']['sessionId'], state: 'active', started: true }],
+    sessions: [{ workspaceId: ORIGIN, sessionId: `session:${options.handle}` as SessionId, state: 'active', started: true }],
     ...(options.projection === undefined ? {} : { execution: options.projection }),
   }
 }
@@ -163,7 +163,7 @@ describe('the import list keeps the aggregate, because those Members are not in 
     const catalog: AgentTeamClientMemberStatus = {
       ...row({ memberId: 'member:catalog', handle: 'catalog' }),
       workspaceIds: [ORIGIN],
-      sessions: [{ workspaceId: ORIGIN, sessionId: 'session:catalog' as AgentTeamClientMemberStatus['member']['sessionId'], state: 'active', started: true }],
+      sessions: [{ workspaceId: ORIGIN, sessionId: 'session:catalog' as SessionId, state: 'active', started: true }],
     }
     const neverCalled = (async () => { throw new Error('the import list must not write on mount') }) as unknown as ImportProps['joinWorkspace']
     const container = render(

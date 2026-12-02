@@ -1,3 +1,4 @@
+import { originSessionFor } from '../../agent-team/tests/helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { AgentTeamProjectRef } from '@contexera/dsh-agent-team/types'
@@ -19,7 +20,7 @@ type Member = { readonly agent: NonNullable<ReturnType<Harness['ctx']['agents'][
 
 async function addMember(ctx: Harness['ctx'], workspaceId: Harness['workspaceId'], handle: string, projectRef: AgentTeamProjectRef): Promise<Member> {
   const added = await ctx.agentTeam.addMember({ requestId: requestId(`add-${handle}`), workspaceId, handle, description: '', presetId: 'team-member', projectRefs: [projectRef] })
-  const agent = ctx.agents.get(added.status.member.sessionId)
+  const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))
   if (agent === undefined) throw new Error(`Member ${handle} did not get a live Agent`)
   return { agent }
 }

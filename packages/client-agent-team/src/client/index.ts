@@ -1,3 +1,4 @@
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -94,7 +95,7 @@ export const inject = [
 ]
 
 /** The rendered session is the one holding its `mainView` reference, so the selection is read through retention. */
-function currentMainSessionId(ctx: ClientContext): AgentTeamClientMemberStatus['member']['sessionId'] | undefined {
+function currentMainSessionId(ctx: ClientContext): SessionId | undefined {
   const sessions = ctx.sessions as unknown as ISessions
   return Object.values(sessions.list.getSnapshot().byId)
     .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
@@ -156,7 +157,7 @@ function registerTeamPanel(
 function openMemberSessionImpl(
   ctx: ClientContext,
   navigation: TeamNavigation,
-  sessionId: AgentTeamClientMemberStatus['member']['sessionId'],
+  sessionId: SessionId,
   reportFailure?: (message: string) => void,
 ): void {
   const snapshot = navigation.getSnapshot()
@@ -270,7 +271,7 @@ function teamSharedRemotes(
     checkModelRoute: (request: AgentTeamCheckMemberModelRouteRequest) => ctx.remote.agentTeam.checkMemberModelRoute(request),
     // The Host-scoped catalog needs no live Member, so suspended ones stay editable too.
     loadModels: () => ctx.remote.session.modelCatalog(),
-    openMemberSession: (sessionId: AgentTeamClientMemberStatus['member']['sessionId'], reportFailure?: (message: string) => void) => {
+    openMemberSession: (sessionId: SessionId, reportFailure?: (message: string) => void) => {
       openMemberSessionImpl(ctx, navigation, sessionId, reportFailure)
     },
   }

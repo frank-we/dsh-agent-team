@@ -1,3 +1,4 @@
+import { originSessionFor } from '../helpers/member-session.ts'
 /**
  * N09 recovery scenarios: drive a real admitted notice journey (mention →
  * delivery → admission → completed turn → real-writer flush) over the
@@ -49,7 +50,7 @@ export async function driveAdmittedBarrier(boot: MemberBootResult, adapter: Scri
     requestId: requestId(`${tag}-member`), workspaceId, handle, description: `N09 ${tag} worker`,
     presetId: 'team-member', projectRefs: [projectRef],
   })
-  const agent = ctx.agents.get(member.status.member.sessionId)!
+  const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, member.status.member))!
   const sessionId = String(agent.session.id)
 
   const thread = await ctx.agentTeam.startThread({
@@ -123,7 +124,7 @@ export async function driveClaimRejectBarrier(boot: MemberBootResult, tag: strin
     presetId: 'team-member', projectRefs: [projectRef],
   })
   const actor: AgentTeamMemberActor = { kind: 'member', memberId: member.status.member.memberId, handle }
-  const agent = ctx.agents.get(member.status.member.sessionId)
+  const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, member.status.member))
   if (agent === undefined) {
     console.log('N09-SCENARIO member status', JSON.stringify(member.status), 'roster', JSON.stringify(ctx.agentTeam.members().map(s => ({ h: s.member.handle, a: s.availability, p: s.presence, d: s.diagnostic }))))
     throw new Error('no live agent after addMember')

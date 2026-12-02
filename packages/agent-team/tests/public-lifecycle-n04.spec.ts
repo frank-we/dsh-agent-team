@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * N04 — public lifecycle risk verification (real Loader generation / reload / unload).
  *
@@ -68,7 +69,7 @@ async function addIdleMember(boot: Boot, handle: string) {
     requestId: requestId(`${handle}-member`), workspaceId: boot.workspaceId, handle, description: 'n04',
     presetId: 'team-member', projectRefs: [project.project.projectRef],
   })
-  const sessionId = member.status.member.sessionId
+  const sessionId = originSessionFor(boot.ctx.agentTeam, member.status.member)
   const agent = await waitFor(() => boot.ctx.agents.get(sessionId))
   await agent.whenIdle()
   return { agent, sessionId, memberId: member.status.member.memberId, projectRef: project.project.projectRef }
@@ -414,7 +415,7 @@ describe('N04 L05 — recovery consumes only trusted durable evidence, then cont
     // The route admission is still stopped: no model call carries the target body.
     expect(JSON.stringify(adapter2.requests)).not.toContain('l05a target body')
     expect(adapter2.requests).toHaveLength(0)
-    const l05aMember = boot2.ctx.agentTeam.members().find(status => status.member.sessionId === barrier.sessionId)
+    const l05aMember = boot2.ctx.agentTeam.members().find(status => originSessionFor(boot2.ctx.agentTeam, status.member) === (barrier.sessionId as never))
     expect(l05aMember).toBeDefined()
     expect(boot2.ctx.agentTeam.memberModelTarget({ memberId: l05aMember!.member.memberId, workspaceId: boot2.workspaceId }).application.kind).toBe('paused')
     // Recovery really appended: the resumed log is longer than the old prefix.

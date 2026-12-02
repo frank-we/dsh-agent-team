@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
-import type { AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId, AgentTeamTaskRef, AgentTeamThreadReadFact } from '../src/types.ts'
+import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId, AgentTeamTaskRef, AgentTeamThreadReadFact } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 import type { WorkspaceId as TeamWorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { harness } from './helpers/surface-harness.ts'
 
@@ -41,11 +42,11 @@ function operationsOf(facility: DomainFacility): readonly AgentTeamOperation[] {
 /** One Agent Member, registered through the ledger so the durable row is real. */
 async function addLedgerMember(ledger: AgentTeamLedger, workspaceId: TeamWorkspaceId, handle: string): Promise<{ readonly actor: AgentTeamMemberActor }> {
   const memberId = `member:${crypto.randomUUID()}` as AgentTeamAgentMember['memberId']
-  const member: AgentTeamAgentMember = {
-    memberId, sessionId: `session:${memberId}` as AgentTeamAgentMember['sessionId'], workspaceId, handle,
+  const member: StoredAgentTeamMember = storedMember({
+    memberId, workspaceId, handle,
     description: 'Test Agent', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled',
-  }
-  const added = (await ledger.addMember({ requestId: `add:${memberId}` as AgentTeamRequestId, actor: agentTeamHumanActor(), member,
+  }, `session:${memberId}` as import('@deepseek-ai/dsh-session').SessionId)
+  const added = (await ledger.addMember({ requestId: `add:${memberId}` as AgentTeamRequestId, actor: agentTeamHumanActor(), member, sessionId: member.sessionId,
     handle, description: member.description, presetId: member.presetId, workspaceId, projectRefs: [] })).value
   return { actor: { kind: 'member', memberId: added.member.memberId, handle } }
 }

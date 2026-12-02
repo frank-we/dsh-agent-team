@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * Issue 21: a Session model submission qualifies through the Member's origin
  * Binding, not through the Member's compatible Session field.
@@ -80,7 +81,7 @@ async function scene(handle = 'saved'): Promise<Scene> {
   const member = added.status.member
   return {
     harness, team, ledger: team['ledger']!, controller: ctx.get('sessionController') as unknown as ObservableSessionController,
-    adapter, member, memberId: member.memberId, creationSession: member.sessionId,
+    adapter, member, memberId: member.memberId, creationSession: originSessionFor(ctx.agentTeam, member),
     submit: (sessionId, model) => ctx.typertGateway.invoke({ namespace: 'session', method: 'selectModel', peer,
       args: { request: { sessionId, provider: 'mock', model } } }),
     classify: sessionId => team['classifyModelSubmission']({ sessionId, principalKind: 'owner' }) as
@@ -148,7 +149,7 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
     await divergeBinding(s, target)
     // The fork is what the classifier must face: the row still names the old
     // Session, the Binding names the target, and the target has no live Agent.
-    expect(s.ledger.getMember(s.memberId)!.sessionId, 'the compatible row keeps the creation Session').toBe(s.creationSession)
+    expect(s.ledger.storedSessionOf(s.memberId), 'the compatible row keeps the creation Session').toBe(s.creationSession)
     expect(s.ledger.executionBindingOf(s.memberId, s.harness.workspaceId)!.currentSessionId).toBe(target)
 
     expect(s.classify(target), 'a Binding target without a live Agent is not granted, but is refused')
@@ -214,8 +215,8 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
     const memberId = `member:agent-model-unbound` as AgentTeamMemberId
     await s.ledger.addMember({ requestId: requestId('model-unbound'), workspaceId: s.harness.workspaceId,
       handle: 'unbound', description: '', presetId: 'team-member', projectRefs: [], actor: agentTeamHumanActor(),
-      member: { memberId, sessionId: unbound, workspaceId: s.harness.workspaceId, handle: 'unbound', description: '',
-        presetId: 'team-member', privateMemoryPath: '/tmp/unbound-model', state: 'enabled' } })
+      member: { memberId, workspaceId: s.harness.workspaceId, handle: 'unbound', description: '',
+        presetId: 'team-member', privateMemoryPath: '/tmp/unbound-model', state: 'enabled' }, sessionId: unbound })
     originExecutionFixture(s.team, memberId).inject(handle)
     expect(s.ledger.getMember(memberId)!.state, 'the Member really is enabled').toBe('enabled')
     expect(s.ledger.executionBindingOf(memberId, s.harness.workspaceId), 'and holds no Binding').toBeUndefined()
@@ -249,7 +250,7 @@ describe('issue 21: a model submission qualifies through the origin Binding', ()
     const retired = s.ledger.executionBindingOf(s.memberId, s.harness.workspaceId)!
     expect(retired.state, 'the Binding is retired, not active').toBe('retired')
     expect(retired.currentSessionId, 'and it still records the target').toBe(target)
-    expect(s.ledger.getMember(s.memberId)!.sessionId, 'which the compatible row no longer names').toBe(s.creationSession)
+    expect(s.ledger.storedSessionOf(s.memberId), 'which the compatible row no longer names').toBe(s.creationSession)
     expect(originExecutionFixture(s.team, s.memberId).read() !== undefined, 'and no live Agent holds it').toBe(false)
     expect(s.classify(target), 'the deny clue answers for any Binding state, not only an active one')
       .toMatchObject({ kind: 'refused' })

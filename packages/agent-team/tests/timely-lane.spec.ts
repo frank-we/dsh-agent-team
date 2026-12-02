@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
@@ -48,7 +49,7 @@ async function addMember(ctx: Awaited<ReturnType<typeof setup>>['ctx'], workspac
   projectRef: AgentTeamProjectRef, handle: string) {
   const added = await ctx.agentTeam.addMember({ requestId: requestId(`member-${handle}`), workspaceId,
     handle, description: `The ${handle} member`, presetId: 'team-member', projectRefs: [projectRef] })
-  const agent = ctx.agents.get(added.status.member.sessionId)!
+  const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
   return { added, agent, memberId: added.status.member.memberId }
 }
 
@@ -454,7 +455,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     const adapter = new ScriptedAdapter()
     const { ctx, workspaceId, projectRef } = await setup(adapter)
     const member = await addMember(ctx, workspaceId, projectRef, 'builder')
-    const seam = raceSeam(member.added.status.member.sessionId as never)
+    const seam = raceSeam(originSessionFor(ctx.agentTeam, member.added.status.member) as never)
     originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seam.agent, dispose: async () => {} })
     const started = await ctx.agentTeam.startThread({ requestId: requestId('anchor'), workspaceId,
       projectRef, kind: 'discussion', body: `@builder FIRST-FACT` })
@@ -487,7 +488,7 @@ describe('the pending-notice race over a scripted inbox', () => {
     if (started.kind !== 'committed') throw new Error('anchor failed')
     await ctx.agentTeam.changeAttentionForAgent(member.agent, { requestId: requestId('follow'), workspaceId,
       threadRef: started.thread.threadRef, action: 'follow' })
-    const seam = raceSeam(member.added.status.member.sessionId as never)
+    const seam = raceSeam(originSessionFor(ctx.agentTeam, member.added.status.member) as never)
     originExecutionFixture(ctx.agentTeam, member.memberId).inject({ agent: seam.agent, dispose: async () => {} })
 
     // An ordinary fact first: the following builder learns of it on the

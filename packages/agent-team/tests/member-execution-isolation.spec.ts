@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
@@ -38,7 +39,7 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
       handle: 'reviewer', description: 'Reviews changes', presetId: 'team-member', projectRefs: [] })
     const builderId = builder.status.member.memberId
     const reviewerId = reviewer.status.member.memberId
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     await loadOptionalRow(ctx, 'isolation-a')
     const read = await owner.read(builderId)
     const probe = selectable(read, 'optional_probe')
@@ -70,7 +71,7 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
 
     expect(suspensionOutcome).toBe('settled')
     expect(adapter.requests.length).toBe(requestsBefore)
-    expect(ctx.agents.get(reviewer.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, reviewer.status.member))).toBeUndefined()
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
   })
 
@@ -81,7 +82,7 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('order-builder'), workspaceId,
       handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
     const memberId = builder.status.member.memberId
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     await loadOptionalRow(ctx, 'isolation-order')
     const read = await owner.read(memberId)
     const probe = selectable(read, 'optional_probe')
@@ -117,7 +118,7 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('deferred-builder'), workspaceId,
       handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
     const memberId = builder.status.member.memberId
-    const sessionId = builder.status.member.sessionId
+    const sessionId = originSessionFor(ctx.agentTeam, builder.status.member)
     const agent = ctx.agents.get(sessionId)!
     await loadOptionalRow(ctx, 'isolation-deferred')
     const read = await owner.read(memberId)
@@ -153,12 +154,12 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
     const [first, second] = await Promise.all([ctx.agentTeam.addMember(request), ctx.agentTeam.addMember(request)])
 
     expect(second.status.member.memberId).toBe(first.status.member.memberId)
-    expect(second.status.member.sessionId).toBe(first.status.member.sessionId)
+    expect(originSessionFor(ctx.agentTeam, second.status.member)).toBe(originSessionFor(ctx.agentTeam, first.status.member))
     // The hard idempotency evidence: the duplicate resolves to the same
     // committed operation, not a second row.
     expect(second.receipt).toEqual(first.receipt)
     expect(ctx.agentTeam.members().filter(item => item.member.memberId === first.status.member.memberId)).toHaveLength(1)
-    const live = ctx.agents.get(first.status.member.sessionId)
+    const live = ctx.agents.get(originSessionFor(ctx.agentTeam, first.status.member))
     expect(live).toBeDefined()
     expect(ctx.agentTeam.memberForAgent(live!)).toEqual(first.status.member)
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
@@ -176,9 +177,9 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
     expect(left.status.availability).toBe('active')
     expect(right.status.availability).toBe('active')
     expect(right.status.member.memberId).not.toBe(left.status.member.memberId)
-    expect(right.status.member.sessionId).not.toBe(left.status.member.sessionId)
-    expect(ctx.agents.get(left.status.member.sessionId)).toBeDefined()
-    expect(ctx.agents.get(right.status.member.sessionId)).toBeDefined()
+    expect(originSessionFor(ctx.agentTeam, right.status.member)).not.toBe(originSessionFor(ctx.agentTeam, left.status.member))
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, left.status.member))).toBeDefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, right.status.member))).toBeDefined()
     const handles = ctx.agentTeam.members().map(item => item.member.handle)
     expect(handles).toEqual(expect.arrayContaining(['left', 'right']))
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
@@ -191,7 +192,7 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('shutdown-builder'), workspaceId,
       handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
     const memberId = builder.status.member.memberId
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     await loadOptionalRow(ctx, 'isolation-shutdown')
     const read = await owner.read(memberId)
     const probe = selectable(read, 'optional_probe')
@@ -231,7 +232,7 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('cancel-builder'), workspaceId,
       handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
     const memberId = builder.status.member.memberId
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     await loadOptionalRow(ctx, 'isolation-cancel')
     const read = await owner.read(memberId)
     const probe = selectable(read, 'optional_probe')
@@ -261,7 +262,7 @@ describe('Agent Team member execution isolation (state-requests 02)', () => {
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('waitlog-builder'), workspaceId,
       handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
     const memberId = builder.status.member.memberId
-    const sessionId = builder.status.member.sessionId
+    const sessionId = originSessionFor(ctx.agentTeam, builder.status.member)
     const agent = ctx.agents.get(sessionId)!
     const info = vi.spyOn(ctx.logger, 'info')
     await loadOptionalRow(ctx, 'isolation-waitlog')

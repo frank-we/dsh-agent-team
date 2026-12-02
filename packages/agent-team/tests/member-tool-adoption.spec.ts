@@ -7,7 +7,7 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { AgentTeamLedger, AgentTeamToolCapabilityWriteRefusedError, agentTeamHumanActor } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
-import type {
+import type { StoredAgentTeamMember,
   AgentTeamAgentMember,
   AgentTeamBaselineResolution,
   AgentTeamLegacyToolGrant,
@@ -17,6 +17,7 @@ import type {
   AgentTeamToolSelectionVersion,
   AgentTeamUnifiedToolGrant,
 } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 const requestId = (value: string): AgentTeamRequestId => value as AgentTeamRequestId
@@ -34,15 +35,15 @@ async function boot(): Promise<{ ledger: AgentTeamLedger; table: ReturnType<Doma
   const table = domain.table('operations')
   const ledger = new AgentTeamLedger(table)
   await ledger.initialize()
-  const member: AgentTeamAgentMember = {
+  const member: StoredAgentTeamMember = storedMember({
     memberId: 'member:adoption' as AgentTeamMemberId,
-    sessionId: SessionId('adoption-session'), workspaceId: WorkspaceId('adoption-workspace'),
+    workspaceId: WorkspaceId('adoption-workspace'),
     handle: 'adoption', description: 'An adoption reader', presetId: 'team-member',
     privateMemoryPath: '/test/adoption-member', state: 'enabled',
     model: { provider: 'mock', model: 'unchanged-model' },
     capabilities: { tools: { allow: ['bash'] }, skills: { allow: ['codebase-design'] } },
-  }
-  await ledger.addMember({ requestId: requestId('adoption-add'), actor: human, member,
+  }, SessionId('adoption-session'))
+  await ledger.addMember({ requestId: requestId('adoption-add'), actor: human, member, sessionId: member.sessionId,
     workspaceId: member.workspaceId, handle: member.handle, description: member.description,
     presetId: member.presetId, projectRefs: [] })
   return { ledger, table: table as never, member }
@@ -158,14 +159,14 @@ describe('unified tool selection authority', () => {
 
   it('creates a Member under the unified authority with baseline grants and an empty legacy set', async () => {
     const { ledger } = await boot()
-    const created: AgentTeamAgentMember = {
+    const created: StoredAgentTeamMember = storedMember({
       memberId: 'member:baseline-created' as AgentTeamMemberId,
-      sessionId: SessionId('baseline-created-session'), workspaceId: WorkspaceId('adoption-workspace'),
+      workspaceId: WorkspaceId('adoption-workspace'),
       handle: 'baseline-created', description: 'Created under the unified authority', presetId: 'team-member',
       privateMemoryPath: '/test/baseline-created', state: 'enabled',
       capabilities: { tools: { allow: ['bash'] } },
-    }
-    await ledger.addMember({ requestId: requestId('baseline-created-add'), actor: human, member: created,
+    }, SessionId('baseline-created-session'))
+    await ledger.addMember({ requestId: requestId('baseline-created-add'), actor: human, member: created, sessionId: created.sessionId,
       workspaceId: created.workspaceId, handle: created.handle, description: created.description,
       presetId: created.presetId, projectRefs: [], baseline: completeBaseline })
     const selection = ledger.getMember(created.memberId)!.toolSelection
@@ -176,7 +177,7 @@ describe('unified tool selection authority', () => {
 
     // An unresolved baseline creates nothing at all.
     const refused: AgentTeamAgentMember = { ...created, memberId: 'member:baseline-refused' as AgentTeamMemberId, handle: 'baseline-refused' }
-    await expect(ledger.addMember({ requestId: requestId('baseline-refused-add'), actor: human, member: refused,
+    await expect(ledger.addMember({ requestId: requestId('baseline-refused-add'), actor: human, member: refused, sessionId: (refused as unknown as { sessionId: SessionId }).sessionId,
       workspaceId: refused.workspaceId, handle: refused.handle, description: refused.description,
       presetId: refused.presetId, projectRefs: [], baseline: { outcome: 'refused', reason: 'baseline-unresolved' } }))
       .rejects.toThrow(AgentTeamToolCapabilityWriteRefusedError)

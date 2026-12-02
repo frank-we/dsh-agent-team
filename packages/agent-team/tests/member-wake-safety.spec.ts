@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
@@ -22,7 +23,7 @@ describe('Agent Team wake-slot swap safety (ticket 05)', () => {
       const project = await ctx.agentTeam.createProject({ requestId: requestId('queued-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('queued-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -45,7 +46,7 @@ describe('Agent Team wake-slot swap safety (ticket 05)', () => {
 
       // The generation is the same one: nothing retired it, so the queued input
       // and the waking message were both answered in its own context.
-      expect(ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)?.member.sessionId).toBe(sessionId)
+      expect(originSessionFor(ctx.agentTeam, ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!.member)).toBe(sessionId)
       expect(ctx.workspaceRegistry.archivedSessionIds).not.toContain(sessionId)
       const request = JSON.stringify(adapter.requests.at(-1)!.messages)
       expect(request).toContain('answer this queued question')
@@ -63,7 +64,7 @@ describe('Agent Team wake-slot swap safety (ticket 05)', () => {
       const project = await ctx.agentTeam.createProject({ requestId: requestId('post-commit-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('post-commit-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -80,11 +81,11 @@ describe('Agent Team wake-slot swap safety (ticket 05)', () => {
       expect(sent.kind).toBe('committed')
       const stranded = await vi.waitFor(() => {
         const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-        if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
+        if (current === undefined || originSessionFor(ctx.agentTeam, current.member) === sessionId) throw new Error('swap not applied yet')
         if (current.availability === 'active') throw new Error('activation unexpectedly succeeded')
         return current
       }, { timeout: 20_000 })
-      const successor = stranded.member.sessionId
+      const successor = originSessionFor(ctx.agentTeam, stranded.member)
       await waitForArchive(ctx, sessionId)
       expect(ctx.agents.get(sessionId)).toBeUndefined()
 
@@ -119,7 +120,7 @@ describe('Agent Team wake-slot swap safety (ticket 05)', () => {
       const project = await ctx.agentTeam.createProject({ requestId: requestId('legacy-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('legacy-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -165,8 +166,8 @@ describe('Agent Team wake-slot swap safety (ticket 05)', () => {
 
       const successor = await vi.waitFor(() => {
         const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-        if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
-        return current.member.sessionId
+        if (current === undefined || originSessionFor(ctx.agentTeam, current.member) === sessionId) throw new Error('swap not applied yet')
+        return originSessionFor(ctx.agentTeam, current.member)
       }, { timeout: 20_000 })
       await vi.waitFor(() => {
         if (!adapter.requests.some(request => request.sessionId === successor
@@ -189,7 +190,7 @@ describe('Agent Team wake-slot swap safety (ticket 05)', () => {
       const project = await ctx.agentTeam.createProject({ requestId: requestId('meter-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('meter-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       const agent = ctx.agents.get(sessionId)!
       adapter.enqueue(textResponse('First look done.'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -203,7 +204,7 @@ describe('Agent Team wake-slot swap safety (ticket 05)', () => {
         projectRef: project.project.projectRef, body: '@builder Continue please' })
       await agent.whenIdle()
 
-      expect(ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)?.member.sessionId).toBe(sessionId)
+      expect(originSessionFor(ctx.agentTeam, ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!.member)).toBe(sessionId)
       const priced = warn.mock.calls.map(args => String(args[0])).find(line => line.includes('could not price'))
       expect(priced).toBeDefined()
       expect(priced).toContain(sessionId)

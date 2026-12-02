@@ -381,8 +381,8 @@ export class MemberRuntime {
     }
   }
 
-  /** Irreversibly remove one Member: archive its Session and delete its private namespace. */
-  async cleanupRemovedMember(member: AgentTeamAgentMember): Promise<void> {
+  /** Irreversibly remove one Member: archive its Session (resolved by the caller) and delete its private namespace. */
+  async cleanupRemovedMember(member: AgentTeamAgentMember, sessionId: SessionId | undefined): Promise<void> {
         // The ledger path may still name the legacy colon directory: remove both spellings (rm tolerates the missing one). Every target must sit inside this process's members root: the recorded path is a durable absolute fact, and a process resolving another DSH home would otherwise delete the real Member's private memory.
     const sanitized = memberMemoryDirectoryPath(member)
     const targets = sanitized === member.privateMemoryPath ? [sanitized] : [sanitized, member.privateMemoryPath]
@@ -390,7 +390,7 @@ export class MemberRuntime {
     const refused = targets.filter(target => !isInsideMembersRoot(target))
     if (refused.length > 0) this.deps.ctx.logger.warn(`agent-team: refused to delete recorded Member private memory outside this DSH home: ${refused.map(target => `'${target}'`).join(', ')}`)
     const results = await Promise.allSettled([
-      this.deps.ctx.workspaceRegistry.archiveSession(member.sessionId),
+      ...(sessionId === undefined ? [] : [this.deps.ctx.workspaceRegistry.archiveSession(sessionId)]),
       ...owned.map(target => rm(target, { recursive: true, force: true })),
     ])
     const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])

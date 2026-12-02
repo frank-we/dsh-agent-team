@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * #247 / issue 72 — the address-owned record behind the model selection and the
  * route admission, exercised through its own Interface.
@@ -68,7 +69,7 @@ async function scene(): Promise<{
     handle: 'peer', description: '', presetId: 'team-member', projectRefs: [],
   })
   const c: Key = { memberId: peer.status.member.memberId, workspaceId: h.workspaceId }
-  const peerAgent = h.ctx.agents.get(peer.status.member.sessionId)!
+  const peerAgent = h.ctx.agents.get(originSessionFor(h.ctx.agentTeam, peer.status.member))!
   return { h, a, b, c, first, second, peerAgent }
 }
 

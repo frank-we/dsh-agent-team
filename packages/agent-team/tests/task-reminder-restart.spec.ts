@@ -84,8 +84,8 @@ async function taskAwaitingHumanReview(ctx: Context, projectRef: AgentTeamProjec
   await ledger.addMember({
     requestId: requestId(`executor-${memberId}`), actor: agentTeamHumanActor(), workspaceId: alpha, handle,
     description: 'Executes the work', presetId: 'team-member', projectRefs: [projectRef],
-    member: { memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle,
-      description: 'Executes the work', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled' },
+    member: { memberId, workspaceId: alpha, handle,
+      description: 'Executes the work', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled' }, sessionId: SessionId(`session:${memberId}`),
   })
   const claimRead = await ledger.readThread({ requestId: requestId(`claim-read-${label}`), actor: executor, workspaceId: alpha, taskRef })
   const claimed = await ledger.changeClaim({ requestId: requestId(`claim-${label}`), actor: executor, workspaceId: alpha, taskRef,

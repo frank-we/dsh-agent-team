@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * 02a — 真实持久接线后的正常保存与重载对照。
  *
@@ -195,9 +196,9 @@ describe('02a — real durable ledger + normal dispose/flush reload', () => {
     const pendingMember = await addMember('pending-worker')
     const rejectMember = await addMember('reject-worker')
     const admittedMember = await addMember('admitted-worker')
-    const pendingAgent = test.ctx.agents.get(pendingMember.status.member.sessionId)!
-    const rejectAgent = test.ctx.agents.get(rejectMember.status.member.sessionId)!
-    const admittedAgent = test.ctx.agents.get(admittedMember.status.member.sessionId)!
+    const pendingAgent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, pendingMember.status.member))!
+    const rejectAgent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, rejectMember.status.member))!
+    const admittedAgent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, admittedMember.status.member))!
 
     const startThread = async (id: string, body: string) => test.ctx.agentTeam.startThread({
       requestId: requestId(id), workspaceId, projectRef, kind: 'discussion', body,

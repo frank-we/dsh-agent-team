@@ -16,11 +16,12 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { TeamContextManagement, teamRolloverIdentity, type TeamContextState, type TeamTransitionPlan } from '../src/team-context-management.ts'
 import type { AgentTeamAgentMember, AgentTeamMemberId } from '../src/types.ts'
 import type { WorkspaceExecutionKey } from '../src/workspace-execution-owners.ts'
+import type { AgentTeamMemberExecutionView } from '../src/types/entities.ts'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 
 const MEMBER_ID = 'member:one' as AgentTeamMemberId
 const SESSION_ID = SessionId('session:one')
-const member = { memberId: MEMBER_ID, sessionId: SESSION_ID } as AgentTeamAgentMember
+const member = { memberId: MEMBER_ID, sessionId: SESSION_ID } as unknown as AgentTeamMemberExecutionView
 
 /** The address a swap runs for. Both halves are branded strings the Host derives from the Member row. */
 const at = (workspaceId: string): WorkspaceExecutionKey => ({ memberId: MEMBER_ID, workspaceId: WorkspaceId(workspaceId) })

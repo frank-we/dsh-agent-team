@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AGENT_TEAM_HUMAN_MEMBER_ID } from '../src/index.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -13,7 +14,7 @@ describe('complete Activity notices supply context without acknowledging it', ()
       name: 'Review', description: 'Independent release review' })
     const member = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'reviewer', description: 'Reviews changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(member.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, member.status.member))!
     adapter.enqueue(textResponse('Noted ownership.'))
     await ctx.agentTeam.addProjectOwner({ requestId: requestId('owner'), workspaceId,
       projectRef: project.project.projectRef, memberId: member.status.member.memberId })

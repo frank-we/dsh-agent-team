@@ -79,9 +79,9 @@ describe('ledger runtime human handle', () => {
     await expect(team.addMember({
       requestId: requestId('agent-collides'), workspaceId: alpha, handle: 'ada', description: '', presetId: 'preset',
       projectRefs: [], member: {
-        memberId: memberId('m1'), sessionId: 'session:m1' as never, workspaceId: alpha,
+        memberId: memberId('m1'), workspaceId: alpha,
         handle: 'ada', description: '', presetId: 'preset', privateMemoryPath: '/tmp/m1', state: 'enabled',
-      },
+      }, sessionId: 'session:m1' as never,
       actor: agentTeamHumanActor(),
     })).rejects.toThrow('collides with the human display name')
   })

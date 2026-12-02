@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -65,13 +66,13 @@ describe('wired binding parity, same process only', () => {
     expect(readB).toBeDefined()
     const { AgentTeamLegacyProjector } = await import('../src/binding/binding-ledger.ts')
     const projectedA = new AgentTeamLegacyProjector(first.workspaceId)
-      .project({ memberId: first.memberId, workspaceId: first.workspaceId, sessionId: first.sessionId })
+      .project({ memberId: first.memberId, workspaceId: first.workspaceId, sessionId: originSessionFor(harness.ctx.agentTeam, first) })
     const projectedB = new AgentTeamLegacyProjector(second.workspaceId)
-      .project({ memberId: second.memberId, workspaceId: second.workspaceId, sessionId: second.sessionId })
+      .project({ memberId: second.memberId, workspaceId: second.workspaceId, sessionId: originSessionFor(harness.ctx.agentTeam, second) })
     expect(readA).toEqual(projectedA)
     expect(readB).toEqual(projectedB)
-    expect(readA!.currentSessionId).toBe(first.sessionId)
-    expect(readB!.currentSessionId).toBe(second.sessionId)
+    expect(readA!.currentSessionId).toBe(originSessionFor(harness.ctx.agentTeam, first))
+    expect(readB!.currentSessionId).toBe(originSessionFor(harness.ctx.agentTeam, second))
     expect(readA!.currentSessionId).not.toBe(readB!.currentSessionId)
   })
 
@@ -123,7 +124,7 @@ describe('wired binding parity, same process only', () => {
     // Precondition: that wiring pass really ran, so the comparison is not vacuous.
     expect(harness.ctx.agentTeam.executionBinding(member.memberId, member.workspaceId)).toBeDefined()
     const after = memberRow(harness, member.memberId).member
-    expect(after.sessionId).toBe(before.sessionId)
+    expect(originSessionFor(harness.ctx.agentTeam, after)).toBe(originSessionFor(harness.ctx.agentTeam, before))
     expect(after.workspaceId).toBe(before.workspaceId)
     expect(after.presetId).toBe(before.presetId)
     expect(after.handle).toBe(before.handle)
@@ -141,7 +142,7 @@ describe('wired binding parity, same process only', () => {
     const otherSession = SessionId('session:e2-other')
     await ledger.joinWorkspace({ requestId: requestId('e2-ws-join'), actor: agentTeamHumanActor(), memberId: member.memberId, workspaceId: other })
     await ledger.createExecutionBinding({ requestId: requestId('e2-ws-bind'), actor: host, memberId: member.memberId, workspaceId: other, sessionId: otherSession })
-    expect(ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId).toBe(member.sessionId)
+    expect(ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId).toBe(ledger.durableMemberSessionOf(member))
     expect(ledger.executionBindingOf(member.memberId, other)?.currentSessionId).toBe(otherSession)
   })
 

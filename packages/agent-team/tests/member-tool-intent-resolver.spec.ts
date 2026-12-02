@@ -68,7 +68,7 @@ async function writeRowFixture(name: string): Promise<string> {
 }
 
 const member = {
-  memberId: 'member:resolver' as never, sessionId: 'session:resolver' as never, workspaceId: 'workspace:resolver' as never,
+  memberId: 'member:resolver' as never, workspaceId: 'workspace:resolver' as never,
   handle: 'resolver', description: '', presetId: 'team-member', privateMemoryPath: '/test/resolver', state: 'enabled' as const,
 } satisfies AgentTeamAgentMember
 

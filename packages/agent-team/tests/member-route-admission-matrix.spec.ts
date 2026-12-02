@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * M05 route-admission acceptance matrix — S01–S17 of issue 08 §8, one
  * delivery over the real Member composition: the real TokenMeter, the real
@@ -139,7 +140,7 @@ const saveTarget = async (team: Boot['team'], memberId: AgentTeamMemberId, tag: 
 
 const liveAgent = (boot: Boot, memberId: AgentTeamMemberId) => {
   const status = boot.team.members().find(item => item.member.memberId === memberId)!
-  const agent = boot.harness.ctx.agents.get(status.member.sessionId)
+  const agent = boot.harness.ctx.agents.get(originSessionFor(boot.harness.ctx.agentTeam, status.member))
   expect(agent).toBeDefined()
   return agent!
 }
@@ -210,7 +211,7 @@ describe('M05 route admission matrix', () => {
 
     // The real ordinary request under the frozen version proves applied, on
     // the same Session and the same member identity.
-    const sessionBefore = team.members().find(status => status.member.memberId === memberId)!.member.sessionId
+    const sessionBefore = originSessionFor(harness.ctx.agentTeam, team.members().find(status => status.member.memberId === memberId)!.member)
     adapter.enqueue(textResponse('answer'))
     const agent = liveAgent({ harness, adapter, team }, memberId)
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
@@ -219,7 +220,7 @@ describe('M05 route admission matrix', () => {
     const applied = team.memberModelTarget({ memberId, workspaceId })
     expect(applied.application.kind).toBe('applied')
     expect(applied.lastActual).toEqual({ provider: 'mock', model: 'target-model' })
-    expect(team.members().find(status => status.member.memberId === memberId)!.member.sessionId).toBe(sessionBefore)
+    expect(originSessionFor(harness.ctx.agentTeam, team.members().find(status => status.member.memberId === memberId)!.member)).toBe(sessionBefore)
   })
 
   it('S03: an in-flight ordinary request keeps its frozen route while the target changes mid-flight', { timeout: 30_000 }, async () => {
@@ -681,7 +682,7 @@ describe('M05 route admission matrix', () => {
     expect(status.member.model).toEqual({ provider: 'mock', model: 'pinned' })
     const reopenedAttempts = [...routeAttemptsOf(boot1.ctx.agentTeam).values()]
     expect(reopenedAttempts.filter(view => view.status === 'committed')).toHaveLength(1)
-    const agent1 = boot1.ctx.agents.get(status.member.sessionId)
+    const agent1 = boot1.ctx.agents.get(originSessionFor(boot1.ctx.agentTeam, status.member))
     expect(agent1).toBeDefined()
     reopened.enqueue(textResponse('resumed answer'))
     agent1!.followup(createUserMessage({ content: [{ type: 'text', text: 'resume work' }], source: { kind: 'user' } }))

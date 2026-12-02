@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -68,14 +69,14 @@ async function scene(mode: Mode): Promise<Scene> {
     requestId: requestId(`${mode}-far`), workspaceId: farWorkspaceId, handle: 'outsider', description: '',
     presetId: 'team-member', projectRefs: [farProject.project.projectRef],
   })
-  const old = harness.ctx.agents.get(member.sessionId)!
+  const old = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, member))!
   adapter.enqueue(textResponse('First look.'))
   old.followup(createUserMessage({ content: [{ type: 'text', text: 'first look' }], source: { kind: 'user' } }))
   await old.whenIdle()
-  harness.pressureState.bySession.set(member.sessionId, 130_000)
+  harness.pressureState.bySession.set(originSessionFor(harness.ctx.agentTeam, member), 130_000)
   await vi.advanceTimersByTimeAsync(61 * 60_000)
   return { harness, team, ledger, projectRef: project.project.projectRef, memberId: member.memberId,
-    oldSessionId: member.sessionId, adapter, observers: [
+    oldSessionId: originSessionFor(harness.ctx.agentTeam, member), adapter, observers: [
       { memberId: bystander.status.member.memberId, workspaceId: harness.workspaceId, handle: 'bystander', projectRef: project.project.projectRef },
       { memberId: far.status.member.memberId, workspaceId: farWorkspaceId, handle: 'outsider', projectRef: farProject.project.projectRef },
     ] }
@@ -155,7 +156,7 @@ function observerState(scene: Scene, observer: Observer) {
     diagnostic: row.diagnostic,
     binding: scene.ledger.executionBindingOf(observer.memberId, observer.workspaceId),
     inbox: scene.ledger.inbox({ kind: 'member', memberId: observer.memberId, handle: observer.handle } as never, { workspaceId: observer.workspaceId, limit: 100 }),
-    events: scene.harness.ctx.agents.get(row.member.sessionId)!.session.ownEvents(),
+    events: scene.harness.ctx.agents.get(scene.ledger.durableMemberSessionOf(row.member))!.session.ownEvents(),
   }
 }
 
@@ -264,7 +265,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
     const transition = transitionOf(s)
     expect(transition.previousSessionId).toBe(s.oldSessionId)
     expect(transition.inputFromSeq).toBeTypeOf('number')
-    expect(s.ledger.getMember(s.memberId)?.sessionId).toBe(transition.targetSessionId)
+    expect(s.ledger.storedSessionOf(s.memberId)).toBe(transition.targetSessionId)
     expect(s.harness.ctx.agents.get(s.oldSessionId), 'the retired generation is gone').toBeUndefined()
     expect(s.harness.archived).toContain(s.oldSessionId)
     expect(mount.attempts(), 'one failed activation plus exactly one repair attempt').toBe(2)
@@ -409,7 +410,7 @@ describe('origin binding self-heal, no restart and no second event', () => {
     expect(attempts, 'the first activation plus exactly one repair attempt, never a loop').toBe(2)
     const target = transitionOf(s).targetSessionId
     expect(s.harness.ctx.agents.get(target), 'an honest failure leaves no successor Agent').toBeUndefined()
-    expect(s.ledger.getMember(s.memberId)?.sessionId, 'the durable binding still names the successor').toBe(target)
+    expect(s.ledger.storedSessionOf(s.memberId), 'the durable binding still names the successor').toBe(target)
     expect(s.team.members().find(row => row.member.memberId === s.memberId)?.diagnostic?.class).toBe('preset-composition')
     expect(s.team.members().find(row => row.member.memberId === s.memberId)?.availability).not.toBe('active')
   }, 60_000)

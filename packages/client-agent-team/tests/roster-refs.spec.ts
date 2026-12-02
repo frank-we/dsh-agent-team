@@ -26,7 +26,6 @@ function status(memberId: string, handle: string, availability: AgentTeamClientM
   return {
     member: {
       memberId: memberId as AgentTeamMemberId,
-      sessionId: `session-${handle}` as unknown as SessionId,
       workspaceId,
       handle,
       description: `${handle} work`,

@@ -9,10 +9,11 @@ import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import { rulesV1Ledger } from './fixtures/rules-v1-ledger.ts'
-import type {
+import type { StoredAgentTeamMember,
   AgentTeamAgentMember, AgentTeamMainTimelineEntry, AgentTeamMemberActor, AgentTeamMemberId, AgentTeamMessageRef, AgentTeamOperation,
   AgentTeamOperationId, AgentTeamProjectRef, AgentTeamRequestId, AgentTeamThreadRef,
 } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const alpha = WorkspaceId('workspace:alpha')
 const human = agentTeamHumanActor()
@@ -61,9 +62,9 @@ interface Agent { readonly memberId: AgentTeamMemberId; readonly actor: AgentTea
 
 async function addAgent(ledger: AgentTeamLedger, handle: string, projectRefs: AgentTeamProjectRef[] = []): Promise<Agent> {
   const memberId = `member:${handle}` as AgentTeamMemberId
-  const member: AgentTeamAgentMember = { memberId, sessionId: SessionId(`session:${handle}`), workspaceId: alpha, handle, description: '',
-    presetId: 'team-member', privateMemoryPath: `/tmp/${handle}`, state: 'enabled' }
-  await ledger.addMember({ requestId: requestId(`add-${handle}`), actor: human, member, handle, description: '', presetId: 'team-member', workspaceId: alpha, projectRefs })
+  const member: StoredAgentTeamMember = storedMember({ memberId, workspaceId: alpha, handle, description: '',
+    presetId: 'team-member', privateMemoryPath: `/tmp/${handle}`, state: 'enabled' }, SessionId(`session:${handle}`))
+  await ledger.addMember({ requestId: requestId(`add-${handle}`), actor: human, member, sessionId: member.sessionId, handle, description: '', presetId: 'team-member', workspaceId: alpha, projectRefs })
   return { memberId, actor: actorOf(memberId, handle) }
 }
 

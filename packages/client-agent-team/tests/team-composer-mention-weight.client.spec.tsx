@@ -32,7 +32,6 @@ function status(handle: string, memberId: string): AgentTeamClientMemberStatus {
   return {
     member: {
       memberId: memberId as AgentTeamMemberId,
-      sessionId: 'session:one' as never,
       workspaceId: 'workspace:alpha' as never,
       handle,
       description: '',

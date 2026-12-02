@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { storedMember } from '../src/types/entities.ts'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -37,8 +38,8 @@ async function seed() {
   await ledger.initialize()
   const projectRef = (await ledger.createProject({ requestId: requestId('project'), actor: human, workspaceId: alpha, name: 'delivery', description: '', memberIds: [] })).value.project.projectRef
   const memberId = `member:owner` as AgentTeamMemberId
-  const member = { memberId, sessionId: SessionId('session:owner'), workspaceId: alpha, handle: 'owner', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/owner', state: 'enabled' as const }
-  await ledger.addMember({ requestId: requestId('add'), actor: human, member, handle: 'owner', description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [projectRef] })
+  const member = storedMember({ memberId, workspaceId: alpha, handle: 'owner', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/owner', state: 'enabled' as const }, SessionId('session:owner'))
+  await ledger.addMember({ requestId: requestId('add'), actor: human, member, sessionId: member.sessionId, handle: 'owner', description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [projectRef] })
   await ledger.addProjectOwner({ requestId: requestId('own'), actor: human, workspaceId: alpha, projectRef, memberId })
   return { table, ledger, projectRef, memberId, actor: { kind: 'member', memberId, handle: 'owner' } as AgentTeamMemberActor }
 }
@@ -88,7 +89,7 @@ describe('pre-Main-stream-Attention records', () => {
     // the Member's own progress stands.
     const readerId = `member:reader` as AgentTeamMemberId
     await team.ledger.addMember({ requestId: requestId('add-reader'), actor: human,
-      member: { memberId: readerId, sessionId: SessionId('session:reader'), workspaceId: alpha, handle: 'reader', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' },
+      member: storedMember({ memberId: readerId, workspaceId: alpha, handle: 'reader', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' }, SessionId('session:reader')), sessionId: SessionId('session:reader'),
       handle: 'reader', description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [team.projectRef] })
     const reader = { kind: 'member', memberId: readerId, handle: 'reader' } as AgentTeamMemberActor
     await team.ledger.postMainMessage({ requestId: requestId('one'), actor: human, workspaceId: alpha, projectRef: team.projectRef, body: 'one' })
@@ -152,7 +153,7 @@ describe('pre-Main-stream-Attention records', () => {
     // refuses, and the ledger would not reopen.
     const readerId = `member:reader` as AgentTeamMemberId
     await team.ledger.addMember({ requestId: requestId('add-reader'), actor: human,
-      member: { memberId: readerId, sessionId: SessionId('session:reader'), workspaceId: alpha, handle: 'reader', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' },
+      member: storedMember({ memberId: readerId, workspaceId: alpha, handle: 'reader', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' }, SessionId('session:reader')), sessionId: SessionId('session:reader'),
       handle: 'reader', description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [team.projectRef] })
     const reader = { kind: 'member', memberId: readerId, handle: 'reader' } as AgentTeamMemberActor
     await team.ledger.postMainMessage({ requestId: requestId('mention'), actor: human, workspaceId: alpha, projectRef: team.projectRef, body: '@reader please look' })
@@ -192,7 +193,7 @@ describe('records written before Attention recorded its source', () => {
     const team = await seed()
     const readerId = `member:reader` as AgentTeamMemberId
     await team.ledger.addMember({ requestId: requestId('add-reader'), actor: human,
-      member: { memberId: readerId, sessionId: SessionId('session:reader'), workspaceId: alpha, handle: 'reader', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' },
+      member: storedMember({ memberId: readerId, workspaceId: alpha, handle: 'reader', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' }, SessionId('session:reader')), sessionId: SessionId('session:reader'),
       handle: 'reader', description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [team.projectRef] })
     const reader = { kind: 'member', memberId: readerId, handle: 'reader' } as AgentTeamMemberActor
     // The three shapes whose validators re-derive a row with a cause: the grant,
@@ -215,7 +216,7 @@ describe('records written before Attention recorded its source', () => {
     const team = await seed()
     const readerId = `member:reader` as AgentTeamMemberId
     await team.ledger.addMember({ requestId: requestId('add-reader'), actor: human,
-      member: { memberId: readerId, sessionId: SessionId('session:reader'), workspaceId: alpha, handle: 'reader', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' },
+      member: storedMember({ memberId: readerId, workspaceId: alpha, handle: 'reader', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' }, SessionId('session:reader')), sessionId: SessionId('session:reader'),
       handle: 'reader', description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [team.projectRef] })
     const reader = { kind: 'member', memberId: readerId, handle: 'reader' } as AgentTeamMemberActor
     await team.ledger.postMainMessage({ requestId: requestId('one'), actor: human, workspaceId: alpha, projectRef: team.projectRef, body: 'one' })

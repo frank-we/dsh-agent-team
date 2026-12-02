@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * #103 — a desired Profile revision's model reaches the live selection, and a
  * step whose assembly diverged from the frozen target leaves a visible exit.
@@ -70,7 +71,7 @@ async function world(handle: string): Promise<World> {
     model: { provider: 'mock', model: DEFAULT_MODEL },
   })
   const memberId = added.status.member.memberId
-  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
   await agent.whenIdle()
   const ledger = (team as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
   return {

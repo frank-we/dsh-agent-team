@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 60_000 })
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -53,12 +54,12 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     const boot = await bootMemberHarness(adapter)
     boots.push(() => boot.dispose())
     const member = await activeMember(boot)
-    const agent = boot.ctx.agents.get(member.sessionId as SessionId)!
+    const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member) as SessionId)!
     adapter.enqueue(textResponse('First look done.'))
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
     await agent.whenIdle()
     await vi.advanceTimersByTimeAsync(deadlineMs)
-    return { boot, member, sessionId: member.sessionId as SessionId }
+    return { boot, member, sessionId: originSessionFor(boot.ctx.agentTeam, member) as SessionId }
   }
 
   function gatedPlan(boot: MemberBootResult, member: AgentTeamAgentMember, sessionId: SessionId) {
@@ -98,7 +99,7 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
     const stale = { ...member, sessionId: SessionId('wrong-old-field') }
     const cold = await planner(boot).planWakeForMember(stale, undefined)
     expect(cold.action).toBe('recycle')
-    expect(boot.ctx.agentTeam.members().find(entry => entry.member.memberId === member.memberId)?.member.sessionId).toBe(sessionId)
+    expect(originSessionFor(boot.ctx.agentTeam, boot.ctx.agentTeam.members().find(entry => entry.member.memberId === member.memberId)!.member)).toBe(sessionId)
 
     boot.pressureState.bySession.set(sessionId, 40_000)
     const small = await planner(boot).planWakeForMember(stale, undefined)
@@ -129,9 +130,9 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
 
     const warm = await coldBoot(10 * 60_000)
     warm.boot.pressureState.bySession.set(warm.sessionId, 200_000)
-    const warmPlan = await planner(warm.boot).planWakeForMember({ ...warm.member, sessionId: SessionId('wrong-old-field') }, undefined)
+    const warmPlan = await planner(warm.boot).planWakeForMember({ ...warm.member } as never, undefined)
     expect(warmPlan).toEqual({ action: 'resume', reason: 'cache_possibly_warm' })
-    const warmLive = await planner(warm.boot).planWakeForMember({ ...warm.member, sessionId: SessionId('wrong-old-field') }, warm.boot.ctx.agents.get(warm.sessionId)!)
+    const warmLive = await planner(warm.boot).planWakeForMember({ ...warm.member } as never, warm.boot.ctx.agents.get(warm.sessionId)!)
     expect(warmLive).toEqual({ action: 'resume', reason: 'cache_possibly_warm' })
   })
 
@@ -208,7 +209,7 @@ describe('Agent Team wake planning reads the origin Execution Binding', () => {
 
     const seeded = await activeMember(boot)
     const seededBinding = boot.ctx.agentTeam.executionBinding(seeded.memberId, boot.workspaceId)
-    expect(seededBinding).toEqual({ memberId: seeded.memberId, workspaceId: boot.workspaceId, currentSessionId: seeded.sessionId, generation: 1, state: 'active' })
+    expect(seededBinding).toEqual({ memberId: seeded.memberId, workspaceId: boot.workspaceId, currentSessionId: originSessionFor(boot.ctx.agentTeam, seeded), generation: 1, state: 'active' })
 
     await boot.ctx.agentTeam.suspendMember({ requestId: requestId('wake-reader-suspend'), memberId: seeded.memberId })
     adapter.enqueue(textResponse('Resumed into the same generation.'))

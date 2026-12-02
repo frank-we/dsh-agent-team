@@ -34,7 +34,7 @@ async function seed() {
   const add = async (name: string) => {
     const memberId = `member:${name}` as AgentTeamMemberId
     const member = { memberId, sessionId: SessionId(`session:${name}`), workspaceId: alpha, handle: name, description: '', presetId: 'team-member', privateMemoryPath: `/tmp/${name}`, state: 'enabled' as const }
-    await ledger.addMember({ requestId: requestId(`add-${name}`), actor: human, member, handle: name, description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [projectRef] })
+    await ledger.addMember({ requestId: requestId(`add-${name}`), actor: human, member, sessionId: member.sessionId, handle: name, description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [projectRef] })
     await ledger.addProjectOwner({ requestId: requestId(`own-${name}`), actor: human, workspaceId: alpha, projectRef, memberId })
     return { memberId, actor: { kind: 'member', memberId, handle: name } as AgentTeamMemberActor }
   }
@@ -147,8 +147,8 @@ describe('Task accountability in final rules version 2', () => {
     expect(closed.value.kind === 'committed' && closed.value.task.resolution).toBe('closed')
     // A transfer target must be a current Project owner or the Human.
     await team.ledger.addMember({ requestId: requestId('add-outsider'), actor: human, workspaceId: alpha,
-      member: { memberId: 'member:outsider' as AgentTeamMemberId, sessionId: SessionId('session:outsider'), workspaceId: alpha,
-        handle: 'outsider', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/outsider', state: 'enabled' },
+      member: { memberId: 'member:outsider' as AgentTeamMemberId, workspaceId: alpha,
+        handle: 'outsider', description: '', presetId: 'team-member', privateMemoryPath: '/tmp/outsider', state: 'enabled' }, sessionId: SessionId('session:outsider'),
       handle: 'outsider', description: '', presetId: 'team-member', projectRefs: [team.projectRef] })
     const humanRead = await readTask(team, closed.value.kind === 'committed' ? closed.value.task : started.task, human)
     await expect(team.ledger.transferTask({ requestId: requestId('bad-target'), actor: human, workspaceId: alpha,

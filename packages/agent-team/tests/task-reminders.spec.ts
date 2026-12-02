@@ -10,7 +10,8 @@ import { agentTeamDomainSpec } from '../src/spec.ts'
 import { MemberIdleTracker } from '../src/member-idle.ts'
 import { planTaskReminders, REVIEW_BACKLOG_IDLE_MS, STALLED_PUBLIC_MS, type ReminderCandidate } from '../src/task-reminders.ts'
 import { planInboxDelivery } from '../src/inbox-delivery.ts'
-import type { AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId, AgentTeamTask } from '../src/types.ts'
+import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId, AgentTeamTask } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const alpha = WorkspaceId('workspace:alpha')
 const human = agentTeamHumanActor()
@@ -37,8 +38,8 @@ async function seed() {
   const projectRef = (await ledger.createProject({ requestId: requestId('project'), actor: human, workspaceId: alpha, name: 'delivery', description: '', memberIds: [] })).value.project.projectRef
   const add = async (name: string) => {
     const memberId = `member:${name}` as AgentTeamMemberId
-    const member: AgentTeamAgentMember = { memberId, sessionId: SessionId(`session:${name}`), workspaceId: alpha, handle: name, description: '', presetId: 'team-member', privateMemoryPath: `/tmp/${name}`, state: 'enabled' }
-    await ledger.addMember({ requestId: requestId(`add-${name}`), actor: human, member, handle: name, description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [projectRef] })
+    const member: StoredAgentTeamMember = storedMember({ memberId, workspaceId: alpha, handle: name, description: '', presetId: 'team-member', privateMemoryPath: `/tmp/${name}`, state: 'enabled' }, SessionId(`session:${name}`))
+    await ledger.addMember({ requestId: requestId(`add-${name}`), actor: human, member, sessionId: member.sessionId, handle: name, description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [projectRef] })
     await ledger.addProjectOwner({ requestId: requestId(`own-${name}`), actor: human, workspaceId: alpha, projectRef, memberId })
     return { memberId, actor: { kind: 'member', memberId, handle: name } as AgentTeamMemberActor }
   }

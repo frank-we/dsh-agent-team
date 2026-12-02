@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -42,7 +43,7 @@ async function scene(): Promise<Scene> {
   const added = await team.addMember({ requestId: requestId('qual-add'), workspaceId: harness.workspaceId,
     handle: 'probe', description: '', presetId: 'team-member', projectRefs: [project.project.projectRef] })
   const member = added.status.member
-  const agent = harness.ctx.agents.get(member.sessionId)
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, member))
   if (agent === undefined) throw new Error('the added Member has no live Agent')
   return { harness, team, ledger: team['ledger']!, member, agent, memberId: member.memberId,
     projectRef: project.project.projectRef, adapter }
@@ -229,7 +230,7 @@ describe('notification and recovery execution qualification reads the origin Bin
       memberId: s.memberId, workspaceId: s.harness.workspaceId,
       expectedSessionId: before.currentSessionId, expectedGeneration: before.generation,
       sessionId: SessionId('session:qualification-elsewhere') })
-    expect(s.ledger.getMember(s.memberId)?.sessionId,
+    expect(s.ledger.storedSessionOf(s.memberId),
       'a replacement does not move the canonical Member Session: comparing those two fields alone cannot see this').toBe(before.currentSessionId)
     expect(s.harness.ctx.agents.get(s.agent.session.id), 'the old Agent still holds the Member\'s exact handle').toBe(s.agent)
     s.adapter.enqueue(textResponse('Noted the second.'))
@@ -251,7 +252,7 @@ describe('notification and recovery execution qualification reads the origin Bin
     await s.ledger.retireExecutionBinding({ requestId: requestId('qual-retire'), actor: agentTeamHostActor(),
       memberId: s.memberId, workspaceId: s.harness.workspaceId,
       expectedSessionId: before.currentSessionId, expectedGeneration: before.generation })
-    expect(s.ledger.getMember(s.memberId)?.sessionId,
+    expect(s.ledger.storedSessionOf(s.memberId),
       'the Member record still names the live Agent\'s Session, so a seed fallback would wrongly qualify').toBe(s.agent.session.id)
     expect(qualification(s, s.agent.session.id), 'a non-active Binding qualifies nothing').toBeUndefined()
     expect(await readOf(s), 'the recovery read refuses a retired Binding').toBe('superseded')
@@ -315,8 +316,8 @@ describe('notification and recovery execution qualification reads the origin Bin
     const memberId = `member:agent-${randomUUID()}` as AgentTeamMemberId
     await s.ledger.addMember({ requestId: requestId('qual-unbound'), workspaceId: s.harness.workspaceId, handle: 'unbound',
       description: '', presetId: 'team-member', projectRefs: [s.projectRef], actor: agentTeamHumanActor(),
-      member: { memberId, sessionId, workspaceId: s.harness.workspaceId, handle: 'unbound', description: '',
-        presetId: 'team-member', privateMemoryPath: '/tmp/unbound', state: 'enabled' } })
+      member: { memberId, workspaceId: s.harness.workspaceId, handle: 'unbound', description: '',
+        presetId: 'team-member', privateMemoryPath: '/tmp/unbound', state: 'enabled' }, sessionId })
     originExecutionFixture(s.team, memberId).inject(handle)
     const member = s.ledger.getMember(memberId)!
     // The input is what it claims to be, checked before the qualification reads it.

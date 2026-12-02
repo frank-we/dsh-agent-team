@@ -50,7 +50,6 @@ function row(handle: string, memberId: string, options: {
   return {
     member: {
       memberId: memberId as AgentTeamMemberId,
-      sessionId: 'session:one' as never,
       workspaceId: ORIGIN,
       handle,
       description: '',

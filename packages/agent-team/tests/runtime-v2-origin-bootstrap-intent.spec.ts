@@ -1,3 +1,4 @@
+import { storedMember } from '../src/types/entities.ts'
 import { describe, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,7 +11,7 @@ import type { TeamHarness } from './helpers/host-harness.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
 import { agentTeamOperationSchema } from '../src/spec.ts'
-import type { AgentTeamAgentMember, AgentTeamHostActor, AgentTeamMemberAddedOperation, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId } from '../src/types.ts'
+import type { AgentTeamAgentMember, AgentTeamHostActor, AgentTeamMemberAddedOperation, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId, StoredAgentTeamMember } from '../src/types.ts'
 
 const host: AgentTeamHostActor = agentTeamHostActor()
 const sessionOf = (value: string) => SessionId(value)
@@ -34,18 +35,19 @@ const recordsOf = (test: TeamHarness): Recorded[] => [...operationTable(test).en
  * A later Host startup adopting a pre-unified Member writes its own record,
  * which would make a reopened medium differ from the bytes this spec wrote.
  */
-const addUnifiedMember = async (ledger: AgentTeamLedger): Promise<AgentTeamAgentMember> => {
+const addUnifiedMember = async (ledger: AgentTeamLedger): Promise<{ readonly member: AgentTeamAgentMember; readonly sessionId: SessionId }> => {
   const memberId = `member:agent-${crypto.randomUUID()}`
-  const member = {
-    memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle: memberId.slice('member:'.length),
+  const sessionId = SessionId(`session:${memberId}`)
+  const member = storedMember({
+    memberId: memberId as never, workspaceId: alpha, handle: memberId.slice('member:'.length),
     description: 'Test Agent', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled',
-  } as unknown as AgentTeamAgentMember
+  }, sessionId)
   await ledger.addMember({
-    requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, handle: member.handle,
+    requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, sessionId, handle: member.handle,
     description: member.description, presetId: member.presetId, workspaceId: alpha, projectRefs: [],
     baseline: { outcome: 'complete', grants: [] },
   })
-  return ledger.getMember(member.memberId)!
+  return { member: ledger.getMember(member.memberId)!, sessionId }
 }
 
 /** The one creation record this Member keeps: the intent's source identity, read off the medium rather than assumed. */
@@ -66,13 +68,13 @@ type LegacyKind = 'team/member-session-renewed' | 'team/member-session-recycled'
 const appendLegacyTransition = async (
   test: TeamHarness,
   member: AgentTeamAgentMember,
+  previous: SessionId,
   kind: LegacyKind,
   options: { readonly target?: SessionId; readonly inputFromSeq?: SessionLogOffset } = {},
 ): Promise<{ readonly previous: SessionId; readonly target: SessionId }> => {
   const head = recordsOf(test).at(-1)!
-  const previous = member.sessionId
   const target = options.target ?? sessionOf(`session:legacy-${kind.slice('team/member-session-'.length)}-target`)
-  const moved = { ...member, sessionId: target }
+  const moved = storedMember(member, target)
   const data = kind === 'team/member-session-renewed'
     ? { member: moved, previousSessionId: previous }
     : kind === 'team/member-session-recycled'
@@ -108,7 +110,7 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const member = await addUnifiedMember(ledger)
+      const { member: member } = await addUnifiedMember(ledger)
       const creation = creationOf(test, member)
       const stored = structuredClone(recordsOf(test))
       const head = operationCount(ledger)
@@ -130,7 +132,7 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const member = await addUnifiedMember(ledger)
+      const { member: member } = await addUnifiedMember(ledger)
       const creation = creationOf(test, member)
       const before = ledgerAtBoot(test).originBootstrapIntentOf(member.memberId)
 
@@ -148,7 +150,7 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
       expect(ledgerAtBoot(test).originBootstrapIntentOf('member:never-created' as never),
         'an unknown Member has no intent').toBeUndefined()
 
-      const other = await addUnifiedMember(ledger)
+      const { member: other } = await addUnifiedMember(ledger)
       await ledger.archiveMember({ requestId: requestId('intent-archive'), actor: agentTeamHumanActor(), memberId: other.memberId })
       expect(ledgerAtBoot(test).originBootstrapIntentOf(other.memberId),
         'archiving is not a bootstrap state either').toBeUndefined()
@@ -161,8 +163,8 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
         const test = await harness()
         try {
           const ledger = ledgerAtBoot(test)
-          const member = await addUnifiedMember(ledger)
-          const { previous, target } = await appendLegacyTransition(test, member, kind,
+          const { member: member, sessionId: memberSession } = await addUnifiedMember(ledger)
+          const { previous, target } = await appendLegacyTransition(test, member, memberSession, kind,
             inputFromSeq === undefined ? {} : { inputFromSeq: inputFromSeq as SessionLogOffset })
           const stored = structuredClone(recordsOf(test))
           const source = recordsOf(test).at(-1)!
@@ -187,10 +189,10 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const member = await addUnifiedMember(ledger)
-      const first = await appendLegacyTransition(test, member, 'team/member-session-renewed', { target: sessionOf('session:legacy-first-target') })
-      const chained = { ...member, sessionId: first.target }
-      const second = await appendLegacyTransition(test, chained, 'team/member-session-recycled', { inputFromSeq: 5 as SessionLogOffset })
+      const { member: member, sessionId: memberSession } = await addUnifiedMember(ledger)
+      const first = await appendLegacyTransition(test, member, memberSession, 'team/member-session-renewed', { target: sessionOf('session:legacy-first-target') })
+      const chained = { ...member, sessionId: first.target as SessionId }
+      const second = await appendLegacyTransition(test, chained, first.target, 'team/member-session-recycled', { inputFromSeq: 5 as SessionLogOffset })
 
       const intent = ledgerAtBoot(test).originBootstrapIntentOf(member.memberId)
       expect(intent).toEqual({
@@ -209,10 +211,10 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const first = await addUnifiedMember(ledger)
+      const { member: first } = await addUnifiedMember(ledger)
       const firstCreation = creationOf(test, first)
-      const second = await addUnifiedMember(ledger)
-      await appendLegacyTransition(test, second, 'team/member-session-renewed', { target: sessionOf('session:third-target') })
+      const { member: second, sessionId: secondSessionId } = await addUnifiedMember(ledger)
+      await appendLegacyTransition(test, second, secondSessionId, 'team/member-session-renewed', { target: sessionOf('session:third-target') })
 
       const cold = ledgerAtBoot(test)
       // The newest records on the medium all belong to the other Member: the
@@ -224,7 +226,7 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
       expect(cold.originBootstrapIntentOf(second.memberId)).toEqual({
         kind: 'legacy-transition', memberId: second.memberId, workspaceId: alpha,
         sourceOperationId: recordsOf(test).at(-1)![1].operationId,
-        sessionId: sessionOf('session:third-target'), previousSessionId: second.sessionId,
+        sessionId: sessionOf('session:third-target'), previousSessionId: secondSessionId,
       })
     } finally { await cleanup(test) }
   })
@@ -233,7 +235,7 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const member = await addUnifiedMember(ledger)
+      const { member: member } = await addUnifiedMember(ledger)
       const fresh = ledgerAtBoot(test)
       const bound = await adoptOrigin(fresh, member.memberId)
       expect(ledgerAtBoot(test).originBootstrapIntentOf(member.memberId),
@@ -257,7 +259,7 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const member = await addUnifiedMember(ledger)
+      const { member: member } = await addUnifiedMember(ledger)
       await ledger.joinWorkspace({ requestId: requestId('intent-join-beta'), actor: agentTeamHumanActor(),
         workspaceId: beta, memberId: member.memberId })
       await ledger.createExecutionBinding({ requestId: requestId('intent-bind-beta'), actor: host,
@@ -281,8 +283,8 @@ describe('AgentTeam origin bootstrap-intent reader', () => {
     try {
       const first = await sqliteHarness(path)
       opened.push(first)
-      const member = await addUnifiedMember(ledgerAtBoot(first))
-      const { previous, target } = await appendLegacyTransition(first, member, 'team/member-session-recycled',
+      const { member: member, sessionId: memberSession } = await addUnifiedMember(ledgerAtBoot(first))
+      const { previous, target } = await appendLegacyTransition(first, member, memberSession, 'team/member-session-recycled',
         { inputFromSeq: 3 as SessionLogOffset })
       const intent = ledgerAtBoot(first).originBootstrapIntentOf(member.memberId)
       const stored = structuredClone(recordsOf(first))

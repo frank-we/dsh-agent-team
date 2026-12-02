@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * M05 T8 — the complete capacity boundary, pinned component by component.
  *
@@ -234,7 +235,7 @@ describe('M05 T8: the final normal closes on its own output reserve', () => {
         requestId: requestId('t8-reserve'), workspaceId: harness.workspaceId,
         handle: 'reserve', description: '', presetId: 'team-member', projectRefs: [],
       })
-      const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+      const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
       // A same-route target: no migration, so the only capacity check on this
       // normal is its own final re-verification.
       await harness.ctx.agentTeam.submitMemberModelTarget({
@@ -310,7 +311,7 @@ describe('M05 T8: the final normal prices its own pending image input', () => {
         requestId: requestId('t8-image'), workspaceId: harness.workspaceId,
         handle: 'imaged', description: '', presetId: 'team-member', projectRefs: [],
       })
-      const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+      const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
       // A same-route target: no migration, so the only capacity check on this
       // normal is its own final re-verification.
       await harness.ctx.agentTeam.submitMemberModelTarget({

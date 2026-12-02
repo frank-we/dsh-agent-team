@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -24,7 +25,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
 
     adapter.enqueue(textResponse('Noted the first direct Message.'))
     const started = await ctx.agentTeam.startThread({ requestId: requestId('first-direct'), workspaceId,
@@ -58,7 +59,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
 
     // One Thread direct is delivered first, then ordinary updates accumulate
     // behind it. The later Main direct is the only missing direct signal.
@@ -130,7 +131,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Work on the package.' }], source: { kind: 'user' } }))
     await adapter.started.promise
     for (let index = 0; index < 9; index += 1) {
@@ -157,7 +158,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
       name: 'Packaging', description: 'Release verification' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Work on the package.' }], source: { kind: 'user' } }))
     await adapter.started.promise
     for (let index = 0; index < 100; index += 1) {
@@ -184,7 +185,7 @@ describe('Inbox notices present direct signals before ordinary work', () => {
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Work on the package.' }], source: { kind: 'user' } }))
     await adapter.started.promise
 

@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -52,7 +53,7 @@ async function addMember(ctx: Context, workspaceId: WorkspaceId, handle: string)
   expect(added.status.availability).toBe('active')
   return {
     memberId: added.status.member.memberId,
-    sessionId: added.status.member.sessionId,
+    sessionId: originSessionFor(ctx.agentTeam, added.status.member),
     privateMemoryPath: added.status.member.privateMemoryPath,
   }
 }

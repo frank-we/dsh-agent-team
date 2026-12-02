@@ -28,7 +28,7 @@ describe('AgentTeam Member archival ledger', () => {
     expect(ledger.view({ workspaceId: alpha }).tasks[0]).toMatchObject({ status: 'in_progress' })
     const archived = (await ledger.archiveMember({ requestId: requestId('archive'), memberId: member.memberId, actor: agentTeamHumanActor() })).value
     expect(archived.member.state).toBe('archived')
-    expect(archived.member.sessionId).toBe(member.sessionId)
+    expect(ledger.durableMemberSessionOf(archived.member)).toBe(ledger.durableMemberSessionOf(member))
     expect(archived.releasedClaims).toEqual([expect.objectContaining({ claimRef: expect.any(String), owner: member.memberId, state: 'released' })])
     expect(archived.removedAttention).toEqual([expect.objectContaining({ memberId: member.memberId, threadRef: started.thread.threadRef })])
 

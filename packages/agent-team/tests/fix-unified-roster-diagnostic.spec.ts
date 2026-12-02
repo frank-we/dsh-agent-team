@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { RemoteInvocation, PeerId, Principal } from '@deepseek-ai/dsh-typert-protocol'
@@ -34,7 +35,7 @@ async function boot() {
   const added = await harness.ctx.agentTeam.addMember({ requestId: requestId('diagnostic-member'), workspaceId: harness.workspaceId,
     handle: 'diagnostic-member', description: '', presetId: 'team-member', projectRefs: [] })
   expect(added.status.availability).toBe('active')
-  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
   const memberId = added.status.member.memberId
   rowState.calls.length = 0
   rowState.replacementCalls.length = 0

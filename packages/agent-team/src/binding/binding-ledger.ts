@@ -26,10 +26,11 @@ export class AgentTeamLegacyProjector {
   constructor(private readonly originWorkspaceId: WorkspaceId) {}
 
   async adopt(
-    ledger: Pick<AgentTeamLedger, 'getMember' | 'executionBindingOf' | 'createExecutionBinding'>,
+    ledger: Pick<AgentTeamLedger, 'storedSessionOf' | 'originMemberSnapshotOf' | 'executionBindingOf' | 'createExecutionBinding'>,
     memberId: AgentTeamMemberId,
   ): Promise<AgentTeamOriginAdoptionResult> {
-    const member = ledger.getMember(memberId)
+    // A pre-binding Member's Session exists only in the stored snapshots this projector reads.
+    const member = ledger.originMemberSnapshotOf(memberId)
     if (member === undefined) throw new Error(`unknown Agent Member '${memberId}' has no origin Binding to adopt`)
     const projected = this.project(member)
     const held = ledger.executionBindingOf(member.memberId, this.originWorkspaceId)

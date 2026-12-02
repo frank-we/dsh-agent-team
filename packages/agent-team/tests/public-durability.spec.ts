@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * 02 公开组装：持久证据区分排队、claim 与输入接纳的隔离可行性验证。
  *
@@ -79,7 +80,7 @@ async function bootMember(adapter: ScriptedAdapter): Promise<{
     handle: 'worker', description: 'Durability worker', presetId: 'team-member',
     projectRefs: [project.project.projectRef],
   })
-  const agent = test.ctx.agents.get(member.status.member.sessionId)
+  const agent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, member.status.member))
   if (agent === undefined) throw new Error('setup failed: member agent did not register')
   return { test, agent }
 }

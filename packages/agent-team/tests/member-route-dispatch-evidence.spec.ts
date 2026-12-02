@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * #66 修复窗 — 暂停记录的「已派发」证据（结对 SPEC，判据归属 @qa）
  *
@@ -125,7 +126,7 @@ const addMember = async (team: Team, workspaceId: MemberBootResult['workspaceId'
   expect(added.status.availability).toBe('active')
   return {
     memberId: added.status.member.memberId,
-    sessionId: added.status.member.sessionId as unknown as string,
+    sessionId: originSessionFor(team, added.status.member) as unknown as string,
   }
 }
 
@@ -168,7 +169,7 @@ describe('S1 a route failure that never dispatched is provably zero-effect', () 
     expect(lastTurnEnd(harness, sessionId)).toBe('completed')
     expect(adapter.requests.at(-1)).toMatchObject({ provider: 'mock', model: 'good' })
     expect(team.memberModelTarget({ memberId, workspaceId }).application.kind).toBe('applied')
-    expect(team.members().find(status => status.member.memberId === memberId)!.member.sessionId).toBe(sessionId)
+    expect(originSessionFor(harness.ctx.agentTeam, team.members().find(status => status.member.memberId === memberId)!.member)).toBe(sessionId)
   })
 })
 

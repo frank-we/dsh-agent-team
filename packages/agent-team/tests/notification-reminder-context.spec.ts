@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { cleanups, GatedAdapter, realHarness, requestId, textResponse, waitFor } from './helpers/member-harness.ts'
@@ -18,7 +19,7 @@ describe('bounded notices retain a route to live Task reminders', () => {
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks packages', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Check pending work.' }], source: { kind: 'user' } }))
     await adapter.started.promise
     await ctx.agentTeam.addProjectOwner({ requestId: requestId('owner'), workspaceId, projectRef, memberId: added.status.member.memberId })

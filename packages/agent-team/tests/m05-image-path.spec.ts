@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { Context } from '@deepseek-ai/cordis'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
 import { createUserMessage, type ImageBlock } from '@deepseek-ai/dsh-llm'
@@ -39,7 +40,7 @@ async function setup(imageCapable = true, realCompaction = false) {
   const boot = await bootMemberHarness(adapter, 'jsonl', undefined, realCompaction, 'sqlite', realCompaction ? { realMeter: true } : undefined)
   boots.push(boot)
   const added = await boot.ctx.agentTeam.addMember({ requestId: requestId('image-member'), workspaceId: boot.workspaceId, handle: 'image-probe', description: 'Image path evidence', presetId: 'team-member', projectRefs: [] })
-  const agent = boot.ctx.agents.get(added.status.member.sessionId)
+  const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, added.status.member))
   if (agent === undefined) throw new Error(JSON.stringify(added.status))
   return { adapter, boot, agent, memberId: added.status.member.memberId }
 }

@@ -14,6 +14,7 @@
 
 import { readFile, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { originSessionFor } from './helpers/member-session.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
@@ -243,8 +244,8 @@ describe('micro-task 03: the real Host drains accepted operations before releasi
     })
     expect(first.status.availability).toBe('active')
     const memberId = first.status.member.memberId
-    const memberSession = first.status.member.sessionId
-    expect(harness.ctx.agents.get(memberSession)).toBeDefined()
+    const memberSessionValue = originSessionFor(harness.ctx.agentTeam, first.status.member)
+    expect(harness.ctx.agents.get(memberSessionValue)).toBeDefined()
 
     // Hold the next Member activation mid-flight: its addition tail is an
     // accepted operation the disposal must drain before releasing anything.
@@ -278,7 +279,7 @@ describe('micro-task 03: the real Host drains accepted operations before releasi
     await unload
     // The accessor leaves only after the drain and the Member Agent release.
     expect(Object.hasOwn(harness.ctx.reflect.props, KEY)).toBe(false)
-    expect(agents.get(memberSession)).toBeUndefined()
+    expect(agents.get(memberSessionValue)).toBeUndefined()
 
     // The released Member's identity and its Session log stay durable: the
     // unload window must not be usable to rewrite or erase either.

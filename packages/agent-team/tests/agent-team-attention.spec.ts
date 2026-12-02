@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Every test here boots a Host over a throwaway tree, and the windows lane has
 // stretched one cold replay to 2.7s against vitest's 5s default (worst of 11 CI
@@ -140,7 +141,7 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     await ledger.joinWorkspace({ requestId: requestId('join-first'), workspaceId: beta, memberId: first.member.memberId, actor: agentTeamHumanActor() })
     expect(ledger.getMember(first.member.memberId)?.state).toBe('suspended')
     const other = { ...second.member, memberId: 'member:beta-peer' as AgentTeamAgentMember['memberId'], workspaceId: beta, sessionId: SessionId('session:beta-peer') }
-    await ledger.addMember({ requestId: requestId('beta-peer'), workspaceId: beta, member: other,
+    await ledger.addMember({ requestId: requestId('beta-peer'), workspaceId: beta, member: other, sessionId: other.sessionId,
       handle: 'peer', description: '', presetId: 'team-member', projectRefs: [], actor: agentTeamHumanActor() })
     await expect(ledger.updateMember({ requestId: requestId('rename-collision'), memberId: first.member.memberId,
       handle: 'PEER', description: '', actor: agentTeamHumanActor() })).rejects.toThrow(/already active/)
@@ -440,12 +441,12 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     expect(ledger.status().operationCount).toBe(beforeStatus.operationCount + 1)
 
     // The adjacent-context lookup finds the exchange in both directions.
-    expect(ledger.dmHistoryBetween(receiver.member.sessionId, sender.member.memberId)).toContain('quick check')
-    expect(ledger.dmHistoryBetween(sender.member.sessionId, receiver.member.memberId)).toContain('quick check')
+    expect(ledger.dmHistoryBetween(originSessionFor(ledger, receiver.member), sender.member.memberId)).toContain('quick check')
+    expect(ledger.dmHistoryBetween(originSessionFor(ledger, sender.member), receiver.member.memberId)).toContain('quick check')
 
     const cold = ledgerAtBoot(test)
     expect(() => cold.validate()).not.toThrow()
-    expect(cold.dmHistoryBetween(receiver.member.sessionId, sender.member.memberId)).toContain('quick check')
+    expect(cold.dmHistoryBetween(originSessionFor(cold, receiver.member), sender.member.memberId)).toContain('quick check')
   })
 
   it('rejects DMs to other Workspaces, the Human, and the sender itself', async () => {
@@ -462,7 +463,7 @@ describe('AgentTeam durable Thread Attention ledger', () => {
       handle: 'beta-peer', description: 'Beta peer', presetId: 'team-member',
       privateMemoryPath: '/tmp/beta-peer', state: 'enabled' as const,
     }
-    await ledger.addMember({ requestId: requestId('add-beta'), actor: agentTeamHumanActor(), member: betaLedgerMember, handle: betaLedgerMember.handle,
+    await ledger.addMember({ requestId: requestId('add-beta'), actor: agentTeamHumanActor(), member: betaLedgerMember, sessionId: betaLedgerMember.sessionId, handle: betaLedgerMember.handle,
       description: betaLedgerMember.description, presetId: betaLedgerMember.presetId, workspaceId: beta,
       projectRefs: [betaProject.project.projectRef] })
     const receiver = await addLedgerMember(ledger, project.project.projectRef, 'member:receiver', 'receiver')

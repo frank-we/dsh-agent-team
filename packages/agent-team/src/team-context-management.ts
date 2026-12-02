@@ -11,7 +11,7 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SessionId as SessionIdBrand } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import type { AgentTeamAgentMember, AgentTeamMemberId, AgentTeamRequestId } from './types.ts'
+import type { AgentTeamMemberExecutionView, AgentTeamRequestId } from './types.ts'
 import type { TeamContextProjectionState } from './context-projection.ts'
 import { wakeRecycleIdentity, type TransitionIdentity } from './wake-recycle.ts'
 import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
@@ -30,7 +30,7 @@ export interface TeamContextMessages {
 }
 
 export interface TeamContextManagementOptions {
-  readonly memberForAgent: (agent: Agent) => AgentTeamAgentMember | undefined
+  readonly memberForAgent: (agent: Agent) => AgentTeamMemberExecutionView | undefined
   readonly projectionForKey: (key: WorkspaceExecutionKey, sessionId: SessionId) => TeamContextState | undefined
   readonly executeTransition: (key: WorkspaceExecutionKey, plan: TeamTransitionPlan) => Promise<void>
   readonly messages: TeamContextMessages
@@ -85,7 +85,7 @@ export class TeamContextManagement {
    * identity derives from the retired Session so a crash between commit and
    * activation converges on the same successor.
    */
-  requestRecycle(key: WorkspaceExecutionKey, member: AgentTeamAgentMember): Promise<void> {
+  requestRecycle(key: WorkspaceExecutionKey, member: AgentTeamMemberExecutionView): Promise<void> {
     const at = address(key)
     if (this.disposed || this.members.has(at)) return Promise.resolve()
     this.members.add(at)
@@ -95,7 +95,7 @@ export class TeamContextManagement {
   private async performTransition(
     key: WorkspaceExecutionKey,
     at: string,
-    member: AgentTeamAgentMember,
+    member: AgentTeamMemberExecutionView,
     identity: TransitionIdentity,
   ): Promise<void> {
     try {

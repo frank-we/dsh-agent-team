@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * #69 — 解除之后，成员行不再挂着已经不存在的暂停诊断（判据归属 @qa，执行正文见卡面）
  *
@@ -110,7 +111,7 @@ const pauseWithZeroEffect = async (
   team: Team,
   memberId: AgentTeamMemberId,
 ) => {
-  const sessionId = statusOf(team, memberId).member.sessionId as unknown as string
+  const sessionId = originSessionFor(harness.ctx.agentTeam, statusOf(team, memberId).member) as unknown as string
   const agent = harness.ctx.agents.get(sessionId as never)!
   adapter.noWindow = true
   const before = adapter.requests.length
@@ -127,7 +128,7 @@ describe('A1 a released pause leaves the member row too', () => {
     const { harness, team } = await boot(adapter)
     const workspaceId = harness.workspaceId
     const memberId = await addMember(team, workspaceId, 'a1')
-    await waitForIdle(harness.ctx, harness.ctx.agents.get(statusOf(team, memberId).member.sessionId as never)!)
+    await waitForIdle(harness.ctx, harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, statusOf(team, memberId).member) as never)!)
 
     const { agent } = await pauseWithZeroEffect(adapter, harness, team, memberId)
     // The pause is real and visible before the release: the mirror and the fold agree.
@@ -159,7 +160,7 @@ describe('A2 the release notifies the client exactly once', () => {
     const { harness, team } = await boot(adapter)
     const workspaceId = harness.workspaceId
     const memberId = await addMember(team, workspaceId, 'a2')
-    await waitForIdle(harness.ctx, harness.ctx.agents.get(statusOf(team, memberId).member.sessionId as never)!)
+    await waitForIdle(harness.ctx, harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, statusOf(team, memberId).member) as never)!)
     await pauseWithZeroEffect(adapter, harness, team, memberId)
 
     const scope = presenceScope(workspaceId)
@@ -198,7 +199,7 @@ describe('A3b a pause that was not released keeps its diagnostic', () => {
     const { harness, team } = await boot(adapter)
     const workspaceId = harness.workspaceId
     const memberId = await addMember(team, workspaceId, 'a3')
-    await waitForIdle(harness.ctx, harness.ctx.agents.get(statusOf(team, memberId).member.sessionId as never)!)
+    await waitForIdle(harness.ctx, harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, statusOf(team, memberId).member) as never)!)
     await pauseWithZeroEffect(adapter, harness, team, memberId)
 
     // No newer acceptance exists, so nothing supersedes the pause; an implementation

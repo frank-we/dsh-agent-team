@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 60_000 })
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { writeFile } from 'node:fs/promises'
+import { storedMember } from '../src/types/entities.ts'
 import type { AgentTeamMemberId } from '../src/types.ts'
 
 import { access, mkdtemp, mkdir, readFile } from 'node:fs/promises'
@@ -152,7 +153,7 @@ describe('Agent Team Member private memory directory sanitization (issue #7)', (
     const foreignPath = join(root, 'other-home', 'agent-team', 'members', foreignId.replaceAll(':', '-'))
     await mkdir(join(foreignPath, 'notes'), { recursive: true })
     await writeFile(join(foreignPath, 'notes', 'kept.md'), 'real private memory')
-    await runtime.cleanupRemovedMember({ memberId: foreignId, sessionId: SessionId('session:probe-foreign-cleanup'), privateMemoryPath: foreignPath } as never)
+    await runtime.cleanupRemovedMember({  memberId: foreignId, privateMemoryPath: foreignPath  } as never, SessionId('session:probe-foreign-cleanup') as never)
     await expect(readFile(join(foreignPath, 'notes', 'kept.md'), 'utf8')).resolves.toBe('real private memory')
 
     // Same home: both the recorded legacy colon directory and its sanitized
@@ -164,7 +165,7 @@ describe('Agent Team Member private memory directory sanitization (issue #7)', (
     const colonDirectoryExists = process.platform !== 'win32'
     if (colonDirectoryExists) await mkdir(join(colonPath, 'notes'), { recursive: true })
     await mkdir(join(sanitizedPath, 'notes'), { recursive: true })
-    await runtime.cleanupRemovedMember({ memberId: localId, sessionId: SessionId('session:probe-local-cleanup'), privateMemoryPath: colonPath } as never)
+    await runtime.cleanupRemovedMember({  memberId: localId, privateMemoryPath: colonPath  } as never, SessionId('session:probe-local-cleanup') as never)
     await expect(access(sanitizedPath)).rejects.toThrow()
     if (colonDirectoryExists) await expect(access(colonPath)).rejects.toThrow()
 

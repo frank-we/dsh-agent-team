@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * #105 — a beat stopped by an unresolved route attempt leaves a diagnostic.
  *
@@ -62,7 +63,7 @@ async function world(handle: string): Promise<World> {
     model: { provider: 'mock', model: 'probe-pinned' },
   })
   const memberId = added.status.member.memberId
-  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
   await agent.whenIdle()
   const ledger = (team as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
   return {

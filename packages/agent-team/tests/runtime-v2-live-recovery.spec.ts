@@ -53,7 +53,7 @@ async function scene(tag: string, fork: boolean): Promise<Scene> {
   expect(barrier.flushAllTrue).toBe(true)
   const memberId = barrier.memberId as AgentTeamMemberId
   const projectRef = barrier.projectRef as AgentTeamProjectRef
-  const canonical = ledger.getMember(memberId)!.sessionId
+  const canonical = ledger.storedSessionOf(memberId)!
   const agent = (): Agent => originExecutionFixture(team, memberId).read()!.agent
   const scene: Scene = { harness, team, ledger, memberId, projectRef, canonical, adapter, agent }
   await settle(scene)
@@ -65,7 +65,7 @@ async function scene(tag: string, fork: boolean): Promise<Scene> {
       expectedSessionId: held.currentSessionId, expectedGeneration: held.generation, sessionId: target })
     expect(moved.committed).toBe(true)
     // The canonical field is untouched: the fork lives only in the Binding.
-    expect(ledger.getMember(memberId)!.sessionId).toBe(canonical)
+    expect(ledger.storedSessionOf(memberId)).toBe(canonical)
     for (let n = 0; n < 8; n++) adapter.enqueue(textResponse(`target response ${n}`))
     await team.suspendMember({ requestId: requestId(`${tag}-suspend`), memberId })
     await team.resumeMember({ requestId: requestId(`${tag}-resume`), memberId })
@@ -283,7 +283,7 @@ describe('live recovery continuation follows the exact origin owner', () => {
       await reread.dispose()
     }
     expect(bindingOf(s).currentSessionId).toBe(target)
-    expect(s.ledger.getMember(s.memberId)!.sessionId).toBe(s.canonical)
+    expect(s.ledger.storedSessionOf(s.memberId)).toBe(s.canonical)
   })
 
   it('reaches the fork target from the automatic wake as well', async () => {

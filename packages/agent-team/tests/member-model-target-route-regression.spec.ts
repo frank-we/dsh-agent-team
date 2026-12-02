@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * S17 — the M04 matrix (issues 05–07／16／17, rows R1–R4) re-run on the M05
  * fixed version, where the route admission is live in the same journeys.
@@ -111,7 +112,7 @@ const addMember = async (boot: Boot, handle: string): Promise<AgentTeamMemberId>
 
 const liveAgent = (boot: Boot, memberId: AgentTeamMemberId) => {
   const status = boot.team.members().find(item => item.member.memberId === memberId)!
-  const agent = boot.harness.ctx.agents.get(status.member.sessionId)
+  const agent = boot.harness.ctx.agents.get(originSessionFor(boot.harness.ctx.agentTeam, status.member))
   expect(agent).toBeDefined()
   return agent!
 }

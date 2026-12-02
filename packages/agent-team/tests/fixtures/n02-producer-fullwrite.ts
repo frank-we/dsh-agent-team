@@ -1,3 +1,4 @@
+import { originSessionFor } from '../helpers/member-session.ts'
 /**
  * N02 M06 full-write control producer.
  *
@@ -34,7 +35,7 @@ async function main(): Promise<void> {
   const project = await boot.ctx.agentTeam.createProject({ requestId: requestId('m06full-project'), workspaceId: boot.workspaceId, name: 'N02 m06full', description: 'full write + sibling listener failure' })
   const projectRef = project.project.projectRef
   const member = await boot.ctx.agentTeam.addMember({ requestId: requestId('m06full-member'), workspaceId: boot.workspaceId, handle: 'full-worker', description: 'm06full worker', presetId: 'team-member', projectRefs: [projectRef] })
-  const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+  const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member.status.member))!
   const sessionId = String(agent.session.id)
 
   adapter.enqueue(textResponse('full done'))

@@ -1,3 +1,4 @@
+import { originSessionFor } from '../helpers/member-session.ts'
 /**
  * N02 ordinary Node ESM producer for the request-checkpoint / unsaved-tail
  * windows (M04, M05, M07). It reaches the target window, emits ONE JSON report,
@@ -55,7 +56,7 @@ async function main(): Promise<void> {
   const project = await boot.ctx.agentTeam.createProject({ requestId: requestId(`${mode}-project`), workspaceId: boot.workspaceId, name: `N02 ${mode}`, description: 'request checkpoint window' })
   const projectRef = project.project.projectRef
   const member = await boot.ctx.agentTeam.addMember({ requestId: requestId(`${mode}-member`), workspaceId: boot.workspaceId, handle: `${mode}-worker`, description: `N02 ${mode} worker`, presetId: 'team-member', projectRefs: [projectRef] })
-  const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+  const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member.status.member))!
   const sessionId = String(agent.session.id)
 
   if (mode === 'm05') {

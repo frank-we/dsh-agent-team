@@ -7,7 +7,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { Context, Service } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { installModelSelection, type Agent, type AgentHandle, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, type MessageSource, type ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
@@ -135,6 +135,7 @@ import type {
   AgentTeamAddMemberResult,
   AgentTeamAgentMember,
   AgentTeamAgentMemberStatus,
+  AgentTeamMemberExecutionView,
   AgentTeamArchiveProjectRequest,
   AgentTeamArchiveProjectResult,
   AgentTeamArchiveMemberRequest,
@@ -418,6 +419,11 @@ function sameNoticeBinding(left: NoticeSourceBinding, right: NoticeSourceBinding
 }
 
 /** The fact identity one Main stream entry presents, or undefined for an entry that carries none (a card). */
+function creationSessionOf(requestId: AgentTeamRequestId): SessionId {
+  const hex = createHash('sha256').update(`agent-team:add-member:${requestId}`).digest('hex')
+  return SessionId(`agent-team-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`)
+}
+
 const mainEntryRef = (entry: AgentTeamMainTimelineEntry): string | undefined =>
   entry.kind === 'message' ? entry.message.messageRef : entry.kind === 'activity' ? entry.activity.activityRef : undefined
 
@@ -1389,7 +1395,9 @@ export default class AgentTeam extends TypertRemoteService {
     const resolved = await this.resolveStartupAdoption(member)
     if (!this.accepting) return
     const current = ledger.getMember(member.memberId)
-    if (current === undefined || current.state !== 'enabled' || current.sessionId !== member.sessionId
+    // A generation move between the listing and this re-read aborts the adoption.
+    if (current === undefined || current.state !== 'enabled'
+      || ledger.durableMemberSessionOf(current) !== ledger.durableMemberSessionOf(member)
       || current.toolSelection?.authority === 'unified') return
     const result = await ledger.adoptMemberToolSelection({
       requestId, actor: agentTeamHumanActor(), memberId: member.memberId,
@@ -1450,9 +1458,8 @@ export default class AgentTeam extends TypertRemoteService {
   /**
    * Decide whether one Session model-selection submission belongs to a current
    * Team Member: a live Agent on exactly that Session counts only while the
-   * Member is enabled and its origin Binding is active on that same Session. A
-   * Session no handle claims refuses whenever a Member's Binding or compatible
-   * Session field still records it; an unresolvable ledger yields no verdict.
+   * Member is enabled and its origin Binding is active on that same Session; a
+   * Session no handle claims refuses when any Binding or stored snapshot records it.
    *
    * @param submission - the Session and the carrier-reported principal.
    * @returns the verdict; `refused` rather than a guess when nothing is proven.
@@ -1475,10 +1482,9 @@ export default class AgentTeam extends TypertRemoteService {
       }
       return { kind: 'team-member', memberId }
     }
-    // No live handle claims this Session. If a Member's origin Binding records
-    // it in any state, or its compatible Session field still names it, the
-    // Session is a Team Member's without a running generation: refuse.
-    const recorded = ledger.listMembers().find(member => member.sessionId === submission.sessionId
+    // A stored snapshot or origin Binding names it: a Member's without a live generation.
+    const recorded = ledger.listMembers().find(member =>
+      ledger.storedSessionOf(member.memberId) === submission.sessionId
       || ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId === submission.sessionId)
     if (recorded !== undefined) {
       return { kind: 'refused', reason: `the Session belongs to Member '${recorded.handle}' but no live Agent holds it` }
@@ -1533,7 +1539,7 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  private executionMemberForAgent(agent: Agent): AgentTeamAgentMember | undefined {
+  private executionMemberForAgent(agent: Agent): AgentTeamMemberExecutionView | undefined {
     const member = this.memberForAgent(agent)
     if (member === undefined) return undefined
     const key = this.executionOwners.forAgent(agent)?.key ?? { memberId: member.memberId, workspaceId: member.workspaceId }
@@ -1773,7 +1779,8 @@ export default class AgentTeam extends TypertRemoteService {
   private assertForkSourceHolder(ledger: AgentTeamLedger, request: AgentTeamAddMemberRequest): void {
     const fork = request.fork!
     const taskRef = request.attempt!.taskRef
-    const source = ledger.listMembers().find(member => member.sessionId === fork.sourceSessionId
+    const source = ledger.listMembers().find(member =>
+      ledger.storedSessionOf(member.memberId) === fork.sourceSessionId
       || ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId === fork.sourceSessionId)
     if (source === undefined) return
     if (ledger.taskContext(taskRef)?.attempts.some(entry => entry.memberId === source.memberId) !== true) return
@@ -1830,9 +1837,9 @@ export default class AgentTeam extends TypertRemoteService {
       }
       const fork = request.fork === undefined ? undefined : await this.forkSeedOf(request.fork)
       const memberId = `member:${randomUUID()}` as AgentTeamMemberId
+      const creationSessionId = creationSessionOf(request.requestId)
       const member: AgentTeamAgentMember = Object.freeze({
         memberId,
-        sessionId: SessionId(`agent-team-${randomUUID()}`),
         workspaceId: request.workspaceId,
         handle: request.handle,
         description: request.description,
@@ -1849,7 +1856,7 @@ export default class AgentTeam extends TypertRemoteService {
       // baseline creates nothing (the ledger refuses the whole operation), and
       // a complete one mints the identity-proven grants at version 1.
       const baseline = await this.resolveCreationBaseline(member)
-      const result = await ledger.addMember({ ...request, actor: agentTeamHumanActor(), member, baseline: baseline.resolution })
+      const result = await ledger.addMember({ ...request, actor: agentTeamHumanActor(), member, sessionId: creationSessionId, baseline: baseline.resolution })
       if (result.committed) {
         this.emitCommitted(result.value.receipt)
         this.optionalTools.adoptBaselineFacts(member.memberId, baseline.facts)
@@ -1968,9 +1975,9 @@ export default class AgentTeam extends TypertRemoteService {
       const result = await this.requireLedger().resumeMember({ ...request, actor: agentTeamHumanActor() })
       if (result.committed) this.emitCommitted(result.value.receipt)
       this.invalidateMemberCoverage(result.value.member.memberId)
-      // The suspended Session's log is durable once its retirement completes, and agents.resume() waits for exactly that.
-      // Re-listing the persistence tree would race the retirement on Windows (transient staging entries surface as ENOENT), so pass the known session.
-      await this.activateMember(result.value.member, undefined, new Set([result.value.member.sessionId]))
+      // The suspended Session's log is durable once its retirement completes: pass the known session
+      // rather than re-listing the tree, which races the retirement on Windows.
+      await this.activateMember(result.value.member, undefined, new Set([this.requireLedger().durableMemberSessionOf(result.value.member)]))
       return Object.freeze({ receipt: result.value.receipt, status: this.memberStatus(result.value.member) })
     })
   }
@@ -2325,13 +2332,20 @@ export default class AgentTeam extends TypertRemoteService {
   private async convergeMemberEffects(member: AgentTeamAgentMember): Promise<void> {
     if (member.state === 'enabled') return
     await this.disposeMemberSession(member.memberId, member)
+    // Unreachable unless the ledger is corrupt; the exit still completes, leaving a trace.
+    let sessionId: SessionId | undefined
+    try {
+      sessionId = this.requireLedger().durableMemberSessionOf(member)
+    } catch (error) {
+      this.ctx.logger.warn(`agent-team: Member '${member.memberId}' has no recorded Session (${error instanceof Error ? error.message : String(error)}); its ${member.state} exit continues without archiving`)
+    }
     if (member.state === 'archived') {
-      if (!this.ctx.workspaceRegistry.archivedSessionIds.includes(member.sessionId)) {
-        await this.ctx.workspaceRegistry.archiveSession(member.sessionId)
+      if (sessionId !== undefined && !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)) {
+        await this.ctx.workspaceRegistry.archiveSession(sessionId)
       }
     } else if (member.state === 'inactive') {
       this.memberSelectionReceipts.delete(member.memberId)
-      await this.memberRuntime.cleanupRemovedMember(member)
+      await this.memberRuntime.cleanupRemovedMember(member, sessionId)
     }
   }
 
@@ -2942,7 +2956,7 @@ export default class AgentTeam extends TypertRemoteService {
       targetAcceptedSequence: this.targetAcceptedSequenceOf(request.memberId),
       // The Host qualifies the actual Agent; the Module only checks the exact object.
       actualAgent: this.actualExecutionAgentAt(key),
-      // This address's own active Binding, never the Member's compatible Session.
+      // This address's own active Binding.
       currentSessionId: binding?.state === 'active' ? binding.currentSessionId : undefined,
       attempts: this.routeAttemptViews(key),
     })
@@ -3139,7 +3153,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (boundary === 'waited') {
       // Only real waits are logged: an edit applied to an already-idle Member
       // spends no time here and would only add noise.
-      this.ctx.logger.info(`agent-team: member '${stored.handle}' session '${stored.sessionId}' stage 'wait-turn' waited ${Date.now() - started}ms for its turn boundary before applying the stored configuration`)
+      this.ctx.logger.info(`agent-team: member '${stored.handle}' session '${this.requireLedger().durableMemberSessionOf(stored)}' stage 'wait-turn' waited ${Date.now() - started}ms for its turn boundary before applying the stored configuration`)
     }
     if (this.generationSwappedDuringWait(key, active, boundary)) return 'deferred:generation-changed'
     if (!this.requireLedger().participatesIn(key.memberId, key.workspaceId)) return 'skipped:participation-withdrawn'
@@ -5021,7 +5035,8 @@ export default class AgentTeam extends TypertRemoteService {
             // clears it.
             this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail })
             const live = this.executionHandleAt(key)
-            if (live !== undefined) this.emitMemberPresenceChanged({ ...member, sessionId: live.agent.session.id })
+            // The live generation's own Session, stamped on this presence view.
+            if (live !== undefined) this.emitMemberPresenceChanged(({ ...member, sessionId: live.agent.session.id }) as AgentTeamMemberExecutionView)
           },
           onResume: () => {
             if (!this.diagnostics.clear(key, 'routePause')) return
@@ -5220,22 +5235,14 @@ export default class AgentTeam extends TypertRemoteService {
       if (!revoked && stillOwned) {
         const message = error instanceof Error ? error.message : String(error)
         this.ctx.logger.warn(`agent-team: activation failed for member '${this.memberLabel(member.memberId)}': ${message}`)
-        this.diagnostics.set(key, 'activation', this.activationDiagnosticOf(error, activationTarget ?? member.sessionId))
+        this.diagnostics.set(key, 'activation', this.activationDiagnosticOf(error, activationTarget ?? this.requireLedger().durableMemberSessionOf(member)))
       }
     } finally {
       this.emitMemberPresenceChanged(member)
     }
   }
 
-  /**
-   * Clear exactly what one activation installed — its own admission gate, its
-   * own model selection, and the tool-policy registration it installed into its
-   * own scope — so neither a withdrawn lease nor a failed activation can clear a
-   * successor's live registration (§18.11). The registration is identified by the
-   * scope that built it, never by a "was mounted" flag: an activation whose
-   * preset mounted and then failed still installed one, and a successor that
-   * already published its own on another scope keeps it.
-   */
+  /** Clear exactly what one activation installed (gate, model selection, tool-policy registration in its own scope), identified by that scope, never a "was mounted" flag (§18.11). */
   private abandonActivation(
     key: WorkspaceExecutionKey,
     member: AgentTeamAgentMember,
@@ -5785,13 +5792,11 @@ export default class AgentTeam extends TypertRemoteService {
     for (const workspaceId of this.requireLedger().workspacesOf(member.memberId)) this.emitPresenceChanged(workspaceId)
   }
 
-  /**
-   * The correlation group every Member-scoped diagnostic line carries: ledger Member id and owning Session, with the renameable handle as context.
-   * The Session resolves from the live generation first, then the ledger binding.
-   */
+  /** The correlation group every Member-scoped diagnostic line carries: Member id and owning Session. */
   private memberScope(memberId: AgentTeamMemberId, sessionId?: SessionId): string {
     const handle = this.ledger?.getMember(memberId)?.handle
-    const session = sessionId ?? this.executionHandleOfMember(memberId)?.agent.session.id ?? this.ledger?.getMember(memberId)?.sessionId
+    const stored = this.ledger?.getMember(memberId)
+    const session = sessionId ?? this.executionHandleOfMember(memberId)?.agent.session.id ?? (stored === undefined ? undefined : this.requireLedger().durableMemberSessionOf(stored))
     return `member '${handle ?? memberId}' memberId '${memberId}'${session === undefined ? '' : ` session '${session}'`}`
   }
 
@@ -6509,15 +6514,15 @@ export default class AgentTeam extends TypertRemoteService {
     return undefined
   }
 
-  private async disposeMemberSession(memberId: AgentTeamMemberId, member: Pick<AgentTeamAgentMember, 'memberId' | 'sessionId'>): Promise<void> {
-    this.clearMemberRecoveryState(member)
+  private async disposeMemberSession(memberId: AgentTeamMemberId, member: AgentTeamAgentMember): Promise<void> {
+    this.clearMemberRecoveryState(memberId)
     // Every address this Member owns leaves here, not only the origin one: an exit
     // that released a single address would strand the other entry with its Agent live.
     for (const entry of this.executionOwners.entries(memberId)) {
       // Disposal cancels the Member's turn and then waits for the Agent to
       // quiesce, session write path included: that is external execution, not
       // the Member's own turn, so it logs under its own stage.
-      await this.waitLogged('wait-external', { label: this.memberLabel(memberId), sessionId: member.sessionId },
+      await this.waitLogged('wait-external', { label: this.memberLabel(memberId), sessionId: entry.handle.agent.session.id },
         'for the Agent to release its Session write path',
         () => this.disposeWithWakeGuard(entry.handle))
       this.executionOwners.removeExact(entry.key, entry.handle)
@@ -6529,13 +6534,13 @@ export default class AgentTeam extends TypertRemoteService {
     this.memberIdle.forget(memberId)
   }
 
-  private clearMemberRecoveryState(member: Pick<AgentTeamAgentMember, 'memberId' | 'sessionId'>): void {
-    this.recovery.stopMember(member.memberId, 'session-disposed')
-    this.diagnostics.clearMember(member.memberId)
-    this.notifications.releaseMember(member.memberId)
+  private clearMemberRecoveryState(memberId: AgentTeamMemberId): void {
+    this.recovery.stopMember(memberId, 'session-disposed')
+    this.diagnostics.clearMember(memberId)
+    this.notifications.releaseMember(memberId)
     // The ordinary clock is this Member's delivery-period state too: a
     // Member-global exit clears every address's armed batch with its record.
-    this.ordinaryScheduler.forgetMember(member.memberId)
+    this.ordinaryScheduler.forgetMember(memberId)
   }
 
   /**
