@@ -19,17 +19,11 @@
  * messages, so the red cause is the guard that was supposed to bite — not a
  * wrapper that happens to throw.
  *
- * Task Context is not partitioned by Workspace: an attempt's author is its
- * `memberId`, and `requireWorkspace` guards only that the caller acts from a
- * known Workspace — not that the Task belongs to it. P4 shows that author shape
- * (actor host/agent-team, attempt carrying `memberId`); P6 shows the existence
- * gate biting on an unknown Workspace while the Task still records by
- * `memberId`. A Task's governance boundary is its Project: the ownership
- * relation exists and is derived (Task → Project → Workspace), and the
- * thread/claim family enforces it by name, while these entries only check that
- * the Workspace exists — a family-internal inconsistency, not a documented
- * design fact. Whether this family should also check ownership depends on what
- * a write's `workspaceId` means across addresses, which is still open.
+ * Task Context writes are gated on Task ownership at the shared precondition
+ * (`requireContextTask`) since #112: an attempt's author is still its
+ * `memberId`, and P4 shows that author shape (actor host/agent-team, attempt
+ * carrying `memberId`); P6 shows the existence gate biting on an unknown
+ * Workspace while the Task still records by `memberId`.
  */
 import { describe, expect, it } from 'vitest'
 import { MemoryMediaPool } from './helpers/memory-backend.ts'
