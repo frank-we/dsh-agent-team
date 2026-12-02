@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * M05 adversarial journeys — the contract gaps the review axis reproduced
  * against `86d7263`, re-derived here by the author as this version's acceptance
@@ -165,7 +166,7 @@ const setup = async (tag: string, realCompaction = true): Promise<Journey> => {
     requestId: requestId(tag), workspaceId: harness.workspaceId,
     handle: tag, description: '', presetId: 'team-member', projectRefs: [],
   })
-  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
   expect(agent).toBeDefined()
   return { harness, adapter, team: harness.ctx.agentTeam, memberId: added.status.member.memberId, agent }
 }
@@ -226,7 +227,7 @@ const coldBoot = async (root: string, hostDefault?: { readonly provider: string;
     hostDefault === undefined ? { realMeter: true } : { realMeter: true, hostDefaultSelection: hostDefault })
   harnesses.push(harness)
   const status = harness.ctx.agentTeam.members()[0]!
-  const agent = harness.ctx.agents.get(status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, status.member))!
   return { harness, adapter, team: harness.ctx.agentTeam, memberId: status.member.memberId, agent }
 }
 

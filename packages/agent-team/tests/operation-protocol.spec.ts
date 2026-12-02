@@ -38,7 +38,7 @@ import { AgentTeamLedger, agentTeamHumanActor, threadReadTargetOf } from '../src
 import { AGENT_TEAM_HUMAN_MEMBER_ID } from '../src/index.ts'
 import type { AgentTeamLedgerResult } from '../src/ledger.ts'
 import { agentTeamDomainSpec, agentTeamOperationSchema } from '../src/spec.ts'
-import type {
+import type { StoredAgentTeamMember,
   AgentTeamActivityRef,
   AgentTeamActor,
   AgentTeamAgentMember,
@@ -68,6 +68,7 @@ import type {
   AgentTeamThreadReadReceipt,
   AgentTeamThreadRef,
 } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 import type {
   AgentTeamAgentProfile,
   AgentTeamAgentProfileConfig,
@@ -107,16 +108,15 @@ const emptyInbox: AgentTeamInboxDelta = {
   directMarkers: { added: [], removed: [] },
   activityMarkers: { added: [], removed: [] },
 }
-const fixtureMember: AgentTeamAgentMember = {
+const fixtureMember: StoredAgentTeamMember = storedMember({
   memberId,
-  sessionId: SessionId('session:protocol'),
   workspaceId: alpha,
   handle: memberHandle,
   description: 'Protocol fixture Agent',
   presetId: 'team-member',
   privateMemoryPath: '/tmp/protocol-member',
   state: 'enabled',
-}
+}, SessionId('session:protocol'))
 const fixtureProject: AgentTeamProject = {
   projectRef,
   workspaceId: alpha,
@@ -1253,7 +1253,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
           description: memberAdded.data.member.description,
           presetId: memberAdded.data.member.presetId,
           projectRefs: memberAdded.data.projectRefs,
-          member: memberAdded.data.member,
+          member: memberAdded.data.member, sessionId: memberAdded.data.member.sessionId,
         })
         expect(out.value.member.memberId, 'the add mapper answers with the stored Member').toBe(memberId)
         return out
@@ -1266,7 +1266,7 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         description: 'A different description',
         presetId: memberAdded.data.member.presetId,
         projectRefs: memberAdded.data.projectRefs,
-        member: memberAdded.data.member,
+        member: memberAdded.data.member, sessionId: memberAdded.data.member.sessionId,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },
@@ -2418,7 +2418,7 @@ async function seedLedger(): Promise<void> {
     description: fixtureMember.description,
     presetId: fixtureMember.presetId,
     projectRefs: [],
-    member: fixtureMember,
+    member: fixtureMember, sessionId: fixtureMember.sessionId,
   })
   const created = committedValue(await ledger.createProject({
     requestId: requestId('seed:create-project'),

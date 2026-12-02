@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -36,7 +37,7 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
     const projectRef = project.project.projectRef
     const follower = await ctx.agentTeam.addMember({ requestId: requestId('follower'), workspaceId,
       handle: 'follower', description: 'Watches the Main stream', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(follower.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, follower.status.member))!
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('follow'), workspaceId, projectRef, action: 'follow' })
     const target = await ctx.agentTeam.addMember({ requestId: requestId('target'), workspaceId,
       handle: 'target', description: 'Takes ownership', presetId: 'team-member', projectRefs: [projectRef] })
@@ -81,7 +82,7 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
     const added = await ctx.agentTeam.addMember({ requestId: requestId('reader'), workspaceId,
       handle: 'reader', description: 'Reads both streams', presetId: 'team-member',
       projectRefs: [alpha.project.projectRef, beta.project.projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('follow-alpha'), workspaceId,
       projectRef: alpha.project.projectRef, action: 'follow' })
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('follow-beta'), workspaceId,
@@ -140,7 +141,7 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const anchor = await ctx.agentTeam.startThread({ requestId: requestId('anchor'), workspaceId,
       projectRef, kind: 'discussion', body: 'Anchor for the quoted reply' })
     if (anchor.kind !== 'committed') throw new Error('anchor failed')
@@ -189,7 +190,7 @@ describe('Main notices attribute ordinary facts and keep the reader relation', (
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const anchor = await ctx.agentTeam.postMainMessage({ requestId: requestId('anchor'), workspaceId,
       projectRef, body: 'Main anchor message' })
     if (anchor.kind !== 'committed') throw new Error('anchor failed')
@@ -292,7 +293,7 @@ describe('Ordinary summary ranges bind the counted set only when the line render
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('ranges-reader'), workspaceId,
       handle: 'reader', description: 'Reads ordinary work', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const memberId = added.status.member.memberId
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('ranges-main-follow'), workspaceId, projectRef, action: 'follow' })
     const discussion = await ctx.agentTeam.startThread({ requestId: requestId('ranges-discussion'), workspaceId,
@@ -377,7 +378,7 @@ describe('Ordinary summary ranges bind the counted set only when the line render
     const secondMember = await ctx.agentTeam.addMember({ requestId: requestId('ranges-reader-two'), workspaceId,
       handle: 'reader-two', description: 'Reads both Main streams', presetId: 'team-member',
       projectRefs: [alpha.project.projectRef, beta.project.projectRef] })
-    const secondAgent = ctx.agents.get(secondMember.status.member.sessionId)!
+    const secondAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, secondMember.status.member))!
     const secondMemberId = secondMember.status.member.memberId
     await ctx.agentTeam.changeAttentionForAgent(secondAgent, { requestId: requestId('ranges-alpha-follow'), workspaceId,
       projectRef: alpha.project.projectRef, action: 'follow' })
@@ -420,7 +421,7 @@ describe('Ordinary summary ranges bind the counted set only when the line render
     // The same material, two real budget exits: the scope header cannot append, and the header appends while the count line cannot.
     const third = await ctx.agentTeam.addMember({ requestId: requestId('ranges-reader-three'), workspaceId,
       handle: 'reader-three', description: 'Reads budgeted ordinary work', presetId: 'team-member', projectRefs: [projectRef] })
-    const thirdAgent = ctx.agents.get(third.status.member.sessionId)!
+    const thirdAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, third.status.member))!
     const thirdMemberId = third.status.member.memberId
     const budgetThread = await ctx.agentTeam.startThread({ requestId: requestId('ranges-budget-thread'), workspaceId,
       projectRef, kind: 'discussion', body: 'Budget thread anchor' })

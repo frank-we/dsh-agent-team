@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * 01 公开组装：实际工作收尾与混合队列的隔离可行性验证。
  *
@@ -65,7 +66,7 @@ async function bootMember(adapter: ScriptedAdapter): Promise<{ readonly test: Aw
     handle: 'worker', description: 'Turn boundary worker', presetId: 'team-member',
     projectRefs: [project.project.projectRef],
   })
-  const agent = test.ctx.agents.get(member.status.member.sessionId)
+  const agent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, member.status.member))
   if (agent === undefined) throw new Error('setup failed: member agent did not register')
   return { test, agent }
 }

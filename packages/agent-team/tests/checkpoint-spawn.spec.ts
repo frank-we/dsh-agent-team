@@ -13,7 +13,8 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { AgentTeamMemberId } from '../src/types.ts'
+import type { AgentTeamAgentMember } from '../src/types.ts'
+import { originSessionFor } from './helpers/member-session.ts'
 import { ScriptedAdapter, bootMemberHarness, requestId, textResponse, waitFor, waitForIdle, type MemberBootResult } from './helpers/member-boot.ts'
 
 const FACT_MARKER = 'spawn-marker-97-fact'
@@ -38,8 +39,8 @@ async function world() {
   const team = boot.ctx.agentTeam as unknown as {
     createProject(request: unknown): Promise<{ project: { projectRef: string } }>
     startThread(request: unknown): Promise<{ task?: { taskRef: unknown }; thread: { threadRef: string } }>
-    addMember(request: unknown): Promise<{ status: { member: { memberId: AgentTeamMemberId; sessionId: string } }; sessions: ReadonlyArray<{ sessionId: string }> }>
-    checkpointSpawn(request: unknown): Promise<{ status: { member: { memberId: AgentTeamMemberId; sessionId: string } } }>
+    addMember(request: unknown): Promise<{ status: { member: AgentTeamAgentMember }; sessions: ReadonlyArray<{ sessionId: string }> }>
+    checkpointSpawn(request: unknown): Promise<{ status: { member: AgentTeamAgentMember } }>
     ledger: { recordTaskCheckpoint(request: unknown): Promise<unknown>; recordTaskManifest(request: unknown): Promise<unknown> }
   }
   const project = await team.createProject({ requestId: requestId('spawn-project'), workspaceId: boot.workspaceId, name: 'Spawn', description: 'Spawn' })
@@ -69,13 +70,13 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
     const { boot, team, projectRef, taskRef, manifest } = await world()
     // The denominator: a spawn that inherits nothing is only meaningful when there is something to inherit.
     const parent = await team.addMember({ requestId: requestId('spawn-parent'), workspaceId: boot.workspaceId, handle: 'spawn-parent', description: '', presetId: 'team-member', projectRefs: [projectRef] })
-    await waitForIdle(boot.ctx, boot.ctx.agents.get(parent.status.member.sessionId as never)!)
-    const parentEvents = boot.ctx.agents.get(parent.status.member.sessionId as never)!.session.ownEvents().length
+    await waitForIdle(boot.ctx, boot.ctx.agents.get(originSessionFor(team, parent.status.member) as never)!)
+    const parentEvents = boot.ctx.agents.get(originSessionFor(team, parent.status.member) as never)!.session.ownEvents().length
     expect(parentEvents).toBeGreaterThan(0)
     await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
     const spawned = await team.checkpointSpawn({ requestId: requestId('spawn-one'), workspaceId: boot.workspaceId, taskRef, manifest,
       handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
-    const session = boot.ctx.agents.get(spawned.status.member.sessionId as never)!.session
+    const session = boot.ctx.agents.get(originSessionFor(team, spawned.status.member) as never)!.session
     expect(Number(session.inheritedEventCount)).toBe(0)
     expect(session.ownEvents().some(event => event.type === 'session/end-seed')).toBe(false)
   })
@@ -85,7 +86,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
     await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
     const spawned = await team.checkpointSpawn({ requestId: requestId('spawn-two'), workspaceId: boot.workspaceId, taskRef, manifest,
       handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
-    const assembly = await assembleFor(boot, spawned.status.member.sessionId)
+    const assembly = await assembleFor(boot, originSessionFor(team, spawned.status.member))
     const context = assembly.contexts.find(entry => entry.name === 'team:inclusion-manifest')
     expect(context).toBeDefined()
     const text = context!.text
@@ -100,13 +101,13 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
     const { boot, team, projectRef, taskRef, manifest } = await world()
     await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
     const source = await team.addMember({ requestId: requestId('spawn-source'), workspaceId: boot.workspaceId, handle: 'spawn-source', description: '', presetId: 'team-member', projectRefs: [projectRef] })
-    await waitForIdle(boot.ctx, boot.ctx.agents.get(source.status.member.sessionId as never)!)
+    await waitForIdle(boot.ctx, boot.ctx.agents.get(originSessionFor(team, source.status.member) as never)!)
     const forked = await team.addMember({ requestId: requestId('spawn-forked'), workspaceId: boot.workspaceId, handle: 'spawn-forked', description: '', presetId: 'team-member', projectRefs: [projectRef],
       fork: { sourceSessionId: source.sessions[0]!.sessionId, throughSeq: 0 } })
     const spawned = await team.checkpointSpawn({ requestId: requestId('spawn-three'), workspaceId: boot.workspaceId, taskRef, manifest,
       handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
-    const forkInherited = Number(boot.ctx.agents.get(forked.status.member.sessionId as never)!.session.inheritedEventCount)
-    const spawnInherited = Number(boot.ctx.agents.get(spawned.status.member.sessionId as never)!.session.inheritedEventCount)
+    const forkInherited = Number(boot.ctx.agents.get(originSessionFor(team, forked.status.member) as never)!.session.inheritedEventCount)
+    const spawnInherited = Number(boot.ctx.agents.get(originSessionFor(team, spawned.status.member) as never)!.session.inheritedEventCount)
     // The fork inherits the bounded prefix it asked for; the spawn inherits nothing. Different by construction.
     expect(forkInherited).toBeGreaterThan(0)
     expect(spawnInherited).toBe(0)
@@ -174,13 +175,13 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
       handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
     const ordinary = await team.addMember({ requestId: requestId('spawn-ordinary'), workspaceId: boot.workspaceId, handle: 'spawn-ordinary', description: '', presetId: 'team-member', projectRefs: [projectRef] })
     // Control: the spawn's own assembly does carry it, so "the ordinary Member has none" is not an empty set.
-    const spawnContexts = (await assembleFor(boot, spawned.status.member.sessionId)).contexts.map(entry => entry.name)
+    const spawnContexts = (await assembleFor(boot, originSessionFor(team, spawned.status.member))).contexts.map(entry => entry.name)
     expect(spawnContexts).toContain('team:inclusion-manifest')
     // (a) the ordinary Member's assembly names no manifest context.
-    const ordinaryContexts = (await assembleFor(boot, ordinary.status.member.sessionId)).contexts.map(entry => entry.name)
+    const ordinaryContexts = (await assembleFor(boot, originSessionFor(team, ordinary.status.member))).contexts.map(entry => entry.name)
     expect(ordinaryContexts).not.toContain('team:inclusion-manifest')
     // (b) and a real turn for that Member carries no marker, which is the only reading that sees a pre-step injection.
-    const agent = boot.ctx.agents.get(ordinary.status.member.sessionId as never)!
+    const agent = boot.ctx.agents.get(originSessionFor(team, ordinary.status.member) as never)!
     const before = adapter.requests.length
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Say done.' }], source: { kind: 'user' } }))
     await waitFor(() => adapter.requests.length > before ? true : undefined)

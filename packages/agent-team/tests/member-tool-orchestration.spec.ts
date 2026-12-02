@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
@@ -8,7 +9,8 @@ import { state as rowState } from './helpers/optional-row-state.mjs'
 import AgentTeam from '../src/index.ts'
 import { AgentTeamLedger, agentTeamHumanActor, AgentTeamToolCapabilityWriteRefusedError } from '../src/ledger.ts'
 import { observerFor } from '../src/tool-source-observation.ts'
-import type { AgentTeamAgentMember, AgentTeamMemberId, AgentTeamToolSelectionVersion } from '../src/types.ts'
+import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamMemberId, AgentTeamToolSelectionVersion } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const harnesses: MemberBootResult[] = []
 afterEach(async () => { for (const harness of harnesses.splice(0)) await harness.dispose() })
@@ -57,7 +59,7 @@ describe('Member tool creation and startup orchestration', () => {
       expect(selection.grants[0]).toMatchObject({ name: 'optional_probe',
         sourceIdentity: { kind: 'baseline', presetId: 'orchestration-preset', pluginEntryId: 'baseline-row' } })
       expect(selection.grants.some(grant => grant.name === 'working_directory')).toBe(false)
-      const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+      const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
       const team = owner(harness.ctx)
       await waitApplied(team, memberId, 1)
       const before = await agent.ctx.tools.execute({ callId: 'orchestration-before' as never, name: 'optional_probe', arguments: {}, agent,
@@ -83,7 +85,7 @@ describe('Member tool creation and startup orchestration', () => {
         handle: 'restore-proof-create', description: '', presetId: 'restore-proof-preset', projectRefs: [],
         capabilities: { tools: { allow: ['optional_probe'] } } })
       const memberId = added.status.member.memberId
-      const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+      const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
       const team = owner(harness.ctx)
       await waitApplied(team, memberId, 1)
       expect((await team.submitMemberToolSelection({ requestId: requestId('restore-proof-clear'), memberId,
@@ -123,12 +125,11 @@ describe('Member tool creation and startup orchestration', () => {
     const adoptedRow = definitions[0]
     if (adoptedRow === undefined) throw new Error('team-member preset exposed no observed manageable baseline row')
     const declarationDigest = (await import('../src/tool-adoption-resolver.ts')).declarationDigestOf(adoptedRow.definition)
-    const member: AgentTeamAgentMember = {
-      memberId: 'member:startup-adoption' as AgentTeamMemberId, sessionId: 'startup-adoption-session' as never,
-      workspaceId: harness.workspaceId, handle: 'startup-adoption', description: '', presetId,
+    const member: StoredAgentTeamMember = storedMember({
+      memberId: 'member:startup-adoption' as AgentTeamMemberId, workspaceId: harness.workspaceId, handle: 'startup-adoption', description: '', presetId,
       privateMemoryPath: '/test/startup-adoption', state: 'enabled', capabilities: { tools: { allow: [adoptedRow.name] } },
-    }
-    await ledger.addMember({ requestId: requestId('startup-adoption-add'), actor: agentTeamHumanActor(), member,
+    }, 'startup-adoption-session' as never)
+    await ledger.addMember({ requestId: requestId('startup-adoption-add'), actor: agentTeamHumanActor(), member, sessionId: member.sessionId,
       workspaceId: member.workspaceId, handle: member.handle, description: '', presetId, projectRefs: [] })
     const operations = () => [...harness.storageDomain.get('agent_team')!.table('operations').entries()]
       .map(([, operation]) => operation as { readonly kind: string; readonly data?: { readonly binding?: { readonly memberId?: string } } })
@@ -164,12 +165,11 @@ describe('Member tool creation and startup orchestration', () => {
     await customPreset(harness, 'shutdown-adoption-preset')
     const host = harness.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }
     const ledger = host.requireLedger()
-    const member: AgentTeamAgentMember = {
-      memberId: 'member:shutdown-adoption' as AgentTeamMemberId, sessionId: 'shutdown-adoption-session' as never,
-      workspaceId: harness.workspaceId, handle: 'shutdown-adoption', description: '', presetId: 'shutdown-adoption-preset',
+    const member: StoredAgentTeamMember = storedMember({
+      memberId: 'member:shutdown-adoption' as AgentTeamMemberId, workspaceId: harness.workspaceId, handle: 'shutdown-adoption', description: '', presetId: 'shutdown-adoption-preset',
       privateMemoryPath: '/test/shutdown-adoption', state: 'enabled', capabilities: { tools: { allow: ['optional_probe'] } },
-    }
-    await ledger.addMember({ requestId: requestId('shutdown-adoption-add'), actor: agentTeamHumanActor(), member,
+    }, 'shutdown-adoption-session' as never)
+    await ledger.addMember({ requestId: requestId('shutdown-adoption-add'), actor: agentTeamHumanActor(), member, sessionId: member.sessionId,
       workspaceId: member.workspaceId, handle: member.handle, description: '', presetId: member.presetId, projectRefs: [] })
     const before = ledger.status().sequence
     await harness.teamFiber.dispose()
@@ -195,7 +195,7 @@ describe('Member tool creation and startup orchestration', () => {
       privateMemoryPath: '/test/adoption-fence-host', state: 'enabled' as const,
       capabilities: { tools: { allow: ['alpha', 'beta'] } },
     }
-    await ledger.addMember({ requestId: requestId('adoption-fence-host-add'), actor: agentTeamHumanActor(), member,
+    await ledger.addMember({ requestId: requestId('adoption-fence-host-add'), actor: agentTeamHumanActor(), member, sessionId: member.sessionId,
       workspaceId: member.workspaceId, handle: member.handle, description: '', presetId: member.presetId, projectRefs: [] })
     const before = ledger.status().sequence
     await ledger.updateMember({ requestId: requestId('adoption-fence-host-old-write'), actor: agentTeamHumanActor(), memberId: member.memberId,

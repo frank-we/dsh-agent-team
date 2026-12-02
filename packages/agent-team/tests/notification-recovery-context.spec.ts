@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
@@ -14,7 +15,7 @@ describe('recovery notifications retain unread work within the whole-output budg
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const first = await ctx.agentTeam.postMainMessage({ requestId: requestId('first'), workspaceId, projectRef, body: '@builder first full check' })
     if (first.kind !== 'committed') throw new Error('first post failed')
     adapter.enqueue(textResponse('Noted first check.'))
@@ -47,7 +48,7 @@ describe('recovery notifications retain unread work within the whole-output budg
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
       handle: 'builder', description: 'Checks releases', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Work on the package.' }], source: { kind: 'user' } }))
     await adapter.started.promise
     for (let index = 0; index < 24; index += 1) {

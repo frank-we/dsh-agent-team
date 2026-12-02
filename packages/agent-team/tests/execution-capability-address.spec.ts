@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -57,7 +58,7 @@ async function world() {
     handle: 'holder', description: '', presetId: 'team-member', projectRefs: [],
   })
   const member = team['ledger']!.getMember(added.status.member.memberId)!
-  const origin = h.ctx.agents.get(member.sessionId)!
+  const origin = h.ctx.agents.get(originSessionFor(h.ctx.agentTeam, member))!
   const a: WorkspaceExecutionKey = { memberId: member.memberId, workspaceId: member.workspaceId }
   const b: WorkspaceExecutionKey = { memberId: member.memberId, workspaceId: WorkspaceId('workspace:capability-B') }
   const directory = join(member.privateMemoryPath, 'skills')
@@ -234,6 +235,8 @@ it('Member-global and Host exits clear their actual addresses and real Agents', 
     handle: 'other', description: '', presetId: 'team-member', projectRefs: [],
   })
   const c: WorkspaceExecutionKey = { memberId: other.status.member.memberId, workspaceId: w.h.workspaceId }
+  // Read the address Session while the service is alive: the fiber is disposed below.
+  const otherSession = originSessionFor(w.h.ctx.agentTeam, other.status.member)
   const cap: AgentTeamMemberCapabilities = { skills: { allow: ['alpha'] } }
   for (const key of [w.a, w.b, c]) p.recordAppliedCapabilities(key, cap)
   expect(p.appliedCapabilitiesMatch({ ...w.a }, cap), 'the Host owns a keyed actual record').toBe(true)
@@ -244,5 +247,5 @@ it('Member-global and Host exits clear their actual addresses and real Agents', 
   expect(w.h.ctx.agents.get(w.origin.session.id)).toBeUndefined()
   await w.h.teamFiber.dispose()
   expect(p.appliedCapabilitiesMatch(c, cap)).toBe(false)
-  expect(w.h.ctx.agents.get(other.status.member.sessionId)).toBeUndefined()
+  expect(w.h.ctx.agents.get(otherSession)).toBeUndefined()
 })

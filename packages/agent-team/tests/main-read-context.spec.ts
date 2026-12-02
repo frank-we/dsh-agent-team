@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
@@ -45,7 +46,7 @@ async function mainStream() {
   const projectRef = project.project.projectRef
   const member = await test.ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId: test.workspaceId,
     handle: 'builder', description: 'Checks installation', presetId: 'team-member', projectRefs: [projectRef] })
-  const agent = test.ctx.agents.get(member.status.member.sessionId)!
+  const agent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, member.status.member))!
   await test.ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('follow'), workspaceId: test.workspaceId, projectRef, action: 'follow' })
   async function post(body: string) {
     await test.ctx.agentTeam.readMainStream({ requestId: requestId(`human-read-${adapter.requests.length}`), workspaceId: test.workspaceId, projectRef })
@@ -90,7 +91,7 @@ describe('Main read uses the current Session context', () => {
 
   it('posts after a complete ownership notice without marking the Activity read', async () => {
     const { ctx, adapter, agent, workspaceId, projectRef, call } = await mainStream()
-    const memberId = ctx.agentTeam.members().find(item => item.member.sessionId === agent.id)!.member.memberId
+    const memberId = ctx.agentTeam.members().find(item => originSessionFor(ctx.agentTeam, item.member) === agent.id)!.member.memberId
     adapter.enqueue(textResponse('Noted the ownership change.'))
     await ctx.agentTeam.addProjectOwner({ requestId: requestId('grant-owner'), workspaceId, projectRef, memberId })
     await waitFor(() => adapter.requests.length === 1 ? true : undefined)
@@ -101,7 +102,7 @@ describe('Main read uses the current Session context', () => {
 
   it.each(['history', 'post'] as const)('recovers an ownership Activity through %s, then acknowledges without reattesting omitted content', async action => {
     const { ctx, adapter, agent, workspaceId, projectRef, call } = await mainStream()
-    const memberId = ctx.agentTeam.members().find(item => item.member.sessionId === agent.id)!.member.memberId
+    const memberId = ctx.agentTeam.members().find(item => originSessionFor(ctx.agentTeam, item.member) === agent.id)!.member.memberId
     adapter.enqueue(textResponse('Noted ownership.'))
     await ctx.agentTeam.addProjectOwner({ requestId: requestId('grant'), workspaceId, projectRef, memberId })
     await waitFor(() => adapter.requests.length === 1 ? true : undefined)

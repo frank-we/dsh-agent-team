@@ -8,7 +8,8 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
-import type { AgentTeamAgentMember, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamProjectRef, AgentTeamRequestId } from '../src/types.ts'
+import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamProjectRef, AgentTeamRequestId } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const alpha = WorkspaceId('workspace:alpha')
 const beta = WorkspaceId('workspace:beta')
@@ -37,9 +38,9 @@ async function openTable(pool: MemoryMediaPool): Promise<Table> {
 
 async function addAgent(ledger: AgentTeamLedger, handle: string): Promise<AgentTeamMemberId> {
   const memberId = `member:${handle}` as AgentTeamMemberId
-  const member: AgentTeamAgentMember = { memberId, sessionId: SessionId(`session:${handle}`), workspaceId: alpha, handle, description: '',
-    presetId: 'team-member', privateMemoryPath: `/tmp/${handle}`, state: 'enabled' }
-  await ledger.addMember({ requestId: requestId(`add-${handle}`), actor: human, member, handle, description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [] })
+  const member: StoredAgentTeamMember = storedMember({ memberId, workspaceId: alpha, handle, description: '',
+    presetId: 'team-member', privateMemoryPath: `/tmp/${handle}`, state: 'enabled' }, SessionId(`session:${handle}`))
+  await ledger.addMember({ requestId: requestId(`add-${handle}`), actor: human, member, sessionId: member.sessionId, handle, description: '', presetId: 'team-member', workspaceId: alpha, projectRefs: [] })
   return memberId
 }
 

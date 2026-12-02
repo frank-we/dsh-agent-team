@@ -12,7 +12,8 @@ import { addLedgerMember, alpha, agentTeamHumanActor, harness, ledgerAtBoot, req
 import type { TeamHarness } from './helpers/host-harness.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import { agentTeamOperationSchema } from '../src/spec.ts'
-import type { AgentTeamAgentMember, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId } from '../src/types.ts'
+import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -28,18 +29,19 @@ const operationTable = (test: TeamHarness) => test.facility.get('agent_team')!.t
  * different writer; starting unified keeps the reopened medium a pure replay of
  * the records this spec wrote.
  */
-const addUnifiedMember = async (ledger: ReturnType<typeof ledgerAtBoot>): Promise<AgentTeamAgentMember> => {
+const addUnifiedMember = async (ledger: ReturnType<typeof ledgerAtBoot>): Promise<{ readonly member: AgentTeamAgentMember; readonly sessionId: SessionId }> => {
   const memberId = `member:agent-${crypto.randomUUID()}`
-  const member = {
-    memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle: memberId.slice('member:'.length),
+  const sessionId = SessionId(`session:${memberId}`)
+  const member = storedMember({
+    memberId: memberId as never, workspaceId: alpha, handle: memberId.slice('member:'.length),
     description: 'Test Agent', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled',
-  } as unknown as AgentTeamAgentMember
+  }, sessionId)
   await ledger.addMember({
-    requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, handle: member.handle,
+    requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, sessionId, handle: member.handle,
     description: member.description, presetId: member.presetId, workspaceId: alpha, projectRefs: [],
     baseline: { outcome: 'complete', grants: [] },
   })
-  return ledger.getMember(member.memberId)!
+  return { member: ledger.getMember(member.memberId)!, sessionId }
 }
 
 /** The stored records, ordered the way replay reads them. */
@@ -55,7 +57,7 @@ const recordsOf = (test: TeamHarness): Array<[string, AgentTeamOperation]> => [.
  */
 const legacyRecycle = (
   head: [string, AgentTeamOperation],
-  member: AgentTeamAgentMember,
+  member: AgentTeamAgentMember & { readonly sessionId: SessionId },
   overrides: {
     readonly actor?: AgentTeamOperation['actor']
     readonly member?: AgentTeamAgentMember
@@ -74,7 +76,7 @@ const legacyRecycle = (
     actor: overrides.actor ?? agentTeamHostActor(),
     kind: 'team/member-session-recycled',
     data: {
-      member: overrides.member ?? { ...member, sessionId: newSessionId },
+      member: overrides.member ?? storedMember(member, newSessionId),
       previousSessionId: overrides.previousSessionId ?? member.sessionId,
       newSessionId,
       inputFromSeq: overrides.inputFromSeq ?? 17 as SessionLogOffset,
@@ -87,19 +89,20 @@ describe('AgentTeam legacy Session recycling replay', () => {
     const test = await harness()
     cleanups.push(async () => { await test.fiber.dispose(); await test.facility.closeAll() })
     const ledger = ledgerAtBoot(test)
-    const { member } = await addLedgerMember(ledger, undefined)
+    const { member, sessionId } = await addLedgerMember(ledger, undefined)
     const target = SessionId('session:legacy-replay-target')
-    const record = legacyRecycle(recordsOf(test).at(-1)!, member, { newSessionId: target })
+    const record = legacyRecycle(recordsOf(test).at(-1)!, { ...member, sessionId }, { newSessionId: target })
     expect(agentTeamOperationSchema.safeParse(record).success, 'the fixture is a durable shape; only a cold reader proves it is history').toBe(true)
     await operationTable(test).put(record.operationId, record)
     const stored = structuredClone([...operationTable(test).entries()])
 
     const cold = ledgerAtBoot(test)
     // The full Member snapshot survives the move: only the sessionId changed.
-    expect(cold.getMember(member.memberId)).toEqual({ ...member, sessionId: target })
-    expect(cold.previousSessionForMember(member.memberId)).toBe(member.sessionId)
+    expect(cold.getMember(member.memberId), 'the projection carries no Session field').toEqual(member)
+    expect(cold.storedSessionOf(member.memberId), 'the record carries the moved Session').toBe(target)
+    expect(cold.previousSessionForMember(member.memberId)).toBe(sessionId)
     expect(cold.lastTransitionForMember(member.memberId)).toEqual({
-      previousSessionId: member.sessionId, targetSessionId: target, inputFromSeq: 17,
+      previousSessionId: sessionId, targetSessionId: target, inputFromSeq: 17,
     })
     cold.validate()
     expect([...operationTable(test).entries()], 'a cold read never rewrites the stored bytes').toEqual(stored)
@@ -108,7 +111,7 @@ describe('AgentTeam legacy Session recycling replay', () => {
   it('refuses a shape-valid recycling history that disagrees with the ledger it lands on', async () => {
     const cases: ReadonlyArray<{
       readonly name: string
-      readonly forge: (member: AgentTeamAgentMember, head: [string, AgentTeamOperation]) => AgentTeamOperation
+      readonly forge: (member: AgentTeamAgentMember, head: [string, AgentTeamOperation], sessionId: SessionId) => AgentTeamOperation
       readonly reason: RegExp
       readonly before?: (ledger: ReturnType<typeof ledgerAtBoot>, member: AgentTeamAgentMember) => Promise<unknown>
     }> = [
@@ -116,29 +119,29 @@ describe('AgentTeam legacy Session recycling replay', () => {
         // A Human or Member actor is a legal shape; only the Host's own history
         // authorizes a recycle, and the parser cannot know that.
         name: 'an actor that is not the Host',
-        forge: (member, head) => legacyRecycle(head, member, { actor: agentTeamHumanActor() }),
+        forge: (member, head, sessionId) => legacyRecycle(head, { ...member, sessionId }, { actor: agentTeamHumanActor() }),
         reason: /invalid Member session recycling authority/,
       },
       {
         // The Member is bound to another Session: a recorded move from a
         // Session it never ran on is not this ledger's history.
         name: 'a previous Session the Member never ran on',
-        forge: (member, head) => legacyRecycle(head, member, { previousSessionId: SessionId('session:legacy-stale') }),
+        forge: (member, head, sessionId) => legacyRecycle(head, { ...member, sessionId }, { previousSessionId: SessionId('session:legacy-stale') }),
         reason: /invalid Member session recycling/,
       },
       {
         // The snapshot moves more than the sessionId — identity facts are not
         // this record's to rewrite.
         name: 'a snapshot that rewrites Member facts',
-        forge: (member, head) => legacyRecycle(head, member, {
-          member: { ...member, sessionId: SessionId('session:legacy-replay-target'), handle: 'impostor' },
+        forge: (member, head, sessionId) => legacyRecycle(head, { ...member, sessionId }, {
+          member: storedMember({ ...member, handle: 'impostor' }, SessionId('session:legacy-replay-target')),
         }),
         reason: /invalid Member session recycling/,
       },
       {
         name: 'a Member that lands on a Session other than the recorded target',
-        forge: (member, head) => legacyRecycle(head, member, {
-          member: { ...member, sessionId: SessionId('session:legacy-elsewhere') },
+        forge: (member, head, sessionId) => legacyRecycle(head, { ...member, sessionId }, {
+          member: storedMember(member, sessionId),
         }),
         reason: /invalid Member session recycling/,
       },
@@ -149,7 +152,7 @@ describe('AgentTeam legacy Session recycling replay', () => {
         before: async (ledger, member) => {
           await ledger.suspendMember({ requestId: requestId('legacy-suspend'), memberId: member.memberId, actor: agentTeamHumanActor() })
         },
-        forge: (member, head) => legacyRecycle(head, member),
+        forge: (member, head, sessionId) => legacyRecycle(head, { ...member, sessionId }),
         reason: /invalid Member session recycling/,
       },
       {
@@ -157,8 +160,8 @@ describe('AgentTeam legacy Session recycling replay', () => {
         // and the target states no transition at all, and this is the only
         // clause that says so — the snapshot and target checks both pass there.
         name: 'a move that leaves the Member on the same Session',
-        forge: (member, head) => legacyRecycle(head, member, {
-          previousSessionId: member.sessionId, newSessionId: member.sessionId,
+        forge: (member, head, sessionId) => legacyRecycle(head, { ...member, sessionId }, {
+          previousSessionId: sessionId, newSessionId: sessionId,
         }),
         reason: /invalid Member session recycling/,
       },
@@ -168,9 +171,9 @@ describe('AgentTeam legacy Session recycling replay', () => {
       const test = await harness()
       cleanups.push(async () => { await test.fiber.dispose(); await test.facility.closeAll() })
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       if (scenario.before !== undefined) await scenario.before(ledger, member)
-      const record = scenario.forge(member, recordsOf(test).at(-1)!)
+      const record = scenario.forge(member, recordsOf(test).at(-1)!, sessionId)
       expect(agentTeamOperationSchema.safeParse(record).success,
         `${scenario.name}: the forged history must parse, so the refusal comes from replay validation rather than the parser`).toBe(true)
       await operationTable(test).put(record.operationId, record)
@@ -186,9 +189,9 @@ describe('AgentTeam legacy Session recycling replay', () => {
       const first = await sqliteHarness(path)
       harnesses.push(first)
       const ledger = ledgerAtBoot(first)
-      const member = await addUnifiedMember(ledger)
+      const { member, sessionId } = await addUnifiedMember(ledger)
       const target = SessionId('session:sqlite-replay-target')
-      const record = legacyRecycle(recordsOf(first).at(-1)!, member, { newSessionId: target })
+      const record = legacyRecycle(recordsOf(first).at(-1)!, { ...member, sessionId }, { newSessionId: target })
       await operationTable(first).put(record.operationId, record)
       const stored = structuredClone(recordsOf(first))
       await first.fiber.dispose(); await first.facility.closeAll(); await first.backend.close()
@@ -196,10 +199,11 @@ describe('AgentTeam legacy Session recycling replay', () => {
       const second = await sqliteHarness(path)
       harnesses.push(second)
       const replay = ledgerAtBoot(second)
-      expect(replay.getMember(member.memberId)).toEqual({ ...member, sessionId: target })
-      expect(replay.previousSessionForMember(member.memberId)).toBe(member.sessionId)
+      expect(replay.getMember(member.memberId)).toEqual(member)
+      expect(replay.storedSessionOf(member.memberId)).toBe(target)
+      expect(replay.previousSessionForMember(member.memberId)).toBe(sessionId)
       expect(replay.lastTransitionForMember(member.memberId)).toEqual({
-        previousSessionId: member.sessionId, targetSessionId: target, inputFromSeq: 17,
+        previousSessionId: sessionId, targetSessionId: target, inputFromSeq: 17,
       })
       replay.validate()
       expect(recordsOf(second), 'the reopened medium holds exactly the stored records').toEqual(stored)

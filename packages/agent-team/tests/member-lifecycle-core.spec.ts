@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 
@@ -56,7 +57,7 @@ describe('Agent Team Member lifecycle', () => {
       handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
     expect(added.status.availability, JSON.stringify(added.status)).toBe('active')
     const memberId = added.status.member.memberId
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     await ctx.agentTeam.joinWorkspace({ requestId: requestId('global-join'), workspaceId: otherId, memberId })
     expect(ctx.agentTeam.membersForClient({ workspaceId: otherId }).map(status => status.member.memberId)).toEqual([memberId])
     adapter.enqueue(textResponse('Acknowledged the participation change.'))
@@ -93,10 +94,10 @@ describe('Agent Team Member lifecycle', () => {
       name: 'team_message', arguments: { action: 'start', workspace: otherId, projectRef: project.project.projectRef.replace('project:', 'channel:'), body: 'Cited by its Channel ref' }, agent })
     expect(legacyRef.isError, legacyRef.isError ? legacyRef.error.message : 'Agents still cite the channel: refs older history shows').toBe(false)
     expect(agent.session.header.cwd).toBe(checkout)
-    expect(ctx.agents.get(added.status.member.sessionId)).toBe(agent)
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBe(agent)
     await ctx.agentTeam.leaveWorkspace({ requestId: requestId('global-leave'), workspaceId: otherId, memberId })
     expect(ctx.agentTeam.membersForClient({ workspaceId: otherId })).toEqual([])
-    expect(ctx.agents.get(added.status.member.sessionId)).toBe(agent)
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBe(agent)
     expect(ctx.agentTeam.memberForAgent(agent)).toEqual(added.status.member)
     expect(archived).toEqual([])
     expect(() => ctx.agentTeam.viewForAgent(agent, { workspaceId: otherId })).toThrow(/another Workspace/)
@@ -109,7 +110,7 @@ describe('Agent Team Member lifecycle', () => {
     const project = await ctx.agentTeam.createProject({ requestId: requestId('main-project'), workspaceId, name: 'work', description: '', memberIds: [] })
     const projectRef = project.project.projectRef
     const added = await ctx.agentTeam.addMember({ requestId: requestId('main-add'), workspaceId, handle: 'builder', description: '', presetId: 'team-member', projectRefs: [projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const run = async (name: string, args: Record<string, unknown>) => {
       const result = await ctx.tools.execute({ signal: new AbortController().signal, callId: ToolCallId(`main-${name}-${JSON.stringify(args)}`), name, arguments: args, agent })
       return result.isError ? { error: result.error.message } : { text: JSON.stringify(result) }
@@ -140,7 +141,7 @@ describe('Agent Team Member lifecycle', () => {
     workspaces.set(otherId, { id: otherId, path: '/tmp/other-checkout', attachSession: async () => {} })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('abbrev-add'), workspaceId: homeId,
       handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     await ctx.agentTeam.joinWorkspace({ requestId: requestId('abbrev-join'), workspaceId: otherId, memberId: added.status.member.memberId })
     const call = (name: string, args: unknown) => ctx.tools.execute({ signal: new AbortController().signal,
       callId: ToolCallId(`abbrev-${name}-${JSON.stringify(args)}`), name, arguments: args, agent })
@@ -178,9 +179,9 @@ describe('Agent Team Member lifecycle', () => {
       const projectRef = project.project.projectRef
       const added = await ctx.agentTeam.addMember({ requestId: requestId('reminder-add'), workspaceId, handle: 'builder', description: '', presetId: 'team-member', projectRefs: [projectRef] })
       const memberId = added.status.member.memberId
-      const agent = ctx.agents.get(added.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const executor = await ctx.agentTeam.addMember({ requestId: requestId('reminder-executor-add'), workspaceId, handle: 'executor', description: '', presetId: 'team-member', projectRefs: [projectRef] })
-      const executorAgent = ctx.agents.get(executor.status.member.sessionId)!
+      const executorAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, executor.status.member))!
       await ctx.agentTeam.addProjectOwner({ requestId: requestId('reminder-owner'), workspaceId, projectRef, memberId })
       const started = await ctx.agentTeam.startThread({ requestId: requestId('reminder-task'), workspaceId, projectRef, kind: 'task', body: 'Review this work', accountable: memberId })
       if (started.kind !== 'committed' || started.task === undefined) throw new Error('Task did not start')
@@ -230,7 +231,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease()
     const project = await ctx.agentTeam.createProject({ requestId: requestId('shape-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('shape-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const started = await ctx.agentTeam.startThread({ requestId: requestId('shape-task'), workspaceId, projectRef: project.project.projectRef, body: 'Shape the argument contract', kind: 'task' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
     const threadRef = started.thread!.threadRef
@@ -271,7 +272,7 @@ describe('Agent Team Member lifecycle', () => {
     expect(await rejected('team_dm', { body: 'no recipient' })).toContain('memberRef')
 
     const peer = await ctx.agentTeam.addMember({ requestId: requestId('shape-peer'), workspaceId, handle: 'peer', description: 'Reviews changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const peerAgent = ctx.agents.get(peer.status.member.sessionId)!
+    const peerAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, peer.status.member))!
     const peerRead = await ctx.agentTeam.readThreadForAgent(peerAgent, { requestId: requestId('shape-peer-read'), workspaceId, threadRef })
     const peerClaim = await ctx.agentTeam.changeClaimForAgent(peerAgent, { requestId: requestId('shape-peer-claim'), workspaceId, taskRef, action: 'claim', baseRevision: peerRead.thread.revision, direction: 'Peer claim on this Task' })
     if (peerClaim.kind !== 'committed') throw new Error(`expected committed peer claim, received ${peerClaim.kind}`)
@@ -294,7 +295,7 @@ describe('Agent Team Member lifecycle', () => {
     // end-to-end.
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('archive-task'), workspaceId, projectRef: project.project.projectRef, body: 'Build the feature' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
-    const live = ctx.agents.get(added.status.member.sessionId)!
+    const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     await ctx.agentTeam.readThreadForAgent(live, { requestId: requestId('archive-read'), workspaceId, taskRef: started.task!.taskRef })
     const claimed = await ctx.agentTeam.changeClaimForAgent(live, { requestId: requestId('archive-claim'), workspaceId, taskRef: started.task!.taskRef, action: 'claim', direction: 'implements the feature', baseRevision: started.thread.revision })
     if (claimed.kind !== 'committed') throw new Error(`expected committed claim, received ${claimed.kind}`)
@@ -302,14 +303,14 @@ describe('Agent Team Member lifecycle', () => {
 
     const result = await ctx.agentTeam.archiveMember({ requestId: requestId('archive'), memberId })
     expect(result.member.state).toBe('archived')
-    expect(result.member.sessionId).toBe(added.status.member.sessionId)
+    expect(originSessionFor(ctx.agentTeam, result.member)).toBe(originSessionFor(ctx.agentTeam, added.status.member))
     expect(result.releasedClaims).toEqual([expect.objectContaining({ owner: memberId, state: 'released' })])
     expect(result.removedAttention).toEqual([expect.objectContaining({ memberId, threadRef: started.task!.threadRef })])
 
     // Runtime effects: the live session is disposed and its Session archived
     // from grouping surfaces; private memory stays on disk.
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
-    expect(archived).toContain(added.status.member.sessionId)
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
+    expect(archived).toContain(originSessionFor(ctx.agentTeam, added.status.member))
     await expect(access(join(added.status.member.privateMemoryPath, 'notes', 'kept.md'))).resolves.toBeUndefined()
     expect(ctx.agentTeam.members().find(status => status.member.memberId === memberId)).toMatchObject({ availability: 'archived', presence: 'unavailable' })
 
@@ -342,7 +343,7 @@ describe('Agent Team Member lifecycle', () => {
 
     const retried = await ctx.agentTeam.archiveMember({ requestId: requestId('archive-retry'), memberId })
     expect(retried.member.state).toBe('archived')
-    expect(archived).toEqual([added.status.member.sessionId])
+    expect(archived).toEqual([originSessionFor(ctx.agentTeam, added.status.member)])
   })
 
   it('converges an archive interrupted after its commit during startup', async () => {
@@ -360,18 +361,18 @@ describe('Agent Team Member lifecycle', () => {
       .rejects.toThrow('workspace archive failed')
     expect(ctx.agentTeam.members().find(item => item.member.memberId === memberId)?.availability).toBe('archived')
     expect(archived).toEqual([])
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
 
     await teamFiber.dispose()
     await ctx.plugin(AgentTeam)
 
     // Startup finishes the owed hide half from the durable state alone and
     // never activates the archived Member as an enabled one.
-    expect(archived).toEqual([added.status.member.sessionId])
+    expect(archived).toEqual([originSessionFor(ctx.agentTeam, added.status.member)])
     const restored = ctx.agentTeam.members().find(item => item.member.memberId === memberId)
     expect(restored).toMatchObject({ availability: 'archived', presence: 'unavailable' })
-    expect(restored?.member.sessionId).toBe(added.status.member.sessionId)
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect((restored === undefined ? undefined : originSessionFor(ctx.agentTeam, restored.member))).toBe(originSessionFor(ctx.agentTeam, added.status.member))
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     expect(originExecutionFixture(ctx.agentTeam, memberId).read() !== undefined).toBe(false)
     await expect(access(join(added.status.member.privateMemoryPath, 'notes', 'kept.md'))).resolves.toBeUndefined()
     expect(ctx.agentTeam.view({ workspaceId }).members).toEqual([])
@@ -393,14 +394,14 @@ describe('Agent Team Member lifecycle', () => {
     await expect(ctx.agentTeam.archiveMember({ requestId: requestId('arch-dispose'), memberId }))
       .rejects.toThrow('agent disposal failed')
     expect(ctx.agentTeam.members().find(item => item.member.memberId === memberId)?.availability).toBe('archived')
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeDefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeDefined()
     expect(originExecutionFixture(ctx.agentTeam, memberId).read() !== undefined).toBe(true)
 
     await teamFiber.dispose()
     await ctx.plugin(AgentTeam)
 
-    expect(archived).toEqual([added.status.member.sessionId])
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(archived).toEqual([originSessionFor(ctx.agentTeam, added.status.member)])
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     expect(originExecutionFixture(ctx.agentTeam, memberId).read() !== undefined).toBe(false)
     await expect(access(join(added.status.member.privateMemoryPath, 'notes', 'kept.md'))).resolves.toBeUndefined()
     expect(ctx.agentTeam.members().filter(item => item.member.memberId === memberId)).toHaveLength(1)
@@ -421,16 +422,16 @@ describe('Agent Team Member lifecycle', () => {
     rmFault.match = ''
     expect(ctx.agentTeam.members().find(item => item.member.memberId === memberId)?.availability).toBe('inactive')
     // The Session half of the cleanup already ran; the memory half is owed.
-    expect(archived).toEqual([added.status.member.sessionId])
+    expect(archived).toEqual([originSessionFor(ctx.agentTeam, added.status.member)])
     await expect(access(join(memoryPath, 'notes', 'kept.md'))).resolves.toBeUndefined()
 
     await teamFiber.dispose()
     await ctx.plugin(AgentTeam)
 
     await expect(access(memoryPath)).rejects.toThrow()
-    expect(archived).toEqual([added.status.member.sessionId])
+    expect(archived).toEqual([originSessionFor(ctx.agentTeam, added.status.member)])
     expect(originExecutionFixture(ctx.agentTeam, memberId).read() !== undefined).toBe(false)
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
   })
 
@@ -454,7 +455,7 @@ describe('Agent Team Member lifecycle', () => {
     expect(ctx.agentTeam.members().find(item => item.member.memberId === removed.status.member.memberId)?.availability).toBe('inactive')
     expect(ctx.agentTeam.members().find(item => item.member.memberId === keeper.status.member.memberId)?.availability).toBe('active')
     await expect(access(removed.status.member.privateMemoryPath)).resolves.toBeUndefined()
-    expect(archived).toEqual([removed.status.member.sessionId])
+    expect(archived).toEqual([originSessionFor(ctx.agentTeam, removed.status.member)])
 
     // The fault clears like the failed call it stands for; the next startup
     // finishes what is still owed.
@@ -462,7 +463,7 @@ describe('Agent Team Member lifecycle', () => {
     await boot.dispose()
     await ctx.plugin(AgentTeam)
     await expect(access(removed.status.member.privateMemoryPath)).rejects.toThrow()
-    expect(archived).toEqual([removed.status.member.sessionId])
+    expect(archived).toEqual([originSessionFor(ctx.agentTeam, removed.status.member)])
     expect(ctx.agentTeam.members().find(item => item.member.memberId === keeper.status.member.memberId)?.availability).toBe('active')
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
   })
@@ -484,7 +485,7 @@ describe('Agent Team Member lifecycle', () => {
     const retried = await ctx.agentTeam.suspendMember({ requestId: requestId('susp-boot'), memberId })
     expect(retried.status.availability).toBe('suspended')
     expect(originExecutionFixture(ctx.agentTeam, memberId).read() !== undefined).toBe(false)
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     // Suspended keeps the Session: nothing archives it, memory stays.
     expect(archived).toEqual([])
     await expect(access(join(added.status.member.privateMemoryPath, 'notes', 'kept.md'))).resolves.toBeUndefined()
@@ -494,8 +495,8 @@ describe('Agent Team Member lifecycle', () => {
 
     const restored = ctx.agentTeam.members().find(item => item.member.memberId === memberId)
     expect(restored).toMatchObject({ availability: 'suspended', presence: 'unavailable' })
-    expect(restored?.member.sessionId).toBe(added.status.member.sessionId)
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect((restored === undefined ? undefined : originSessionFor(ctx.agentTeam, restored.member))).toBe(originSessionFor(ctx.agentTeam, added.status.member))
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     expect(originExecutionFixture(ctx.agentTeam, memberId).read() !== undefined).toBe(false)
     expect(archived).toEqual([])
     await expect(access(join(added.status.member.privateMemoryPath, 'notes', 'kept.md'))).resolves.toBeUndefined()
@@ -518,7 +519,7 @@ describe('Agent Team Member lifecycle', () => {
     const recovered = await ctx.agentTeam.recoverMember({ requestId: requestId('susp-recover-recover'), workspaceId, memberId })
     expect(recovered.status.availability).toBe('suspended')
     expect(originExecutionFixture(ctx.agentTeam, memberId).read() !== undefined).toBe(false)
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     expect(archived).toEqual([])
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
   })
@@ -539,7 +540,7 @@ describe('Agent Team Member lifecycle', () => {
     expect(scaffold).toContain('## Notes index')
     expect(scaffold).toContain('the bundled `member-memory-manager` skill')
     await expect(access(join(added.status.member.privateMemoryPath, 'notes'))).resolves.toBeUndefined()
-    const live = ctx.agents.get(added.status.member.sessionId)
+    const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))
     expect(live?.session.header.cwd).toBe(checkout)
     expect(live?.session.ownEvents()).toContainEqual(expect.objectContaining({ type: 'sandbox/mode', data: { mode: 'danger-full-access' } }))
     expect(ctx.agentTeam.memberForAgent(live!)).toEqual(added.status.member)
@@ -549,16 +550,16 @@ describe('Agent Team Member lifecycle', () => {
 
     const suspended = await ctx.agentTeam.suspendMember({ requestId: requestId('suspend'), memberId: added.status.member.memberId })
     expect(suspended.status.availability).toBe('suspended')
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     const resumed = await ctx.agentTeam.resumeMember({ requestId: requestId('resume'), memberId: added.status.member.memberId })
     expect(resumed.status.availability).toBe('active')
-    expect(resumed.status.member.sessionId).toBe(added.status.member.sessionId)
-    const resumedLive = ctx.agents.get(added.status.member.sessionId)
+    expect(originSessionFor(ctx.agentTeam, resumed.status.member)).toBe(originSessionFor(ctx.agentTeam, added.status.member))
+    const resumedLive = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))
     expect(sessionTitle?.get(resumedLive!.session)).toMatchObject({ title: 'builder', source: { kind: 'user' } })
 
     const removed = await ctx.agentTeam.removeMember({ requestId: requestId('remove'), memberId: added.status.member.memberId })
     expect(removed.member.state).toBe('inactive')
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
     await expect(access(added.status.member.privateMemoryPath)).rejects.toThrow()
   })
 
@@ -566,7 +567,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId, presets } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [] })
     expect(added.status.presence).toBe('available')
-    const live = ctx.agents.get(added.status.member.sessionId)!
+    const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     expect(ctx.agentPresets.serviceFor(live, 'compaction')).toBeDefined()
 
     // Arm the orphan seam: this agent now resolves no preset composition,
@@ -579,7 +580,7 @@ describe('Agent Team Member lifecycle', () => {
 
     const recovered = await ctx.agentTeam.recoverMember({ requestId: requestId('recover'), workspaceId, memberId: added.status.member.memberId })
     expect(recovered.status.presence).toBe('available')
-    const rebuilt = ctx.agents.get(added.status.member.sessionId)!
+    const rebuilt = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     expect(rebuilt).not.toBe(live)
     expect(ctx.agentPresets.serviceFor(rebuilt, 'compaction')).toBeDefined()
     expect(ctx.tools.schemas(rebuilt).length).toBeGreaterThan(0)
@@ -588,7 +589,7 @@ describe('Agent Team Member lifecycle', () => {
   it('holds the retired generation\u2019s guard until its Agent is disposed', async () => {
     const { ctx, workspaceId, presets } = await realHarnessFastRelease()
     const added = await ctx.agentTeam.addMember({ requestId: requestId('hold-add'), workspaceId, handle: 'holder', description: '', presetId: 'team-member', projectRefs: [] })
-    const stale = ctx.agents.get(added.status.member.sessionId)!
+    const stale = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const member = ctx.agentTeam.members().find(row => row.member.memberId === added.status.member.memberId)!.member
     const key = { memberId: member.memberId, workspaceId }
     const runtime = ctx.agentTeam['memberRuntime'] as unknown as {
@@ -627,7 +628,7 @@ describe('Agent Team Member lifecycle', () => {
       disposeForeign()
     }
     // After the release the retired generation is gone and its successor actually serves a legal tool.
-    const successor = ctx.agents.get(added.status.member.sessionId)
+    const successor = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))
     expect(successor, 'the rebuilt generation is live under the Member\u2019s Session').toBeDefined()
     expect(successor, 'the retired Agent is replaced by the rebuilt one').not.toBe(stale)
     const legal = await ctx.tools.execute({ signal: new AbortController().signal, agent: successor!, name: 'team_inbox', arguments: {}, callId: ToolCallId('held-2') })
@@ -647,7 +648,7 @@ describe('Agent Team Member lifecycle', () => {
     const memberId = added.status.member.memberId
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('restart-send'), workspaceId, projectRef: project.project.projectRef, body: '@builder go' })
     expect(started.kind).toBe('committed')
-    await ctx.agents.get(added.status.member.sessionId)!.whenIdle()
+    await ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!.whenIdle()
     const before = ctx.agentTeam.members().find(status => status.member.memberId === memberId)
     expect(before?.presence).toBe('error')
     expect(before?.diagnostic?.detail).toContain('401')
@@ -666,7 +667,7 @@ describe('Agent Team Member lifecycle', () => {
     expect(booting?.presence).toBe('error')
     expect(booting?.diagnostic).toMatchObject({ class: 'route-admission-paused' })
     expect(booting?.diagnostic?.detail).toContain('gateway answered 401')
-    const agent = ctx.agents.get(booting!.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, booting!.member))!
     await agent.whenIdle()
     // No normal ran after the restart over the unresolved failure: the request
     // count is exactly what the pre-restart turn left.
@@ -683,7 +684,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('pre-turn-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('pre-turn-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const discarded: string[] = []
     ctx.on('agent/inbox/discarded', ({ message }) => { discarded.push(message.id) })
     // Park every Team wake instead of letting an idle Agent run and claim it:
@@ -710,7 +711,7 @@ describe('Agent Team Member lifecycle', () => {
 
     const failed = ctx.agentTeam.members().find(status => status.member.memberId === added.status.member.memberId)!
     expect(failed).toMatchObject({ presence: 'error', diagnostic: {
-      class: 'runtime', source: 'agent/inbox/discarded', sessionId: added.status.member.sessionId,
+      class: 'runtime', source: 'agent/inbox/discarded', sessionId: originSessionFor(ctx.agentTeam, added.status.member),
     } })
     expect(failed.diagnostic?.occurredAt).toEqual(expect.any(String))
     steer.mockRestore()
@@ -724,13 +725,13 @@ describe('Agent Team Member lifecycle', () => {
     expect(added.status.presence).toBe('unavailable')
     expect(added.status.diagnostic).toMatchObject({ class: 'preset-composition' })
     expect(added.status.diagnostic?.detail).toContain('failed to load')
-    expect(ctx.agents.get(added.status.member.sessionId)).toBeUndefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))).toBeUndefined()
 
     presets.failingMount = false
     const restarted = await ctx.agentTeam.recoverMember({ requestId: requestId('restart'), workspaceId, memberId: added.status.member.memberId })
     expect(restarted.status.availability).toBe('active')
-    expect(restarted.status.member.sessionId).toBe(added.status.member.sessionId)
-    const live = ctx.agents.get(restarted.status.member.sessionId)!
+    expect(originSessionFor(ctx.agentTeam, restarted.status.member)).toBe(originSessionFor(ctx.agentTeam, added.status.member))
+    const live = ctx.agents.get(originSessionFor(ctx.agentTeam, restarted.status.member))!
     expect(ctx.tools.schemas(live).length).toBeGreaterThan(0)
     // Restart is runtime-only: the durable ledger stays replay-consistent.
     expect(() => ctx.agentTeam.validateLedger()).not.toThrow()
@@ -849,7 +850,7 @@ describe('Agent Team Member lifecycle', () => {
     presets.failingMount = false
     const restarted = await ctx.agentTeam.recoverMember({ requestId: requestId('r5-journey-restart'), workspaceId, memberId: added.status.member.memberId })
     expect(restarted.status.availability).toBe('active')
-    const agent = ctx.agents.get(restarted.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, restarted.status.member))!
 
     // The restarted Agent answers the same contract a fresh one does: a tool
     // registered on its own scope after setup is rejected by the Member's guard
@@ -890,7 +891,7 @@ describe('Agent Team Member lifecycle', () => {
     ctx.sessionPersistence.list = async () => { throw persistenceRaceError() }
     const resumed = await ctx.agentTeam.resumeMember({ requestId: requestId('resume-resume'), memberId })
     expect(resumed.status.availability, JSON.stringify(resumed.status)).toBe('active')
-    expect(ctx.agents.get(resumed.status.member.sessionId)).toBeDefined()
+    expect(ctx.agents.get(originSessionFor(ctx.agentTeam, resumed.status.member))).toBeDefined()
   })
 
   it('retries a transient persistence walk failure while restarting a Member', async () => {
@@ -932,7 +933,7 @@ describe('Agent Team Member lifecycle', () => {
     await teamFiber.dispose()
     await ctx.plugin(AgentTeam)
     expect(ctx.agentTeam.status().agentMemberCount).toBe(1)
-    const agent = ctx.agents.get(bare.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, bare.status.member))!
     expect(agent).toBeDefined()
 
     // A message to an empty Project commits with an empty notification set.
@@ -965,7 +966,7 @@ describe('Agent Team Member lifecycle', () => {
     const project = await ctx.agentTeam.createProject({ requestId: requestId('protocol-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('protocol-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const reviewer = await ctx.agentTeam.addMember({ requestId: requestId('protocol-reviewer'), workspaceId, handle: 'reviewer', description: 'Reviews changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     let callNumber = 0
     const call = async (name: string, args: unknown) => {
       const result = await ctx.tools.execute({ signal: new AbortController().signal, callId: ToolCallId(`team-protocol-${++callNumber}`), name, arguments: args, agent })
@@ -1010,7 +1011,7 @@ describe('Agent Team Member lifecycle', () => {
     expect(taskless.subject).toBe('Agent-led taskless discussion')
     expect(JSON.stringify(threadDirectory.threads)).not.toContain('One follow-up reply')
     // A second Member who joined after both Threads started sees them too.
-    const lateJoinerAgent = ctx.agents.get(reviewer.status.member.sessionId)!
+    const lateJoinerAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, reviewer.status.member))!
     const lateJoinerView = await ctx.tools.execute({ signal: new AbortController().signal, callId: ToolCallId(`team-protocol-${++callNumber}`), name: 'team_view', arguments: {}, agent: lateJoinerAgent }).then(result => {
       expect(result.isError).toBe(false)
       return result.value as Record<string, any>
@@ -1056,7 +1057,7 @@ describe('Agent Team Member lifecycle', () => {
       body: 'Agent-led task for @reviewer' })
     expect(enrolled).toMatchObject({ kind: 'committed', threadRef: expect.any(String) })
     const enrolledThreadRef = (enrolled as { threadRef: string }).threadRef
-    const reviewerAgent = ctx.agents.get(reviewer.status.member.sessionId)!
+    const reviewerAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, reviewer.status.member))!
     const reviewerInbox = ctx.agentTeam.inboxForAgent(reviewerAgent, { workspaceId })
     expect(reviewerInbox).toMatchObject({ totalDirectCount: 1,
       items: [expect.objectContaining({ thread: expect.objectContaining({ threadRef: enrolledThreadRef }), directCount: 1 })] })
@@ -1147,8 +1148,8 @@ describe('Agent Team Member lifecycle', () => {
     const project = await ctx.agentTeam.createProject({ requestId: requestId('dm-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('dm-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const reviewer = await ctx.agentTeam.addMember({ requestId: requestId('dm-reviewer'), workspaceId, handle: 'reviewer', description: 'Reviews changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const sender = ctx.agents.get(builder.status.member.sessionId)!
-    const recipient = ctx.agents.get(reviewer.status.member.sessionId)!
+    const sender = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
+    const recipient = ctx.agents.get(originSessionFor(ctx.agentTeam, reviewer.status.member))!
     let callNumber = 0
     const call = async (name: string, args: unknown) => {
       const result = await ctx.tools.execute({ signal: new AbortController().signal, callId: ToolCallId(`team-dm-${++callNumber}`), name, arguments: args, agent: sender })
@@ -1252,7 +1253,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('clock-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('clock-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('clock-start'), workspaceId, projectRef: project.project.projectRef,
       body: '@builder Drive the clock' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
@@ -1298,7 +1299,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('loop-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('loop-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('loop-start'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate the rejection flow' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('loop-follow'), workspaceId,
@@ -1334,7 +1335,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('safe-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('safe-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('safe-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate safe delivery' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('safe-follow'), workspaceId, taskRef: started.task!.taskRef, action: 'follow' })
@@ -1372,7 +1373,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('top-level-wake-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('top-level-wake-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const committed = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('top-level-wake'), workspaceId, projectRef: project.project.projectRef,
       body: '@builder Please investigate the top-level wake path' })
     expect(committed.kind).toBe('committed')
@@ -1401,11 +1402,11 @@ describe('Agent Team Member lifecycle', () => {
     const project = await ctx.agentTeam.createProject({ requestId: requestId('peer-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const starter = await ctx.agentTeam.addMember({ requestId: requestId('peer-starter'), workspaceId, handle: 'starter', description: 'Starts work', presetId: 'team-member', projectRefs: [project.project.projectRef] })
     const peer = await ctx.agentTeam.addMember({ requestId: requestId('peer-peer'), workspaceId, handle: 'peer', description: 'Peers in', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const starterAgent = ctx.agents.get(starter.status.member.sessionId)!
+    const starterAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, starter.status.member))!
     adapter.enqueue(textResponse('Noted my new ownership.'))
     await ctx.agentTeam.addProjectOwner({ requestId: requestId('peer-owner'), workspaceId, projectRef: project.project.projectRef, memberId: starter.status.member.memberId })
     await starterAgent.whenIdle()
-    const peerAgent = ctx.agents.get(peer.status.member.sessionId)!
+    const peerAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, peer.status.member))!
     let callNumber = 0
     const call = async (name: string, args: unknown) => {
       const result = await ctx.tools.execute({ signal: new AbortController().signal,
@@ -1441,7 +1442,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('reply-window-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('reply-window-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const anchor = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('reply-window-anchor'), workspaceId,
       projectRef: project.project.projectRef, body: 'Please investigate the anchored path' })
     if (anchor.kind !== 'committed') throw new Error('expected committed anchor')
@@ -1489,7 +1490,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('replies-to-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('replies-to-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     // The anchor mentions nobody, so the only wake below is the reply's.
     const anchor = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('replies-to-anchor'), workspaceId,
       projectRef: project.project.projectRef, body: 'Please investigate the anchored path' })
@@ -1521,7 +1522,7 @@ describe('Agent Team Member lifecycle', () => {
       name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('bounded-builder'), workspaceId, handle: 'builder',
       description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Continue current checkout work.' }], source: { kind: 'user' } }))
     await adapter.started.promise
 
@@ -1554,7 +1555,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('task-update-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('task-update-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('task-update-start'), workspaceId,
       projectRef: project.project.projectRef, body: 'Prepare a close notification test' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
@@ -1590,7 +1591,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('wake-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('wake-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('wake-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate the wake path' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('wake-follow'), workspaceId, taskRef: started.task!.taskRef, action: 'follow' })
@@ -1616,7 +1617,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('resume-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('resume-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('resume-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate resume recovery' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('resume-follow'), workspaceId, taskRef: started.task!.taskRef, action: 'follow' })
@@ -1627,7 +1628,7 @@ describe('Agent Team Member lifecycle', () => {
 
     adapter.enqueue(textResponse('I will inspect recovered Inbox work.'))
     await ctx.agentTeam.resumeMember({ requestId: requestId('resume-enable'), memberId: builder.status.member.memberId })
-    const resumed = ctx.agents.get(builder.status.member.sessionId)!
+    const resumed = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     await resumed.whenIdle()
     expect(adapter.requests).toHaveLength(1)
     const request = JSON.stringify(adapter.requests[0]!.messages)
@@ -1642,7 +1643,7 @@ describe('Agent Team Member lifecycle', () => {
       const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const project = await ctx.agentTeam.createProject({ requestId: requestId('automatic-recovery-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('automatic-recovery-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-      const agent = ctx.agents.get(builder.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
       const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('automatic-recovery-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate automatic recovery' })
       if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('automatic-recovery-follow'), workspaceId, taskRef: started.task!.taskRef, action: 'follow' })
@@ -1675,7 +1676,7 @@ describe('Agent Team Member lifecycle', () => {
       const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('recovery-trace-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
       const memberId = builder.status.member.memberId
-      const sessionId = builder.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, builder.status.member)
       const agent = ctx.agents.get(sessionId)!
       await agent.whenIdle()
       const info = vi.spyOn(ctx.logger, 'info')
@@ -1726,7 +1727,7 @@ describe('Agent Team Member lifecycle', () => {
       const adapter = new ScriptedAdapter()
       const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('suspend-recovery-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
-      const agent = ctx.agents.get(builder.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
 
       ctx.emit('agent/error', { agent, turn: 1, step: 1, error: new Error('fetch failed') })
       await ctx.agentTeam.suspendMember({ requestId: requestId('suspend-recovery'), memberId: builder.status.member.memberId })
@@ -1744,7 +1745,7 @@ describe('Agent Team Member lifecycle', () => {
       const adapter = new ScriptedAdapter()
       const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('structured-transport-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
-      const agent = ctx.agents.get(builder.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
 
       ctx.emit('agent/error', { agent, turn: 1, step: 1, error: new LlmError('DeepSeek Messages transport failed', 'TRANSPORT') })
       adapter.enqueue(textResponse('Continuing after the transport failure.'))
@@ -1765,7 +1766,7 @@ describe('Agent Team Member lifecycle', () => {
       const adapter = new ScriptedAdapter()
       const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('structured-terminal-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
-      const agent = ctx.agents.get(builder.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
 
       ctx.emit('agent/error', { agent, turn: 1, step: 1, error: new LlmError('upstream answered 429 while settling quota', 'QUOTA', { status: 402 }) })
       adapter.enqueue(textResponse('Never reached.'))
@@ -1787,7 +1788,7 @@ describe('Agent Team Member lifecycle', () => {
       const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
       const project = await ctx.agentTeam.createProject({ requestId: requestId('manual-recovery-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('manual-recovery-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-      const agent = ctx.agents.get(builder.status.member.sessionId)!
+      const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
       const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('manual-recovery-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate manual recovery' })
       if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
       await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('manual-recovery-follow'), workspaceId, taskRef: started.task!.taskRef, action: 'follow' })
@@ -1807,7 +1808,7 @@ describe('Agent Team Member lifecycle', () => {
       const steered = info.mock.calls.map(args => String(args[0])).find(line => line.includes('operator recovery continuation steered'))
       expect(steered).toBeDefined()
       expect(steered).toContain(`memberId '${builder.status.member.memberId}'`)
-      expect(steered).toContain(`session '${builder.status.member.sessionId}'`)
+      expect(steered).toContain(`session '${originSessionFor(ctx.agentTeam, builder.status.member)}'`)
       // N09: the continuation carries the recovery instruction alone; the
       // durable facts rederive through the bounded per-lane delivery.
       expect(steered).toContain('the durable Inbox rederives through the bounded per-lane delivery')
@@ -1836,7 +1837,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('error-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('error-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('error-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate error recovery' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('error-follow'), workspaceId, taskRef: started.task!.taskRef, action: 'follow' })
@@ -1859,7 +1860,7 @@ describe('Agent Team Member lifecycle', () => {
     const { ctx, workspaceId, teamFiber } = await realHarnessFastRelease(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId('remount-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
     const builder = await ctx.agentTeam.addMember({ requestId: requestId('remount-builder'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(builder.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('remount-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate remount recovery' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
     await ctx.agentTeam.changeAttentionForAgent(agent, { requestId: requestId('remount-follow'), workspaceId, taskRef: started.task!.taskRef, action: 'follow' })
@@ -1873,7 +1874,7 @@ describe('Agent Team Member lifecycle', () => {
     const info = vi.spyOn(ctx.logger, 'info')
     await teamFiber.dispose()
     await ctx.plugin(AgentTeam)
-    const restored = ctx.agents.get(builder.status.member.sessionId)!
+    const restored = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
     await restored.whenIdle()
     const lastRequest = JSON.stringify(adapter.requests.at(-1)!.messages)
     expect(lastRequest).toContain('Team Inbox has unread work')
@@ -1884,7 +1885,7 @@ describe('Agent Team Member lifecycle', () => {
     const queued = info.mock.calls.map(args => String(args[0])).find(line => line.includes('Team Inbox notice queued'))
     expect(queued).toBeDefined()
     expect(queued).toContain(`memberId '${builder.status.member.memberId}'`)
-    expect(queued).toContain(`session '${builder.status.member.sessionId}'`)
+    expect(queued).toContain(`session '${originSessionFor(ctx.agentTeam, builder.status.member)}'`)
     expect(queued).toContain('cause Member activation')
     expect(queued).toContain('not yet read by the model')
     info.mockRestore()
@@ -1912,7 +1913,7 @@ describe('Agent Team Member lifecycle', () => {
       description: 'Builds the implementation', presetId: 'team-member', projectRefs: [],
       model: { provider: 'mock', model: 'initial-model' },
     })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     // Moderate seed turns build history past the retained tail while leaving
     // a tool-paired range the restart's forced migration can summarize (one
     // giant message's single node consumes the whole tail and leaves no
@@ -1938,7 +1939,7 @@ describe('Agent Team Member lifecycle', () => {
     await ctx.plugin(AgentTeam)
     await ctx.agentTeam.resumeMember({ requestId: requestId('persisted-model-resume'), memberId: added.status.member.memberId })
     const resumed = await waitFor(() => {
-      const restarted = ctx.agents.get(added.status.member.sessionId)
+      const restarted = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))
       return restarted !== undefined && restarted.status === 'idle' ? restarted : undefined
     })
     // The resumed Session's durable header carries the creation-time route, so
@@ -1949,7 +1950,7 @@ describe('Agent Team Member lifecycle', () => {
     resumed.followup(createUserMessage({ content: [{ type: 'text', text: 'Wake after the restart.' }], source: { kind: 'user' } }))
     await vi.waitFor(() => {
       if (!adapter.requests.some(request => request.purpose === 'compaction')) throw new Error('migration summary not sent yet')
-      const restarted = ctx.agents.get(added.status.member.sessionId)
+      const restarted = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))
       if (restarted === undefined || restarted.status !== 'idle') throw new Error('migration turn not settled')
       return restarted
     }, { timeout: 20_000 })
@@ -1962,7 +1963,7 @@ describe('Agent Team Member lifecycle', () => {
       const purposes = adapter.requests.filter(request => request.purpose !== 'compaction')
       const last = purposes.at(-1)
       if (last === undefined || last.model !== 'switched-model') throw new Error('switched normal not sent yet')
-      const restarted = ctx.agents.get(added.status.member.sessionId)
+      const restarted = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))
       if (restarted === undefined || restarted.status !== 'idle') throw new Error('switched turn not settled')
       return restarted
     }, { timeout: 20_000 })
@@ -1994,7 +1995,7 @@ describe('Agent Team Member lifecycle', () => {
       description: 'Builds the implementation', presetId: 'team-member',
       projectRefs: [project.project.projectRef], model: { provider: 'mock', model: 'pinned-model' },
     })
-    const liveAgent = () => ctx.agents.get(added.status.member.sessionId)!
+    const liveAgent = () => ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     // Creation activates with the pinned selection instead of the Host default.
     expect(added.status.member.model).toEqual({ provider: 'mock', model: 'pinned-model' })
     expect(lastActivationOptions()).toMatchObject({ provider: 'mock', model: 'pinned-model' })
@@ -2009,7 +2010,7 @@ describe('Agent Team Member lifecycle', () => {
       model: { provider: 'mock', model: 'switched-model' },
     })
     expect(edited.status.availability).toBe('active')
-    expect(edited.status.member.sessionId).toBe(added.status.member.sessionId)
+    expect(originSessionFor(ctx.agentTeam, edited.status.member)).toBe(originSessionFor(ctx.agentTeam, added.status.member))
     expect(liveAgent()).toBe(liveBeforeEdit)
     expect(createSpy).not.toHaveBeenCalled()
     expect(resumeSpy).not.toHaveBeenCalled()

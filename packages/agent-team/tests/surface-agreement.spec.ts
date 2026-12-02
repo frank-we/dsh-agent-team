@@ -66,8 +66,8 @@ async function addLiveMember(ctx: Context, projectRef: AgentTeamProjectRef): Pro
   await ctx.agentTeam['ledger']!.addMember({
     requestId: requestId(`ledger-member-${memberId}`), workspaceId: alpha, handle, description: 'Reads work', presetId: 'team-member',
     projectRefs: [projectRef], actor: agentTeamHumanActor(),
-    member: { memberId, sessionId: SessionId('session:agreement'), workspaceId: alpha, handle, description: 'Reads work',
-      presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' as const },
+    member: { memberId, workspaceId: alpha, handle, description: 'Reads work',
+      presetId: 'team-member', privateMemoryPath: '/tmp/reader', state: 'enabled' as const }, sessionId: SessionId('session:agreement'),
   })
   // A real activation adopts this Member's origin Binding before the handle
   // exists, and the execution qualification reads that record alone: a fixture

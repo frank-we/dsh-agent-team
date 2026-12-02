@@ -26,7 +26,7 @@ async function bootOwner(options: { readonly fork: boolean; readonly label: stri
     handle: options.label, description: '', presetId: 'team-member', projectRefs: [] })
   const memberId = added.status.member.memberId
   const ledger = team['ledger']!
-  const canonical = ledger.getMember(memberId)!.sessionId
+  const canonical = ledger.storedSessionOf(memberId)
   const target = SessionId(`session:${options.label}-target`)
   if (options.fork) {
     const binding = ledger.executionBindingOf(memberId, harness.workspaceId)!
@@ -96,7 +96,7 @@ describe('Member tool execution owner', () => {
     const { adapter, team, owner, memberId, ledger, canonical, target, agent, optionalTools } = await bootOwner({ fork: true, label: 'owner-fork' })
     expect(agent.session.id).toBe(target)
     // The durable compatibility field is untouched by the replacement.
-    expect(ledger.getMember(memberId)!.sessionId).toBe(canonical)
+    expect(ledger.storedSessionOf(memberId)).toBe(canonical)
     const read = await owner.read(memberId)
     const todo = selectable(read, 'todo_write')
     const boot = countMaintenance(agent)
@@ -120,7 +120,7 @@ describe('Member tool execution owner', () => {
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'deterministic ordinary followup' }], source: { kind: 'user' } }))
       await agent.whenIdle()
       expect(adapter.requests.at(-1)?.tools?.some(tool => tool.name === 'todo_write')).toBe(true)
-      expect(ledger.getMember(memberId)!.sessionId).toBe(canonical)
+      expect(ledger.storedSessionOf(memberId)).toBe(canonical)
     } finally {
       boot.release()
       boot.restore()

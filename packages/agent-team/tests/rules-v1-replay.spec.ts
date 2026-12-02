@@ -8,7 +8,8 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
 import { AgentTeamLedger, agentTeamHumanActor, AGENT_TEAM_HUMAN_MEMBER_ID } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
-import type { AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamProjectRef, AgentTeamRequestId, AgentTeamThreadRef, AgentTeamThreadRepliedOperation } from '../src/types.ts'
+import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamMemberId, AgentTeamOperation, AgentTeamOperationId, AgentTeamProjectRef, AgentTeamRequestId, AgentTeamThreadRef, AgentTeamThreadRepliedOperation } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 import { rulesV1Ledger } from './fixtures/rules-v1-ledger.ts'
 
 const alpha = WorkspaceId('workspace:alpha')
@@ -80,9 +81,9 @@ const threadRefs = [rulesV1Ledger.task.threadRef, rulesV1Ledger.discussion.threa
 describe('replaying a rules version 1 ledger', () => {
   it('adopts version 2 after the old records and keeps what each Member was following and saw', async () => {
     const { pool, v1, adopt } = await openBoth()
-    const bystander: AgentTeamAgentMember = { memberId: 'member:bystander' as AgentTeamMemberId, sessionId: SessionId('session:bystander'), workspaceId: alpha,
-      handle: 'bystander', description: 'Test Agent', presetId: 'team-member', privateMemoryPath: '/tmp/bystander', state: 'enabled' }
-    await v1.addMember({ requestId: requestId('bystander'), actor: human, member: bystander, handle: 'bystander', description: 'Test Agent', presetId: 'team-member', workspaceId: alpha, projectRefs: [] })
+    const bystander: StoredAgentTeamMember = storedMember({ memberId: 'member:bystander' as AgentTeamMemberId, workspaceId: alpha,
+      handle: 'bystander', description: 'Test Agent', presetId: 'team-member', privateMemoryPath: '/tmp/bystander', state: 'enabled' }, SessionId('session:bystander'))
+    await v1.addMember({ requestId: requestId('bystander'), actor: human, member: bystander, sessionId: bystander.sessionId, handle: 'bystander', description: 'Test Agent', presetId: 'team-member', workspaceId: alpha, projectRefs: [] })
     const before = Object.fromEntries(handles.map(handle => [handle, standing(v1, handle, threadRefs)]))
 
     const v2 = await adopt()

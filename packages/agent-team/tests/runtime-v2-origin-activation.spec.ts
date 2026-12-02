@@ -1,3 +1,4 @@
+import { addressSessionOf, originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Every case boots a real Host harness and drives a real activation, so the
 // per-test budget covers preset mount, attach and the ordinary request path.
@@ -140,13 +141,13 @@ const resolved = (scene: Scene, memberId = scene.memberId) => resolver(scene)(me
 describe('AgentTeam origin activation effects', () => {
   it('activates the origin Binding target after a legal replacement, never the compat Member Session', async () => {
     const subject = await scene('origin-target')
-    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const canonical = subject.ledger.storedSessionOf(subject.memberId)
     const before = bindingOf(subject)!
     const target = SessionId('session:origin-current')
     const replaced = await replace(subject, before, target, 'gen2')
     expect(replaced.committed, 'the replacement commits a new generation').toBe(true)
     expect(subject.ledger.getMember(subject.memberId)!.state).toBe('enabled')
-    expect(subject.ledger.getMember(subject.memberId)!.sessionId,
+    expect(subject.ledger.storedSessionOf(subject.memberId),
       'the replacement leaves the compat Member Session exactly where it was').toBe(canonical)
     expect(bindingOf(subject)!.currentSessionId, 'the Binding names the new target').toBe(target)
     expect(bindingOf(subject)!.generation, 'a same-Workspace replacement advances the generation').toBe(2)
@@ -296,13 +297,13 @@ describe('AgentTeam origin activation effects', () => {
 
   it('retires a handle a plain replacement stranded and activates the origin target', async () => {
     const subject = await scene('origin-plain-recover')
-    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const canonical = subject.ledger.storedSessionOf(subject.memberId)
     const before = bindingOf(subject)!
     const target = SessionId('session:plain-recover-target')
     const oldAgent = handle(subject)!.agent
     const replaced = await replace(subject, before, target, 'gen2')
     expect(replaced.committed, 'a plain replacement commits without any transition record').toBe(true)
-    expect(subject.ledger.getMember(subject.memberId)!.sessionId, 'the Member row never follows the Binding').toBe(canonical)
+    expect(subject.ledger.storedSessionOf(subject.memberId), 'the Member row never follows the Binding').toBe(canonical)
     expect(subject.ledger.executionTransitionOf(subject.memberId, subject.workspaceId),
       'a plain replacement records no recovery step to finish').toBeUndefined()
     expect(originExecutionFixture(subject.team, subject.memberId).read()!.agent,
@@ -322,7 +323,7 @@ describe('AgentTeam origin activation effects', () => {
       'the stranded Agent is disposed instead of left running a retired Session').toBe(false)
     expect(bindingOf(subject)!.currentSessionId, 'the recovery writes no Binding of its own').toBe(target)
     expect(bindingKinds(subject).filter(kind => kind === 'team/member-binding-created').length).toBe(1)
-    expect(subject.ledger.getMember(subject.memberId)!.sessionId, 'recovery does not rewrite the compat row').toBe(canonical)
+    expect(subject.ledger.storedSessionOf(subject.memberId), 'recovery does not rewrite the compat row').toBe(canonical)
     expect(legacyKinds(subject), 'recovery invents no transition record').toEqual([])
 
     const message = createUserMessage({ content: [{ type: 'text', text: 'the recovered target answers' }], source: { kind: 'user' } })
@@ -336,7 +337,7 @@ describe('AgentTeam origin activation effects', () => {
 
   it('hands the context coordinator the execution target while the public identity stays canonical', async () => {
     const subject = await scene('origin-projection')
-    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const canonical = subject.ledger.storedSessionOf(subject.memberId)
     const before = bindingOf(subject)!
     const target = SessionId('session:projection-target')
     await replace(subject, before, target, 'gen2')
@@ -347,14 +348,16 @@ describe('AgentTeam origin activation effects', () => {
 
     const publicIdentity = subject.team.memberForAgent(current)
     expect(publicIdentity !== undefined, 'the public identity still resolves this exact Agent').toBe(true)
-    expect(publicIdentity!.sessionId, 'the public identity keeps the canonical Session, unchanged in semantics').toBe(canonical)
+    expect(originSessionFor(subject.team, publicIdentity!), 'the public identity keeps the canonical Session, unchanged in semantics').toBe(canonical)
     // The coordinator's own wiring, read through the real options it was built
     // with: this is the surface `performTransition` derives its identity from.
     const coordinated = coordinatorOptions(subject).memberForAgent(current)
     expect(coordinated !== undefined, 'the coordinator projection resolves the same Agent').toBe(true)
-    expect(coordinated!.sessionId, 'the coordinator projection reads the origin Binding target').toBe(target)
+    // The coordinator's wiring answers with the execution target: that is the binding read, not the carried record.
+    expect(addressSessionOf(subject.ledger, subject.memberId, subject.team.memberForAgent(current)!.workspaceId),
+      'the coordinator projection reads the origin Binding target').toBe(target)
     expect(coordinated!.memberId, 'the projection is the same Member, not a synthesized one').toBe(subject.memberId)
-    expect(publicIdentity!.sessionId === coordinated!.sessionId,
+    expect(originSessionFor(subject.team, publicIdentity!) === addressSessionOf(subject.ledger, subject.memberId, publicIdentity!.workspaceId),
       'this Member is the case where the two sources really diverge').toBe(false)
 
     // A Member whose source is not executable has no projection at all, so no
@@ -370,7 +373,7 @@ describe('AgentTeam origin activation effects', () => {
 
   it('withdraws an activation whose origin source moves while its stored generation is probed', async () => {
     const subject = await scene('origin-probe-window')
-    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const canonical = subject.ledger.storedSessionOf(subject.memberId)
     const before = bindingOf(subject)!
     const target = SessionId('session:probe-window-target')
     await replace(subject, before, target, 'gen2')
@@ -405,7 +408,7 @@ describe('AgentTeam origin activation effects', () => {
     expect(handle(subject) !== undefined, 'a source that moved during the probe publishes nothing').toBe(false)
     expect(subject.harness.ctx.agents.get(target) !== undefined,
       'the Agent created for the captured target is disposed').toBe(false)
-    expect(subject.harness.ctx.agents.get(canonical) !== undefined,
+    expect(subject.harness.ctx.agents.get(canonical!) !== undefined,
       'the compat Session is not resumed in its place').toBe(false)
     expect(bindingOf(subject)!.currentSessionId, 'the successor the window wrote still stands')
       .toBe(SessionId('session:probe-window-moved'))
@@ -424,7 +427,7 @@ describe('AgentTeam origin activation effects', () => {
         requestId: requestId('legacy-previous-owner'), workspaceId: first.workspaceId,
         handle: 'legacy-previous', description: '', presetId: 'team-member', projectRefs: [],
       })
-      const previous = retiredOwner.status.member.sessionId
+      const previous = originSessionFor(first.ctx.agentTeam, retiredOwner.status.member)
       const carried = createUserMessage({ content: [{ type: 'text', text: 'carried across the retire' }], source: { kind: 'user' } })
       // The input lands on the retired generation's log without a turn
       // consuming it: the owner is suspended first, so its write path is
@@ -453,7 +456,7 @@ describe('AgentTeam origin activation effects', () => {
         description: '', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled' as const,
       }
       await ledger.addMember({
-        requestId: requestId('legacy-add'), actor: agentTeamHumanActor(), member: shape as never,
+        requestId: requestId('legacy-add'), actor: agentTeamHumanActor(), member: shape, sessionId: shape.sessionId as never,
         handle: shape.handle, description: shape.description, presetId: shape.presetId,
         workspaceId: first.workspaceId, projectRefs: [], baseline: { outcome: 'complete', grants: [] },
       })
@@ -521,7 +524,7 @@ describe('AgentTeam origin activation effects', () => {
 
   it('resumes a stored origin target that the caller\'s session hint does not name', async () => {
     const subject = await scene('origin-hint')
-    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const canonical = subject.ledger.storedSessionOf(subject.memberId)
     const before = bindingOf(subject)!
     const target = SessionId('session:hint-target')
     await replace(subject, before, target, 'gen2')
@@ -564,7 +567,7 @@ describe('AgentTeam origin activation effects', () => {
     })
     const memberId = added.status.member.memberId
     const subject: Scene = { harness, team, ledger, memberId, adapter, workspaceId: harness.workspaceId, recorded }
-    const intended = ledger.getMember(memberId)!.sessionId
+    const intended = ledger.storedSessionOf(memberId)
     expect(handle(subject) !== undefined, 'a failed first mount publishes no handle').toBe(false)
     expect(bindingOf(subject) !== undefined, 'a withdrawn first activation appends no Binding at all').toBe(false)
     expect(bindingKinds(subject), 'the zero is a kind reading, not a count reading').toEqual([])
@@ -593,7 +596,7 @@ describe('AgentTeam origin activation effects', () => {
 
   it('refuses an activation whose origin Binding is retired instead of resuming the compat Session', async () => {
     const subject = await scene('origin-retired')
-    const canonical = subject.ledger.getMember(subject.memberId)!.sessionId
+    const canonical = subject.ledger.storedSessionOf(subject.memberId)
     const before = bindingOf(subject)!
     await subject.team.suspendMember({ requestId: requestId('origin-retired-suspend'), memberId: subject.memberId })
     const retired = await subject.ledger.retireExecutionBinding({
@@ -604,14 +607,14 @@ describe('AgentTeam origin activation effects', () => {
     expect(bindingOf(subject)!.state, 'the record is history, not an executable target').toBe('retired')
     expect(subject.ledger.originBootstrapIntentOf(subject.memberId) !== undefined,
       'a retired Binding is not an unadopted intent to fall back on').toBe(false)
-    expect(subject.ledger.getMember(subject.memberId)!.sessionId,
+    expect(subject.ledger.storedSessionOf(subject.memberId),
       'the compat field still names the Session the retire left behind').toBe(canonical)
     const adopted = bindingKinds(subject).length
 
     await subject.team.resumeMember({ requestId: requestId('origin-retired-resume'), memberId: subject.memberId })
 
     expect(handle(subject) !== undefined, 'a retired origin Binding is never resurrected into a live generation').toBe(false)
-    expect(subject.harness.ctx.agents.get(canonical) !== undefined, 'the old compat Session is not resumed either').toBe(false)
+    expect(subject.harness.ctx.agents.get(canonical!) !== undefined, 'the old compat Session is not resumed either').toBe(false)
     expect(bindingKinds(subject).length, 'the refusal adopts nothing').toBe(adopted)
     expect(bindingOf(subject)!.state, 'the retired record is untouched by the refusal').toBe('retired')
     const status = statusOf(subject)

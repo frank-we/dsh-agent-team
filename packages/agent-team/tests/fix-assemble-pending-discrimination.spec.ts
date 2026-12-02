@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -97,7 +98,7 @@ async function addMember(ctx: Context, workspaceId: WorkspaceId, handle: string)
     presetId: 'team-member', projectRefs: [],
   })
   expect(added.status.availability).toBe('active')
-  return { memberId: added.status.member.memberId, sessionId: added.status.member.sessionId }
+  return { memberId: added.status.member.memberId, sessionId: originSessionFor(ctx.agentTeam, added.status.member) }
 }
 
 async function loadOptionalRow(ctx: Context, id: string): Promise<void> {

@@ -1,9 +1,11 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
 // Host harness and waits on asynchronous session transitions, so both this
 // per-test budget and the waitFor deadline below (kept equal) need headroom.
 vi.setConfig({ testTimeout: 60_000 })
+import { storedMember } from '../src/types/entities.ts'
 import type { AgentTeamMemberId } from '../src/types.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -31,13 +33,13 @@ describe('Agent Team wake-slot generation swap (ticket 05)', () => {
     const { ctx, workspaceId, pressureState } = await realHarness(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId(`wake-project-${idleMs}`), workspaceId, name: 'engineering', description: 'Engineering work' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId(`wake-builder-${idleMs}`), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     adapter.enqueue(textResponse('First look done.'))
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
     await agent.whenIdle()
-    pressureState.bySession.set(added.status.member.sessionId, contextTokens)
+    pressureState.bySession.set(originSessionFor(ctx.agentTeam, added.status.member), contextTokens)
     await vi.advanceTimersByTimeAsync(idleMs)
-    return { ctx, adapter, memberId: added.status.member.memberId, sessionId: added.status.member.sessionId, pressureState }
+    return { ctx, adapter, memberId: added.status.member.memberId, pressureState, sessionId: originSessionFor(ctx.agentTeam, added.status.member) }
   }
 
   it('swaps a generation that idled past the cache TTL with a large context, and the waking message opens the new one', async () => {
@@ -57,8 +59,8 @@ describe('Agent Team wake-slot generation swap (ticket 05)', () => {
       // clock, so the chain is driven by advancing the timer queue itself.
       const successor = await vi.waitFor(() => {
         const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-        if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
-        return current.member.sessionId
+        if (current === undefined || originSessionFor(ctx.agentTeam, current.member) === sessionId) throw new Error('swap not applied yet')
+        return originSessionFor(ctx.agentTeam, current.member)
       }, { timeout: 20_000 })
       // The retired log is archived, never deleted, and the binding moved.
       await waitForArchive(ctx, sessionId)
@@ -108,7 +110,7 @@ describe('Agent Team wake-slot generation swap (ticket 05)', () => {
       expect(price).not.toHaveBeenCalled()
       price.mockRestore()
 
-      expect(ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)?.member.sessionId).toBe(sessionId)
+      expect(originSessionFor(ctx.agentTeam, ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!.member)).toBe(sessionId)
       expect(JSON.stringify(adapter.requests.at(-1)!.messages)).toContain('Continue please')
     } finally {
       vi.useRealTimers()
@@ -132,7 +134,7 @@ describe('Agent Team wake-slot generation swap (ticket 05)', () => {
       // The wake actually reached the Agent: the assertion above holds trivially
       // if nothing woke it, so the request that carried the message is the proof.
       expect(JSON.stringify(adapter.requests.at(-1)!.messages)).toContain('Continue please')
-      expect(ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)?.member.sessionId).toBe(sessionId)
+      expect(originSessionFor(ctx.agentTeam, ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!.member)).toBe(sessionId)
     } finally {
       vi.useRealTimers()
     }

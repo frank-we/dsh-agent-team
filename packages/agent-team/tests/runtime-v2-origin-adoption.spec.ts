@@ -38,7 +38,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       const head = operationCount(ledger)
       const projector = new AgentTeamLegacyProjector(alpha)
 
@@ -46,7 +46,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
       expect(out.committed).toBe(true)
       expect(out.binding).toEqual({
         memberId: member.memberId, workspaceId: alpha,
-        currentSessionId: member.sessionId, generation: 1, state: 'active',
+        currentSessionId: ledger.durableMemberSessionOf(member), generation: 1, state: 'active',
       })
       expect(out.receipt).toBeDefined()
       expect(operationCount(ledger)).toBe(head + 1)
@@ -70,13 +70,13 @@ describe('origin Binding adoption through the one legacy Projector', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       const head = operationCount(ledger)
       const projector = new AgentTeamLegacyProjector(alpha)
 
       const [first, second] = await Promise.all([projector.adopt(ledger, member.memberId), projector.adopt(ledger, member.memberId)])
       expect([first.committed, second.committed].filter(Boolean), 'exactly one adoption commits').toHaveLength(1)
-      const expected = { memberId: member.memberId, workspaceId: alpha, currentSessionId: member.sessionId, generation: 1, state: 'active' }
+      const expected = { memberId: member.memberId, workspaceId: alpha, currentSessionId: ledger.durableMemberSessionOf(member), generation: 1, state: 'active' }
       expect(first.binding).toEqual(expected)
       expect(second.binding).toEqual(expected)
       const winner = first.committed ? first : second
@@ -98,11 +98,11 @@ describe('origin Binding adoption through the one legacy Projector', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await ledger.createExecutionBinding({ requestId: requestId('adopt-preexisting'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await ledger.createExecutionBinding({ requestId: requestId('adopt-preexisting'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
       const successor = sessionOf('session:adopt-successor')
       await ledger.replaceExecutionBinding({ requestId: requestId('adopt-replace'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: successor })
+        expectedSessionId: ledger.durableMemberSessionOf(member), expectedGeneration: 1, sessionId: successor })
       const advanced = { memberId: member.memberId, workspaceId: alpha, currentSessionId: successor, generation: 2, state: 'active' as const }
       expect(bindingOf(ledger, member.memberId, alpha)).toEqual(advanced)
       const head = operationCount(ledger)
@@ -129,7 +129,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('adopt-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
       const betaSession = sessionOf('session:adopt-beta')
       await ledger.createExecutionBinding({ requestId: requestId('adopt-bind-beta'), actor: host, memberId: member.memberId, workspaceId: beta, sessionId: betaSession })
@@ -153,7 +153,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
     const test = await harness(pool)
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       const head = operationCount(ledger)
       const projector = new AgentTeamLegacyProjector(alpha)
 
@@ -166,7 +166,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
 
       const retried = await projector.adopt(ledger, member.memberId)
       expect(retried.committed).toBe(true)
-      expect(retried.binding).toEqual({ memberId: member.memberId, workspaceId: alpha, currentSessionId: member.sessionId, generation: 1, state: 'active' })
+      expect(retried.binding).toEqual({ memberId: member.memberId, workspaceId: alpha, currentSessionId: ledger.durableMemberSessionOf(member), generation: 1, state: 'active' })
       expect(operationCount(ledger)).toBe(head + 1)
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)).toEqual(retried.binding)
     } finally { await cleanup(test) }
@@ -176,7 +176,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       const control = await addLedgerMember(ledger, undefined)
       const head = operationCount(ledger)
 
@@ -208,7 +208,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
       const first = await sqliteHarness(path)
       harnesses.push(first)
       const ledger = ledgerAtBoot(first)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       const projector = new AgentTeamLegacyProjector(alpha)
       const out = await projector.adopt(ledger, member.memberId)
       expect(out.committed).toBe(true)
@@ -234,7 +234,7 @@ describe('origin Binding adoption through the one legacy Projector', () => {
       expect(records[0]?.operationId).toBe(receipt.operationId)
       expect(records[0]?.sequence).toBe(receipt.sequence)
       const reopenedMember = reopened.getMember(member.memberId)
-      expect(reopenedMember?.sessionId, 'adoption must not move the Member Session').toBe(member.sessionId)
+      expect(reopened.storedSessionOf(member.memberId), 'adoption must not move the Member Session').toBe(ledger.durableMemberSessionOf(member))
       expect(reopenedMember?.workspaceId).toBe(alpha)
       expect(reopenedMember?.state).toBe('enabled')
       expect(reopenedMember?.handle).toBe(member.handle)

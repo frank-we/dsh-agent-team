@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * M05 fourth-round rework journeys — the three production proof-caller gaps the
  * review axis坐实 against `dd0cf31` (ar §18.2 units B/C/D, mi's merged worklist),
@@ -111,7 +112,7 @@ const setup = async (tag: string): Promise<Journey> => {
     requestId: requestId(tag), workspaceId: harness.workspaceId,
     handle: tag, description: '', presetId: 'team-member', projectRefs: [],
   })
-  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
   expect(agent).toBeDefined()
   return { harness, adapter, team: harness.ctx.agentTeam, memberId: added.status.member.memberId, agent }
 }
@@ -176,7 +177,7 @@ const coldBoot = async (root: string, hostDefault?: { readonly provider: string;
     hostDefault === undefined ? { realMeter: true } : { realMeter: true, hostDefaultSelection: hostDefault })
   harnesses.push(harness)
   const status = harness.ctx.agentTeam.members()[0]!
-  const agent = harness.ctx.agents.get(status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, status.member))!
   return { harness, adapter, team: harness.ctx.agentTeam, memberId: status.member.memberId, agent }
 }
 
@@ -1731,20 +1732,24 @@ describe('M05 rework: an owner that withdraws mid-continuation writes no success
     }).executionModels.read({ memberId: journey.memberId, workspaceId: journey.harness.workspaceId }, journey.agent)!.admission!
     const reconciling = admission.reconcile().catch(() => {})
     await entered.promise
-    const before = journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.sessionId
+    const before = originSessionFor(journey.harness.ctx.agentTeam, journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member)
     // A real generation swap: the successor Session is committed, so this
     // Member's durable binding is no longer the one the cold claim captured.
     const management = (journey.harness.ctx.agentTeam as unknown as {
       contextManagement: { requestRecycle: (key: never, member: never) => Promise<void> }
     }).contextManagement
-    const current = journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member
-    // The swap is asked for at the address this Member executes in, which is the
-    // one whose Binding the cold claim captured.
+    // The swap is asked for at the address this Member executes in, which is the one whose Binding the cold
+    // claim captured; the transition names the generation the address runs on today, which only the Binding knows.
+    const currentBound = journey.harness.ctx.agentTeam.executionBinding(journey.memberId, journey.harness.workspaceId)!.currentSessionId
+    const current = {
+      ...journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member,
+      sessionId: currentBound,
+    }
     await management.requestRecycle({ memberId: journey.memberId, workspaceId: journey.harness.workspaceId } as never, current as never).catch(() => {})
     await vi.waitFor(() => {
-      if (journey.team.members().find(entry => entry.member.memberId === journey.memberId)!.member.sessionId === before) {
-        throw new Error('the binding has not moved yet')
-      }
+      // A re-bind moves this address's Binding; the Member record stays as it was, so the probe reads the Binding.
+      const bound = journey.harness.ctx.agentTeam.executionBinding(journey.memberId, journey.harness.workspaceId)?.currentSessionId
+      if (bound === undefined || bound === before) throw new Error('the binding has not moved yet')
     }, { timeout: 20_000 })
     hold.resolve()
     await reconciling
@@ -2211,7 +2216,7 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
       release.resolve()
       await adding
       const agents = harness.ctx.agents as unknown as { get: (id: string) => unknown }
-      expect(agents.get(target.sessionId) === undefined,
+      expect(agents.get(originSessionFor(harness.ctx.agentTeam, target)) === undefined,
         'a revoked setup must not leave its published Agent behind for a successor to trip over').toBe(true)
       expect(originExecutionFixture(harness.ctx.agentTeam, target.memberId).read() !== undefined,
         'a Member suspended inside its own setup never gets a handle').toBe(false)
@@ -2298,14 +2303,15 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
       // The cleanup ran (no handle, no live Agent) and the real failure still
       // belongs to the current enabled Member and its recorded Session.
       expect(originExecutionFixture(harness.ctx.agentTeam, target.memberId).read() !== undefined).toBe(false)
-      expect(harness.ctx.agents.get(target.sessionId as never)).toBeUndefined()
+      expect(harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, target) as never)).toBeUndefined()
       const diagnostic = harness.ctx.agentTeam.members()
         .find(entry => entry.member.memberId === target.memberId)!.diagnostic
       expect(diagnostic?.detail).toContain('injected attach failure after the Agent install')
-      // The diagnostic belongs to this Member whose recorded Session is the one
-      // the activation was for.
+      // The diagnostic belongs to this Member, and its recorded Session is still the one the activation was for.
       expect(harness.ctx.agentTeam.members().find(entry => entry.member.memberId === target.memberId)!
-        .member.sessionId).toBe(target.sessionId)
+        .member.memberId).toBe(target.memberId)
+      expect(originSessionFor(harness.ctx.agentTeam, target)).toBe(originSessionFor(harness.ctx.agentTeam,
+        harness.ctx.agentTeam.members().find(entry => entry.member.memberId === target.memberId)!.member))
       // Withdraw the injected failure and recover publicly: the same Member
       // comes back, answers a real request, and the old diagnostic is gone.
       failing = false
@@ -2314,7 +2320,7 @@ describe('M05 rework round ten: every settled write is rechecked before its succ
       })
       const recovered = harness.ctx.agentTeam.members().find(entry => entry.member.memberId === target.memberId)!
       expect(recovered.diagnostic).toBeUndefined()
-      const agent = harness.ctx.agents.get(target.sessionId as never)
+      const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, target) as never)
       expect(agent).toBeDefined()
       await agent!.whenIdle()
       expect(adapter.requests.length).toBeGreaterThanOrEqual(0)

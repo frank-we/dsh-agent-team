@@ -10,7 +10,8 @@ import { MemoryMediaPool } from './helpers/memory-backend.ts'
 import { addLedgerMember, alpha, beta, committed, harness, ledgerAtBoot, requestId, storedPool, type TeamHarness, withTask } from './helpers/host-harness.ts'
 import { AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
 import { AGENT_TEAM_HUMAN_HANDLE } from '../src/index.ts'
-import type { AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamRequestId } from '../src/types.ts'
+import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamMemberActor, AgentTeamRequestId } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -169,9 +170,8 @@ describe('body-authored mentions', () => {
     // A Member rooted in another Workspace: the boundary moved from Project
     // down to Workspace, it did not disappear, so this Member is refused
     // everywhere in this Workspace.
-    const foreignMember: AgentTeamAgentMember = { memberId: `member:foreign-${crypto.randomUUID()}` as never, sessionId: SessionId('session:foreign'),
-      workspaceId: beta, handle: 'foreign', description: 'Test Agent', presetId: 'team-member', privateMemoryPath: '/tmp/foreign', state: 'enabled' }
-    await ledger.addMember({ requestId: requestId('add-foreign'), actor: agentTeamHumanActor(), member: foreignMember,
+    const foreignMember: StoredAgentTeamMember = storedMember({ memberId: `member:foreign-${crypto.randomUUID()}` as never, workspaceId: beta, handle: 'foreign', description: 'Test Agent', presetId: 'team-member', privateMemoryPath: '/tmp/foreign', state: 'enabled' }, SessionId('session:foreign'))
+    await ledger.addMember({ requestId: requestId('add-foreign'), actor: agentTeamHumanActor(), member: foreignMember, sessionId: foreignMember.sessionId,
       handle: foreignMember.handle, description: foreignMember.description, presetId: foreignMember.presetId, workspaceId: beta, projectRefs: [] })
     const foreign = { member: foreignMember, actor: { kind: 'member' as const, memberId: foreignMember.memberId, handle: 'foreign' } }
     await expect(ledger.reply({ requestId: requestId('foreign-reply'), workspaceId: alpha, taskRef: sent.task.taskRef,

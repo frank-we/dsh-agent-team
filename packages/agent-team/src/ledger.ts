@@ -254,6 +254,7 @@ import type {
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
 } from './types.ts'
+import { projectMember, storedMember, type StoredAgentTeamMember } from './types/entities.ts'
 import type { ZodType } from 'zod'
 import { INCLUSION_MANIFEST_MAX_CHARS, inclusionManifestSchema, taskArtifactSchema, taskAttemptSchema, taskCheckpointSchema, taskRejectionSchema } from './spec.ts'
 import type {
@@ -337,6 +338,8 @@ export interface AgentTeamAuthorizedCreateProjectRequest extends AgentTeamCreate
 export interface AgentTeamAuthorizedAddMemberRequest extends AgentTeamAddMemberRequest {
   readonly actor: AgentTeamHumanActor
   readonly member: AgentTeamAgentMember
+  /** The Session this Member starts on, minted by the Host at creation. */
+  readonly sessionId: SessionId
   /**
    * The Host's resolution of the baseline in force at creation. Absent keeps the
    * legacy creation (no unified selection); `complete` mints the baseline grants
@@ -923,6 +926,16 @@ function bindingKey(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): stri
   return `${memberId}|${workspaceId}`
 }
 
+/** The Member's latest storage snapshot, exactly what the record carried (no runtime field needed). */
+export function latestStoredMemberOf(operations: readonly AgentTeamOperation[], memberId: AgentTeamMemberId, beforeSequence?: number): StoredAgentTeamMember | undefined {
+  for (let index = operations.length - 1; index >= 0; index -= 1) {
+    const operation = operations[index]!
+    if (beforeSequence !== undefined && operation.sequence >= beforeSequence) continue
+    if ('member' in operation.data && operation.data.member.memberId === memberId) return operation.data.member
+  }
+  return undefined
+}
+
 export function isThreadReadSnapshot(data: AgentTeamThreadReadData): data is AgentTeamThreadReadSnapshot {
   return 'thread' in data
 }
@@ -1384,12 +1397,12 @@ export class AgentTeamLedger {
       if (baseline !== undefined && baseline.outcome === 'refused') throw new AgentTeamToolCapabilityWriteRefusedError()
       const createdSelection = baseline === undefined ? undefined : this.creationSelection(baseline.grants)
       if (baseline !== undefined && createdSelection === undefined) throw new AgentTeamToolCapabilityWriteRefusedError()
-      const member = Object.freeze({
+      const member = storedMember({
         ...request.member, handle, description, presetId, state: 'enabled' as const,
         ...(request.member.model === undefined ? {} : { model: Object.freeze({ ...request.member.model }) }),
         ...freezeCapabilities(request.member.capabilities),
         ...(createdSelection === undefined ? {} : { toolSelection: createdSelection }),
-      })
+      }, request.sessionId)
       const operation: AgentTeamMemberAddedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/member-added',
         data: Object.freeze({ member, projectRefs, ...(request.fork === undefined ? {} : { fork: Object.freeze({ ...request.fork }) }) }),
@@ -1430,11 +1443,11 @@ export class AgentTeamLedger {
       // Both overlays come off `prior` before being re-added, or a cleared field
       // would survive in the spread and the null branch would do nothing.
       const { model: _priorModel, capabilities: _priorCapabilities, ...priorWithoutOverlays } = prior
-      const member = Object.freeze({
+      const member = storedMember({
         ...priorWithoutOverlays, handle, description,
         ...(nextModel === undefined ? {} : { model: nextModel }),
         ...freezeCapabilities(nextCapabilities),
-      })
+      }, this.durableMemberSessionOf(prior))
       const operation: AgentTeamMemberUpdatedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/member-updated',
         data: Object.freeze({ member }),
@@ -1604,7 +1617,7 @@ export class AgentTeamLedger {
       const operation: AgentTeamMemberModelTargetSubmittedOperation = Object.freeze({
         ...base, kind: 'team/member-model-target-submitted',
         data: Object.freeze({
-          member: this.memberWithModel(prior, request.model),
+          member: this.memberWithModel(prior, this.durableMemberSessionOf(prior), request.model),
           model: request.model === null ? null : Object.freeze({ ...request.model }),
           targetVersion,
           receipt: modelTargetReceiptOf(base.operationId),
@@ -1622,13 +1635,13 @@ export class AgentTeamLedger {
     })
   }
 
-  /** One Member record with its model overlay replaced: a selection freezes in, `null` clears back to Host-default inheritance. */
-  private memberWithModel(prior: AgentTeamAgentMember, model: AgentTeamMemberModelIntent): AgentTeamAgentMember {
+  /** One Member record with its model overlay replaced; the snapshot rides the Member's durable Session. */
+  private memberWithModel(prior: AgentTeamAgentMember, sessionId: SessionId, model: AgentTeamMemberModelIntent): StoredAgentTeamMember {
     const { model: _priorModel, ...priorWithoutModel } = prior
-    return Object.freeze({
+    return storedMember({
       ...priorWithoutModel,
       ...(model === null ? {} : { model: Object.freeze({ ...model }) }),
-    })
+    }, sessionId)
   }
 
   private desiredProfileProjection(member: AgentTeamAgentMember, revision: AgentTeamProfileRevision, operationId: AgentTeamOperationId): AgentTeamMemberDesiredProfileProjection {
@@ -1892,7 +1905,7 @@ export class AgentTeamLedger {
       const operation: AgentTeamMemberManagedModelUpdatedOperation = Object.freeze({
         ...base, kind: 'team/member-managed-model-updated',
         data: Object.freeze({
-          member: this.memberWithModel(target, composed.target),
+          member: this.memberWithModel(target, this.durableMemberSessionOf(target), composed.target),
           managerId: manager.memberId,
           grantRefs: Object.freeze(covering.map(grant => grant.grantRef)),
           intent: Object.freeze({
@@ -2030,7 +2043,7 @@ export class AgentTeamLedger {
       const operation: AgentTeamMemberToolAdoptedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()),
         kind: 'team/member-tool-adopted',
-        data: Object.freeze({ member: Object.freeze({ ...prior, toolSelection: selection }), allowSnapshot, adoption }),
+        data: Object.freeze({ member: storedMember({ ...prior, toolSelection: selection }, this.durableMemberSessionOf(prior)), allowSnapshot, adoption }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -2106,7 +2119,7 @@ export class AgentTeamLedger {
       }
       if (current.version === Number.MAX_SAFE_INTEGER) return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
       const selection = Object.freeze({ authority: 'unified' as const, version: (current.version + 1) as AgentTeamToolSelectionVersion, grants, legacyGrants })
-      const member = Object.freeze({ ...prior, toolSelection: selection })
+      const member = storedMember({ ...prior, toolSelection: selection }, this.durableMemberSessionOf(prior))
       const operation: AgentTeamMemberToolSelectionReplacedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()),
         kind: 'team/member-tool-selection-replaced',
@@ -2185,7 +2198,7 @@ export class AgentTeamLedger {
         ...this.operationBase(request, this.nextSequence()),
         kind: 'team/member-tool-selection-submitted',
         data: Object.freeze({
-          member: Object.freeze({ ...prior, toolSelection: Object.freeze({ version, grants }) }),
+          member: storedMember({ ...prior, toolSelection: Object.freeze({ version, grants }) }, this.durableMemberSessionOf(prior)),
           submission: Object.freeze({ ...submission, selected: Object.freeze(submission.selected.map(choice => Object.freeze({ ...choice }))) }),
         }),
       })
@@ -2525,24 +2538,17 @@ export class AgentTeamLedger {
   /**
    * The retired Session this Member most recently left through a swap — the
    * lineage parent a crash between the durable binding commit and the new
-   * Session's activation recreates the successor from. Read from the audit
-   * projection; the Member record itself only names the current Session.
+   * Session's activation recreates the successor from, read from the audit projection.
    */
   previousSessionForMember(memberId: AgentTeamMemberId): SessionId | undefined {
     return this.state.sessionTransitions.get(memberId)?.previousSessionId
   }
 
-  /**
-   * The latest session transition this Member committed: the retired Session
-   * and the target it moved onto. Crash recovery binds carried-input
-   * redelivery to the recorded target — the CURRENT Session being that target
-   * proves the old generation's unconsumed input still belongs here.
-   */
+  /** The latest session transition this Member committed, which crash recovery redelivers against. */
   lastTransitionForMember(memberId: AgentTeamMemberId): { readonly previousSessionId: SessionId; readonly targetSessionId: SessionId; readonly inputFromSeq?: SessionLogOffset } | undefined {
-    const transition = this.state.sessionTransitions.get(memberId)
-    const member = this.state.members.get(memberId)
-    if (transition === undefined || member === undefined) return undefined
-    return { ...transition, targetSessionId: member.sessionId }
+    return this.state.sessionTransitions.get(memberId) === undefined
+      ? undefined
+      : { ...this.state.sessionTransitions.get(memberId)! }
   }
 
   taskContext(taskRef: AgentTeamTaskRef): AgentTeamTaskContext | undefined {
@@ -2961,7 +2967,7 @@ export class AgentTeamLedger {
             currentSessionId: request.sessionId, generation, state: 'active' as const,
           }),
           previousSessionId: held.currentSessionId, previousGeneration: held.generation,
-          member: Object.freeze({ ...member, sessionId: request.sessionId }),
+          member: storedMember(member, request.sessionId),
           ...(request.inputFromSeq === undefined ? {} : { inputFromSeq: request.inputFromSeq }),
         }),
       })
@@ -2988,7 +2994,7 @@ export class AgentTeamLedger {
       this.state.ordered)
   }
 
-  runtimeMemberOf(memberId: AgentTeamMemberId): AgentTeamAgentMember | undefined {
+  runtimeMemberOf(memberId: AgentTeamMemberId): import('./types/entities.ts').AgentTeamMemberExecutionView | undefined {
     const member = this.state.members.get(memberId)
     if (member === undefined) return undefined
     const bound = this.state.executionBindings.get(bindingKey(memberId, member.workspaceId))
@@ -3681,7 +3687,7 @@ export class AgentTeamLedger {
       this.assertHumanActor(request.actor)
       const member = this.requireMember(request.memberId)
       if (member.state === 'inactive') throw new Error(`Agent Member '${member.memberId}' is already inactive`)
-      const nextMember = Object.freeze({ ...member, state: 'inactive' as const })
+      const nextMember = storedMember({ ...member, state: 'inactive' as const }, this.durableMemberSessionOf(member))
       const releasedClaims = [...this.state.claims.values()].filter(claim => claim.owner === member.memberId && claim.state === 'active')
         .map(claim => Object.freeze({ ...claim, state: 'released' as const }))
       const projectedClaims = new Map(this.state.claims)
@@ -3724,7 +3730,7 @@ export class AgentTeamLedger {
       const member = this.requireMember(request.memberId)
       if (member.state === 'inactive') throw new Error(`Agent Member '${member.memberId}' is already inactive`)
       if (member.state === 'archived') throw new Error(`Agent Member '${member.memberId}' is already archived`)
-      const nextMember = Object.freeze({ ...member, state: 'archived' as const })
+      const nextMember = storedMember({ ...member, state: 'archived' as const }, this.durableMemberSessionOf(member))
       const releasedClaims = [...this.state.claims.values()].filter(claim => claim.owner === member.memberId && claim.state === 'active')
         .map(claim => Object.freeze({ ...claim, state: 'released' as const }))
       const projectedClaims = new Map(this.state.claims)
@@ -3870,7 +3876,7 @@ export class AgentTeamLedger {
       const recipient = this.requireMember(request.recipientMemberId)
       if (!this.participatesIn(recipient.memberId, request.workspaceId)) throw new Error(`Agent Member '${recipient.memberId}' is not in Workspace '${request.workspaceId}'`)
       if (recipient.state !== 'enabled') throw new Error(`Agent Member '${recipient.memberId}' is ${recipient.state}; DM delivery requires an enabled Member`)
-      if (recipient.memberId === AGENT_TEAM_HUMAN_MEMBER_ID || !recipient.sessionId) throw new Error('DM recipient must be an Agent Member')
+    if (recipient.memberId === AGENT_TEAM_HUMAN_MEMBER_ID) throw new Error('DM recipient must be an Agent Member')
       if (recipient.memberId === sender.memberId) throw new Error('Members cannot DM themselves')
       const operation: AgentTeamDmSentOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/dm-sent',
@@ -3893,7 +3899,13 @@ export class AgentTeamLedger {
    * the DM being delivered, so messages the reader sent are `you → them`.
    */
   dmHistoryBetween(senderSessionId: SessionId, recipientMemberId: AgentTeamMemberId, excluding?: AgentTeamOperationId): string | undefined {
-    const sender = [...this.state.members.values()].find(member => member.sessionId === senderSessionId)
+    // Only a bound generation sends, so the sender resolves through its execution binding.
+    const sender = [...this.state.members.values()].find(member => {
+      const bound = this.state.executionBindings.get(bindingKey(member.memberId, member.workspaceId))
+      return bound === undefined
+        ? latestStoredMemberOf(this.state.ordered, member.memberId)?.sessionId === senderSessionId
+        : bound.currentSessionId === senderSessionId
+    })
     if (sender === undefined) return undefined
     for (let index = this.state.ordered.length - 1; index >= 0; index -= 1) {
       const operation = this.state.ordered[index]!
@@ -5356,20 +5368,20 @@ export class AgentTeamLedger {
       const prior = projection.members.get(operation.data.member.memberId)
       const expected = operation.kind === 'team/member-suspended' ? 'enabled' : 'suspended'
       const next = operation.kind === 'team/member-suspended' ? 'suspended' : 'enabled'
-      if (prior === undefined || prior.state !== expected || operation.data.member.state !== next || !this.sameMemberIdentity(prior, operation.data.member)) throw new Error('invalid Member lifecycle transition')
+      if (prior === undefined || prior.state !== expected || operation.data.member.state !== next || !this.sameMemberIdentity(projection, prior, operation.data.member, operation.sequence)) throw new Error('invalid Member lifecycle transition')
       return
     }
     if (operation.kind === 'team/member-session-restarted') {
       assertHuman()
       const prior = projection.members.get(operation.data.member.memberId)
       // The restart records the unchanged Member: same identity, still enabled.
-      if (prior === undefined || prior.state !== 'enabled' || !this.sameMemberIdentity(prior, operation.data.member)) throw new Error('invalid Member restart')
+      if (prior === undefined || prior.state !== 'enabled' || !this.sameMemberIdentity(projection, prior, operation.data.member, operation.sequence)) throw new Error('invalid Member restart')
       return
     }
     if (operation.kind === 'team/member-context-cleared') {
       assertHuman()
       const prior = projection.members.get(operation.data.member.memberId)
-      if (prior === undefined || prior.state !== 'enabled' || !this.sameMemberIdentity(prior, operation.data.member)) throw new Error('invalid Member context clear')
+      if (prior === undefined || prior.state !== 'enabled' || !this.sameMemberIdentity(projection, prior, operation.data.member, operation.sequence)) throw new Error('invalid Member context clear')
       return
     }
     if (operation.kind === 'team/member-session-renewed') {
@@ -5379,7 +5391,7 @@ export class AgentTeamLedger {
       // enabled on the recorded previous Session, and every other fact must
       // carry over unchanged.
       if (prior === undefined || prior.state !== 'enabled'
-        || prior.sessionId !== operation.data.previousSessionId
+        || (this.priorSessionOf(projection, prior, operation.sequence) ?? operation.data.previousSessionId) !== operation.data.previousSessionId
         || operation.data.member.sessionId === operation.data.previousSessionId
         || !this.sameMemberFacts(prior, operation.data.member)) throw new Error('invalid Member session renewal')
       return
@@ -5428,22 +5440,19 @@ export class AgentTeamLedger {
       if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member session recycling authority')
       const prior = projection.members.get(operation.data.member.memberId)
       if (prior === undefined || prior.state !== 'enabled'
-        || prior.sessionId !== operation.data.previousSessionId
+        || (this.priorSessionOf(projection, prior, operation.sequence) ?? operation.data.previousSessionId) !== operation.data.previousSessionId
         || operation.data.member.sessionId !== operation.data.newSessionId
         || operation.data.member.sessionId === operation.data.previousSessionId
         || !this.sameMemberFacts(prior, operation.data.member)) throw new Error('invalid Member session recycling')
       return
     }
     if (operation.kind === 'team/member-session-rolled-over') {
-      // The rollover's business actor is the calling Member itself; the Host
-      // only executes the recorded transition. Authorization is self-scoped:
-      // the actor must be the enabled target Member on its currently bound
-      // Session, and the recorded transition moves exactly the sessionId.
+      // The rollover's actor is the calling Member itself: self-scoped, and the transition moves only the Session.
       const actorMember = assertMember()
       const prior = projection.members.get(operation.data.member.memberId)
       if (actorMember.memberId !== operation.data.member.memberId) throw new Error('rolled-over Member must match its actor')
       if (prior === undefined || prior.state !== 'enabled'
-        || prior.sessionId !== operation.data.previousSessionId
+        || (this.priorSessionOf(projection, prior, operation.sequence) ?? operation.data.previousSessionId) !== operation.data.previousSessionId
         || operation.data.member.sessionId !== operation.data.newSessionId
         || operation.data.member.sessionId === operation.data.previousSessionId
         || !this.sameMemberFacts(prior, operation.data.member)) throw new Error('invalid Member session rollover')
@@ -5470,8 +5479,9 @@ export class AgentTeamLedger {
         && !isDeepStrictEqual(operation.data.member.capabilities?.tools ?? undefined, prior.capabilities?.tools ?? undefined)) {
         throw new Error('invalid Member update: tools moved through the unified authority')
       }
+      const priorSession = prior === undefined ? undefined : this.projectionSessionOf(projection, prior)
       if (prior === undefined || prior.state === 'inactive' || prior.state === 'archived' || operation.data.member.state !== prior.state
-        || operation.data.member.sessionId !== prior.sessionId || operation.data.member.workspaceId !== prior.workspaceId
+        || (priorSession !== undefined && operation.data.member.sessionId !== priorSession) || operation.data.member.workspaceId !== prior.workspaceId
         || operation.data.member.presetId !== prior.presetId
         || operation.data.member.privateMemoryPath !== prior.privateMemoryPath
         || !isDeepStrictEqual(operation.data.member.toolSelection, prior.toolSelection)) throw new Error('invalid Member update')
@@ -5499,7 +5509,8 @@ export class AgentTeamLedger {
         throw new Error('invalid tool adoption acceptance')
       }
       const { toolSelection: _previous, ...previousFacts } = prior
-      const { toolSelection: _next, ...nextFacts } = operation.data.member
+      // The storage snapshot's Session and brand are not facts of the projection it was written from.
+      const { toolSelection: _next, ...nextFacts } = projectMember(operation.data.member)
       if (!isDeepStrictEqual(previousFacts, nextFacts)) throw new Error('invalid tool adoption fields')
       if (adoption.baseline.outcome === 'refused' && adoption.baseline.reason !== 'baseline-unresolved') throw new Error('invalid tool adoption fields')
       // Resolved grants and adopted intent together must be exactly the two collections, and every
@@ -5534,8 +5545,9 @@ export class AgentTeamLedger {
         || (submission.intent.kind === 'restore-baseline-defaults' && selection.legacyGrants.length !== 0)) {
         throw new Error('invalid unified tool selection replacement')
       }
+      // Both sides are compared as the projected view: the storage snapshot's Session and brand are not facts.
       const { toolSelection: _previousUnified, ...previousUnifiedFacts } = prior
-      const { toolSelection: _nextUnified, ...nextUnifiedFacts } = operation.data.member
+      const { toolSelection: _nextUnified, ...nextUnifiedFacts } = projectMember(operation.data.member)
       if (!isDeepStrictEqual(previousUnifiedFacts, nextUnifiedFacts)) throw new Error('invalid unified tool selection fields')
       const seen = new Set<AgentTeamToolGrantRef>()
       const names = new Set<string>()
@@ -5566,7 +5578,7 @@ export class AgentTeamLedger {
         || submission.expectedSelectionVersion !== (prior.toolSelection?.version ?? 0)
         || selection.version !== submission.expectedSelectionVersion + 1) throw new Error('invalid tool selection acceptance')
       const { toolSelection: _previous, ...previousFacts } = prior
-      const { toolSelection: _next, ...nextFacts } = operation.data.member
+      const { toolSelection: _next, ...nextFacts } = projectMember(operation.data.member)
       if (!isDeepStrictEqual(previousFacts, nextFacts) || selection.grants.length !== submission.selected.length
         || new Set(selection.grants.map(grant => grant.name)).size !== selection.grants.length
         || new Set(selection.grants.map(grant => grant.grantRef)).size !== selection.grants.length) throw new Error('invalid tool selection fields')
@@ -5584,8 +5596,9 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/member-model-target-submitted') {
       assertHuman()
       const prior = projection.members.get(operation.data.member.memberId)
+      const priorSession = prior === undefined ? undefined : this.projectionSessionOf(projection, prior)
       if (prior === undefined || operation.data.member.state !== prior.state
-        || operation.data.member.sessionId !== prior.sessionId || operation.data.member.workspaceId !== prior.workspaceId
+        || (priorSession !== undefined && operation.data.member.sessionId !== priorSession) || operation.data.member.workspaceId !== prior.workspaceId
         || operation.data.member.handle !== prior.handle || operation.data.member.description !== prior.description
         || operation.data.member.presetId !== prior.presetId
         || operation.data.member.privateMemoryPath !== prior.privateMemoryPath
@@ -5626,7 +5639,9 @@ export class AgentTeamLedger {
       if (operation.data.managerId !== manager.memberId) throw new Error('invalid managed update manager')
       const prior = projection.members.get(member.memberId)
       if (prior === undefined || member.memberId === manager.memberId || member.memberId === humanMemberId) throw new Error('invalid managed update target')
-      if (member.state !== prior.state || member.sessionId !== prior.sessionId || member.workspaceId !== prior.workspaceId
+      // The session leg reads the projection's own record of the Member's Session.
+      const priorSession = this.projectionSessionOf(projection, prior)
+      if (member.state !== prior.state || (priorSession !== undefined && member.sessionId !== priorSession) || member.workspaceId !== prior.workspaceId
         || member.handle !== prior.handle || member.description !== prior.description
         || member.presetId !== prior.presetId || member.privateMemoryPath !== prior.privateMemoryPath
         || !isDeepStrictEqual(member.toolSelection, prior.toolSelection)) throw new Error('invalid managed update acceptance')
@@ -5705,7 +5720,7 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/member-removed') {
       assertHuman()
       const prior = projection.members.get(operation.data.member.memberId)
-      if (prior === undefined || prior.state === 'inactive' || operation.data.member.state !== 'inactive' || !this.sameMemberIdentity(prior, operation.data.member)) throw new Error('invalid Member removal')
+      if (prior === undefined || prior.state === 'inactive' || operation.data.member.state !== 'inactive' || !this.sameMemberIdentity(projection, prior, operation.data.member, operation.sequence)) throw new Error('invalid Member removal')
       const threadRefs = new Set(projection.threads.keys())
       this.validateReleaseCleanup(operation.data, projection, prior.memberId, threadRefs, operation.sequence, refs, undefined)
       return
@@ -5713,7 +5728,7 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/member-archived') {
       assertHuman()
       const prior = projection.members.get(operation.data.member.memberId)
-      if (prior === undefined || (prior.state !== 'enabled' && prior.state !== 'suspended') || operation.data.member.state !== 'archived' || !this.sameMemberIdentity(prior, operation.data.member)) throw new Error('invalid Member archival')
+      if (prior === undefined || (prior.state !== 'enabled' && prior.state !== 'suspended') || operation.data.member.state !== 'archived' || !this.sameMemberIdentity(projection, prior, operation.data.member, operation.sequence)) throw new Error('invalid Member archival')
       const threadRefs = new Set(projection.threads.keys())
       this.validateReleaseCleanup(operation.data, projection, prior.memberId, threadRefs, operation.sequence, refs, undefined)
       return
@@ -6215,7 +6230,7 @@ export class AgentTeamLedger {
         || binding.currentSessionId === previousSessionId
         || member.memberId !== binding.memberId || member.workspaceId !== binding.workspaceId
         || member.sessionId !== binding.currentSessionId
-        || !isDeepStrictEqual(member, { ...priorMember, sessionId: binding.currentSessionId })
+        || !isDeepStrictEqual(projectMember(member), priorMember)
         || (inputFromSeq !== undefined && (!Number.isSafeInteger(inputFromSeq) || inputFromSeq < 0))) {
         throw new Error('invalid Member Binding recycling')
       }
@@ -6652,7 +6667,7 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-added') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       // Creation seeds the first Workspace participation; member.workspaceId
       // stays the default Workspace the Session roots in, immutable after add.
       target.participations.set(operation.data.member.memberId, new Set([operation.data.member.workspaceId]))
@@ -6660,11 +6675,11 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-suspended' || operation.kind === 'team/member-resumed') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       return
     }
     if (operation.kind === 'team/member-session-renewed') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       target.sessionTransitions.set(operation.data.member.memberId, {
         previousSessionId: operation.data.previousSessionId,
         targetSessionId: operation.data.member.sessionId,
@@ -6693,7 +6708,7 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-session-recycled') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       target.sessionTransitions.set(operation.data.member.memberId, {
         previousSessionId: operation.data.previousSessionId,
         targetSessionId: operation.data.member.sessionId,
@@ -6702,7 +6717,7 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-session-rolled-over') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       target.sessionTransitions.set(operation.data.member.memberId, {
         previousSessionId: operation.data.previousSessionId,
         targetSessionId: operation.data.member.sessionId,
@@ -6715,7 +6730,7 @@ export class AgentTeamLedger {
     }
     if (operation.kind === 'team/member-updated') {
       const prior = target.members.get(operation.data.member.memberId)
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       // A model change through the config path is an accepted target change
       // too: the version must advance or a stale fence would pass. The config
       // path has no separate receipt semantics; the operation's own ref serves.
@@ -6727,11 +6742,11 @@ export class AgentTeamLedger {
     }
     if (operation.kind === 'team/member-tool-selection-submitted' || operation.kind === 'team/member-tool-adopted'
       || operation.kind === 'team/member-tool-selection-replaced') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       return
     }
     if (operation.kind === 'team/member-model-target-submitted') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       target.modelTargetVersions.set(operation.data.member.memberId, operation.data.targetVersion)
       target.modelTargetReceipts.set(operation.data.member.memberId, operation.data.receipt)
       return
@@ -6745,7 +6760,7 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-managed-model-updated') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       target.modelTargetVersions.set(operation.data.member.memberId, operation.data.targetVersion)
       target.modelTargetReceipts.set(operation.data.member.memberId, operation.data.receipt)
       return
@@ -6848,7 +6863,7 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/member-removed') {
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       for (const membership of target.memberships.values()) membership.delete(operation.data.member.memberId)
       for (const owners of target.owners.values()) owners.delete(operation.data.member.memberId)
       target.modelTargetVersions.delete(operation.data.member.memberId)
@@ -6861,7 +6876,7 @@ export class AgentTeamLedger {
       // Archival keeps Memberships: hidden state, not departure — a future
       // restore returns the Member to its Projects. Visibility filters by
       // member state instead. Ownership is a responsibility, not membership: it ends here.
-      target.members.set(operation.data.member.memberId, operation.data.member)
+      target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
       for (const owners of target.owners.values()) owners.delete(operation.data.member.memberId)
       this.dropMainAttention(target, operation.data.member.memberId)
       this.applyReleaseSnapshot(target, operation, operation.data, operation.occurredAt)
@@ -6994,7 +7009,7 @@ export class AgentTeamLedger {
       const { binding, member, previousSessionId, inputFromSeq } = operation.data
       target.executionBindings.set(bindingKey(binding.memberId, binding.workspaceId), binding)
       target.bindingRecycles.set(bindingKey(binding.memberId, binding.workspaceId), operation)
-      target.members.set(member.memberId, member)
+      target.members.set(member.memberId, projectMember(member))
       target.sessionTransitions.set(member.memberId, {
         previousSessionId,
         targetSessionId: binding.currentSessionId,
@@ -8614,7 +8629,7 @@ export class AgentTeamLedger {
       const member = this.requireMember(request.memberId)
       const prior = state === 'suspended' ? 'enabled' : 'suspended'
       if (member.state !== prior) throw new Error(`Agent Member '${member.memberId}' is already ${member.state}`)
-      const next = Object.freeze({ ...member, state })
+      const next = storedMember({ ...member, state }, this.durableMemberSessionOf(member))
       const operation: AgentTeamMemberSuspendedOperation | AgentTeamMemberResumedOperation = state === 'suspended'
         ? Object.freeze({ ...this.operationBase(request, this.nextSequence()), kind: 'team/member-suspended', data: Object.freeze({ member: next }) })
         : Object.freeze({ ...this.operationBase(request, this.nextSequence()), kind: 'team/member-resumed', data: Object.freeze({ member: next }) })
@@ -8806,6 +8821,31 @@ export class AgentTeamLedger {
     const member = this.state.members.get(this.requireRefKey(this.state.members, memberId, 'member', 'Agent Member'))
     if (member === undefined) throw new Error(`unknown Agent Member '${memberId}'`)
     return member
+  }
+
+  /** The Session a Member's stored snapshot carries: origin binding, else its latest stored snapshot. */
+  durableMemberSessionOf(member: { readonly memberId: AgentTeamMemberId; readonly workspaceId?: WorkspaceId }): SessionId {
+    // The Session the Member's records carry: the value every lifecycle, tool and model write
+    // preserves, and the one a binding replacement leaves untouched.
+    const stored = latestStoredMemberOf(this.state.ordered, member.memberId)
+    if (stored !== undefined) return stored.sessionId
+    const workspaceId = member.workspaceId ?? this.state.members.get(member.memberId)?.workspaceId
+    if (workspaceId !== undefined) {
+      const bound = this.state.executionBindings.get(bindingKey(member.memberId, workspaceId))
+      if (bound !== undefined) return bound.currentSessionId
+    }
+    throw new Error(`Agent Member '${member.memberId}' has no recorded Session`)
+  }
+
+  bindingSessionOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId): SessionId | undefined {
+    return this.state.executionBindings.get(bindingKey(memberId, workspaceId))?.currentSessionId
+  }
+  storedSessionOf(memberId: AgentTeamMemberId, beforeSequence?: number): SessionId | undefined {
+    return latestStoredMemberOf(this.state.ordered, memberId, beforeSequence)?.sessionId
+  }
+
+  originMemberSnapshotOf(memberId: AgentTeamMemberId): StoredAgentTeamMember | undefined {
+    return latestStoredMemberOf(this.state.ordered, memberId)
   }
 
   /**
@@ -9139,6 +9179,7 @@ export class AgentTeamLedger {
 
   private assertSameMemberAdd(operation: AgentTeamOperation, request: AgentTeamAuthorizedAddMemberRequest): asserts operation is AgentTeamMemberAddedOperation {
     if (operation.kind !== 'team/member-added' || !this.sameActor(operation.actor, request.actor)
+      || operation.data.member.sessionId !== request.sessionId
       || operation.data.member.workspaceId !== request.workspaceId || operation.data.member.handle !== request.handle.trim()
       || operation.data.member.description !== request.description.trim() || operation.data.member.presetId !== request.presetId.trim()
       || !isDeepStrictEqual(operation.data.member.model ?? undefined, request.member.model ?? undefined)
@@ -9351,8 +9392,22 @@ export class AgentTeamLedger {
     return left.threadRef === right.threadRef && left.taskRef === right.taskRef && left.revision === right.revision
   }
 
-  private sameMemberIdentity(left: AgentTeamAgentMember, right: AgentTeamAgentMember): boolean {
-    return left.sessionId === right.sessionId && this.sameMemberFacts(left, right)
+  /** The Session the projection's own records name: execution binding, else folded transition target. */
+  private projectionSessionOf(projection: Projection, member: AgentTeamAgentMember): SessionId | undefined {
+    return projection.executionBindings.get(bindingKey(member.memberId, member.workspaceId))?.currentSessionId
+      ?? projection.sessionTransitions.get(member.memberId)?.targetSessionId
+  }
+
+  /** The prior Session, read strictly before the record under validation: a validating fold holds that record at the tail. */
+  private priorSessionOf(projection: Projection, member: AgentTeamAgentMember, currentSequence: number): SessionId | undefined {
+    // Replay and the mount re-check both pass a projection without this operation; `beforeSequence` also covers a populated state.
+    return this.projectionSessionOf(projection, member)
+      ?? latestStoredMemberOf(projection.ordered, member.memberId, currentSequence)?.sessionId
+  }
+
+  private sameMemberIdentity(projection: Projection, left: AgentTeamAgentMember, right: StoredAgentTeamMember, currentSequence: number): boolean {
+    const leftSession = this.priorSessionOf(projection, left, currentSequence)
+    return (leftSession === undefined || right.sessionId === leftSession) && this.sameMemberFacts(left, right)
   }
 
   private sameMemberFacts(left: AgentTeamAgentMember, right: AgentTeamAgentMember): boolean {
@@ -9445,7 +9500,7 @@ export class AgentTeamLedger {
   }
 
   private memberResult(operation: AgentTeamMemberAddedOperation | AgentTeamMemberSuspendedOperation | AgentTeamMemberResumedOperation | AgentTeamMemberSessionRecycledOperation | AgentTeamMemberUpdatedOperation): AgentTeamDurableMemberResult {
-    return Object.freeze({ receipt: this.receipt(operation), member: operation.data.member })
+    return Object.freeze({ receipt: this.receipt(operation), member: projectMember(operation.data.member) })
   }
 
   private joinResult(operation: AgentTeamProjectMemberAddedOperation): AgentTeamJoinProjectResult {
@@ -9714,12 +9769,12 @@ export class AgentTeamLedger {
   }
 
   private removalResult(operation: AgentTeamMemberRemovedOperation): AgentTeamRemoveMemberResult {
-    return Object.freeze({ receipt: this.receipt(operation), member: operation.data.member,
+    return Object.freeze({ receipt: this.receipt(operation), member: projectMember(operation.data.member),
       releasedClaims: operation.data.claims, removedAttention: operation.data.inbox.attention.removed })
   }
 
   private archivalResult(operation: AgentTeamMemberArchivedOperation): AgentTeamArchiveMemberResult {
-    return Object.freeze({ receipt: this.receipt(operation), member: operation.data.member,
+    return Object.freeze({ receipt: this.receipt(operation), member: projectMember(operation.data.member),
       releasedClaims: operation.data.claims, removedAttention: operation.data.inbox.attention.removed })
   }
 

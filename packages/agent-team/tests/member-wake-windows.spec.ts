@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
@@ -20,22 +21,27 @@ describe('Agent Team wake-slot swap delivery windows (ticket 05)', () => {
       const project = await ctx.agentTeam.createProject({ requestId: requestId('dm-wake-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const sender = await ctx.agentTeam.addMember({ requestId: requestId('dm-wake-sender'), workspaceId, handle: 'sender', description: 'Sends', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const receiver = await ctx.agentTeam.addMember({ requestId: requestId('dm-wake-receiver'), workspaceId, handle: 'receiver', description: 'Receives', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-      const senderAgent = ctx.agents.get(sender.status.member.sessionId)!
-      const receiverAgent = ctx.agents.get(receiver.status.member.sessionId)!
+      const senderAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, sender.status.member))!
+      const receiverAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, receiver.status.member))!
+      // The baseline is the address's Session as of the add: the wake swap moves it during the timers below.
+      const originAddress = ctx.agentTeam.executionBinding(receiver.status.member.memberId, workspaceId)?.currentSessionId
       adapter.enqueue(textResponse('First look done.'))
       receiverAgent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
       await receiverAgent.whenIdle()
-      pressureState.bySession.set(receiver.status.member.sessionId, 130_000)
+      pressureState.bySession.set(originSessionFor(ctx.agentTeam, receiver.status.member), 130_000)
       await vi.advanceTimersByTimeAsync(61 * 60_000)
 
       adapter.enqueue(textResponse('Answering the DM from the fresh context.'))
       await expect(ctx.agentTeam.dmForAgent(senderAgent, { requestId: requestId('dm-wake'), workspaceId,
         recipientMemberId: receiver.status.member.memberId, body: 'are you back?' })).resolves.toBeDefined()
 
+      // A swap moves the address's Binding generation and leaves the Member record alone, so the probe reads
+      // the Binding: the record would answer with the pre-swap Session forever.
+      const addressSession = () => ctx.agentTeam.executionBinding(receiver.status.member.memberId, workspaceId)?.currentSessionId
       const successor = await vi.waitFor(() => {
-        const current = ctx.agentTeam.members().find(entry => entry.member.memberId === receiver.status.member.memberId)
-        if (current === undefined || current.member.sessionId === receiver.status.member.sessionId) throw new Error('swap not applied yet')
-        return current.member.sessionId
+        const current = addressSession()
+        if (current === undefined || current === originAddress) throw new Error('swap not applied yet')
+        return current
       }, { timeout: 20_000 })
       const fresh = await vi.waitFor(() => {
         const live = ctx.agents.get(successor)

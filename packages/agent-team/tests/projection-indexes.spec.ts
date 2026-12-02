@@ -6,6 +6,7 @@ vi.setConfig({ testTimeout: 30_000 })
 import { Context } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { storedMember } from '../src/types/entities.ts'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -70,9 +71,9 @@ describe('large-ledger projection equivalence (issue #21)', () => {
       memberId: memberId as AgentTeamMemberId, sessionId: SessionId(`session:${memberId}`), workspaceId, handle,
       description: `${handle} description`, presetId: 'team-member', privateMemoryPath: `/tmp/${handle}`, state: 'enabled' as const,
     })
-    await ledger.addMember({ requestId: requestId('member-a'), workspaceId: alpha, handle: 'scout', description: 'Scout work', presetId: 'team-member', projectRefs: [projectA.projectRef], actor: human, member: agentMember(agentA, 'scout', alpha) })
-    await ledger.addMember({ requestId: requestId('member-b'), workspaceId: alpha, handle: 'planner', description: 'Planner work', presetId: 'team-member', projectRefs: [projectA.projectRef, projectB.projectRef], actor: human, member: agentMember(agentB, 'planner', alpha) })
-    await ledger.addMember({ requestId: requestId('member-c'), workspaceId: beta, handle: 'builder', description: 'Builder work', presetId: 'team-member', projectRefs: [projectC.projectRef], actor: human, member: agentMember(agentC, 'builder', beta) })
+    await ledger.addMember({ requestId: requestId('member-a'), workspaceId: alpha, handle: 'scout', description: 'Scout work', presetId: 'team-member', projectRefs: [projectA.projectRef], actor: human, member: agentMember(agentA, 'scout', alpha), sessionId: SessionId(`session:${agentA}`) })
+    await ledger.addMember({ requestId: requestId('member-b'), workspaceId: alpha, handle: 'planner', description: 'Planner work', presetId: 'team-member', projectRefs: [projectA.projectRef, projectB.projectRef], actor: human, member: agentMember(agentB, 'planner', alpha), sessionId: SessionId(`session:${agentB}`) })
+    await ledger.addMember({ requestId: requestId('member-c'), workspaceId: beta, handle: 'builder', description: 'Builder work', presetId: 'team-member', projectRefs: [projectC.projectRef], actor: human, member: agentMember(agentC, 'builder', beta), sessionId: SessionId(`session:${agentC}`) })
 
     interface StartedThread {
       readonly label: string
@@ -320,7 +321,7 @@ describe('large-ledger projection equivalence (issue #21)', () => {
     await ledger.addMember({
       requestId: requestId('lineage-member'), workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member',
       projectRefs: [project.projectRef], actor: human,
-      member: { memberId, sessionId: session('0'), workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member', privateMemoryPath: '/tmp/lineage', state: 'enabled' },
+      member: storedMember({ memberId, workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member', privateMemoryPath: '/tmp/lineage', state: 'enabled' }, session('0')), sessionId: session('0'),
     })
     // A Member that never moved has left no Session behind.
     expect(ledger.previousSessionForMember(memberId)).toBeUndefined()
@@ -340,7 +341,7 @@ describe('large-ledger projection equivalence (issue #21)', () => {
       previousOperationId: head[0],
       kind: 'team/member-session-recycled',
       data: {
-        member: { memberId, sessionId: session('1'), workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member', privateMemoryPath: '/tmp/lineage', state: 'enabled' },
+        member: storedMember({ memberId, workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member', privateMemoryPath: '/tmp/lineage', state: 'enabled' }, session('1')),
         previousSessionId: session('0'),
         newSessionId: session('1'),
       },
@@ -362,7 +363,7 @@ describe('large-ledger projection equivalence (issue #21)', () => {
       previousOperationId: recycledHead[0],
       kind: 'team/member-session-renewed',
       data: {
-        member: { memberId, sessionId: session('2'), workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member', privateMemoryPath: '/tmp/lineage', state: 'enabled' },
+        member: storedMember({ memberId, workspaceId: alpha, handle: 'lineage', description: 'Lineage member', presetId: 'team-member', privateMemoryPath: '/tmp/lineage', state: 'enabled' }, session('2')),
         previousSessionId: session('1'),
       },
     } as AgentTeamOperation)
@@ -389,8 +390,8 @@ describe('large-ledger projection equivalence (issue #21)', () => {
     await ledger.addMember({
       requestId: requestId('bucket-member'), workspaceId: alpha, handle: 'bucket-owner', description: 'Bucket owner', presetId: 'team-member',
       projectRefs: [project.projectRef], actor: human,
-      member: { memberId, sessionId: SessionId('session:bucket-owner'), workspaceId: alpha, handle: 'bucket-owner', description: 'Bucket owner',
-        presetId: 'team-member', privateMemoryPath: '/tmp/bucket-owner', state: 'enabled' },
+      member: { memberId, workspaceId: alpha, handle: 'bucket-owner', description: 'Bucket owner',
+        presetId: 'team-member', privateMemoryPath: '/tmp/bucket-owner', state: 'enabled' }, sessionId: SessionId('session:bucket-owner'),
     })
 
     // 24 in-flight Tasks with two Claims each: enough shared Claim history

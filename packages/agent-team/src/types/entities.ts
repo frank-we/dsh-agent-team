@@ -134,10 +134,9 @@ export interface AgentTeamMemberCapabilities {
   readonly skills?: { readonly allow?: readonly string[] } | undefined
 }
 
-/** Durable identity and lifecycle intent of one team-managed Agent. */
+/** Durable identity and lifecycle intent of one team-managed Agent. Carries no Session field: a Member's Session lives in its execution bindings. */
 export interface AgentTeamAgentMember {
   readonly memberId: AgentTeamMemberId
-  readonly sessionId: SessionId
   readonly workspaceId: WorkspaceId
   readonly handle: string
   readonly description: string
@@ -154,6 +153,29 @@ export interface AgentTeamAgentMember {
   readonly state: 'enabled' | 'suspended' | 'inactive' | 'archived'
 }
 
+/** The brand makes a stored snapshot unforgeable by spread: only `storedMember` can mint it. */
+declare const storedMemberBrand: unique symbol
+
+/** Storage snapshot: the runtime shape plus the Session field every existing ledger's schema requires. */
+export interface StoredAgentTeamMember extends AgentTeamAgentMember {
+  readonly sessionId: SessionId
+  readonly [storedMemberBrand]: true
+}
+
+/** The one write-side boundary: stamp the runtime shape into a storage snapshot. */
+export function storedMember(member: AgentTeamAgentMember, sessionId: SessionId): StoredAgentTeamMember {
+  // The Session comes from beside the runtime shape, never from inside it; the schema requires a non-empty one.
+  // The brand is a phantom type member: the value keeps no symbol key, so stored shapes still round-trip through the schema.
+  if (typeof sessionId !== 'string' || sessionId === '') throw new Error('a stored Member snapshot requires its Session')
+  return Object.freeze({ ...member, sessionId } as StoredAgentTeamMember)
+}
+
+/** The one projection boundary: strip the snapshot to the runtime shape (key removed, not `undefined`). */
+export function projectMember(stored: StoredAgentTeamMember): AgentTeamAgentMember {
+  const { sessionId: _sessionId, ...member } = stored
+  return Object.freeze(member)
+}
+
 /** Runtime-derived divergence between a Member's persisted capability intent and the names known at activation. Never persisted; recomputed at every activation. */
 export interface AgentTeamCapabilityWarning {
   /** The persisted allow-list entry that resolved to no known capability. */
@@ -161,6 +183,9 @@ export interface AgentTeamCapabilityWarning {
   /** Digest of the names that were known when the entry was dropped. */
   readonly knownNames: readonly string[]
 }
+
+/** One Member paired with the Session its live execution runs on, resolved at the activation boundary. Same shape as the storage snapshot minus the brand: a read-side pairing may be built by spreading a runtime Member, which the brand forbids by design. */
+export type AgentTeamMemberExecutionView = Omit<StoredAgentTeamMember, typeof storedMemberBrand>
 
 /** Host projection combining durable intent with process-local availability. The optional diagnostic is structured: `class` routes which action helps, `detail` is the human-readable reason, and a refused session carries its artifact location. */
 export interface AgentTeamAgentMemberStatus {

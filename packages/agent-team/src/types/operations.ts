@@ -2,7 +2,6 @@ import type { SessionId, SessionLogOffset, SessionSeq } from "@deepseek-ai/dsh-s
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
 import type {
   AgentTeamActivityRef,
-  AgentTeamAgentMember,
   AgentTeamOperationId,
   AgentTeamProject,
   AgentTeamProjectRef,
@@ -33,6 +32,7 @@ import type {
   AgentTeamMemberCapabilities,
   AgentTeamMemberModelIntent,
   AgentTeamTargetVersion,
+  StoredAgentTeamMember,
 } from "./entities.ts"
 import type { AgentTeamWorkspaceExecutionBinding } from "./binding.ts"
 import type {
@@ -101,7 +101,7 @@ export interface AgentTeamProjectCreatedOperation extends AgentTeamOperationBase
 export interface AgentTeamMemberAddedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-added'
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     readonly projectRefs: readonly AgentTeamProjectRef[]
     readonly fork?: { readonly sourceSessionId: SessionId; readonly throughSeq: number }
   }
@@ -140,19 +140,19 @@ export interface AgentTeamMemberBindingResumedOperation extends AgentTeamOperati
 
 export interface AgentTeamMemberBindingRecycledOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-binding-recycled'
-  readonly data: AgentTeamMemberBindingTransitionData & { readonly member: AgentTeamAgentMember; readonly inputFromSeq?: SessionLogOffset | undefined }
+  readonly data: AgentTeamMemberBindingTransitionData & { readonly member: StoredAgentTeamMember; readonly inputFromSeq?: SessionLogOffset | undefined }
 }
 
 /** Durable suspension of one existing Agent Member. */
 export interface AgentTeamMemberSuspendedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-suspended'
-  readonly data: { readonly member: AgentTeamAgentMember }
+  readonly data: { readonly member: StoredAgentTeamMember }
 }
 
 /** Durable re-enablement of one suspended Agent Member. */
 export interface AgentTeamMemberResumedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-resumed'
-  readonly data: { readonly member: AgentTeamAgentMember }
+  readonly data: { readonly member: StoredAgentTeamMember }
 }
 
 /** Departure facts every releasing operation persists: released Claims, public release Activities, touched Tasks and Threads, and the consumed Inbox delta. Replay recomputes the projection from these alone. */
@@ -171,26 +171,26 @@ export interface AgentTeamReleaseSnapshot {
 /** Durable archival of one Agent Member: the Member leaves every surface while its Session log and private memory stay recoverable. */
 export interface AgentTeamMemberArchivedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-archived'
-  readonly data: { readonly member: AgentTeamAgentMember } & AgentTeamReleaseSnapshot
+  readonly data: { readonly member: StoredAgentTeamMember } & AgentTeamReleaseSnapshot
 }
 
 /** Audit record of one in-place Member session restart; no projection change (the Member keeps identity, transcript, and memory), so apply() treats it as a marker. */
 export interface AgentTeamMemberSessionRestartedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-session-restarted'
-  readonly data: { readonly member: AgentTeamAgentMember }
+  readonly data: { readonly member: StoredAgentTeamMember }
 }
 
 /** Legacy audit record of an in-place Member context clear (current flow: `team/member-session-renewed`). Never written; kept so existing ledgers replay. Projection state is unchanged, so apply() treats it as a marker. */
 export interface AgentTeamMemberContextClearedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-context-cleared'
-  readonly data: { readonly member: AgentTeamAgentMember }
+  readonly data: { readonly member: StoredAgentTeamMember }
 }
 
 /** Durable transition of one Member onto a fresh Session: identity, memory, and binding are kept while sessionId moves to a new Session starting from an empty context. The previous log stays on disk (archived from grouping surfaces) and the new header records it as fork lineage. */
 export interface AgentTeamMemberSessionRenewedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-session-renewed'
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     /** The Session the Member ran on before this renewal. */
     readonly previousSessionId: SessionId
   }
@@ -200,7 +200,7 @@ export interface AgentTeamMemberSessionRenewedOperation extends AgentTeamOperati
 export interface AgentTeamMemberSessionRolledOverOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-session-rolled-over'
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     /** The Session the Member ran on before this rollover. */
     readonly previousSessionId: SessionId
     /** The fresh or seeded Session the Member transitions onto. */
@@ -219,7 +219,7 @@ export interface AgentTeamMemberSessionRecycledOperation extends AgentTeamOperat
   readonly kind: 'team/member-session-recycled'
   readonly actor: AgentTeamHostActor
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     readonly previousSessionId: SessionId
     readonly newSessionId: SessionId
     readonly inputFromSeq?: SessionLogOffset
@@ -275,7 +275,7 @@ export interface AgentTeamProjectUpdatedOperation extends AgentTeamOperationBase
 /** Durable Human edit of one Member's mutable facts (handle, description, model). */
 export interface AgentTeamMemberUpdatedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-updated'
-  readonly data: { readonly member: AgentTeamAgentMember }
+  readonly data: { readonly member: StoredAgentTeamMember }
 }
 
 /**
@@ -440,7 +440,7 @@ export interface AgentTeamHostRoutePauseRequest {
 export interface AgentTeamMemberModelTargetSubmittedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-model-target-submitted'
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     /** The accepted intent: a selection, or `null` to clear the dedicated target and inherit the Host default. */
     readonly model: AgentTeamModelSelection | null
     readonly targetVersion: number
@@ -467,7 +467,7 @@ export interface AgentTeamMemberManagementRevokedOperation extends AgentTeamOper
 export interface AgentTeamMemberManagedModelUpdatedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-managed-model-updated'
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     readonly managerId: AgentTeamMemberId
     readonly grantRefs: readonly AgentTeamManagementGrantRef[]
     readonly intent: AgentTeamManagedModelUpdateIntent
@@ -765,7 +765,7 @@ export interface AgentTeamControlReadOperation extends AgentTeamOperationBase {
 /** Durable irreversible Member removal and global inbox cleanup. */
 export interface AgentTeamMemberRemovedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-removed'
-  readonly data: { readonly member: AgentTeamAgentMember } & AgentTeamReleaseSnapshot
+  readonly data: { readonly member: StoredAgentTeamMember } & AgentTeamReleaseSnapshot
 }
 
 /** Durable audit record of one Member-to-Member direct message. A DM is pure delivery: no Project/Thread/revision, Inbox attention, or markers. The ledger keeps it for audit, idempotent retries, and post-compaction traceability; the wake is a transient runtime effect. */
@@ -783,7 +783,7 @@ export interface AgentTeamDmSentOperation extends AgentTeamOperationBase {
 export interface AgentTeamMemberToolSelectionSubmittedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-tool-selection-submitted'
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     readonly submission: import('./tool-selection.ts').AgentTeamSubmitMemberToolSelectionRequest
   }
 }
@@ -792,7 +792,7 @@ export interface AgentTeamMemberToolSelectionSubmittedOperation extends AgentTea
 export interface AgentTeamMemberToolAdoptedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-tool-adopted'
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     /** The old allow-list the adoption resolved its baseline from; the fence a late old writer fails against. */
     readonly allowSnapshot: readonly string[]
     readonly adoption: import('./tool-selection.ts').AgentTeamMemberToolAdoption
@@ -807,7 +807,7 @@ export interface AgentTeamMemberToolAdoptedOperation extends AgentTeamOperationB
 export interface AgentTeamMemberToolSelectionReplacedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-tool-selection-replaced'
   readonly data: {
-    readonly member: AgentTeamAgentMember
+    readonly member: StoredAgentTeamMember
     readonly submission: import('./tool-catalog-contract.ts').AgentTeamMemberToolSelectionSubmission
   }
 }

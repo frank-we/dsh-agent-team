@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
@@ -24,7 +25,7 @@ describe('Agent Team change version domains', () => {
     const { ctx, workspaceId } = await realHarness(new EmptyAdapter())
     const project = await ctx.agentTeam.createProject({ requestId: requestId('domain-project'), workspaceId, name: 'engineering', description: 'Version domains' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId('domain-add'), workspaceId, handle: 'builder', description: 'Reads work', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const live = ctx.agents.get(added.status.member.sessionId)!
+    const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('domain-task'), workspaceId, projectRef: project.project.projectRef, body: '@builder Unread work' })
     if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
 
@@ -63,7 +64,7 @@ describe('Agent Team change version domains', () => {
   it('wakes a presence waiter holding another domain cursor without moving any projection cursor', async () => {
     const { ctx, workspaceId } = await realHarness(new EmptyAdapter())
     const added = await ctx.agentTeam.addMember({ requestId: requestId('domain-presence-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     const projection = (await changeBaseline(ctx.agentTeam)).version
 
     // A cursor taken from the projection domain must never park a presence

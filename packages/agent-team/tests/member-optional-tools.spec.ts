@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -49,7 +50,7 @@ async function boot() {
   const added = await harness.ctx.agentTeam.addMember({ requestId: requestId('optional-member'), workspaceId: harness.workspaceId,
     handle: 'optional-member', description: '', presetId: 'team-member', projectRefs: [] })
   expect(added.status.availability).toBe('active')
-  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
   const memberId = added.status.member.memberId
   rowState.calls.length = 0
   rowState.replacementCalls.length = 0
@@ -211,7 +212,7 @@ describe('Member optional global tools', () => {
     const added = await harness.ctx.agentTeam.addMember({ requestId: requestId('running-member'), workspaceId: harness.workspaceId,
       handle: 'running-member', description: '', presetId: 'team-member', projectRefs: [] })
     const memberId = added.status.member.memberId
-    const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+    const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
     rowState.calls.length = 0
     rowState.replacementCalls.length = 0
     rowState.probeMode = 'done'
@@ -355,7 +356,7 @@ describe('Member optional pool tools', () => {
     // A second member never selected the pool tool and gains no authority.
     const other = await harness.ctx.agentTeam.addMember({ requestId: requestId('pool-other'), workspaceId: harness.workspaceId,
       handle: 'pool-other-member', description: '', presetId: 'team-member', projectRefs: [] })
-    const otherAgent = harness.ctx.agents.get(other.status.member.sessionId)!
+    const otherAgent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, other.status.member))!
     expect(harness.ctx.tools.get('todo_write', otherAgent)).toBeUndefined()
     // Publishing a new generation retires the old one: the old wrapper refuses
     // new calls immediately and the saved intent needs explicit reconfirmation.

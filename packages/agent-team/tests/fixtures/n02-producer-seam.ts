@@ -1,3 +1,4 @@
+import { originSessionFor } from '../helpers/member-session.ts'
 /**
  * N02 ordinary Node ESM producer for the PUBLIC SEAM unsaved-tail windows
  * (M05, M06 partial write), per the architect ruling.
@@ -60,7 +61,7 @@ async function main(): Promise<void> {
   const project = await boot.ctx.agentTeam.createProject({ requestId: requestId(`${mode}-project`), workspaceId: boot.workspaceId, name: `N02 ${mode}`, description: 'public seam unsaved tail' })
   const projectRef = project.project.projectRef
   const member = await boot.ctx.agentTeam.addMember({ requestId: requestId(`${mode}-member`), workspaceId: boot.workspaceId, handle: worker, description: `N02 ${mode} worker`, presetId: 'team-member', projectRefs: [projectRef] })
-  const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+  const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member.status.member))!
   const sessionId = String(agent.session.id)
 
   // 1) Real committed prefix: append + real flush, record the contiguous cutoff,

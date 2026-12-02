@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
@@ -29,7 +30,7 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       pressureState.usageTokens = 0
       const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('noauto-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate the release' })
       if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
-      const live = ctx.agents.get(added.status.member.sessionId)!
+      const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       await waitForIdle(ctx, live)
       const read = await ctx.agentTeam.readThreadForAgent(live, { requestId: requestId('noauto-read'), workspaceId, taskRef: started.task!.taskRef })
       const claim = await ctx.agentTeam.changeClaimForAgent(live, { requestId: requestId('noauto-claim'), workspaceId, taskRef: started.task!.taskRef, action: 'claim', baseRevision: read.thread.revision, direction: 'own the fix' })
@@ -58,7 +59,7 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       pressureState.usageTokens = 0
       const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('budget-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate the release' })
       if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
-      const live = ctx.agents.get(added.status.member.sessionId)!
+      const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       await waitForIdle(ctx, live)
       const read = await ctx.agentTeam.readThreadForAgent(live, { requestId: requestId('budget-read'), workspaceId, taskRef: started.task!.taskRef })
       const claim = await ctx.agentTeam.changeClaimForAgent(live, { requestId: requestId('budget-claim'), workspaceId, taskRef: started.task!.taskRef, action: 'claim', baseRevision: read.thread.revision, direction: 'own the fix' })
@@ -100,8 +101,8 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       // the builder ever claimed work on it.
       const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('bystander-task'), workspaceId, projectRef: project.project.projectRef, body: 'Investigate the release' })
       if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
-      const builderAgent = ctx.agents.get(builder.status.member.sessionId)!
-      const watcherAgent = ctx.agents.get(watcher.status.member.sessionId)!
+      const builderAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
+      const watcherAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, watcher.status.member))!
       await waitForIdle(ctx, builderAgent)
       await waitForIdle(ctx, watcherAgent)
       const builderRead = await ctx.agentTeam.readThreadForAgent(builderAgent, { requestId: requestId('bystander-builder-read'), workspaceId, taskRef: started.task!.taskRef })
@@ -134,7 +135,7 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       const added = await ctx.agentTeam.addMember({ requestId: requestId('engine-scope'), workspaceId,
         handle: 'builder', description: '', presetId: 'team-member', projectRefs: [] })
       expect(added.status.availability).toBe('active')
-      const live = ctx.agents.get(added.status.member.sessionId)!
+      const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
       const engine = ctx.agentPresets.serviceFor(live, 'compaction') as unknown as { ctx: Context }
       expect(engine.ctx.get('agentTeam')?.config.memberCompaction).toBe(ctx.agentTeam.config.memberCompaction)
     })
@@ -145,7 +146,7 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       const project = await ctx.agentTeam.createProject({ requestId: requestId('hard-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('hard-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const memberId = added.status.member.memberId
-      const live = ctx.agents.get(added.status.member.sessionId)!
+      const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
 
       const compactions: string[] = []
       const engine = {
@@ -182,7 +183,7 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       const { ctx, workspaceId, pressureState } = await realHarness(adapter)
       const project = await ctx.agentTeam.createProject({ requestId: requestId('small-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('small-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-      const live = ctx.agents.get(added.status.member.sessionId)!
+      const live = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
 
       adapter.resolveModelWindow = () => 272_000
       let compacted = 0
@@ -209,8 +210,8 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       const reviewer = await ctx.agentTeam.addMember({ requestId: requestId('notify-reviewer'), workspaceId, handle: 'reviewer', description: 'Reviews changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('notify-task'), workspaceId, projectRef: project.project.projectRef, body: 'Ship both semantics' })
       if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
-      const builderAgent = ctx.agents.get(builder.status.member.sessionId)!
-      const reviewerAgent = ctx.agents.get(reviewer.status.member.sessionId)!
+      const builderAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
+      const reviewerAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, reviewer.status.member))!
       adapter.enqueue(textResponse('builder saw the task.'))
       adapter.enqueue(textResponse('reviewer saw the task.'))
       await waitForIdle(ctx, builderAgent)
@@ -301,7 +302,7 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       const builder = await ctx.agentTeam.addMember({ requestId: requestId('emptyclause-add'), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const started = await ctx.agentTeam.startThread({ kind: 'task', requestId: requestId('emptyclause-task'), workspaceId, projectRef: project.project.projectRef, body: 'Ship the early accept' })
       if (started.kind !== 'committed') throw new Error(`expected committed start, received ${started.kind}`)
-      const builderAgent = ctx.agents.get(builder.status.member.sessionId)!
+      const builderAgent = ctx.agents.get(originSessionFor(ctx.agentTeam, builder.status.member))!
       adapter.enqueue(textResponse('builder saw the task.'))
       await waitForIdle(ctx, builderAgent)
       await ctx.agentTeam.readThreadForAgent(builderAgent, { requestId: requestId('emptyclause-initial-read'), workspaceId, taskRef: started.task!.taskRef })
@@ -344,7 +345,7 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       const project = await ctx.agentTeam.createProject({ requestId: requestId('ref-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('ref-add'), workspaceId, handle: 'refused', description: 'Refused binding', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
       expect(added.status.availability).toBe('active')
 
       // The Member's own current Session becomes deterministically refused.
@@ -381,7 +382,7 @@ describe('Agent Team Member lifecycle: context, acceptance, and activation (tick
       const project = await ctx.agentTeam.createProject({ requestId: requestId('heal-project'), workspaceId, name: 'engineering', description: 'Engineering work' })
       const added = await ctx.agentTeam.addMember({ requestId: requestId('heal-add'), workspaceId, handle: 'healing', description: 'Heal retry', presetId: 'team-member', projectRefs: [project.project.projectRef] })
       const memberId = added.status.member.memberId
-      const sessionId = added.status.member.sessionId
+      const sessionId = originSessionFor(ctx.agentTeam, added.status.member)
 
       const realOpen = ctx.sessionPersistence.open.bind(ctx.sessionPersistence)
       ctx.sessionPersistence.open = async (id, access, options) => {

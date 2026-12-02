@@ -86,11 +86,11 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'recycle-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'recycle-create')
       const head = operationCount(ledger)
       const request = { requestId: requestId('recycle-once'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:successor'), inputFromSeq: offset(0) }
+        expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:successor'), inputFromSeq: offset(0) }
 
       const out = await ledger.recycleExecutionBinding(request)
       expect(out.committed).toBe(true)
@@ -100,13 +100,15 @@ describe('durable origin Binding recycle with input recovery', () => {
       const cold = ledgerAtBoot(test)
       expect(bindingOf(cold, member.memberId, alpha), 'a new reader reads the recycled Binding').toEqual(out.value.binding)
       expect(cold.runtimeMemberOf(member.memberId), 'the runtime Member projects the bound Session').toEqual({ ...member, sessionId: sessionOf('session:successor') })
-      expect(cold.getMember(member.memberId), 'the recycle advances the stored Session and keeps every other Member field').toEqual({ ...member, sessionId: sessionOf('session:successor') })
+      expect(cold.getMember(member.memberId), 'the recycle keeps every other Member field on the projection').toEqual({ ...member, sessionId: undefined })
+      expect(Object.hasOwn(cold.getMember(member.memberId)!, 'sessionId'), 'and carries no Session field').toBe(false)
+      expect(cold.storedSessionOf(member.memberId), 'the stored snapshot advances onto the successor').toBe(sessionOf('session:successor'))
       const transition = cold.executionTransitionOf(member.memberId, alpha)
       expect(transition, 'the recovery step names the retired Session, the target and the cutoff')
-        .toEqual({ previousSessionId: member.sessionId, targetSessionId: sessionOf('session:successor'), inputFromSeq: 0 })
-      expect(cold.getMember(member.memberId)!.sessionId, 'the stored Member and its Binding name one Session').toBe(transition!.targetSessionId)
+        .toEqual({ previousSessionId: sessionOf(`session:${member.memberId}`), targetSessionId: sessionOf('session:successor'), inputFromSeq: 0 })
+      expect(cold.storedSessionOf(member.memberId), 'the stored Member and its Binding name one Session').toBe(transition!.targetSessionId)
       expect(cold.lastTransitionForMember(member.memberId), 'the legacy recovery reader is fed by the same record')
-        .toEqual({ previousSessionId: member.sessionId, targetSessionId: sessionOf('session:successor'), inputFromSeq: 0 })
+        .toEqual({ previousSessionId: sessionOf(`session:${member.memberId}`), targetSessionId: sessionOf('session:successor'), inputFromSeq: 0 })
       expect(cold.status().operationCount).toBe(head + 1)
       expect(bindingKinds(test)).toEqual(['team/member-binding-created', 'team/member-binding-recycled'])
       expect(substituteWrites(test), 'one recycle is one record: no legacy Session swap and no extra replacement stand in for it').toEqual([])
@@ -123,15 +125,15 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'nocut-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'nocut-create')
       const out = await ledger.recycleExecutionBinding({ requestId: requestId('nocut-recycle'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:nocut-next') })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:nocut-next') })
       expect(out.value.binding.generation).toBe(2)
       const [, record] = recordOf(test, 'team/member-binding-recycled')
       expect('inputFromSeq' in record.data, 'an absent cutoff stays absent on the medium').toBe(false)
       const cold = ledgerAtBoot(test)
-      expect(cold.executionTransitionOf(member.memberId, alpha)).toEqual({ previousSessionId: member.sessionId, targetSessionId: sessionOf('session:nocut-next') })
+      expect(cold.executionTransitionOf(member.memberId, alpha)).toEqual({ previousSessionId: sessionId, targetSessionId: sessionOf('session:nocut-next') })
       expect('inputFromSeq' in cold.executionTransitionOf(member.memberId, alpha)!).toBe(false)
     } finally { await cleanup(test) }
   })
@@ -142,12 +144,12 @@ describe('durable origin Binding recycle with input recovery', () => {
       const ledger = ledgerAtBoot(test)
       const zero = (await addLedgerMember(ledger, undefined)).member
       const positive = (await addLedgerMember(ledger, undefined)).member
-      await createRequest(ledger, zero.memberId, alpha, zero.sessionId, 'cut-zero-create')
-      await createRequest(ledger, positive.memberId, alpha, positive.sessionId, 'cut-pos-create')
+      await createRequest(ledger, zero.memberId, alpha, ledger.durableMemberSessionOf(zero), 'cut-zero-create')
+      await createRequest(ledger, positive.memberId, alpha, ledger.durableMemberSessionOf(positive), 'cut-pos-create')
       await ledger.recycleExecutionBinding({ requestId: requestId('cut-zero'), actor: host, memberId: zero.memberId, workspaceId: alpha,
-        expectedSessionId: zero.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:zero-next'), inputFromSeq: offset(0) })
+        expectedSessionId: ledger.durableMemberSessionOf(zero), expectedGeneration: 1, sessionId: sessionOf('session:zero-next'), inputFromSeq: offset(0) })
       await ledger.recycleExecutionBinding({ requestId: requestId('cut-pos'), actor: host, memberId: positive.memberId, workspaceId: alpha,
-        expectedSessionId: positive.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:pos-next'), inputFromSeq: offset(42) })
+        expectedSessionId: ledger.durableMemberSessionOf(positive), expectedGeneration: 1, sessionId: sessionOf('session:pos-next'), inputFromSeq: offset(42) })
       const cold = ledgerAtBoot(test)
       expect(cold.executionTransitionOf(zero.memberId, alpha)?.inputFromSeq, 'a zero cutoff is a real boundary, not absent').toBe(0)
       expect(cold.executionTransitionOf(positive.memberId, alpha)?.inputFromSeq).toBe(42)
@@ -158,28 +160,30 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('two-ws-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
       const betaSession = sessionOf('session:member-in-beta')
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'two-ws-bind-alpha')
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'two-ws-bind-alpha')
       await createRequest(ledger, member.memberId, beta, betaSession, 'two-ws-bind-beta')
       const facts = otherFacts(ledger)
       const betaBefore = bindingOf(ledger, member.memberId, beta)
 
       await ledger.recycleExecutionBinding({ requestId: requestId('two-ws-recycle-alpha'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:alpha-successor'), inputFromSeq: offset(7) })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:alpha-successor'), inputFromSeq: offset(7) })
 
       const cold = ledgerAtBoot(test)
       expect(bindingOf(cold, member.memberId, alpha)).toEqual({ memberId: member.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:alpha-successor'), generation: 2, state: 'active' })
       expect(bindingOf(cold, member.memberId, beta), 'the other Workspace Binding is exact').toEqual(betaBefore)
-      expect(cold.getMember(member.memberId), 'only the origin Session moves; every other Member field is preserved').toEqual({ ...member, sessionId: sessionOf('session:alpha-successor') })
+      expect(cold.getMember(member.memberId), 'only the origin Session moves; every other Member field is preserved').toEqual({ ...member, sessionId: undefined })
+      expect(Object.hasOwn(cold.getMember(member.memberId)!, 'sessionId'), 'and carries no Session field').toBe(false)
+      expect(cold.storedSessionOf(member.memberId), 'the stored snapshot still names it').toBe(sessionOf('session:alpha-successor'))
       expect(cold.runtimeMemberOf(member.memberId)?.sessionId, 'the runtime Member follows the origin Binding only').toBe(sessionOf('session:alpha-successor'))
       expect(cold.workspacesOf(member.memberId)).toEqual([alpha, beta])
       expect(otherFacts(cold), 'Claims, Tasks, Threads, Attention and Inbox are untouched').toEqual(facts)
-      expect(memberSessionOf(cold), 'the recovery index gains exactly this Member').toEqual([[member.memberId, member.sessionId]])
-      expect(cold.previousSessionForMember(member.memberId), 'the lineage reader names the Session the successor replaces').toBe(member.sessionId)
+      expect(memberSessionOf(cold), 'the recovery index gains exactly this Member').toEqual([[member.memberId, sessionId]])
+      expect(cold.previousSessionForMember(member.memberId), 'the lineage reader names the Session the successor replaces').toBe(sessionId)
       expect(cold.lastTransitionForMember(member.memberId), 'the legacy recovery reader is fed by the same record')
-        .toEqual({ previousSessionId: member.sessionId, targetSessionId: sessionOf('session:alpha-successor'), inputFromSeq: 7 })
+        .toEqual({ previousSessionId: sessionId, targetSessionId: sessionOf('session:alpha-successor'), inputFromSeq: 7 })
     } finally { await cleanup(test) }
   })
 
@@ -187,7 +191,7 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('origin-only-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
       await createRequest(ledger, member.memberId, beta, sessionOf('session:beta-only'), 'origin-only-bind-beta')
       expect(bindingOf(ledger, member.memberId, beta)).toBeDefined()
@@ -200,10 +204,10 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('nonorigin-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
       const betaSession = sessionOf('session:nonorigin-beta')
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'nonorigin-bind-alpha')
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'nonorigin-bind-alpha')
       await createRequest(ledger, member.memberId, beta, betaSession, 'nonorigin-bind-beta')
       const betaBefore = bindingOf(ledger, member.memberId, beta)
       const head = operationCount(ledger)
@@ -216,7 +220,7 @@ describe('durable origin Binding recycle with input recovery', () => {
 
       // The same Member recycles its origin Workspace fine — the control that the guard is about origin, not the Member.
       const ok = await ledger.recycleExecutionBinding({ requestId: requestId('nonorigin-recycle-alpha'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:alpha-successor') })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:alpha-successor') })
       expect(ok.committed).toBe(true)
       expect(bindingOf(ledgerAtBoot(test), member.memberId, beta)).toEqual(betaBefore)
     } finally { await cleanup(test) }
@@ -226,10 +230,10 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'rollback-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'rollback-create')
       const second = { requestId: requestId('rollback-recycle-2'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:gen2'), inputFromSeq: offset(1) }
+        expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:gen2'), inputFromSeq: offset(1) }
       const secondOut = await ledger.recycleExecutionBinding(second)
       const third = { requestId: requestId('rollback-recycle-3'), actor: host, memberId: member.memberId, workspaceId: alpha,
         expectedSessionId: sessionOf('session:gen2'), expectedGeneration: 2, sessionId: sessionOf('session:gen3'), inputFromSeq: offset(9) }
@@ -255,10 +259,10 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'drop-replace-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'drop-replace-create')
       await ledger.recycleExecutionBinding({ requestId: requestId('drop-replace-recycle'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:recycled'), inputFromSeq: offset(4) })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:recycled'), inputFromSeq: offset(4) })
       expect(ledger.executionTransitionOf(member.memberId, alpha)).toBeDefined()
       await ledger.replaceExecutionBinding({ requestId: requestId('drop-replace-replace'), actor: host, memberId: member.memberId,
         workspaceId: alpha, expectedSessionId: sessionOf('session:recycled'), expectedGeneration: 2, sessionId: sessionOf('session:replaced') })
@@ -272,10 +276,10 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'gen-only-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'gen-only-create')
       await ledger.recycleExecutionBinding({ requestId: requestId('gen-only-recycle'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:gen-only-next'), inputFromSeq: offset(6) })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:gen-only-next'), inputFromSeq: offset(6) })
       // A same-Session replacement is legal and advances the generation, so the current
       // Session matches the recycle record's while the generation does not: comparing the
       // Session alone would keep handing out a boundary that belongs to generation 2.
@@ -293,10 +297,10 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'drop-retire-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'drop-retire-create')
       await ledger.recycleExecutionBinding({ requestId: requestId('drop-retire-recycle'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:recycled'), inputFromSeq: offset(3) })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:recycled'), inputFromSeq: offset(3) })
       await ledger.retireExecutionBinding({ requestId: requestId('drop-retire-retire'), actor: host, memberId: member.memberId,
         workspaceId: alpha, expectedSessionId: sessionOf('session:recycled'), expectedGeneration: 2 })
       const cold = ledgerAtBoot(test)
@@ -309,10 +313,10 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'collide-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'collide-create')
       const request = { requestId: requestId('collide-recycle'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:collide-next'), inputFromSeq: offset(5) }
+        expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:collide-next'), inputFromSeq: offset(5) }
       const out = await ledger.recycleExecutionBinding(request)
       const head = operationCount(ledger)
 
@@ -336,17 +340,17 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness(pool)
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'put-fail-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'put-fail-create')
       const before = bindingOf(ledger, member.memberId, alpha)
       const head = operationCount(ledger)
 
       const request = { requestId: requestId('put-fail-recycle'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:put-fail-next'), inputFromSeq: offset(8) }
+        expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:put-fail-next'), inputFromSeq: offset(8) }
       pool.injectedWriteFailuresRemaining = 1
       await expect(ledger.recycleExecutionBinding(request)).rejects.toThrow(/injected write failure/)
       expect(bindingOf(ledger, member.memberId, alpha), 'a refused put leaves the live Binding unchanged').toEqual(before)
-      expect(ledger.runtimeMemberOf(member.memberId)?.sessionId, 'a refused put leaves the runtime Member on its old Session').toBe(member.sessionId)
+      expect(ledger.runtimeMemberOf(member.memberId)?.sessionId, 'a refused put leaves the runtime Member on its old Session').toBe(sessionId)
       expect(ledger.executionTransitionOf(member.memberId, alpha), 'a refused put leaves no recovery step').toBeUndefined()
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha), 'a refused put leaves the cold Binding unchanged').toEqual(before)
       expect(ledgerAtBoot(test).executionTransitionOf(member.memberId, alpha)).toBeUndefined()
@@ -363,10 +367,10 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'concurrent-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'concurrent-create')
       const head = operationCount(ledger)
-      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1 }
+      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1 }
       const results = await Promise.allSettled([
         ledger.recycleExecutionBinding({ ...base, requestId: requestId('concurrent-a'), sessionId: sessionOf('session:a') }),
         ledger.recycleExecutionBinding({ ...base, requestId: requestId('concurrent-b'), sessionId: sessionOf('session:b') }),
@@ -387,17 +391,17 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'guard-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'guard-create')
       const before = bindingOf(ledger, member.memberId, alpha)
       const head = operationCount(ledger)
-      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1 }
+      const base = { actor: host, memberId: member.memberId, workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1 }
 
       await expect(ledger.recycleExecutionBinding({ ...base, requestId: requestId('guard-not-host'), actor: agentTeamHumanActor() as unknown as AgentTeamHostActor, sessionId: sessionOf('session:g1') }))
         .rejects.toThrow(/requires Host authority/)
       await expect(ledger.recycleExecutionBinding({ ...base, requestId: requestId('guard-unknown'), memberId: 'member:ghost' as AgentTeamMemberId, sessionId: sessionOf('session:g2') }))
         .rejects.toThrow(/unknown Agent Member/)
-      await expect(ledger.recycleExecutionBinding({ ...base, requestId: requestId('guard-same-session'), sessionId: member.sessionId }))
+      await expect(ledger.recycleExecutionBinding({ ...base, requestId: requestId('guard-same-session'), sessionId: sessionId }))
         .rejects.toThrow(/already runs Session/)
       await expect(ledger.recycleExecutionBinding({ ...base, requestId: requestId('guard-stale-generation'), expectedGeneration: 2, sessionId: sessionOf('session:g3') }))
         .rejects.toThrow(/holds a different Binding/)
@@ -442,18 +446,18 @@ describe('durable origin Binding recycle with input recovery', () => {
       const retiredMember = (await addLedgerMember(ledger, undefined)).member
       const head = operationCount(ledger)
       await expect(ledger.recycleExecutionBinding({ requestId: requestId('target-absent'), actor: host, memberId: absent.memberId,
-        workspaceId: alpha, expectedSessionId: absent.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:absent-next') }))
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(absent), expectedGeneration: 1, sessionId: sessionOf('session:absent-next') }))
         .rejects.toThrow(/has no Binding/)
       expect(operationCount(ledger)).toBe(head)
       expect(bindingOf(ledger, absent.memberId, alpha)).toBeUndefined()
 
-      await createRequest(ledger, retiredMember.memberId, alpha, retiredMember.sessionId, 'target-retire-create')
+      await createRequest(ledger, retiredMember.memberId, alpha, ledger.durableMemberSessionOf(retiredMember), 'target-retire-create')
       await ledger.retireExecutionBinding({ requestId: requestId('target-retire'), actor: host, memberId: retiredMember.memberId,
-        workspaceId: alpha, expectedSessionId: retiredMember.sessionId, expectedGeneration: 1 })
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(retiredMember), expectedGeneration: 1 })
       const retiredHead = operationCount(ledger)
       const retired = bindingOf(ledger, retiredMember.memberId, alpha)
       await expect(ledger.recycleExecutionBinding({ requestId: requestId('target-retired-recycle'), actor: host, memberId: retiredMember.memberId,
-        workspaceId: alpha, expectedSessionId: retiredMember.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:revive-next') }))
+        workspaceId: alpha, expectedSessionId: ledger.durableMemberSessionOf(retiredMember), expectedGeneration: 1, sessionId: sessionOf('session:revive-next') }))
         .rejects.toThrow(/cannot recycle a retired Binding/)
       expect(operationCount(ledger)).toBe(retiredHead)
       expect(bindingOf(ledgerAtBoot(test), retiredMember.memberId, alpha)).toEqual(retired)
@@ -464,10 +468,10 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'parser-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'parser-create')
       await ledger.recycleExecutionBinding({ requestId: requestId('parser-recycle'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:parser-next'), inputFromSeq: offset(0) })
+        expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:parser-next'), inputFromSeq: offset(0) })
       const [, raw] = recordOf(test, 'team/member-binding-recycled')
       if (raw.kind !== 'team/member-binding-recycled') throw new Error('the recycle record must be on the medium')
       const recycled = raw
@@ -509,14 +513,14 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      const other = (await addLedgerMember(ledger, undefined)).member
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      const { member: other, sessionId: otherSessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('replay-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: other.memberId })
-      await createRequest(ledger, other.memberId, alpha, other.sessionId, 'replay-other-alpha')
+      await createRequest(ledger, other.memberId, alpha, ledger.durableMemberSessionOf(other), 'replay-other-alpha')
       await createRequest(ledger, other.memberId, beta, sessionOf('session:replay-other-beta'), 'replay-other-beta')
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'replay-create')
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'replay-create')
       await ledger.recycleExecutionBinding({ requestId: requestId('replay-recycle'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:replay-next'), inputFromSeq: offset(2) })
+        expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:replay-next'), inputFromSeq: offset(2) })
       expect(() => ledgerAtBoot(test), 'the untouched history must replay').not.toThrow()
 
       const table = operationTable(test)
@@ -558,7 +562,7 @@ describe('durable origin Binding recycle with input recovery', () => {
 
       // parser-legal but the prior projection cannot justify: a suspended Member cannot have recycled.
       await ledger.suspendMember({ requestId: requestId('replay-suspend'), actor: agentTeamHumanActor(), memberId: other.memberId })
-      const suspendedId = await append(recycledShape({ sessionId: other.sessionId, generation: 1 },
+      const suspendedId = await append(recycledShape({ sessionId: otherSessionId, generation: 1 },
         { memberId: other.memberId, workspaceId: alpha, currentSessionId: sessionOf('session:twin'), generation: 2, state: 'active' }, other), 'suspended')
       expect(agentTeamOperationSchema.safeParse(recordsOf(test).find(([key]) => key === suspendedId)?.[1]).success, 'the forged recycle must be parser-legal').toBe(true)
       expect(() => ledgerAtBoot(test), 'a suspended Member cannot have recycled a Binding').toThrow(/invalid Member Binding recycling/)
@@ -607,17 +611,17 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'snapshot-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'snapshot-create')
       await ledger.recycleExecutionBinding({ requestId: requestId('snapshot-recycle'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:snapshot-next'), inputFromSeq: offset(4) })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:snapshot-next'), inputFromSeq: offset(4) })
       expect(() => ledgerAtBoot(test), 'the untouched history must replay').not.toThrow()
 
       const table = operationTable(test)
       const [recycleKey, recycleRaw] = recordOf(test, 'team/member-binding-recycled')
       if (recycleRaw.kind !== 'team/member-binding-recycled') throw new Error('the recycle record must be on the medium')
       // The Binding and the previous facts stay exactly as committed, and every
-      // forgery keeps `member.sessionId === binding.currentSessionId`, so the only
+      // forgery keeps `sessionId === binding.currentSessionId`, so the only
       // broken invariant is the field it names. The parser checks shape alone, so
       // a forged record reaches replay, and replay's same-source comparison is the
       // only guard that reads those fields. That this comparison is the sole
@@ -634,7 +638,7 @@ describe('durable origin Binding recycle with input recovery', () => {
       for (const forgery of forgeries) {
         const member = { ...genuine, ...forgery.patch }
         expect(Object.keys(forgery.patch), `the ${forgery.label} forgery moves exactly one field`).toHaveLength(1)
-        expect(member.sessionId, `the ${forgery.label} forgery keeps the snapshot in step with its Binding`)
+        expect(genuine.sessionId, `the ${forgery.label} forgery keeps the snapshot in step with its Binding`)
           .toBe(recycleRaw.data.binding.currentSessionId)
         // Moving one field is not enough: the forgery must also differ from what
         // the projection already holds, or the same-source comparison has nothing
@@ -657,19 +661,21 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('scope-join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'scope-bind-alpha')
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'scope-bind-alpha')
       const facts = otherFacts(ledger)
       await ledger.recycleExecutionBinding({ requestId: requestId('scope-recycle'), actor: host, memberId: member.memberId, workspaceId: alpha,
-        expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:scope-next'), inputFromSeq: offset(1) })
+        expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:scope-next'), inputFromSeq: offset(1) })
 
       const [, record] = recordOf(test, 'team/member-binding-recycled')
       expect(ledger.changeScopesOf(record), 'a recycle moves the Member row, so every Workspace it participates in wakes; the Binding itself stays origin-owned')
         .toEqual([{ kind: 'workspace', workspaceId: alpha }, { kind: 'workspace', workspaceId: beta }])
       expect(Object.keys(record.data).sort(), 'no claims, inbox, or thread payload').toEqual(['binding', 'inputFromSeq', 'member', 'previousGeneration', 'previousSessionId'])
       expect(otherFacts(ledger), 'Claims, Tasks, Threads, Attention and Inbox are untouched').toEqual(facts)
-      expect(ledger.getMember(member.memberId), 'the stored Member advances on the Session and keeps every other field').toEqual({ ...member, sessionId: sessionOf('session:scope-next') })
+      expect(ledger.getMember(member.memberId), 'the stored Member advances on the Session and keeps every other field').toEqual({ ...member, sessionId: undefined })
+      expect(Object.hasOwn(ledger.getMember(member.memberId)!, 'sessionId'), 'and carries no Session field').toBe(false)
+      expect(ledger.storedSessionOf(member.memberId), 'the stored snapshot advances onto the successor').toBe(sessionOf('session:scope-next'))
     } finally { await cleanup(test) }
   })
 
@@ -677,14 +683,14 @@ describe('durable origin Binding recycle with input recovery', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       expect(bindingOf(ledger, member.memberId, alpha)).toBeUndefined()
       expect(ledger.runtimeMemberOf(member.memberId), 'no Binding means no running Session, not the stored field').toBeUndefined()
       expect(ledger.executionTransitionOf(member.memberId, alpha)).toBeUndefined()
       expect(bindingKinds(test).length, 'no Binding record is invented on boot').toBe(0)
       const head = operationCount(ledger)
       await expect(ledger.recycleExecutionBinding({ requestId: requestId('backfill-recycle'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:backfill') }))
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:backfill') }))
         .rejects.toThrow(/has no Binding/)
       expect(operationCount(ledger)).toBe(head)
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)).toBeUndefined()
@@ -699,10 +705,10 @@ describe('durable origin Binding recycle with input recovery', () => {
       const first = await sqliteHarness(path)
       harnesses.push(first)
       const ledger = ledgerAtBoot(first)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await createRequest(ledger, member.memberId, alpha, member.sessionId, 'sqlite-create')
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await createRequest(ledger, member.memberId, alpha, sessionId, 'sqlite-create')
       const recycled = await ledger.recycleExecutionBinding({ requestId: requestId('sqlite-recycle'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next'), inputFromSeq: offset(11) })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next'), inputFromSeq: offset(11) })
       const kinds = bindingKinds(first)
       expect(kinds).toEqual(['team/member-binding-created', 'team/member-binding-recycled'])
       expect(substituteWrites(first), 'the recycle is not spelled as a legacy swap plus an extra replacement').toEqual([])
@@ -713,10 +719,10 @@ describe('durable origin Binding recycle with input recovery', () => {
       const replay = ledgerAtBoot(second)
       expect(replay.executionBindingOf(member.memberId, alpha)).toEqual(recycled.value.binding)
       expect(replay.runtimeMemberOf(member.memberId)?.sessionId).toBe(sessionOf('session:sqlite-next'))
-      expect(replay.executionTransitionOf(member.memberId, alpha), 'the cutoff survives the reopen').toEqual({ previousSessionId: member.sessionId, targetSessionId: sessionOf('session:sqlite-next'), inputFromSeq: 11 })
+      expect(replay.executionTransitionOf(member.memberId, alpha), 'the cutoff survives the reopen').toEqual({ previousSessionId: sessionId, targetSessionId: sessionOf('session:sqlite-next'), inputFromSeq: 11 })
       expect(bindingKinds(second), 'the reopened medium holds exactly the two Binding records').toEqual(kinds)
       const replayed = await replay.recycleExecutionBinding({ requestId: requestId('sqlite-recycle'), actor: host, memberId: member.memberId,
-        workspaceId: alpha, expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next'), inputFromSeq: offset(11) })
+        workspaceId: alpha, expectedSessionId: sessionId, expectedGeneration: 1, sessionId: sessionOf('session:sqlite-next'), inputFromSeq: offset(11) })
       expect(replayed.committed).toBe(false)
       expect(replayed.value.receipt).toEqual(recycled.value.receipt)
       expect(replayed.value.binding).toEqual(recycled.value.binding)

@@ -579,9 +579,10 @@ describe('E3 Team caller entry qualification', () => {
       requestId: requestId('e8-unbound'), workspaceId: w.workspaceId, handle: 'unbound',
       description: '', presetId: 'team-member', projectRefs: [w.projectRef], actor: agentTeamHumanActor(),
       member: {
-        memberId, sessionId, workspaceId: w.workspaceId, handle: 'unbound', description: '',
+        memberId, workspaceId: w.workspaceId, handle: 'unbound', description: '',
         presetId: 'team-member', privateMemoryPath: '/tmp/unbound', state: 'enabled',
       },
+      sessionId,
     })
     const fixture = originExecutionFixture(w.team, memberId)
     fixture.inject(handle)

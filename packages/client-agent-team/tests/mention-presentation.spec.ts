@@ -6,7 +6,6 @@ function member(handle: string, opts: { presence?: 'available' | 'working' | 'er
   return {
     member: {
       memberId: `member:${handle}` as AgentTeamMemberId,
-      sessionId: 'session:one' as never,
       workspaceId: 'workspace:alpha' as never,
       handle,
       description: opts.description ?? '',

@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { describe, expect, it } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,7 +11,7 @@ import type { TeamHarness } from './helpers/host-harness.ts'
 import { agentTeamHostActor } from '../src/ledger.ts'
 import type { AgentTeamLedger } from '../src/ledger.ts'
 import { agentTeamOperationSchema } from '../src/spec.ts'
-import type { AgentTeamAgentMember, AgentTeamHostActor, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId } from '../src/types.ts'
+import type { AgentTeamAgentMember, AgentTeamHostActor, AgentTeamOperation, AgentTeamOperationId, AgentTeamRequestId, StoredAgentTeamMember } from '../src/types.ts'
 
 const host: AgentTeamHostActor = agentTeamHostActor()
 const sessionOf = (value: string) => SessionId(value)
@@ -41,12 +42,13 @@ const kinds: readonly LegacyKind[] = ['team/member-session-renewed', 'team/membe
  */
 const addUnifiedMember = async (ledger: AgentTeamLedger): Promise<AgentTeamAgentMember> => {
   const memberId = `member:agent-${crypto.randomUUID()}`
-  const member = {
-    memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle: memberId.slice('member:'.length),
+  const sessionId = SessionId(`session:${memberId}`)
+    const member = {
+    memberId, workspaceId: alpha, handle: memberId.slice('member:'.length),
     description: 'Test Agent', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled',
-  } as unknown as AgentTeamAgentMember
+  } as unknown as StoredAgentTeamMember
   await ledger.addMember({
-    requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, handle: member.handle,
+    requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, sessionId, handle: member.handle,
     description: member.description, presetId: member.presetId, workspaceId: alpha, projectRefs: [],
     baseline: { outcome: 'complete', grants: [] },
   })
@@ -66,7 +68,7 @@ const appendLegacyTransition = async (
   options: { readonly target?: SessionId; readonly inputFromSeq?: SessionLogOffset } = {},
 ): Promise<{ readonly previous: SessionId; readonly target: SessionId }> => {
   const head = recordsOf(test).at(-1)!
-  const previous = member.sessionId
+  const previous = originSessionFor(ledgerAtBoot(test), member)
   const target = options.target ?? sessionOf(`session:legacy-${kind.slice('team/member-session-'.length)}-target`)
   const moved = { ...member, sessionId: target }
   const data = kind === 'team/member-session-renewed'
@@ -122,7 +124,10 @@ describe('AgentTeam origin execution-transition reader', () => {
         expect(step, `${kind}: the adopted origin Binding recovers the stored move`).toEqual({ previousSessionId: previous, targetSessionId: target })
         expect('inputFromSeq' in step!, `${kind}: a kind without a cutoff keeps the field absent`).toBe(false)
         expect([...operationTable(test).entries()], `${kind}: a cold read never rewrites the stored bytes`).toEqual(stored)
-        expect(cold.getMember(member.memberId), `${kind}: the replay keeps the recorded Member snapshot`).toEqual({ ...member, sessionId: target })
+        // The projection keeps every recorded fact but no Session field; the stored snapshot still names the target.
+        expect(cold.getMember(member.memberId), `${kind}: the replay keeps the recorded Member facts`).toEqual({ ...member })
+        expect(Object.hasOwn(cold.getMember(member.memberId)!, 'sessionId'), `${kind}: the projection carries no Session field`).toBe(false)
+        expect(cold.storedSessionOf(member.memberId), `${kind}: the stored snapshot names the target`).toBe(target)
       } finally { await cleanup(test) }
     }
   })
@@ -162,7 +167,7 @@ describe('AgentTeam origin execution-transition reader', () => {
         'the record names another target, so it does not explain this Binding').toBeUndefined()
       expect(elsewhere.lastTransitionForMember(member.memberId)?.targetSessionId,
         'the legacy reader keeps naming the Member row it always named, not the Binding').toBe(target)
-      expect(elsewhere.getMember(member.memberId)?.sessionId,
+      expect(elsewhere.storedSessionOf(member.memberId),
         'the Member row still carries the recorded move').toBe(target)
     } finally { await cleanup(test) }
   })

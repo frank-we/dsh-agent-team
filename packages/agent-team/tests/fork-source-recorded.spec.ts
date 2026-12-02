@@ -123,11 +123,11 @@ describe('the fork source Session is a durable fact with a write-side gate', () 
       if (stored === undefined || fork === undefined) throw new Error('the forked creation was not stored with its fork source')
       const replay = { requestId: requestId('fork-temporary'), actor: agentTeamHumanActor(), workspaceId: world.workspaceId, handle: 'temporary',
         description: '', presetId: 'team-member', projectRefs: [world.projectRef], member: stored.data.member, fork }
-      const again = await ledger.addMember(replay)
+      const again = await ledger.addMember({ ...replay, sessionId: stored.data.member.sessionId })
       expect(again.committed).toBe(false)
       expect(again.value.member.memberId).toBe(stored.data.member.memberId)
       expect((await coldLedgerOperations(harness.ledgerSqlitePath!)).filter(operation => operation.requestId === 'fork-temporary')).toHaveLength(1)
-      await expect(ledger.addMember({ ...replay, fork: { sourceSessionId: SessionId('session:not-the-fork-source'), throughSeq: 0 } }))
+      await expect(ledger.addMember({ ...replay, sessionId: stored.data.member.sessionId, fork: { sourceSessionId: SessionId('session:not-the-fork-source'), throughSeq: 0 } }))
         .rejects.toThrow("agent-team request id 'fork-temporary' was reused with a different operation or payload")
     } finally {
       await harness.dispose()

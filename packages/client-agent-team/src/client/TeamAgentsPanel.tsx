@@ -1,3 +1,4 @@
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AgentTeamAddMemberRequest,
@@ -51,13 +52,13 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly checkModelRoute: TeamSidebarProps['checkModelRoute']
-  readonly memberSessionId?: AgentTeamClientMemberStatus['member']['sessionId']
+  readonly memberSessionId?: SessionId
   readonly openMemberSession: TeamSidebarProps['openMemberSession']
   readonly onCreatingChange: (request: AgentTeamAddMemberRequest, creating: boolean) => void
   readonly t: TeamSidebarProps['t']
 }
 
-type MemberSessionId = AgentTeamClientMemberStatus['member']['sessionId']
+type MemberSessionId = SessionId
 
 /** The Session this Member runs in one Workspace; absent when that Workspace has not started one there. */
 function sessionFor(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId): AgentTeamClientMemberSession | undefined {

@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * #247 / issue 72 — the model selection, route admission and actual projection
  * belong to the execution address, not to the Member.
@@ -85,7 +86,7 @@ async function scene(withTarget: boolean, withSecondRequest = false): Promise<Sc
   })
   const memberId = added.status.member.memberId
   const a: Key = { memberId, workspaceId: h.workspaceId }
-  const agent = h.ctx.agents.get(added.status.member.sessionId)!
+  const agent = h.ctx.agents.get(originSessionFor(h.ctx.agentTeam, added.status.member))!
   await agent.whenIdle()
   const wanted: AgentTeamModelSelection = { provider: 'mock', model: 'workspace-A-model' }
   if (withTarget) {

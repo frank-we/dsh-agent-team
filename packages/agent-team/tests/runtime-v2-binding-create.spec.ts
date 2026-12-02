@@ -30,11 +30,11 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      const request = { requestId: requestId('bind-member'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId }
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      const request = { requestId: requestId('bind-member'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId }
       const out = await ledger.createExecutionBinding(request)
       expect(out.committed).toBe(true)
-      expect(out.value.binding).toEqual({ memberId: member.memberId, workspaceId: alpha, currentSessionId: member.sessionId, generation: 1, state: 'active' })
+      expect(out.value.binding).toEqual({ memberId: member.memberId, workspaceId: alpha, currentSessionId: ledger.durableMemberSessionOf(member), generation: 1, state: 'active' })
       const receipt = out.value.receipt
 
       const cold = ledgerAtBoot(test)
@@ -49,8 +49,8 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      const request = { requestId: requestId('bind-replay'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId }
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      const request = { requestId: requestId('bind-replay'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId }
       const first = await ledger.createExecutionBinding(request)
       const head = operationCount(ledger)
 
@@ -61,7 +61,7 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
 
       await expect(ledger.createExecutionBinding({ ...request, sessionId: sessionOf('session:different') })).rejects.toThrow(/was reused with a different operation or payload/)
       expect(operationCount(ledger)).toBe(head)
-      expect(bindingOf(ledger, member.memberId, alpha)?.currentSessionId).toBe(member.sessionId)
+      expect(bindingOf(ledger, member.memberId, alpha)?.currentSessionId).toBe(ledger.durableMemberSessionOf(member))
     } finally { await cleanup(test) }
   })
 
@@ -69,13 +69,13 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await ledger.createExecutionBinding({ requestId: requestId('bind-once'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await ledger.createExecutionBinding({ requestId: requestId('bind-once'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
       const head = operationCount(ledger)
       await expect(ledger.createExecutionBinding({ requestId: requestId('bind-again'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionOf('session:other') }))
         .rejects.toThrow(/already has a Binding/)
       expect(operationCount(ledger)).toBe(head)
-      expect(bindingOf(ledger, member.memberId, alpha)?.currentSessionId).toBe(member.sessionId)
+      expect(bindingOf(ledger, member.memberId, alpha)?.currentSessionId).toBe(ledger.durableMemberSessionOf(member))
     } finally { await cleanup(test) }
   })
 
@@ -83,14 +83,14 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.joinWorkspace({ requestId: requestId('join-beta'), actor: agentTeamHumanActor(), workspaceId: beta, memberId: member.memberId })
       const betaSession = sessionOf('session:member-in-beta')
-      await ledger.createExecutionBinding({ requestId: requestId('bind-alpha'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      await ledger.createExecutionBinding({ requestId: requestId('bind-alpha'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
       await ledger.createExecutionBinding({ requestId: requestId('bind-beta'), actor: host, memberId: member.memberId, workspaceId: beta, sessionId: betaSession })
 
       const cold = ledgerAtBoot(test)
-      expect(bindingOf(cold, member.memberId, alpha)?.currentSessionId).toBe(member.sessionId)
+      expect(bindingOf(cold, member.memberId, alpha)?.currentSessionId).toBe(ledger.durableMemberSessionOf(member))
       expect(bindingOf(cold, member.memberId, beta)?.currentSessionId).toBe(betaSession)
       expect(cold.workspacesOf(member.memberId)).toEqual([alpha, beta])
     } finally { await cleanup(test) }
@@ -101,18 +101,18 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness(pool, [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       const head = operationCount(ledger)
       pool.injectedWriteFailuresRemaining = 1
-      await expect(ledger.createExecutionBinding({ requestId: requestId('bind-fail'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId }))
+      await expect(ledger.createExecutionBinding({ requestId: requestId('bind-fail'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId }))
         .rejects.toThrow(/injected write failure/)
       expect(operationCount(ledger)).toBe(head)
       expect(bindingOf(ledger, member.memberId, alpha)).toBeUndefined()
       expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)).toBeUndefined()
 
-      const retried = await ledger.createExecutionBinding({ requestId: requestId('bind-fail'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      const retried = await ledger.createExecutionBinding({ requestId: requestId('bind-fail'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
       expect(retried.committed).toBe(true)
-      expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)?.currentSessionId).toBe(member.sessionId)
+      expect(bindingOf(ledgerAtBoot(test), member.memberId, alpha)?.currentSessionId).toBe(ledger.durableMemberSessionOf(member))
     } finally { await cleanup(test) }
   })
 
@@ -120,13 +120,13 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       const head = operationCount(ledger)
-      await expect(ledger.createExecutionBinding({ requestId: requestId('not-host'), actor: agentTeamHumanActor() as unknown as AgentTeamHostActor, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId }))
+      await expect(ledger.createExecutionBinding({ requestId: requestId('not-host'), actor: agentTeamHumanActor() as unknown as AgentTeamHostActor, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId }))
         .rejects.toThrow(/requires Host authority/)
-      await expect(ledger.createExecutionBinding({ requestId: requestId('ghost'), actor: host, memberId: 'member:ghost' as AgentTeamMemberId, workspaceId: alpha, sessionId: member.sessionId }))
+      await expect(ledger.createExecutionBinding({ requestId: requestId('ghost'), actor: host, memberId: 'member:ghost' as AgentTeamMemberId, workspaceId: alpha, sessionId: sessionId }))
         .rejects.toThrow(/unknown Agent Member/)
-      await expect(ledger.createExecutionBinding({ requestId: requestId('unjoined'), actor: host, memberId: member.memberId, workspaceId: beta, sessionId: member.sessionId }))
+      await expect(ledger.createExecutionBinding({ requestId: requestId('unjoined'), actor: host, memberId: member.memberId, workspaceId: beta, sessionId: sessionId }))
         .rejects.toThrow(/does not participate in Workspace/)
       expect(operationCount(ledger)).toBe(head)
       expect(bindingOf(ledger, member.memberId, alpha)).toBeUndefined()
@@ -138,12 +138,12 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       await ledger.suspendMember({ requestId: requestId('suspend'), actor: agentTeamHumanActor(), memberId: member.memberId })
       const suspended = ledger.status()
       expect(ledger.participatesIn(member.memberId, alpha), 'suspension keeps the participation relation').toBe(true)
       const head = operationCount(ledger)
-      await expect(ledger.createExecutionBinding({ requestId: requestId('suspended-bind'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId }))
+      await expect(ledger.createExecutionBinding({ requestId: requestId('suspended-bind'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId }))
         .rejects.toThrow(/cannot bind a Session/)
       expect(operationCount(ledger)).toBe(head)
       expect(bindingOf(ledger, member.memberId, alpha)).toBeUndefined()
@@ -156,7 +156,7 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
       const head = operationCount(ledger)
       const settled = await Promise.allSettled([
         ledger.createExecutionBinding({ requestId: requestId('race-a'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionOf('session:race-a') }),
@@ -174,8 +174,8 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await ledger.createExecutionBinding({ requestId: requestId('bind-contract'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await ledger.createExecutionBinding({ requestId: requestId('bind-contract'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
       const record = [...test.facility.get('agent_team')!.table('operations').entries()]
         .map(([, operation]) => operation as AgentTeamOperation)
         .find(operation => operation.kind === 'team/member-binding-created')
@@ -206,8 +206,8 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
     const test = await harness(new MemoryMediaPool(), [alpha, beta])
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await addLedgerMember(ledger, undefined)
-      await ledger.createExecutionBinding({ requestId: requestId('bind-stored'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      await ledger.createExecutionBinding({ requestId: requestId('bind-stored'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
       const table = test.facility.get('agent_team')!.table('operations')
       const stored = [...table.entries()].map(([id, operation]) => [id, operation as AgentTeamOperation] as const)
       type BindingOperation = Extract<AgentTeamOperation, { kind: 'team/member-binding-created' }>
@@ -248,8 +248,8 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
       const first = await sqliteHarness(path)
       harnesses.push(first)
       const ledger = ledgerAtBoot(first)
-      const { member } = await addLedgerMember(ledger, undefined)
-      const created = await ledger.createExecutionBinding({ requestId: requestId('bind-sqlite'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      const { member, sessionId } = await addLedgerMember(ledger, undefined)
+      const created = await ledger.createExecutionBinding({ requestId: requestId('bind-sqlite'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
       const binding = created.value.binding
       const receipt = created.value.receipt
       await first.fiber.dispose(); await first.facility.closeAll(); await first.backend.close()
@@ -260,7 +260,7 @@ describe('durable Workspace Execution Binding creation and cold read', () => {
       expect(replay.executionBindingOf(member.memberId, alpha)).toEqual(binding)
       const reopenedHead = replay.status().operationCount
       expect(reopenedHead).toBeGreaterThanOrEqual(receipt.sequence)
-      const again = await replay.createExecutionBinding({ requestId: requestId('bind-sqlite'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+      const again = await replay.createExecutionBinding({ requestId: requestId('bind-sqlite'), actor: host, memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
       expect(again.committed).toBe(false)
       expect(again.value.receipt).toEqual(receipt)
       expect(replay.status().operationCount).toBe(reopenedHead)

@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { realHarnessFastRelease, cleanups, realHarness, ScriptedAdapter, textResponse, toolCallResponse, requestId, waitFor } from './helpers/member-harness.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -14,7 +15,7 @@ async function waitingThread(body: string) {
     name: 'engineering', description: 'Engineering work' })
   const member = await test.ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId: test.workspaceId,
     handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-  const agent = test.ctx.agents.get(member.status.member.sessionId)!
+  const agent = test.ctx.agents.get(originSessionFor(test.ctx.agentTeam, member.status.member))!
   const started = await test.ctx.agentTeam.startThread({ kind: 'discussion', requestId: requestId('thread'),
     workspaceId: test.workspaceId, projectRef: project.project.projectRef, body: 'Release plan' })
   if (started.kind !== 'committed') throw new Error('setup failed')

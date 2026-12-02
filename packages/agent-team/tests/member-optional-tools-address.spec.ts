@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * 77 / #250 — optional wrappers, application, waiting, failure and exit belong to
  * the execution address and the exact Agent, while the saved intent stays one per
@@ -106,7 +107,7 @@ async function boot() {
     handle: 'address-member', description: '', presetId: 'team-member', projectRefs: [],
   })
   expect(added.status.availability).toBe('active')
-  const agent = harness.ctx.agents.get(added.status.member.sessionId)!
+  const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, added.status.member))!
   const memberId = added.status.member.memberId
   rowState.calls.length = 0
   rowState.probeMode = 'done'

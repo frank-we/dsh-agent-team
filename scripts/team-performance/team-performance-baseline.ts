@@ -334,7 +334,8 @@ async function memberActivationBatchSample(sample: number, commits: { team: stri
 async function addMember(ctx: Context, handle: string, projectRef?: AgentTeamProjectRef): Promise<{ memberId: AgentTeamMemberId; actor: AgentTeamMemberActor; agent: Agent }> {
   const result = await ctx.agentTeam.addMember({ requestId: requestId(`baseline:add:${handle}`), workspaceId, handle,
     description: 'Performance baseline member', presetId: 'team-member', projectRefs: projectRef === undefined ? [] : [projectRef] })
-  const agent = ctx.agents.get(result.status.member.sessionId)
+  const originSession = ctx.agentTeam.executionBinding(result.status.member.memberId, workspaceId)?.currentSessionId
+  const agent = originSession === undefined ? undefined : ctx.agents.get(originSession)
   if (agent === undefined) throw new Error(`Member ${handle} did not produce a live Agent`)
   return { memberId: result.status.member.memberId, actor: { kind: 'member', memberId: result.status.member.memberId, handle }, agent }
 }
@@ -348,7 +349,7 @@ async function memberResumeSample(sample: number, commits: { team: string; harne
     const begin = now()
     const resumed = await host.ctx.agentTeam.resumeMember({ requestId: requestId(`baseline:resume:${sample}`), memberId: member.memberId })
     const resumeMs = elapsed(begin)
-    if (resumed.status.member.memberId !== member.memberId || host.ctx.agents.get(resumed.status.member.sessionId) === undefined) {
+    if (resumed.status.member.memberId !== member.memberId || host.ctx.agents.get(host.ctx.agentTeam.executionBinding(resumed.status.member.memberId, workspaceId)!.currentSessionId) === undefined) {
       throw new Error(`Member ${member.memberId} did not produce a live Agent after resume`)
     }
     return {
@@ -356,7 +357,7 @@ async function memberResumeSample(sample: number, commits: { team: string; harne
       teamCommit: commits.team, harnessCommit: commits.harness, node: process.version,
       workload: { memberCount: 1, previousSession: true, model: 'mock', activation: 'resume-member' },
       stages: { memberResumeMs: resumeMs },
-      ids: { requestId: null, operationId: null, noticeMessageId: null, turnId: null, agentSessionId: resumed.status.member.sessionId },
+      ids: { requestId: null, operationId: null, noticeMessageId: null, turnId: null, agentSessionId: host.ctx.agentTeam.executionBinding(resumed.status.member.memberId, workspaceId)!.currentSessionId },
       counters: { activatedMembers: 1 },
     }
   } finally {

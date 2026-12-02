@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -23,7 +24,7 @@ describe('the Client roster projects one Session per Workspace', () => {
       handle: 'crosser', description: 'Runs in two Workspaces', presetId: 'team-member', projectRefs: [],
     })
     const memberId = added.status.member.memberId
-    const originSessionId = added.status.member.sessionId
+    const originSessionId = originSessionFor(boot.ctx.agentTeam, added.status.member)
     // Creation attaches the same projection the roster reads, because the Client inserts the returned row directly.
     expect(added.sessions).toEqual([{ workspaceId: origin, sessionId: originSessionId, state: 'active', started: true }])
 
@@ -49,7 +50,7 @@ describe('the Client roster projects one Session per Workspace', () => {
     // The Workspace the Member belongs to does not change with the Workspace being browsed.
     expect(both.member).toMatchObject({ memberId, handle: 'crosser', workspaceId: origin, state: 'enabled' })
     // The origin Session field keeps naming the origin Session; this card moves no other reader off it.
-    expect(both.member.sessionId).toBe(originSessionId)
+    expect(originSessionFor(boot.ctx.agentTeam, both.member)).toBe(originSessionId)
     expect(both.workspaceIds).toEqual([origin, beta])
   })
 })

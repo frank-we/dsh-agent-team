@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // Slow CI machines (windows lane) can stretch multi-generation rollover
 // chains past the default per-test budget. Every test here boots a real
@@ -59,14 +60,14 @@ describe('Agent Team wake-slot swap input across the commit (ticket 05)', () => 
     const { ctx, workspaceId, pressureState, presets, archived } = await realHarness(adapter)
     const project = await ctx.agentTeam.createProject({ requestId: requestId(`${tag}-project`), workspaceId, name: 'engineering', description: 'Engineering work' })
     const added = await ctx.agentTeam.addMember({ requestId: requestId(`${tag}-add`), workspaceId, handle: 'builder', description: 'Builds changes', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const agent = ctx.agents.get(originSessionFor(ctx.agentTeam, added.status.member))!
     adapter.enqueue(textResponse('First look done.'))
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
     await agent.whenIdle()
-    pressureState.bySession.set(added.status.member.sessionId, 130_000)
+    pressureState.bySession.set(originSessionFor(ctx.agentTeam, added.status.member), 130_000)
     await vi.advanceTimersByTimeAsync(61 * 60_000)
     return { adapter, ctx, workspaceId, projectRef: project.project.projectRef, memberId: added.status.member.memberId,
-      sessionId: added.status.member.sessionId, agent, archived, presets }
+      sessionId: originSessionFor(ctx.agentTeam, added.status.member), agent, archived, presets }
   }
 
   it('carries ordinary input that arrives while the recycled binding is being written into the successor', async () => {
@@ -99,8 +100,8 @@ describe('Agent Team wake-slot swap input across the commit (ticket 05)', () => 
 
       const successor = await vi.waitFor(() => {
         const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-        if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
-        return current.member.sessionId
+        if (current === undefined || originSessionFor(ctx.agentTeam, current.member) === sessionId) throw new Error('swap not applied yet')
+        return originSessionFor(ctx.agentTeam, current.member)
       }, { timeout: 20_000 })
       await vi.waitFor(() => {
         const asked = adapter.requests.filter(request => request.sessionId === successor).map(request => JSON.stringify(request.messages))
@@ -149,7 +150,7 @@ describe('Agent Team wake-slot swap input across the commit (ticket 05)', () => 
       await agent.whenIdle()
       expect(adapter.requests.at(-1)!.sessionId).toBe(sessionId)
       expect(JSON.stringify(adapter.requests.at(-1)!.messages)).toContain('late followup while the commit failed')
-      expect(ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)?.member.sessionId).toBe(sessionId)
+      expect(originSessionFor(ctx.agentTeam, ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)!.member)).toBe(sessionId)
       expect(ctx.agents.get(sessionId)).toBe(agent)
       expect(ctx.agentTeam['ledger']!.lastTransitionForMember(memberId)).toBeUndefined()
       expect(archived).not.toContain(sessionId)
@@ -181,11 +182,11 @@ describe('Agent Team wake-slot swap input across the commit (ticket 05)', () => 
 
       const stranded = await vi.waitFor(() => {
         const current = ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
-        if (current === undefined || current.member.sessionId === sessionId) throw new Error('swap not applied yet')
+        if (current === undefined || originSessionFor(ctx.agentTeam, current.member) === sessionId) throw new Error('swap not applied yet')
         if (current.availability === 'active') throw new Error('activation unexpectedly succeeded')
         return current
       }, { timeout: 20_000 })
-      const successor = stranded.member.sessionId
+      const successor = originSessionFor(ctx.agentTeam, stranded.member)
       await waitForArchive(ctx, sessionId)
       expect(ctx.agents.get(sessionId)).toBeUndefined()
       expect(ctx.agents.get(successor)).toBeUndefined()
@@ -196,7 +197,7 @@ describe('Agent Team wake-slot swap input across the commit (ticket 05)', () => 
       // recorded offset.
       presets.failingMount = false
       const recovered = await ctx.agentTeam.recoverMember({ requestId: requestId('postcommit-late-recover'), workspaceId, memberId })
-      expect(recovered.status.member.sessionId).toBe(successor)
+      expect(originSessionFor(ctx.agentTeam, recovered.status.member)).toBe(successor)
       await vi.waitFor(() => {
         const asked = adapter.requests.filter(request => request.sessionId === successor).map(request => JSON.stringify(request.messages))
         if (!asked.some(messages => messages.includes('late followup recorded before activation failed'))) {

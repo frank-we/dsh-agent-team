@@ -7,7 +7,7 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
-import type {
+import type { StoredAgentTeamMember,
   AgentTeamAgentMember,
   AgentTeamBaselineResolution,
   AgentTeamLegacyToolGrant,
@@ -19,6 +19,7 @@ import type {
   AgentTeamUnifiedToolGrant,
   AgentTeamUnifiedToolSelection,
 } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 import type { AgentTeamUnifiedToolSelectionResolution } from '../src/types/tool-selection.ts'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -57,15 +58,15 @@ async function boot(): Promise<{ ledger: AgentTeamLedger; table: never; member: 
   const table = domain.table('operations')
   const ledger = new AgentTeamLedger(table)
   await ledger.initialize()
-  const member: AgentTeamAgentMember = {
+  const member: StoredAgentTeamMember = storedMember({
     memberId: 'member:unified' as AgentTeamMemberId,
-    sessionId: SessionId('unified-session'), workspaceId: WorkspaceId('unified-workspace'),
+    workspaceId: WorkspaceId('unified-workspace'),
     handle: 'unified', description: 'A unified reader', presetId: 'team-member',
     privateMemoryPath: '/test/unified-member', state: 'enabled',
     model: { provider: 'mock', model: 'unchanged-model' },
     capabilities: { tools: { allow: ['bash'] }, skills: { allow: ['codebase-design'] } },
-  }
-  await ledger.addMember({ requestId: requestId('unified-add'), actor: human, member,
+  }, SessionId('unified-session'))
+  await ledger.addMember({ requestId: requestId('unified-add'), actor: human, member, sessionId: member.sessionId,
     workspaceId: member.workspaceId, handle: member.handle, description: member.description,
     presetId: member.presetId, projectRefs: [] })
   const adopted = await ledger.adoptMemberToolSelection({
@@ -108,7 +109,7 @@ describe('unified tool selection replacement', () => {
     const stored = ledger.getMember(member.memberId)!
     expect(stored.model).toEqual(member.model)
     expect(stored.capabilities).toEqual(member.capabilities)
-    expect(stored.sessionId).toBe(member.sessionId)
+    expect(ledger.durableMemberSessionOf(stored)).toBe(ledger.durableMemberSessionOf(member))
     expect(ledger.status().sequence).toBe(before.sequence + 1)
     ledger.validate()
   })

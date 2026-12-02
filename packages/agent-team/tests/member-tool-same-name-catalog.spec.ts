@@ -52,7 +52,7 @@ const digestOf = (definition: { name: string; description: string; parameters: u
     parameters: definition.parameters, output: definition.output.schema, timeoutMs: definition.timeoutMs })).digest('hex')
 
 const member = (suffix: string): AgentTeamAgentMember => ({
-  memberId: `member:same-name-${suffix}` as never, sessionId: `session:same-name-${suffix}` as never,
+  memberId: `member:same-name-${suffix}` as never,
   workspaceId: 'workspace:same-name' as never, handle: `same-name-${suffix}`, description: '',
   presetId: 'team-member', privateMemoryPath: `/test/same-name-${suffix}`, state: 'enabled',
 })

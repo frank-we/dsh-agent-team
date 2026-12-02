@@ -1,3 +1,4 @@
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   AgentTeamAddMemberRequest,
@@ -174,7 +175,7 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     checkModelRoute: (request: AgentTeamCheckMemberModelRouteRequest) => Promise<RemoteResult<AgentTeamCheckMemberModelRouteResult>>
     /** Session-independent Host model catalog (`llm.models`); needs no live Member. */
     loadModels: () => Promise<RemoteResult<TeamModelCatalog>>
-    openMemberSession: (sessionId: AgentTeamClientMemberStatus['member']['sessionId'], reportFailure?: (message: string) => void) => void
+    openMemberSession: (sessionId: SessionId, reportFailure?: (message: string) => void) => void
     selectedProjectRef?: AgentTeamProjectRef
   }
 
@@ -216,5 +217,5 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   /** Latest Threads re-check: which known Threads still belong to a snapshot, and how many distinct visible ones gained Messages. */
   projectLatestThreadsState: (request: AgentTeamProjectLatestThreadsStateRequest) => Promise<RemoteResult<AgentTeamProjectLatestThreadsStateResult>>
   /** Agent-card session jump, shared by every slot; message member chips reuse it. */
-  openMemberSession: (sessionId: AgentTeamClientMemberStatus['member']['sessionId'], reportFailure?: (message: string) => void) => void
+  openMemberSession: (sessionId: SessionId, reportFailure?: (message: string) => void) => void
 }

@@ -58,9 +58,9 @@ async function openLedger(pool: MemoryMediaPool = new MemoryMediaPool()): Promis
     requestId: 'request:route-add-member' as AgentTeamOperation['requestId'], actor: human, workspaceId: alpha,
     handle: 'route-agent', description: 'Route admission probe', presetId: 'team-member', projectRefs: [],
     member: {
-      memberId, sessionId: SessionId('session:protocol'), workspaceId: alpha, handle: 'route-agent',
+      memberId, workspaceId: alpha, handle: 'route-agent',
       description: 'Route admission probe', presetId: 'team-member', privateMemoryPath: '/tmp/route-member', state: 'enabled',
-    },
+    }, sessionId: SessionId('session:protocol'),
   })
   const saved = await ledger.submitMemberModelTarget({
     requestId: 'request:route-target' as AgentTeamOperation['requestId'], actor: human, memberId,
@@ -269,13 +269,13 @@ describe('route admission ledger records', () => {
       actor: host, attempt: stuck, workspaceId: alpha, phase: 'migration', sessionCutoffSeq: 2, turn: 2, step: 1, pendingMessageIds: [],
     })
     const views = viewsOf(ledger, memberId)
-    expect(deriveUnresolvedMigration(views, member.sessionId)?.attempt.attemptId).toBe('attempt:derive-stuck')
+    expect(deriveUnresolvedMigration(views, ledger.durableMemberSessionOf(member))?.attempt.attemptId).toBe('attempt:derive-stuck')
     // Another Session generation's attempt is not this generation's window.
     expect(deriveUnresolvedMigration(views, SessionId('session:other'))).toBeUndefined()
 
     // Closing the attempt closes the window: the same fold no longer holds it.
     await ledger.recordRouteAdmissionStopped({ actor: agentTeamHostActor(), attemptId: stuck.attemptId, detail: 'the admission stopped before any effect ran' })
-    expect(deriveUnresolvedMigration(viewsOf(ledger, memberId), member.sessionId)).toBeUndefined()
+    expect(deriveUnresolvedMigration(viewsOf(ledger, memberId), ledger.durableMemberSessionOf(member))).toBeUndefined()
   })
 
   it('produces no collaboration notice for any route record', async () => {

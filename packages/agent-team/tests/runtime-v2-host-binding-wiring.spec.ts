@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -34,16 +35,16 @@ const cleanup = async (test: TeamHarness) => {
 }
 
 /** One Member with an origin Binding, plus the request a swap would send. */
-const boundMember = async (ledger: AgentTeamLedger): Promise<{ readonly member: AgentTeamAgentMember }> => {
-  const { member } = await addLedgerMember(ledger, undefined)
+const boundMember = async (ledger: AgentTeamLedger): Promise<{ readonly member: AgentTeamAgentMember; readonly sessionId: SessionId }> => {
+  const { member, sessionId } = await addLedgerMember(ledger, undefined)
   await ledger.createExecutionBinding({ requestId: requestId('wiring-create'), actor: host,
-    memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
-  return { member }
+    memberId: member.memberId, workspaceId: alpha, sessionId: sessionId })
+  return { member, sessionId }
 }
 
-const recycleRequest = (member: AgentTeamAgentMember, to: SessionId, id: string, cutoff?: number) => ({
+const recycleRequest = (member: AgentTeamAgentMember, expectedSessionId: SessionId, to: SessionId, id: string, cutoff?: number) => ({
   requestId: requestId(id), actor: host, memberId: member.memberId, workspaceId: alpha,
-  expectedSessionId: member.sessionId, expectedGeneration: 1, sessionId: to,
+  expectedSessionId, expectedGeneration: 1, sessionId: to,
   ...(cutoff === undefined ? {} : { inputFromSeq: offset(cutoff) }),
 })
 
@@ -66,23 +67,23 @@ describe('the Host reads and writes the origin Binding only through the main led
     expect(durable, 'adoption runs at the activation entry, so a first activation leaves a Binding').toBeDefined()
     expect(boot.ctx.agentTeam.executionBinding(member.memberId, boot.workspaceId),
       'the Host accessor answers with the durable Binding, not a process Map').toEqual(durable)
-    expect(ledger.getMember(member.memberId)?.sessionId, 'the Member record and its Binding name one Session')
+    expect(ledger.storedSessionOf(member.memberId), 'the Member record and its Binding name one Session')
       .toBe(durable!.currentSessionId)
-    expect(durable!.currentSessionId).toBe(member.sessionId)
+    expect(durable!.currentSessionId).toBe(ledger.durableMemberSessionOf(member))
   })
 
   it('commits consecutive recycles, and the second record supersedes the first', async () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await boundMember(ledger)
+      const { member, sessionId } = await boundMember(ledger)
       const second = sessionOf('session:wiring-second')
       const third = sessionOf('session:wiring-third')
 
-      expect((await ledger.recycleExecutionBinding(recycleRequest(member, second, 'wiring-recycle-1', 2))).committed).toBe(true)
+      expect((await ledger.recycleExecutionBinding(recycleRequest(member, sessionId, second, 'wiring-recycle-1', 2))).committed).toBe(true)
       const mid = ledger.getMember(member.memberId)!
-      expect(mid.sessionId, 'the first swap advances the Member record in the same commit').toBe(second)
-      const secondRequest = { ...recycleRequest(member, third, 'wiring-recycle-2', 5),
+      expect(ledger.durableMemberSessionOf(mid), 'the first swap advances the Member record in the same commit').toBe(second)
+      const secondRequest = { ...recycleRequest(member, sessionId, third, 'wiring-recycle-2', 5),
         expectedSessionId: second, expectedGeneration: 2 }
       expect((await ledger.recycleExecutionBinding(secondRequest)).committed,
         'the second swap reads its expectation from the Binding, so a frozen Member field cannot block it').toBe(true)
@@ -103,7 +104,7 @@ describe('the Host reads and writes the origin Binding only through the main led
       expect(cold.lastTransitionForMember(member.memberId)?.targetSessionId,
         'the legacy recovery reader names the same target: its target comes from the Member record, which advanced').toBe(third)
       expect(cold.previousSessionForMember(member.memberId), 'the lineage reader names the Session the successor replaces').toBe(second)
-      expect(cold.getMember(member.memberId)!.sessionId, 'every reader names the current Session').toBe(third)
+      expect(cold.storedSessionOf(member.memberId), 'every reader names the current Session').toBe(third)
       expect(cold.runtimeMemberOf(member.memberId)!.sessionId).toBe(third)
       expect(cold.executionBindingOf(member.memberId, alpha)!.currentSessionId).toBe(third)
       cold.validate()
@@ -126,7 +127,7 @@ describe('the Host reads and writes the origin Binding only through the main led
       handle: 'upgraded', description: 'Predates the durable Binding', presetId: 'team-member', projectRefs: [],
     })
     const memberId = added.status.member.memberId
-    const sessionId = added.status.member.sessionId
+    const sessionId = originSessionFor(boot.ctx.agentTeam, added.status.member)
     const agent = boot.ctx.agents.get(sessionId)!
     adapter.enqueue(textResponse('First look done.'))
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take a first look.' }], source: { kind: 'user' } }))
@@ -160,8 +161,8 @@ describe('the Host reads and writes the origin Binding only through the main led
     const settledSession = await vi.waitFor(() => {
       const current = boot.ctx.agentTeam.members().find(entry => entry.member.memberId === memberId)
       if (current === undefined) throw new Error('the Member is not visible yet')
-      if (boot.ctx.agents.get(sessionId) !== undefined) return current.member.sessionId
-      if (current.member.sessionId !== sessionId) return current.member.sessionId
+      if (boot.ctx.agents.get(sessionId) !== undefined) return originSessionFor(boot.ctx.agentTeam, current.member)
+      if (originSessionFor(boot.ctx.agentTeam, current.member) !== sessionId) return originSessionFor(boot.ctx.agentTeam, current.member)
       throw new Error('the restart is still starting')
     }, { timeout: 20_000 })
     return { boot, memberId, sessionId, settledSession, ledger: boot.ctx.agentTeam['ledger'] as AgentTeamLedger }
@@ -199,11 +200,11 @@ describe('the Host reads and writes the origin Binding only through the main led
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const { member } = await boundMember(ledger)
+      const { member, sessionId } = await boundMember(ledger)
       const head = ledger.status().operationCount
       const held = ledger.executionBindingOf(member.memberId, alpha)
       const target = sessionOf('session:wiring-refused')
-      const request = recycleRequest(member, target, 'wiring-refused-recycle', 3)
+      const request = recycleRequest(member, sessionId, target, 'wiring-refused-recycle', 3)
 
       const table = test.facility.get('agent_team')!.table('operations')
       const realPut = table.put.bind(table)
@@ -220,7 +221,7 @@ describe('the Host reads and writes the origin Binding only through the main led
       expect(refused, 'the gate hit the commit it names, so a green below is not vacuous').toBe(1)
 
       expect(ledger.executionBindingOf(member.memberId, alpha), 'the Binding stays exactly where it was').toEqual(held)
-      expect(ledger.getMember(member.memberId)!.sessionId, 'and so does the Member record').toBe(member.sessionId)
+      expect(ledger.storedSessionOf(member.memberId), 'and so does the Member record').toBe(sessionId)
       expect(ledger.executionTransitionOf(member.memberId, alpha), 'no recovery step is recorded').toBeUndefined()
       expect(ledger.lastTransitionForMember(member.memberId), 'nor a legacy recovery record').toBeUndefined()
       expect(ledger.status().operationCount, 'and nothing was appended').toBe(head)
@@ -228,9 +229,9 @@ describe('the Host reads and writes the origin Binding only through the main led
       const retried = await ledger.recycleExecutionBinding(request)
       expect(retried.committed, 'the same identity then commits').toBe(true)
       expect(ledger.executionBindingOf(member.memberId, alpha)!.currentSessionId).toBe(target)
-      expect(ledger.getMember(member.memberId)!.sessionId, 'the retry advances both projections in its own commit').toBe(target)
+      expect(ledger.storedSessionOf(member.memberId), 'the retry advances both projections in its own commit').toBe(target)
       expect(ledger.executionTransitionOf(member.memberId, alpha)).toEqual({
-        previousSessionId: member.sessionId, targetSessionId: target, inputFromSeq: 3,
+        previousSessionId: sessionId, targetSessionId: target, inputFromSeq: 3,
       })
     } finally { await cleanup(test) }
   })
@@ -243,9 +244,9 @@ describe('the Host reads and writes the origin Binding only through the main led
       const first = await sqliteHarness(path)
       opened.push(first)
       const ledger = ledgerAtBoot(first)
-      const { member } = await boundMember(ledger)
+      const { member, sessionId } = await boundMember(ledger)
       const successor = sessionOf('session:wiring-sqlite')
-      await ledger.recycleExecutionBinding(recycleRequest(member, successor, 'wiring-sqlite-recycle', 0))
+      await ledger.recycleExecutionBinding(recycleRequest(member, sessionId, successor, 'wiring-sqlite-recycle', 0))
       await first.fiber.dispose(); await first.facility.closeAll(); await first.backend.close()
 
       const second = await sqliteHarness(path)
@@ -253,10 +254,10 @@ describe('the Host reads and writes the origin Binding only through the main led
       const replay = ledgerAtBoot(second)
       expect(replay.executionBindingOf(member.memberId, alpha)?.currentSessionId, 'the medium carries the swap').toBe(successor)
       expect(replay.executionTransitionOf(member.memberId, alpha), 'the cutoff survives the reopen').toEqual({
-        previousSessionId: member.sessionId, targetSessionId: successor, inputFromSeq: 0,
+        previousSessionId: sessionId, targetSessionId: successor, inputFromSeq: 0,
       })
       expect(replay.lastTransitionForMember(member.memberId)?.targetSessionId, 'the legacy recovery reader names the target').toBe(successor)
-      expect(replay.getMember(member.memberId)!.sessionId, 'the Member record advanced in the same commit').toBe(successor)
+      expect(replay.storedSessionOf(member.memberId), 'the Member record advanced in the same commit').toBe(successor)
       const records = [...second.facility.get('agent_team')!.table('operations').entries()]
         .map(([, operation]) => operation as { readonly kind: string })
       expect(records.filter(record => record.kind === 'team/member-binding-created'),

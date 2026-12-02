@@ -1,3 +1,4 @@
+import { storedMember } from '../src/types/entities.ts'
 /**
  * Catalog projector verification for M3b.2a: one read-only projection of the
  * C0 contract from real runtime and source facts. The selectable branches run
@@ -126,9 +127,9 @@ const rootProjector = (ctx: Context): MemberOptionalTools =>
   new MemberOptionalTools({ ctx, member: () => undefined, agent: () => undefined, executionOwner: () => undefined,
     accepting: () => false, forbidden: () => new Set(), changed: () => {} })
 
-const rootMember = { memberId: 'member:catalog-root' as never, sessionId: 'session:catalog-root' as never,
+const rootMember = storedMember({ memberId: 'member:catalog-root' as never,
   workspaceId: 'workspace:catalog-root' as never, handle: 'catalog-root', description: '', presetId: 'team-member',
-  privateMemoryPath: '/test/catalog-root', state: 'enabled' as const } satisfies AgentTeamAgentMember
+  privateMemoryPath: '/test/catalog-root', state: 'enabled' as const }, 'session:catalog-root' as never) satisfies AgentTeamAgentMember
 
 describe('Member tool catalog projector', () => {
   it('carries tokens on a current pool candidate and an observer-proven global row only', async () => {

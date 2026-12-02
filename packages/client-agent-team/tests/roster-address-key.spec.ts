@@ -15,7 +15,6 @@ function row(overrides: Partial<AgentTeamClientMemberStatus> = {}): AgentTeamCli
   return {
     member: {
       memberId: memberRef,
-      sessionId: 'session-origin-1' as unknown as SessionId,
       workspaceId: originAddress,
       handle: 'tars',
       description: 'tars work',

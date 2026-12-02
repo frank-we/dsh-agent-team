@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * M04 member model target — the durable narrow submission and its projection.
  *
@@ -76,7 +77,7 @@ const executionModelsOf = (team: Boot['team']): ExecutionModelPort =>
 /** The live Agent this Member's address runs, located through the public registry. */
 const liveAgentOf = (boot: Boot, memberId: AgentTeamMemberId): unknown => {
   const status = boot.team.members().find(item => item.member.memberId === memberId)!
-  return boot.harness.ctx.agents.get(status.member.sessionId)!
+  return boot.harness.ctx.agents.get(originSessionFor(boot.harness.ctx.agentTeam, status.member))!
 }
 
 /** One address's live selection reference. */
@@ -126,7 +127,7 @@ describe('M04: the edit entry accepts a durable model target', () => {
     // The Member's other durable facts are untouched, and no model request
     // went out: saving is a ledger write plus a session echo, never a call.
     const after = team.members().find(status => status.member.memberId === memberId)!.member
-    expect(after.sessionId).toBe(before.sessionId)
+    expect(originSessionFor(harness.ctx.agentTeam, after)).toBe(originSessionFor(harness.ctx.agentTeam, before))
     expect(after.handle).toBe(before.handle)
     expect(after.description).toBe(before.description)
     expect(after.model).toEqual(selection('target-model'))
@@ -357,7 +358,7 @@ describe('M04: the echo tri-state separates the fault windows', () => {
     expect(poked.application.kind).toBe('pending')
 
     // A real ordinary request under the frozen target proves applied.
-    const agent = harness.ctx.agents.get(team.members().find(status => status.member.memberId === memberId)!.member.sessionId)!
+    const agent = harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, team.members().find(status => status.member.memberId === memberId)!.member))!
     adapter.enqueue(textResponse('Acknowledged.'))
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Take the first look.' }], source: { kind: 'user' } }))
     await agent.whenIdle()
@@ -451,5 +452,5 @@ describe('M04: the target replays from the ledger across a restart', () => {
 })
 
 function readEchoSession(team: Boot['team'], memberId: AgentTeamMemberId) {
-  return team.members().find(status => status.member.memberId === memberId)!.member.sessionId
+  return originSessionFor(team, team.members().find(status => status.member.memberId === memberId)!.member)
 }

@@ -7,7 +7,7 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
-import type {
+import type { StoredAgentTeamMember,
   AgentTeamAgentMember,
   AgentTeamMemberId,
   AgentTeamRequestId,
@@ -16,6 +16,7 @@ import type {
   AgentTeamToolSelectionToken,
   AgentTeamToolSelectionVersion,
 } from '../src/types.ts'
+import { storedMember } from '../src/types/entities.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 const requestId = (value: string): AgentTeamRequestId => value as AgentTeamRequestId
@@ -34,15 +35,15 @@ async function boot() {
   const table = domain.table('operations')
   const ledger = new AgentTeamLedger(table)
   await ledger.initialize()
-  const member: AgentTeamAgentMember = {
+  const member: StoredAgentTeamMember = storedMember({
     memberId: 'member:tool-selection' as AgentTeamMemberId,
-    sessionId: SessionId('tool-selection-session'), workspaceId: WorkspaceId('tool-selection-workspace'),
+    workspaceId: WorkspaceId('tool-selection-workspace'),
     handle: 'tool-selection', description: 'A tool selection reader', presetId: 'team-member',
     privateMemoryPath: '/test/optional-tool-member', state: 'enabled',
     model: { provider: 'mock', model: 'unchanged-model' },
     capabilities: { tools: { allow: ['bash'] }, skills: { allow: ['codebase-design'] } },
-  }
-  await ledger.addMember({ requestId: requestId('tools-add'), actor: human, member,
+  }, SessionId('tool-selection-session'))
+  await ledger.addMember({ requestId: requestId('tools-add'), actor: human, member, sessionId: member.sessionId,
     workspaceId: member.workspaceId, handle: member.handle, description: member.description,
     presetId: member.presetId, projectRefs: [] })
   return { ledger, table, pool, member }
@@ -73,7 +74,7 @@ describe('saved Member optional-tool selection', () => {
     const storedMember = ledger.getMember(member.memberId)!
     expect(storedMember.model).toEqual(member.model)
     expect(storedMember.capabilities).toEqual(member.capabilities)
-    expect(storedMember.sessionId).toBe(member.sessionId)
+    expect(ledger.durableMemberSessionOf(storedMember)).toBe(ledger.durableMemberSessionOf(member))
     expect(ledger.toolSelectionOf(member.memberId)).toEqual({ saved: [grant], selectionVersion: 1 })
     ledger.validate()
     const fresh = new AgentTeamLedger(table)

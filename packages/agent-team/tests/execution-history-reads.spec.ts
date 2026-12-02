@@ -6,6 +6,7 @@
  * proves the module answers from the values it is handed.
  */
 
+import { storedMember } from '../src/types/entities.ts'
 import { describe, expect, it } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionLogOffset } from '@deepseek-ai/dsh-session'
@@ -23,6 +24,7 @@ import type {
   AgentTeamOperationId,
   AgentTeamRequestId,
   AgentTeamWorkspaceExecutionBinding,
+  StoredAgentTeamMember,
 } from '../src/types.ts'
 
 const host = agentTeamHostActor()
@@ -44,18 +46,19 @@ const recordsOf = (test: TeamHarness): Recorded[] => [...operationTable(test).en
 type LegacyKind = 'team/member-session-renewed' | 'team/member-session-recycled' | 'team/member-session-rolled-over'
 
 /** One enabled Member that already carries the Host's creation-time baseline. */
-const addUnifiedMember = async (ledger: AgentTeamLedger): Promise<AgentTeamAgentMember> => {
+const addUnifiedMember = async (ledger: AgentTeamLedger): Promise<{ readonly member: AgentTeamAgentMember; readonly sessionId: SessionId }> => {
   const memberId = `member:agent-${crypto.randomUUID()}`
-  const member = {
-    memberId, sessionId: SessionId(`session:${memberId}`), workspaceId: alpha, handle: memberId.slice('member:'.length),
+  const sessionId = SessionId(`session:${memberId}`)
+  const member = storedMember({
+    memberId: memberId as never, workspaceId: alpha, handle: memberId.slice('member:'.length),
     description: 'Test Agent', presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled',
-  } as unknown as AgentTeamAgentMember
+  }, sessionId)
   await ledger.addMember({
-    requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, handle: member.handle,
+    requestId: requestId(`add:${memberId}`), actor: agentTeamHumanActor(), member, sessionId, handle: member.handle,
     description: member.description, presetId: member.presetId, workspaceId: alpha, projectRefs: [],
     baseline: { outcome: 'complete', grants: [] },
   })
-  return ledger.getMember(member.memberId)!
+  return { member: ledger.getMember(member.memberId)!, sessionId }
 }
 
 /**
@@ -66,13 +69,13 @@ const addUnifiedMember = async (ledger: AgentTeamLedger): Promise<AgentTeamAgent
 const appendLegacyTransition = async (
   test: TeamHarness,
   member: AgentTeamAgentMember,
+  previous: SessionId,
   kind: LegacyKind,
   options: { readonly target?: SessionId; readonly inputFromSeq?: SessionLogOffset } = {},
 ): Promise<{ readonly previous: SessionId; readonly target: SessionId }> => {
   const head = recordsOf(test).at(-1)!
-  const previous = member.sessionId
   const target = options.target ?? sessionOf(`session:legacy-${kind.slice('team/member-session-'.length)}-target`)
-  const moved = { ...member, sessionId: target }
+  const moved = storedMember(member, target)
   const data = kind === 'team/member-session-renewed'
     ? { member: moved, previousSessionId: previous }
     : kind === 'team/member-session-recycled'
@@ -102,9 +105,9 @@ const offset = (value: number) => value as SessionLogOffset
 /** One real recycled record and the Binding it moved to, as the ledger's own writer committed them. */
 const recycleScene = async (test: TeamHarness) => {
   const ledger = ledgerAtBoot(test)
-  const member = await addUnifiedMember(ledger)
+  const { member, sessionId: originSession } = await addUnifiedMember(ledger)
   const created = await ledger.createExecutionBinding({ requestId: requestId('module-adopt'), actor: host,
-    memberId: member.memberId, workspaceId: alpha, sessionId: member.sessionId })
+    memberId: member.memberId, workspaceId: alpha, sessionId: originSession })
   expect(created.value.binding.state, 'the origin Binding starts active').toBe('active')
   const target = sessionOf('session:module-recycle-target')
   const recycled = await ledger.recycleExecutionBinding({ requestId: requestId('module-recycle'),
@@ -115,21 +118,21 @@ const recycleScene = async (test: TeamHarness) => {
   const binding = ledger.executionBindingOf(member.memberId, alpha)!
   const found = recordsOf(test).find(([, operation]) => operation.kind === 'team/member-binding-recycled')
   if (found === undefined) throw new Error('the recycled record must be on the medium')
-  return { ledger, member, binding, recycle: found[1] as AgentTeamMemberBindingRecycledOperation, target }
+  return { ledger, member, originSession, binding, recycle: found[1] as AgentTeamMemberBindingRecycledOperation, target }
 }
 
 describe('AgentTeam execution-history reads module', () => {
   it('answers the current recycle from the facts it is handed, and never falls back when the record diverges', async () => {
     const test = await harness()
     try {
-      const { ledger, member, binding, recycle, target } = await recycleScene(test)
-      expect(recycle.data.previousSessionId, 'the record names the Session it retired').toBe(member.sessionId)
+      const { ledger, member, originSession, binding, recycle, target } = await recycleScene(test)
+      expect(recycle.data.previousSessionId, 'the record names the Session it retired').toBe(originSession)
       const facts = { workspaceId: alpha, binding, recycle, member: ledger.getMember(member.memberId),
         legacy: undefined as AgentTeamExecutionTransition | undefined }
       const before = structuredClone(facts)
       const step = executionTransitionFrom(facts)
       expect(step).toEqual({
-        previousSessionId: member.sessionId, targetSessionId: target, inputFromSeq: 0,
+        previousSessionId: originSession, targetSessionId: target, inputFromSeq: 0,
       })
       expect(Object.isFrozen(step), 'the recycled answer is frozen, as the ledger always handed it out').toBe(true)
       expect(facts, 'the module mutates none of its inputs').toEqual(before)
@@ -137,13 +140,13 @@ describe('AgentTeam execution-history reads module', () => {
       // A generation the record does not name cannot fall back to the stored
       // legacy step: the module answers undefined rather than an older move.
       expect(executionTransitionFrom({ ...facts, binding: { ...binding, generation: binding.generation + 1 } })).toBeUndefined()
-      expect(executionTransitionFrom({ ...facts, binding: { ...binding, currentSessionId: member.sessionId } })).toBeUndefined()
+      expect(executionTransitionFrom({ ...facts, binding: { ...binding, currentSessionId: originSession } })).toBeUndefined()
       expect(executionTransitionFrom({ ...facts, binding: { ...binding, state: 'retired' } }), 'no active Binding, no step').toBeUndefined()
       expect(executionTransitionFrom({ ...facts, binding: undefined })).toBeUndefined()
 
       // Control: without the record the same Binding answers through the stored
       // legacy step, which only the first adoption may still recover.
-      const legacy = { previousSessionId: member.sessionId, targetSessionId: target }
+      const legacy = { previousSessionId: originSession, targetSessionId: target }
       const adopted = { ...binding, currentSessionId: target, generation: 1 }
       const legacyStep = executionTransitionFrom({ workspaceId: alpha, binding: adopted, recycle: undefined,
         member: ledger.getMember(member.memberId), legacy })
@@ -160,20 +163,20 @@ describe('AgentTeam execution-history reads module', () => {
     const test = await harness()
     try {
       const ledger = ledgerAtBoot(test)
-      const member = await addUnifiedMember(ledger)
+      const { member, sessionId: originSession } = await addUnifiedMember(ledger)
       const stored = recordsOf(test).map(([, operation]) => operation)
       const snapshot = structuredClone(stored)
       const creation = stored.find(operation => operation.kind === 'team/member-added'
         && operation.data.member.memberId === member.memberId)!
       expect(originBootstrapIntentFrom(member, undefined, stored), 'the creation record explains the intent').toEqual({
         kind: 'initial-member', memberId: member.memberId, workspaceId: alpha,
-        sourceOperationId: creation.operationId, sessionId: member.sessionId,
+        sourceOperationId: creation.operationId, sessionId: originSession,
       })
       expect(stored, 'the records handed in are not rewritten').toEqual(snapshot)
 
       // The latest stored legacy transition wins over the creation record, and
       // its cutoff keeps the shape that record itself wrote.
-      const { previous, target } = await appendLegacyTransition(test, member, 'team/member-session-recycled', { inputFromSeq: offset(0) })
+      const { previous, target } = await appendLegacyTransition(test, member, originSession, 'team/member-session-recycled', { inputFromSeq: offset(0) })
       const withLegacy = recordsOf(test).map(([, operation]) => operation)
       const latest = withLegacy.find(operation => operation.kind === 'team/member-session-recycled')!
       const intent = originBootstrapIntentFrom(member, undefined, withLegacy)

@@ -1,3 +1,4 @@
+import { originSessionFor } from './helpers/member-session.ts'
 /**
  * N02 — 进程故障后的可信持久证据边界（M01–M09 完整矩阵）。
  *
@@ -231,7 +232,7 @@ describe('N02 M01 — current-process pending save + public dual-store cold read
     try {
       const project = await boot.ctx.agentTeam.createProject({ requestId: requestId('m06-project'), workspaceId: boot.workspaceId, name: 'N02 m06', description: 'flush contract' })
       const member = await boot.ctx.agentTeam.addMember({ requestId: requestId('m06-member'), workspaceId: boot.workspaceId, handle: 'flush-worker', description: 'm06 worker', presetId: 'team-member', projectRefs: [project.project.projectRef] })
-      const agent = boot.ctx.agents.get(member.status.member.sessionId)!
+      const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, member.status.member))!
       adapter.enqueue(textResponse('done'))
       agent.followup(createUserMessage({ content: [{ type: 'text', text: 'm06 body' }], source: { kind: 'user' } }))
       await agent.whenIdle()
