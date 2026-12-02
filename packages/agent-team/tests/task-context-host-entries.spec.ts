@@ -141,10 +141,10 @@ describe('Task Context Host write entries', () => {
     const { test, pool, ledger, taskRef, threadRef, team } = await boot()
     try {
       committed(await ledger.recordTaskCheckpoint({
-        requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef),
+        requestId: requestId('checkpoint-1'), workspaceId: alpha, taskRef, actor: host, checkpoint: checkpoint(threadRef),
       }))
       committed(await ledger.recordTaskAttempt({
-        requestId: requestId('implementation'), taskRef, actor: host,
+        requestId: requestId('implementation'), workspaceId: alpha, taskRef, actor: host,
         attempt: attempt('attempt:implementation', 'member:implementer'),
       }))
 
@@ -182,14 +182,14 @@ describe('Task Context Host write entries', () => {
     const { test, pool, ledger, taskRef, threadRef, team } = await boot()
     try {
       committed(await ledger.recordTaskCheckpoint({
-        requestId: requestId('checkpoint-1'), taskRef, actor: host, checkpoint: checkpoint(threadRef),
+        requestId: requestId('checkpoint-1'), workspaceId: alpha, taskRef, actor: host, checkpoint: checkpoint(threadRef),
       }))
       committed(await ledger.recordTaskAttempt({
-        requestId: requestId('implementation'), taskRef, actor: host,
+        requestId: requestId('implementation'), workspaceId: alpha, taskRef, actor: host,
         attempt: attempt('attempt:implementation', 'member:implementer'),
       }))
       committed(await ledger.recordTaskAttempt({
-        requestId: requestId('verifier-1'), taskRef, actor: host,
+        requestId: requestId('verifier-1'), workspaceId: alpha, taskRef, actor: host,
         attempt: attempt('attempt:verifier-1', 'member:reviewer', { kind: 'verification' }),
       }))
 
@@ -202,11 +202,11 @@ describe('Task Context Host write entries', () => {
       expect(firstRefusal.context.rejections).toHaveLength(1)
 
       committed(await ledger.recordTaskAttempt({
-        requestId: requestId('repair-1'), taskRef, actor: host,
+        requestId: requestId('repair-1'), workspaceId: alpha, taskRef, actor: host,
         attempt: attempt('attempt:repair-1', 'member:implementer', { kind: 'repair', candidateRevision: 2 }),
       }))
       committed(await ledger.recordTaskAttempt({
-        requestId: requestId('verifier-2'), taskRef, actor: host,
+        requestId: requestId('verifier-2'), workspaceId: alpha, taskRef, actor: host,
         attempt: attempt('attempt:verifier-2', 'member:reviewer', { kind: 'verification', candidateRevision: 2 }),
       }))
 

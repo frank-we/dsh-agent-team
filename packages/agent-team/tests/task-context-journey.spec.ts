@@ -25,7 +25,7 @@ describe('one Task walks its whole context lineage', () => {
       const taskRef = started.task?.taskRef as never
       if (taskRef === undefined) throw new Error('startThread produced no Task')
       const threadRef = started.thread.threadRef
-      const recorded = await ledger.recordTaskCheckpoint({ requestId: 'journey-checkpoint' as never, taskRef, actor: { kind: 'host', handle: 'agent-team' },
+      const recorded = await ledger.recordTaskCheckpoint({ requestId: 'journey-checkpoint' as never, workspaceId: harness.workspaceId, taskRef, actor: { kind: 'host', handle: 'agent-team' },
         checkpoint: { checkpointId: 'checkpoint:journey', revision: 1, goal: 'ship the slice', acceptanceContract: 'every fact names its source',
           facts: [{ statement: 'the Task started from a Thread', source: { kind: 'thread', threadRef } }] as never } })
       expect(recorded.committed).toBe(true)

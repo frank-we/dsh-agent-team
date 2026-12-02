@@ -1,4 +1,5 @@
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type {
   AgentTeamHostActor,
   AgentTeamMemberId,
@@ -97,6 +98,7 @@ export interface AgentTeamTaskContext {
 
 export interface AgentTeamAuthorizedRecordTaskCheckpointRequest {
   readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly checkpoint: AgentTeamResearchCheckpoint
@@ -104,6 +106,7 @@ export interface AgentTeamAuthorizedRecordTaskCheckpointRequest {
 
 export interface AgentTeamAuthorizedRecordTaskAttemptRequest {
   readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly attempt: AgentTeamAttempt
@@ -111,6 +114,7 @@ export interface AgentTeamAuthorizedRecordTaskAttemptRequest {
 
 export interface AgentTeamAuthorizedRecordTaskArtifactRequest {
   readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly artifact: AgentTeamArtifact
@@ -118,6 +122,7 @@ export interface AgentTeamAuthorizedRecordTaskArtifactRequest {
 
 export interface AgentTeamAuthorizedRecordTaskRejectionRequest {
   readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly rejection: AgentTeamRejection
@@ -125,6 +130,7 @@ export interface AgentTeamAuthorizedRecordTaskRejectionRequest {
 
 export interface AgentTeamAuthorizedRecordTaskManifestRequest {
   readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
   readonly taskRef: AgentTeamTaskRef
   readonly actor: AgentTeamHostActor
   readonly manifest: AgentTeamInclusionManifest

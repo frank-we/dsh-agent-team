@@ -2558,7 +2558,7 @@ export class AgentTeamLedger {
         this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, checkpoint })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
-      const task = this.requireContextTask(request.taskRef)
+      const task = this.requireContextTask(request.workspaceId, request.taskRef)
       for (const [index, fact] of checkpoint.facts.entries()) this.assertCheckpointSource(fact.source as AgentTeamCheckpointSource, index, task)
       const held = this.state.taskContexts.get(task.taskRef)
       const next = (held?.checkpoints.at(-1)?.revision ?? 0) + 1
@@ -2587,7 +2587,7 @@ export class AgentTeamLedger {
         this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, manifest })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
-      const task = this.requireContextTask(request.taskRef)
+      const task = this.requireContextTask(request.workspaceId, request.taskRef)
       const size = JSON.stringify(manifest.entries).length
       if (size > INCLUSION_MANIFEST_MAX_CHARS) {
         throw new Error(`Inclusion Manifest '${manifest.manifestId}' is ${size} characters, over the ${INCLUSION_MANIFEST_MAX_CHARS}-character bound`)
@@ -2614,7 +2614,7 @@ export class AgentTeamLedger {
         this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, attempt })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
-      const task = this.requireContextTask(request.taskRef)
+      const task = this.requireContextTask(request.workspaceId, request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
       if (held?.attempts.some(entry => entry.attemptId === attempt.attemptId) === true) throw new Error(`Attempt '${attempt.attemptId}' is already recorded on this Task`)
       if (held?.checkpoints.some(entry => entry.checkpointId === attempt.checkpointId) !== true) throw new Error(`Attempt '${attempt.attemptId}' names Checkpoint '${attempt.checkpointId}', which this Task does not hold`)
@@ -2662,7 +2662,7 @@ export class AgentTeamLedger {
         this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, artifact })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
-      const task = this.requireContextTask(request.taskRef)
+      const task = this.requireContextTask(request.workspaceId, request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
       const attempt = held?.attempts.find(entry => entry.attemptId === artifact.attemptId)
       if (attempt === undefined) throw new Error(`Artifact '${request.artifact.artifactId}' names Attempt '${request.artifact.attemptId}', which this Task does not hold`)
@@ -2688,7 +2688,7 @@ export class AgentTeamLedger {
         this.assertSameTaskContextRequest(existing, { taskRef: request.taskRef, rejection })
         return this.resolved(this.taskContextResult(request.taskRef))
       }
-      const task = this.requireContextTask(request.taskRef)
+      const task = this.requireContextTask(request.workspaceId, request.taskRef)
       const held = this.state.taskContexts.get(task.taskRef)
       if (rejection.findings.length === 0) throw new Error(`rejection of candidate revision ${rejection.candidateRevision} must state at least one finding`)
       if (held?.attempts.some(entry => entry.kind !== 'verification' && entry.candidateRevision === rejection.candidateRevision) !== true) {
@@ -2711,9 +2711,10 @@ export class AgentTeamLedger {
     })
   }
 
-  private requireContextTask(taskRef: AgentTeamTaskRef): AgentTeamTask {
+  private requireContextTask(workspaceId: WorkspaceId, taskRef: AgentTeamTaskRef): AgentTeamTask {
     const task = this.state.tasks.get(taskRef)
     if (task === undefined) throw new Error(`Task '${taskRef}' is not in this ledger`)
+    if (this.state.projects.get(task.projectRef)?.workspaceId !== workspaceId) throw new Error(`Task '${taskRef}' does not belong to Workspace '${workspaceId}'`)
     return task
   }
 

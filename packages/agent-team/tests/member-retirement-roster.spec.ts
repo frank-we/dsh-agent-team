@@ -131,7 +131,7 @@ describe('a retired Member keeps its row and stops accepting work', () => {
     const started = await team.startThread({ kind: 'task', requestId: requestId('retirement-evidence-start'), workspaceId, projectRef: project.project.projectRef, body: 'Evidence' })
     const taskRef = started.task?.taskRef as never
     if (taskRef === undefined) throw new Error('startThread produced no Task')
-    await ledger.recordTaskCheckpoint({ requestId: requestId('retirement-evidence-checkpoint'), taskRef, actor: { kind: 'host', handle: 'agent-team' },
+    await ledger.recordTaskCheckpoint({ requestId: requestId('retirement-evidence-checkpoint'), workspaceId, taskRef, actor: { kind: 'host', handle: 'agent-team' },
       checkpoint: { checkpointId: 'checkpoint:retirement', revision: 1, goal: 'keep evidence after retirement', acceptanceContract: 'the attempt outlives the Member',
         facts: [{ statement: 'started from a Thread', source: { kind: 'thread', threadRef: started.thread.threadRef } }] as never } })
     const implementer = await team.addMember({ requestId: requestId('retirement-evidence-implementer'), workspaceId, handle: 'evidence-implementer', description: '', presetId: 'team-member', projectRefs: [project.project.projectRef] })
