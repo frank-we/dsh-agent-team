@@ -62,7 +62,10 @@ git diff --check HEAD
 - `test:window`：取全量窗口锁并写出记录行。一次**要进报告**的全量读数须走它——裸 `vitest run` 的读数不带窗口，说不出量的是哪棵树、也说不出当时有没有别人在跑。
 - Client 测试台（`packages/client-agent-team/tests/harness.tsx`）会让「渲染中的 shipped slot entry 崩过」的 spec 直接失败。shipped error boundary 会把异常吞掉、只经 `console.error` 报告，没有这道护栏时页面已经消失而套件仍然全绿。该测试台同时补齐 jsdom 缺的浏览器 API（`ResizeObserver`、`document.fonts`）与完整的 `conversation` service 面。缺一个 observable 成员不是「少一个方法」，而是 renderer hook cache 里的 `WeakMap.set(undefined)` 抛错。
 - Vitest 通过 `scripts/isolate-dsh-home.setup.ts` 给每个测试文件一次性 `DSH_HOME`。隔离的是各 Member activation 的 `$DSH_HOME/agent-team/members/member:*` 私有 memory。需要特定 home 的测试自行保存/恢复该变量（见 `member-lifecycle.spec.ts`）。启动不会自动清理账本不认识的 Member 目录。显式 Member remove 才删除该 Member 的私有 memory。介质重置后的旧目录须由操作者手动删除 `member:` 目录。
-- 陈旧的编译产物本身就是一种失败。`npm test` 只刷新 Typert artifacts；各 package 的 `lib/` 下的编译产物——cold-read 或 preset-row 的 spec 经声明 subpath 读到的 schema 与实现——只由 `npm run build` 重建。改动过存储记录形状后，先跑 `npm run build` 再相信 cold-read 或 preset-row 的 spec——读 `lib/` 的是进程外冷读器与 preset row，不是在 Vitest 进程内运行的 spec；跳过它的症状是存储形态的 `DomainError`，那是要靠重建消除的环境状态，不是要追的产品缺陷。
+- 陈旧的编译产物本身就是一种失败。`npm test` 只刷新 Typert artifacts；各 package 的 `lib/` 下的编译产物——cold-read 或 preset-row 的 spec 经声明 subpath 读到的 schema 与实现——只由 `npm run build` 重建。所以改动过存储记录形状之后、以及**任何新工作树**上（那种树上 `packages/*/lib/` 根本不存在），都要先跑它再相信 cold-read 或 preset-row 的 spec。
+- spec 自身的源码在 Vitest 进程内编译、不读 `lib/`；但它 boot 的 preset row 会读——row 里的裸包名经 node_modules 解析到各包入口，也就是编译产物 `lib/`。
+- 跳过这次构建是要靠重建消除的**环境红**，不是产品缺陷：冷读报存储形态的 `DomainError`，会 boot preset 的 spec 报 `RemoteError` `member-context … never started`。
+- 这种格在干净树上几秒内全红、且红在 setup——那是缺树，不是行为。
 - 恢复路径上的用例可能单文件跑绿、全量并行跑红。这种分歧先点名测试窗口，而不是产品：先把该文件单独跑一遍；两种跑法下都站得住，才把红读成产品缺陷。
 - 测试套件钉死一个时区（`Asia/Shanghai`，在 `vitest.config.ts` 里），因为时间渲染按契约就是**依赖时区**的。座位陈述的是读者自己的钟，同一条期望否则会在不同 runner 上读成不同的钟点——CI 是 UTC，维护它的机器是 UTC+8。钉的时区**刻意不是 UTC**，这正是断言保持锋利的原因：一个伸手去拿 `getUTCHours` 的 formatter 会渲染出不是读者钟点的时刻，就在这里红。因此涉及时日的测试可以直接断言字面钟点，而**不必**去读 runner 的时区来凑自己的期望值。
 - `npm run build`：先由受限 Node cleaner 清空 Host、tools 与 Client 三个 package 的 `lib/`。再生成 Typert、构建三个源码目录，并用 Harness 的 `tsdown` 构建 Client bundle。这样删除源码后遗留的旧产物不会进入 pack。最终发布物仍是一个根 npm 包。
