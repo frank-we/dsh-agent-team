@@ -32,6 +32,15 @@ afterEach(async () => {
   await closeScenario()
 })
 
+interface AddressBindingRow { readonly currentSessionId: string; readonly state: string }
+interface AddressLedgerFace { executionBindingOf(memberId: string, workspaceId: string): AddressBindingRow | undefined }
+const addressBindingOf = (team: unknown, memberId: string, workspaceId: string): AddressBindingRow | undefined =>
+  (team as { ledger: AddressLedgerFace }).ledger.executionBindingOf(memberId, workspaceId)
+const addressSessionOf = (team: unknown, memberId: string, workspaceId: string): string => {
+  const bound = addressBindingOf(team, memberId, workspaceId)
+  if (bound === undefined) throw new Error(`Member '${memberId}' has no Binding in Workspace '${workspaceId}'`)
+  return bound.currentSessionId
+}
 const TEAM_NOTICE_SUMMARY = 'Team Inbox has unread work.'
 const PROVIDER = 'n10-lifecycle-deterministic'
 const MODEL = 'n10-lifecycle-deterministic-model'
@@ -115,8 +124,11 @@ async function createInstalledMember(handle: string): Promise<{
   expect(status, 'the Members roster carries the created Member').toBeDefined()
   // The Member's Session boots a beat after its row renders — wait for the
   // live Agent instead of assuming the row implies the boot.
-  await waitFor('the Member Session to go live', () => scaffold!.ctx.agents.get(status!.member.sessionId) !== undefined)
-  const agent = scaffold!.ctx.agents.get(status!.member.sessionId)
+  await waitFor('the Member Session to go live', () => {
+    const bound = addressBindingOf(scaffold!.ctx.agentTeam, String(status!.member.memberId), String(workspaceId))
+    return bound !== undefined && scaffold!.ctx.agents.get(bound.currentSessionId as never) !== undefined
+  })
+  const agent = scaffold!.ctx.agents.get(addressSessionOf(scaffold!.ctx.agentTeam, String(status!.member.memberId), String(workspaceId)) as never)
   expect(agent, 'the Member has a live Agent').toBeDefined()
   const project = scaffold!.ctx.agentTeam.view({ workspaceId }).projects
     .find((entry: { name: string }) => entry.name === 'n10 lifecycle')
@@ -241,7 +253,7 @@ it('reloads the Host row during notification scheduling without duplicating or l
     // re-resolve the Member from the new instance over the same durable Session.
     const reStatus = scaffold.ctx.agentTeam.members({ workspaceId })
       .find((entry: { member: { handle: string } }) => entry.member.handle === 'reload-worker')
-    const reAgent = scaffold.ctx.agents.get(reStatus!.member.sessionId)
+    const reAgent = scaffold.ctx.agents.get(addressSessionOf(scaffold.ctx.agentTeam, String(reStatus!.member.memberId), String(workspaceId)) as never)
     expect(reAgent, 'the reloaded Host serves the Member Session').toBeDefined()
     const inbox = scaffold.ctx.agentTeam.inboxForAgent(reAgent!, { workspaceId })
     const owed = inbox.items.find((item: { thread: { threadRef: string } }) => item.thread.threadRef === reloadThreadRef)

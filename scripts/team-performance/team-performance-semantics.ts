@@ -9,6 +9,15 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { mountTeamMemberHost, provideQuietTokenMeter } from '../../packages/agent-team/tests/helpers/team-host-fixture.ts'
 import { changeBaseline, nextChange } from '../../packages/agent-team/tests/helpers/change-stream.ts'
 import type { AgentTeamMemberActor, AgentTeamRequestId } from '../../packages/agent-team/src/types.ts'
+interface AddressBindingRow { readonly currentSessionId: string; readonly state: string }
+interface AddressLedgerFace { executionBindingOf(memberId: string, workspaceId: string): AddressBindingRow | undefined }
+const addressBindingOf = (team: unknown, memberId: string, workspaceId: string): AddressBindingRow | undefined =>
+  (team as { ledger: AddressLedgerFace }).ledger.executionBindingOf(memberId, workspaceId)
+const addressSessionOf = (team: unknown, memberId: string, workspaceId: string): string => {
+  const bound = addressBindingOf(team, memberId, workspaceId)
+  if (bound === undefined) throw new Error(`Member '${memberId}' has no Binding in Workspace '${workspaceId}'`)
+  return bound.currentSessionId
+}
 
 if (process.env.DSH_BENCH_TEAM !== '1') {
   console.error('Set DSH_BENCH_TEAM=1 to run the Team semantic probes.')
@@ -38,7 +47,8 @@ async function mount() {
 async function addMember(ctx: any, handle: string, projectRef: string): Promise<{ actor: AgentTeamMemberActor; agent: any }> {
   const result = await ctx.agentTeam.addMember({ requestId: requestId(`semantic:add:${handle}`), workspaceId, handle,
     description: 'Semantic benchmark member', presetId: 'team-member', projectRefs: [projectRef] })
-  const agent = ctx.agents.get(result.status.member.sessionId)
+  const session = addressSessionOf(ctx.agentTeam, String(result.status.member.memberId), String(workspaceId))
+  const agent = ctx.agents.get(session as never)
   if (agent === undefined) throw new Error(`Member ${handle} did not produce a live Agent`)
   return { actor: { kind: 'member', memberId: result.status.member.memberId, handle }, agent }
 }

@@ -33,6 +33,15 @@ afterEach(async () => {
   await closeScenario()
 })
 
+interface AddressBindingRow { readonly currentSessionId: string; readonly state: string }
+interface AddressLedgerFace { executionBindingOf(memberId: string, workspaceId: string): AddressBindingRow | undefined }
+const addressBindingOf = (team: unknown, memberId: string, workspaceId: string): AddressBindingRow | undefined =>
+  (team as { ledger: AddressLedgerFace }).ledger.executionBindingOf(memberId, workspaceId)
+const addressSessionOf = (team: unknown, memberId: string, workspaceId: string): string => {
+  const bound = addressBindingOf(team, memberId, workspaceId)
+  if (bound === undefined) throw new Error(`Member '${memberId}' has no Binding in Workspace '${workspaceId}'`)
+  return bound.currentSessionId
+}
 const PROVIDER = 'n10-deterministic'
 const MODEL = 'n10-deterministic-model'
 /** The overlay that points the default model selection at the deterministic route. */
@@ -260,8 +269,11 @@ it('carries the Team Member identity and tools on the same installed profile', a
   // The Member's Session boots a beat after its row renders: wait for the live
   // Agent instead of assuming the row implies the boot (the lifecycle lane hit
   // this same race first).
-  await waitFor('the Member Session to go live', () => scaffold.ctx.agents.get(member!.member.sessionId) !== undefined)
-  expect(scaffold.ctx.agents.get(member!.member.sessionId), 'the Member has a live Agent').toBeDefined()
+  await waitFor('the Member Session to go live', () => {
+    const bound = addressBindingOf(scaffold.ctx.agentTeam, String(member!.member.memberId), String(workspace.id))
+    return bound !== undefined && scaffold.ctx.agents.get(bound.currentSessionId as never) !== undefined
+  })
+  expect(scaffold.ctx.agents.get(addressSessionOf(scaffold.ctx.agentTeam, String(member!.member.memberId), String(workspace.id)) as never), 'the Member has a live Agent').toBeDefined()
   for (let index = 0; index < 4; index += 1) adapter.enqueue(text(`acknowledged ${index}`))
 
   // The mention arms the notice; the Member's Session is live, so the real
@@ -276,7 +288,7 @@ it('carries the Team Member identity and tools on the same installed profile', a
   })
   // The Member's Session is already live (the Agent dialog booted it): the
   // real delivery path admits the notice into it.
-  const agent = scaffold.ctx.agents.get(member!.member.sessionId)
+  const agent = scaffold.ctx.agents.get(addressSessionOf(scaffold.ctx.agentTeam, String(member!.member.memberId), String(workspace.id)) as never)
   expect(agent, 'the Member has a live Agent').toBeDefined()
   await waitFor('the notice admitted into the Member Session', () => (agent!.session.ownEvents() as unknown as ReadonlyArray<{ type: string }>)
     .some(event => event.type === 'user/message'), 90_000)

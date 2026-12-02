@@ -1,4 +1,13 @@
 import { afterEach, it, expect } from 'vitest'
+interface AddressBindingRow { readonly currentSessionId: string; readonly state: string }
+interface AddressLedgerFace { executionBindingOf(memberId: string, workspaceId: string): AddressBindingRow | undefined }
+const addressBindingOf = (team: unknown, memberId: string, workspaceId: string): AddressBindingRow | undefined =>
+  (team as { ledger: AddressLedgerFace }).ledger.executionBindingOf(memberId, workspaceId)
+const addressSessionOf = (team: unknown, memberId: string, workspaceId: string): string => {
+  const bound = addressBindingOf(team, memberId, workspaceId)
+  if (bound === undefined) throw new Error(`Member '${memberId}' has no Binding in Workspace '${workspaceId}'`)
+  return bound.currentSessionId
+}
 import { MAIN_STREAM_SHOTS, closeScenario, focusRing, maxHorizontalScroll, openTeamPage, scaffold, settleAnimations, settleLayout } from './__external-agent-team-support.ts'
 
 afterEach(async () => { await closeScenario() })
@@ -112,7 +121,10 @@ it('posts, starts a discussion and a Task, and opens cards in the Main stream un
     .find((project: { name: string }) => project.name === 'stream-web')!
   const stewardMember = scaffold.ctx.agentTeam.members({ workspaceId: mainWorkspace.id })
     .find((status: { member: { handle: string } }) => status.member.handle === 'steward')!
-  const stewardAgent = scaffold.ctx.agents.get(stewardMember.member.sessionId)!
+  const stewardSession = addressSessionOf(scaffold.ctx.agentTeam, String(stewardMember.member.memberId), String(mainWorkspace.id))
+  const stewardLive = scaffold.ctx.agents.get(stewardSession as never)
+  expect(stewardLive, 'the steward address runs a live Agent').toBeDefined()
+  const stewardAgent = stewardLive!
   // The owner grant arrived while it was idle, so its own Main stream standing holds
   // that marker: a writer reads its backlog before it may write (rules version 2).
   await scaffold.ctx.agentTeam.readMainStreamForAgent(stewardAgent, {

@@ -1,4 +1,13 @@
 import { afterEach, it, expect } from 'vitest'
+interface AddressBindingRow { readonly currentSessionId: string; readonly state: string }
+interface AddressLedgerFace { executionBindingOf(memberId: string, workspaceId: string): AddressBindingRow | undefined }
+const addressBindingOf = (team: unknown, memberId: string, workspaceId: string): AddressBindingRow | undefined =>
+  (team as { ledger: AddressLedgerFace }).ledger.executionBindingOf(memberId, workspaceId)
+const addressSessionOf = (team: unknown, memberId: string, workspaceId: string): string => {
+  const bound = addressBindingOf(team, memberId, workspaceId)
+  if (bound === undefined) throw new Error(`Member '${memberId}' has no Binding in Workspace '${workspaceId}'`)
+  return bound.currentSessionId
+}
 import { chromium } from 'playwright'
 import type { Browser } from 'playwright'
 import { BROWSER_ARTIFACTS, CHROME, HOME, STAGED_BUNDLE, UI01_SHOTS, UI02_SHOTS, UI03_SHOTS, UI04_SHOTS, UI05_SHOTS, UI06_SHOTS, UI07_SHOTS, UI08_SHOTS, acknowledgeReloadConnectionLoss, actionBandGeometry, connectFreshWorkspaceZh, entryClusterEdges, entryUnreadCapsule, focusRing, inkContrast, installLocalBundle, launchWebScaffold, maxHorizontalScroll, readCountCapsule, resolveAliasColor, settleAnimations, settleLayout, taskEntryClusterLefts, taskEntryLineSelector, taskEntryRow, watchConsole } from './__external-agent-team-support.ts'
@@ -478,7 +487,9 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   const memberWorkspace = scaffold.ctx.workspaceRegistry.list()[0]!
   const memberStatuses = scaffold.ctx.agentTeam.members({ workspaceId: memberWorkspace.id })
   const builderMember = memberStatuses.find((status: { member: { handle: string } }) => status.member.handle === 'builder')!
-  const builderAgent = scaffold.ctx.agents.get(builderMember.member.sessionId)!
+  const builderSession = addressSessionOf(scaffold.ctx.agentTeam, String(builderMember.member.memberId), String(memberWorkspace.id))
+  const builderAgent = scaffold.ctx.agents.get(builderSession as never)
+  expect(builderAgent, 'the builder address runs a live Agent').toBeDefined()
 
   // Opening an Agent card keeps Team mode mounted and swaps only the right pane:
   // the shipped root renders the Member Session's blank-session hero composer
@@ -505,8 +516,9 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   // Host side: the Member is still bound to its original Session id.
   const liveStatuses = scaffold.ctx.agentTeam.members({ workspaceId: memberWorkspace.id })
   const liveBuilder = liveStatuses.find((status: { member: { handle: string } }) => status.member.handle === 'builder')!
-  expect(liveBuilder.member.sessionId).toBe(builderMember.member.sessionId)
-  expect(scaffold.ctx.workspaceRegistry.archivedSessionIds).not.toContain(builderMember.member.sessionId)
+  expect(addressSessionOf(scaffold.ctx.agentTeam, String(liveBuilder.member.memberId), String(memberWorkspace.id)),
+    'the builder address still runs the Session it started on').toBe(builderSession)
+  expect(scaffold.ctx.workspaceRegistry.archivedSessionIds).not.toContain(builderSession)
 
   // A plain prompt through the shipped composer reaches the Member's live
   // Session. The durable fact is that Session's own inbox splice: the Member's
@@ -1176,8 +1188,10 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   const statuses = scaffold.ctx.agentTeam.members({ workspaceId: workspace.id })
   const builder = statuses.find((status: { member: { handle: string } }) => status.member.handle === 'builder')!
   const reviewer = statuses.find((status: { member: { handle: string } }) => status.member.handle === 'reviewer')!
-  const agent = scaffold.ctx.agents.get(builder.member.sessionId)!
-  const reviewerAgent = scaffold.ctx.agents.get(reviewer.member.sessionId)!
+  const agent = scaffold.ctx.agents.get(addressSessionOf(scaffold.ctx.agentTeam, String(builder.member.memberId), String(workspace.id)) as never)
+  const reviewerAgent = scaffold.ctx.agents.get(addressSessionOf(scaffold.ctx.agentTeam, String(reviewer.member.memberId), String(workspace.id)) as never)
+  expect(agent, 'the builder address runs a live Agent').toBeDefined()
+  expect(reviewerAgent, 'the reviewer address runs a live Agent').toBeDefined()
   expect(scaffold.ctx.agentTeam.inboxForAgent(agent, { workspaceId: workspace.id })).toMatchObject({
     totalUnreadCount: 1,
     totalDirectCount: 1,
@@ -2529,7 +2543,8 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   expect(archivedBuilder.availability).toBe('archived')
   expect(archivedBuilder.member.state).toBe('archived')
   // The Session archival settles behind the Client wake; poll the registry.
-  await expect.poll(() => scaffold.ctx.workspaceRegistry.archivedSessionIds.includes(archivedBuilder.member.sessionId)).toBe(true)
+  const archivedSession = addressSessionOf(scaffold.ctx.agentTeam, String(archivedBuilder.member.memberId), String(archiveWorkspace.id))
+  await expect.poll(() => scaffold.ctx.workspaceRegistry.archivedSessionIds.includes(archivedSession)).toBe(true)
   // The archived Member's row menu and mention candidates are gone; the Agent
   // panel, the one surface still listing Members, carries the absence.
   await page.getByRole('button', { name: '对话' }).click()
@@ -2622,7 +2637,8 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   // builder is archived earlier; reviewer stays an active delivery Member and
   // mentions the Human.
   const inboxReviewer = scaffold.ctx.agentTeam.members({ workspaceId: inboxWorkspace.id }).find((entry: { member: { handle: string } }) => entry.member.handle === 'reviewer')!
-  const inboxAgent = scaffold.ctx.agents.get(inboxReviewer.member.sessionId)!
+  const inboxAgent = scaffold.ctx.agents.get(addressSessionOf(scaffold.ctx.agentTeam, String(inboxReviewer.member.memberId), String(inboxWorkspace.id)) as never)
+  expect(inboxAgent, 'the reviewer address runs a live Agent').toBeDefined()
   const inboxRead = await scaffold.ctx.agentTeam.readThreadForAgent(inboxAgent, {
     requestId: 'm2-09-builder-read' as never, workspaceId: inboxWorkspace.id, threadRef: inboxThreadRef as never,
   })
@@ -2999,15 +3015,17 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
     .filter((membership: { projectRef: string }) => membership.projectRef === deliveryProject.projectRef)
     .map((membership: { memberId: string }) => membership.memberId))
   const claimants = scaffold.ctx.agentTeam.members()
-    .filter((entry: { member: { memberId: string; state: string; sessionId: string } }) => entry.member.state === 'enabled'
+    .filter((entry: { member: { memberId: string; state: string } }) => entry.member.state === 'enabled'
       && projectMemberIds.has(entry.member.memberId)
-      && scaffold.ctx.agents.get(entry.member.sessionId as never) !== undefined)
+      && addressBindingOf(scaffold.ctx.agentTeam, String(entry.member.memberId), String(entry.member.workspaceId)) !== undefined
+      && scaffold.ctx.agents.get(String(addressSessionOf(scaffold.ctx.agentTeam, String(entry.member.memberId), String(entry.member.workspaceId))) as never) !== undefined)
     .slice(0, 3)
   // A live Project Member gives the Task an owner, not the `newestActor` fallback
   // covered above.
   expect(claimants.length).toBeGreaterThanOrEqual(1)
   for (const [index, entry] of claimants.entries()) {
-    const claimant = scaffold.ctx.agents.get(entry.member.sessionId as never)!
+    const claimant = scaffold.ctx.agents.get(addressSessionOf(scaffold.ctx.agentTeam, String(entry.member.memberId), String(entry.member.workspaceId)) as never)!
+    expect(claimant, 'the claimant address runs a live Agent').toBeDefined()
     // A Claim is a Thread write: the claimant drains its own unread first to get
     // the revision, and the Claim makes it a follower.
     const read = await scaffold.ctx.agentTeam.readThreadForAgent(claimant, {
