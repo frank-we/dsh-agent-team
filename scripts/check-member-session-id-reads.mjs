@@ -51,11 +51,28 @@ function scan(scopes, patterns) {
   for (const scope of scopes) {
     for (const file of sourceFiles(join(root, scope)).sort()) {
       if (asRelative(file) === SELF) continue
-      for (const [index, line] of readFileSync(file, 'utf8').split('\n').entries()) {
-        let found = 0
-        for (const pattern of patterns) found += line.match(pattern)?.length ?? 0
-        for (let hit = 0; hit < found; hit += 1) hits.push({ file, line: index + 1, text: line })
+      const text = readFileSync(file, 'utf8')
+      const lines = text.split('\n')
+      const starts = [0]
+      for (let offset = 0; offset < text.length; offset += 1) {
+        if (text[offset] === '\n') starts.push(offset + 1)
       }
+      const lineOf = (offset) => {
+        let low = 0
+        let high = starts.length - 1
+        while (low < high) {
+          const middle = Math.ceil((low + high) / 2)
+          if (starts[middle] <= offset) low = middle
+          else high = middle - 1
+        }
+        return low + 1
+      }
+      const found = []
+      for (const pattern of patterns) {
+        for (const match of text.matchAll(pattern)) found.push(lineOf(match.index))
+      }
+      found.sort((left, right) => left - right)
+      for (const line of found) hits.push({ file, line, text: lines[line - 1] ?? '' })
     }
   }
   return hits
