@@ -7,8 +7,9 @@ const SCOPES = ['packages/agent-team/src', 'packages/client-agent-team/src', 'pa
 const WIRING_SCOPE = 'packages/client-agent-team/src'
 const SELF = 'scripts/check-member-session-id-reads.mjs'
 const READINGS = [
-  /member\.sessionId/g,
+  /member\s*(?:\?\.|!\.|\.)\s*sessionId/g,
   /\[\s*(?:'member'|"member")\s*\]\s*\[\s*(?:'sessionId'|"sessionId")\s*\]/g,
+  /member\s*\[\s*(?:'sessionId'|"sessionId")\s*\]/g,
   /(?:'sessionId'|"sessionId")\s+in\b/g,
 ]
 const WIRING = /rosterAddressKey\(/g
@@ -16,7 +17,7 @@ const BASELINE_WIRING = /rosterSessionKey\(/g
 const DEFINITION = /export const rosterAddressKey\b/
 const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/
 const SOURCE_FILE = /\.(?:ts|tsx|mts|mjs)$/
-const IGNORED_DIRECTORIES = new Set(['node_modules', 'lib', 'dist'])
+const IGNORED_DIRECTORIES = new Set(['node_modules', 'lib', 'dist', 'vendor'])
 
 const args = process.argv.slice(2)
 const rootFlag = args.indexOf('--root')
@@ -83,7 +84,11 @@ if (total === 0) {
 }
 
 console.log(`member.sessionId reads — production source and scripts: ${SCOPES.join(', ')}`)
-console.log(`  excluded: tests/, lib/, dist/, node_modules/, vendor/, and the checker itself (${SELF})`)
+console.log('  excluded by directory name, wherever it sits under a scanned root: lib, dist, node_modules, vendor'
+  + ' (vendor is an upstream fork kept byte-identical — check-comments.mjs already excludes it the same way)')
+console.log('  excluded by scope, because the three packages/*/src directories are the only roots of that shape:'
+  + ' packages/*/tests and every sibling of src/ sit outside them. scripts is itself a root, so anything under it — tests/ included — is scanned')
+console.log(`  excluded by exact path, not by extension: the checker itself (${SELF})`)
 for (const [file, row] of [...rows].sort((left, right) => asRelative(left[0]).localeCompare(asRelative(right[0])))) {
   console.log(`  ${asRelative(file)}  ${row.code + row.comment} (code ${row.code}, comment ${row.comment}) at line ${row.lines.join(',')}`)
 }
@@ -113,28 +118,53 @@ if (baseline.length > 0) {
   process.exit(1)
 }
 
+const lineOrder = (left, right) => (Number.parseInt(left, 10) - Number.parseInt(right, 10))
+  || (Number(left.endsWith('c')) - Number(right.endsWith('c')))
+  || left.localeCompare(right)
+const sortLines = (items) => [...items].sort(lineOrder)
+
 if (expectation !== undefined) {
   const expected = new Map()
   for (const chunk of expectation.split(',')) {
-    const equals = chunk.lastIndexOf('=')
-    if (equals <= 0) {
-      console.error(`member.sessionId reads — unreadable --expect entry '${chunk}': each entry is <path>=<code>/<comment>.`)
+    const entry = chunk.trim()
+    if (entry === '') continue
+    const equals = entry.lastIndexOf('=')
+    const at = equals > 0 ? entry.indexOf('@', equals) : -1
+    const counts = at === -1 ? '' : entry.slice(equals + 1, at)
+    const slash = counts.indexOf('/')
+    const unreadable = equals <= 0 || at === -1 || slash <= 0
+    if (unreadable) {
+      console.error(`member.sessionId reads — unreadable --expect entry '${entry}': each entry is <path>=<code>/<comment>@<line>[.<line>...] with 'c' on a comment hit, separated by ','.`)
       process.exit(1)
     }
-    expected.set(chunk.slice(0, equals).trim(), chunk.slice(equals + 1).trim())
+    const lines = entry.slice(at + 1).split('.').map(item => item.trim()).filter(item => item !== '')
+    expected.set(entry.slice(0, equals).trim(), {
+      code: Number(counts.slice(0, slash)),
+      comment: Number(counts.slice(slash + 1)),
+      lines,
+    })
   }
-  const measured = new Map([...rows].map(([file, row]) => [asRelative(file), `${row.code}/${row.comment}`]))
+  const measured = new Map([...rows].map(([file, row]) => [asRelative(file), row]))
   const problems = []
-  for (const [path, count] of expected) {
-    const actual = measured.get(path)
-    if (actual !== count) problems.push(`${path}: expected ${count}, measured ${actual ?? 'no read'}`)
+  for (const [path, want] of expected) {
+    const got = measured.get(path)
+    if (got === undefined) {
+      problems.push(`${path}: expected ${want.code}/${want.comment}@${sortLines(want.lines).join(',')}, measured no read`)
+      continue
+    }
+    const wantLines = sortLines(want.lines)
+    const gotLines = sortLines(got.lines)
+    const sameLines = wantLines.length === gotLines.length && wantLines.every((item, index) => item === gotLines[index])
+    if (want.code !== got.code || want.comment !== got.comment || !sameLines) {
+      problems.push(`${path}: expected ${want.code}/${want.comment}@${wantLines.join(',')}, measured ${got.code}/${got.comment}@${gotLines.join(',')}`)
+    }
   }
-  for (const [path, count] of measured) {
-    if (!expected.has(path)) problems.push(`${path}: expected no read, measured ${count}`)
+  for (const [path, got] of measured) {
+    if (!expected.has(path)) problems.push(`${path}: expected no read, measured ${got.code}/${got.comment}@${sortLines(got.lines).join(',')}`)
   }
   if (problems.length > 0) {
-    console.error(`member.sessionId reads — MISMATCH (per file): ${problems.join('; ')}`)
+    console.error(`member.sessionId reads — MISMATCH (per file; counts and the line-number multiset): ${problems.join('; ')}`)
     process.exit(1)
   }
-  console.log(`  expected per file: matched (${expected.size} file(s), ${total} occurrence(s))`)
+  console.log(`  expected per file: matched (${expected.size} file(s), ${total} occurrence(s), line numbers compared as a multiset)`)
 }
