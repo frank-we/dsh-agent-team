@@ -26,6 +26,10 @@ const MODEL_OVERLAY = join(TEAM_ROOT, 'scripts/e2e/second-address-model.overlay.
 const ORIGIN_NAME = 'second-address'
 const BETA_NAME = 'second-address-beta'
 const HANDLE = 'second-address'
+const A_INPUT = 'HISTORY_A_INPUT'
+const B_INPUT = 'HISTORY_B_INPUT'
+const A_REPLY = 'acknowledged HISTORY_A_REPLY'
+const B_REPLY = 'acknowledged HISTORY_B_REPLY'
 
 class DeterministicAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
@@ -42,7 +46,8 @@ class DeterministicAdapter extends LlmAdapter {
 
   override async *stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(_options)
-    const body = 'acknowledged'
+    const asked = JSON.stringify(_options.messages)
+    const body = asked.includes(A_INPUT) ? A_REPLY : asked.includes(B_INPUT) ? B_REPLY : 'acknowledged'
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text: body }
     yield { type: 'block-end', index: 0, block: { type: 'text', text: body } }
@@ -78,6 +83,35 @@ async function waitFor(what: string, holds: () => boolean, deadlineMs = 30_000):
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
     await new Promise(resolve => setTimeout(resolve, 25))
   }
+}
+
+async function openAddressSession(page: Page, workspaceName: string, handle: string): Promise<void> {
+  const trigger = page.locator('[data-team-workspace-trigger]')
+  if (await trigger.count() === 0) {
+    await page.getByRole('button', { name: '团队', exact: true }).first().click()
+    await trigger.first().waitFor({ timeout: 20_000 })
+  }
+  if (await trigger.first().getAttribute('aria-label') !== `工作区，${workspaceName}`) {
+    await trigger.first().click()
+    const item = page.getByRole('menuitem', { name: workspaceName, exact: true })
+    await item.waitFor({ timeout: 20_000 })
+    await item.click()
+  }
+  const row = page.locator('[data-agent-row]').filter({ hasText: handle }).first()
+  await row.waitFor({ timeout: 20_000 })
+  await row.hover()
+  await page.getByRole('button', { name: `打开 ${handle} 的会话`, exact: true }).click()
+  await page.locator('[data-composer-input][contenteditable="true"]').last().waitFor({ timeout: 30_000 })
+}
+
+async function ask(page: Page, text: string): Promise<void> {
+  const composer = page.locator('[data-composer-input][contenteditable="true"]').last()
+  await composer.fill(text)
+  await composer.press('Enter')
+}
+
+async function shows(page: Page, text: string, timeout = 30_000): Promise<void> {
+  await page.getByText(text, { exact: true }).first().waitFor({ timeout })
 }
 
 /**
@@ -231,17 +265,76 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   const betaTurnsBefore = turnsOf(betaAgent!)
   const originTurnsBefore = originAgent === undefined ? 0 : turnsOf(originAgent)
 
+  const asksAt = (sessionId: string, after: number): GenerateOptions[] => adapter.requests.slice(after)
+    .filter(request => String(request.sessionId) === sessionId && request.purpose === undefined)
+  const originSessionId = String(originBinding!.currentSessionId)
+
   await betaRow.hover()
   await page.getByRole('button', { name: `打开 ${HANDLE} 的会话`, exact: true }).click()
-  const composer = page.locator('[data-composer-input][contenteditable="true"]').last()
-  await composer.waitFor({ timeout: 30_000 })
-  await composer.fill('a turn on the second address')
-  await composer.press('Enter')
-  await waitFor('the turn to reach the deterministic adapter', () => adapter.requests.length > requestsBefore, 60_000)
+  await page.locator('[data-composer-input][contenteditable="true"]').last().waitFor({ timeout: 30_000 })
+  await ask(page, B_INPUT)
+  await waitFor('B1 to reach the deterministic adapter', () => asksAt(String(betaSessionId), requestsBefore).length > 0, 60_000)
   await betaAgent!.whenIdle()
   expect(turnsOf(betaAgent!), '③ the second address Session logged its own assistant turn').toBe(betaTurnsBefore + 1)
   expect(adapter.requests.length, '③ and that turn asked the model once').toBe(requestsBefore + 1)
-  expect(JSON.stringify(betaAgent!.session.ownEvents()), '③ and the answer landed on that address').toContain('acknowledged')
+  expect(JSON.stringify(betaAgent!.session.ownEvents()), '③ and the answer landed on that address').toContain(B_REPLY)
+  const b1Request = JSON.stringify(asksAt(String(betaSessionId), requestsBefore))
+  const b1Count = asksAt(String(betaSessionId), requestsBefore).length
+  expect(b1Request, 'B1 asked the model with the B input typed on this address').toContain(B_INPUT)
+  expect(b1Request, 'B1 carried nothing typed on A').not.toContain(A_INPUT)
   expect(originAgent === undefined ? 0 : turnsOf(originAgent),
     '③ while the origin counter — the same assistant/message read on its own handle — stays put').toBe(originTurnsBefore)
+
+  expect(originAgent, 'A1 needs the origin address live behind a Session of its own').toBeDefined()
+  await openAddressSession(page, ORIGIN_NAME, HANDLE)
+  const aBefore = adapter.requests.length
+  await ask(page, A_INPUT)
+  await waitFor('A1 to reach the deterministic adapter', () => asksAt(originSessionId, aBefore).length > 0, 60_000)
+  await originAgent!.whenIdle()
+  const aRequest = JSON.stringify(asksAt(originSessionId, aBefore))
+  expect(aRequest, 'A1 asked the model with the A input typed on this address').toContain(A_INPUT)
+  expect(aRequest, 'A1 carried nothing typed on B').not.toContain(B_INPUT)
+  expect(aRequest, 'and nothing answered on B').not.toContain(B_REPLY)
+
+  await openAddressSession(page, BETA_NAME, HANDLE)
+  await shows(page, B_INPUT)
+  await shows(page, B_REPLY)
+  const bPageA = await page.getByText(A_INPUT, { exact: true }).count()
+  const bPageAReply = await page.getByText(A_REPLY, { exact: true }).count()
+  expect(bPageA, 'the B page shows nothing typed on A').toBe(0)
+  expect(bPageAReply, 'and nothing answered on A').toBe(0)
+  const b2Before = adapter.requests.length
+  await ask(page, 'continue this Workspace conversation')
+  await waitFor('B2 to reach the deterministic adapter', () => asksAt(String(betaSessionId), b2Before).length > 0, 60_000)
+  await betaAgent!.whenIdle()
+  const bRequest = JSON.stringify(asksAt(String(betaSessionId), b2Before))
+  expect(bRequest, 'B2 asked with the transcript of this address').toContain(B_INPUT)
+  expect(bRequest, 'B2 carried nothing typed on A').not.toContain(A_INPUT)
+  expect(bRequest, 'and nothing answered on A').not.toContain(A_REPLY)
+
+  await openAddressSession(page, ORIGIN_NAME, HANDLE)
+  await shows(page, A_INPUT)
+  await shows(page, A_REPLY)
+  const aPageB = await page.getByText(B_INPUT, { exact: true }).count()
+  const aPageBReply = await page.getByText(B_REPLY, { exact: true }).count()
+  expect(aPageB, 'the A page shows nothing typed on B').toBe(0)
+  expect(aPageBReply, 'and nothing answered on B').toBe(0)
+  console.log(`HISTORY_ISOLATION bPageA=${bPageA}/${bPageAReply} aPageB=${aPageB}/${aPageBReply}`
+    + ` a1Requests=${asksAt(originSessionId, aBefore).length} a1HasB=${String(aRequest.includes(B_INPUT) || aRequest.includes(B_REPLY))}`
+    + ` b1Requests=${b1Count} b1HasA=${String(b1Request.includes(A_INPUT))}`
+    + ` b2Requests=${asksAt(String(betaSessionId), b2Before).length} b2HasA=${String(bRequest.includes(A_INPUT) || bRequest.includes(A_REPLY))}`
+    + ` aTurnsBefore=${originTurnsBefore} bTurnsBefore=${betaTurnsBefore}`
+    + ` aTurns=${turnsOf(originAgent!)} bTurns=${turnsOf(betaAgent!)}`)
+  const historyOf = (agent: HostAgent): string => JSON.stringify(agent.session.ownEvents()
+    .filter(event => event.type === 'user/message' || event.type === 'assistant/message'))
+  for (const [agent, own, other, ownReply, otherReply] of [
+    [originAgent!, A_INPUT, B_INPUT, A_REPLY, B_REPLY],
+    [betaAgent!, B_INPUT, A_INPUT, B_REPLY, A_REPLY],
+  ] as const) {
+    const history = historyOf(agent)
+    expect(history, `the ${own} transcript carries its own input`).toContain(own)
+    expect(history, `the ${own} transcript carries its own answer`).toContain(ownReply)
+    expect(history, `the ${own} transcript carries no ${other}`).not.toContain(other)
+    expect(history, `the ${own} transcript carries no ${otherReply}`).not.toContain(otherReply)
+  }
 }, 300_000)
