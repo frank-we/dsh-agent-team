@@ -22,6 +22,7 @@
 - Project 页的 `项目 | 看板` 页签行是复合控件：整组只有一个 tab stop（未选中的那个 `tabIndex` 为 -1），Left/Right/Home/End 同时移动选中与焦点，每个页签用 `aria-controls`/`aria-labelledby` 指明自己控制的 panel。
 - 图标按钮均有 aria-label；装饰元素 `aria-hidden`。
 - Thread 入口的「开门」控件是一枚原生 button，label 同时携带 Thread 与它的未读数。旁边画出的胶囊 `aria-hidden`，头像叠放是单个带标签的 `role="img"`，且刻意留在按钮之外以保住它自己的可访问名。
+- 编辑 Member 的名称时名称输入获得初始焦点；取消或 Escape 关闭后焦点回到同一行的可见菜单按钮（Enter 再开同一菜单），不落到页面 body，键盘可从该按钮继续。
 - 消息时间线区域使用专用 `timelineLabel`（"消息时间线"），不误用项目/参与者标签；Thread 内部事实分组段不带重复的区域标签。
 - 未读分界线 `role="separator"` 仅作信息展示（不再驱动滚动定位）；run 内回合分隔线同样 `role="separator"`，可访问名称即其标注的时刻。
 - 新增可见 UI 必须通过 `npm run test:browser` 的桌面 1440×960、窄屏 390×844 和键盘检查（见 `development/README.md`）。

@@ -573,6 +573,10 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   const intentId = useRef<ReturnType<typeof mintRequestId>>()
   /** The flight this row is observing, so a late settlement only writes to the window that is still looking. */
   const observedFlight = useRef<DepartureFlight>()
+  const menuAnchor = useRef<HTMLSpanElement>(null)
+  const focusMenu = (): void => {
+    menuAnchor.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus()
+  }
   /**
    * The row draws one Member in one Workspace: the shared view composes the global lifecycle, this address's own
    * projection and this address's Session, so the dot, the menu and the open action cannot disagree.
@@ -720,7 +724,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   ]
   return (
     <>
-      <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || undefined} {...(sessionId === undefined ? { 'data-not-started': '' } : {})}>
+      <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || editing || undefined} {...(sessionId === undefined ? { 'data-not-started': '' } : {})}>
         {sessionId === undefined
           ? <div className={`${css.agentSelect} ${css.agentNotStarted}`}>
             <TeamMemberIdentity status={status} presence={view} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} note={notes} t={t} />
@@ -732,7 +736,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           }}>
             <TeamMemberIdentity status={status} presence={view} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} {...(notes.length === 0 ? {} : { note: notes })} t={t} />
           </button>}
-        <span className={css.rowMenu}>
+        <span ref={menuAnchor} className={css.rowMenu}>
           <TeamRowMenu
             label={t('actionsAgent', { name: status.member.handle })}
             items={[
@@ -751,8 +755,10 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
               { id: 'archive', label: t(withdrawing ? 'withdrawAgent' : 'archiveAgent'), icon: <IconArchiveOutlineRegular size={16} />, danger: true },
             ]}
             onSelect={(id) => {
-              if (id === 'edit') setEditing(true)
-              else if (id === 'archive') openArchive()
+              if (id === 'edit') {
+                focusMenu()
+                setEditing(true)
+              } else if (id === 'archive') openArchive()
               else void recover(id === 'start' ? 'start' : 'restart')
             }}
             onOpenChange={setMenuOpen}
@@ -795,7 +801,10 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           workspaceId={workspaceId}
           loadModels={loadModels}
           onCommitted={onUpdated}
-          onClose={() => { setEditing(false) }}
+          onClose={() => {
+            focusMenu()
+            setEditing(false)
+          }}
           t={t}
         />
       )}

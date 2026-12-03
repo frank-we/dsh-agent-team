@@ -729,6 +729,29 @@ describe('Team agent surfaces', () => {
     await b.runtime.dispose()
   })
 
+  it('hands the keyboard back to the row menu when the editor closes', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    await b.view.findByText('builder')
+    const menuButton = b.view.getByRole('button', { name: 'builder 的操作' })
+    const openEditor = async (): Promise<HTMLElement> => {
+      fireEvent.click(menuButton)
+      fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
+      const editor = await b.view.findByRole('dialog', { name: '编辑 Agent' })
+      await waitFor(() => { expect(document.activeElement).toBe(within(editor).getByLabelText('名称')) })
+      return editor
+    }
+    let editor = await openEditor()
+    fireEvent.click(within(editor).getByRole('button', { name: '取消' }))
+    await waitFor(() => { expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull() })
+    expect(document.activeElement).toBe(menuButton)
+    editor = await openEditor()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull() })
+    expect(document.activeElement).toBe(menuButton)
+    expect(b.updateMember).not.toHaveBeenCalled()
+    await b.runtime.dispose()
+  })
+
   it('opens the Member Session inside Team mode from the Agent card', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true })
     await b.runtime.sessions.add({ id: 'session:member:builder' as never, summary: { title: 'builder', cwd: '/work/alpha' } } as never)

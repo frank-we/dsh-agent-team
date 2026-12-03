@@ -17,6 +17,8 @@ Section headers, expand/collapse buttons, menus, listbox/options, the 「作为�
 
 Every icon button has an accessible label; decoration is hidden. A Thread entry's door is one native button whose label carries both the Thread and its unread count; the capsule drawn beside it is `aria-hidden`, and the owner stack is a single labeled `role="img"` that stays outside the button so its name survives. Timeline uses a dedicated message-timeline label.
 
+Editing a Member's name focuses that field when the dialog opens; Cancel or Escape then returns focus to the same row's visible menu button, so the keyboard continues from the button the dialog was opened from and Enter reopens that menu. The page body never takes the focus on close.
+
 Unread and run dividers have `role="separator"`; visible UI changes require desktop 1440×960, 390×844, and keyboard browser checks.
 
 ## Verification and evolution
