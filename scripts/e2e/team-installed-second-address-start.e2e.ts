@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import type { Browser, Page } from 'playwright'
@@ -30,6 +30,18 @@ const A_INPUT = 'HISTORY_A_INPUT'
 const B_INPUT = 'HISTORY_B_INPUT'
 const A_REPLY = 'acknowledged HISTORY_A_REPLY'
 const B_REPLY = 'acknowledged HISTORY_B_REPLY'
+const A_RULE = 'ENGINEERING_A_128'
+const B_RULE = 'ENGINEERING_B_128'
+const A_ENTRY = 'work-entry-a.md'
+const B_ENTRY = 'work-entry-b.md'
+const A_BODY = 'WORK_MATERIAL_A_128'
+const B_BODY = 'WORK_MATERIAL_B_128'
+
+async function prepareWorkspace(path: string, rule: string, entry: string, body: string): Promise<void> {
+  await mkdir(join(path, '.git'), { recursive: true })
+  await writeFile(join(path, 'AGENTS.md'), `# Workspace engineering\n${rule}\nWork material entry: ./${entry}\n`)
+  await writeFile(join(path, entry), body)
+}
 
 class DeterministicAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
@@ -67,9 +79,49 @@ interface MemberEntry {
   readonly execution?: { readonly started?: boolean; readonly availability?: string; readonly presence?: string; readonly diagnostic?: unknown }
 }
 
+interface SessionEvent {
+  readonly type: string
+  readonly data?: {
+    readonly source?: { readonly kind?: string }
+    readonly content?: readonly { readonly type: string; readonly text?: string }[]
+  }
+}
+
 interface SessionLog {
   readonly id: string
-  ownEvents(): readonly { readonly type: string; readonly data?: unknown }[]
+  readonly header: { readonly cwd: string }
+  ownEvents(): readonly SessionEvent[]
+}
+
+const instructionText = (agent: HostAgent): string => agent.session.ownEvents().flatMap(event => {
+  if (event.type !== 'user/message' || event.data?.source?.kind !== 'agent-instructions') return []
+  return (event.data.content ?? []).flatMap(part => part.type === 'text' && part.text !== undefined ? [part.text] : [])
+}).join('\n')
+
+const participationText = (agent: HostAgent): string => agent.session.ownEvents().flatMap(event => event.type === 'user/message'
+  ? (event.data?.content ?? []).flatMap(part => part.type === 'text' && part.text !== undefined
+      && part.text.startsWith('Team Workspace participation') ? [part.text] : [])
+  : []).join('\n')
+
+function assertLoaded(agent: HostAgent, path: string, ownRule: string, otherRule: string, entry: string, requests: readonly GenerateOptions[]): string {
+  const cwdMatch = agent.session.header.cwd === path
+  expect(agent.session.header.cwd, `${ownRule} address runs in its own registered directory`).toBe(path)
+  const loaded = instructionText(agent)
+  expect(loaded, `${ownRule} was loaded as a sourced instruction`).toContain(ownRule)
+  expect(loaded, `${ownRule} material entry is named in the instruction`).toContain(entry)
+  expect(loaded, `${ownRule} did not receive the other project rule`).not.toContain(otherRule)
+  expect(requests.length, `${ownRule} asked the model at least once`).toBeGreaterThan(0)
+  const asked = JSON.stringify(requests.map(request => request.messages))
+  expect(asked, `${ownRule} reached the model request`).toContain(ownRule)
+  expect(asked, `${ownRule} entry reached the model request`).toContain(entry)
+  expect(asked, `the other project rule stayed out of the ${ownRule} request`).not.toContain(otherRule)
+  expect(asked, 'no material body is injected automatically').not.toContain(A_BODY)
+  expect(asked, 'no material body is injected automatically').not.toContain(B_BODY)
+  const participation = participationText(agent)
+  expect(participation, `${ownRule} participation names its own path`).toContain(JSON.stringify(path))
+  expect(participation, `${ownRule} participation names its own AGENTS path`).toContain(JSON.stringify(join(path, 'AGENTS.md')))
+  return `cwdMatch=${String(cwdMatch)} loaded=${String(loaded.includes(ownRule))}`
+    + ` entry=${String(asked.includes(entry))} foreignRule=${String(asked.includes(otherRule))}`
 }
 
 interface HostAgent {
@@ -143,6 +195,7 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   // The scaffold boots an empty registry (it removes the auto-created default),
   // so the Workspace the fresh connection just opened is the only entry.
   const origin = scaffold.ctx.workspaceRegistry.list()[0]!
+  await prepareWorkspace(origin.path, A_RULE, A_ENTRY, A_BODY)
   await page.getByRole('button', { name: '团队', exact: true }).click()
 
   const projectDialog = page.getByRole('dialog', { name: '新建项目' })
@@ -173,6 +226,7 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   // test is the Member join, and that step runs through the interface alone.
   const betaDir = join(scaffold.workspaceCwd, BETA_NAME)
   await mkdir(betaDir, { recursive: true })
+  await prepareWorkspace(betaDir, B_RULE, B_ENTRY, B_BODY)
   const beta = await scaffold.ctx.workspaceRegistry.create(betaDir, BETA_NAME)
 
   const originTrigger = page.getByRole('button', { name: `工作区，${ORIGIN_NAME}`, exact: true })
@@ -284,6 +338,7 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   expect(b1Request, 'B1 carried nothing typed on A').not.toContain(A_INPUT)
   expect(originAgent === undefined ? 0 : turnsOf(originAgent),
     '③ while the origin counter — the same assistant/message read on its own handle — stays put').toBe(originTurnsBefore)
+  const betaLoaded = assertLoaded(betaAgent!, beta.path, B_RULE, A_RULE, B_ENTRY, asksAt(String(betaSessionId), requestsBefore))
 
   expect(originAgent, 'A1 needs the origin address live behind a Session of its own').toBeDefined()
   await openAddressSession(page, ORIGIN_NAME, HANDLE)
@@ -295,6 +350,9 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   expect(aRequest, 'A1 asked the model with the A input typed on this address').toContain(A_INPUT)
   expect(aRequest, 'A1 carried nothing typed on B').not.toContain(B_INPUT)
   expect(aRequest, 'and nothing answered on B').not.toContain(B_REPLY)
+  const originLoaded = assertLoaded(originAgent!, origin.path, A_RULE, B_RULE, A_ENTRY, asksAt(originSessionId, aBefore))
+  console.log(`WORKSPACE_INSTRUCTIONS origin ${originLoaded} beta ${betaLoaded}`
+    + ` originPath=${JSON.stringify(origin.path)} betaPath=${JSON.stringify(beta.path)}`)
 
   await openAddressSession(page, BETA_NAME, HANDLE)
   await shows(page, B_INPUT)
