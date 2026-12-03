@@ -1,11 +1,14 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
+  AgentTeamAddMemberFromProfileRequest,
   AgentTeamAddMemberRequest,
   AgentTeamCheckMemberModelRouteResult,
   AgentTeamClientMemberSession,
   AgentTeamClientMemberStatus,
   AgentTeamModelSelection,
+  AgentTeamProfileId,
+  AgentTeamProfileRevisionId,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlayOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -37,6 +40,7 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly loadMembers: TeamSidebarProps['loadMembers']
   readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
   readonly addMember: TeamSidebarProps['addMember']
+  readonly addMemberFromProfile: TeamSidebarProps['addMemberFromProfile']
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly memberModelTarget: TeamSidebarProps['memberModelTarget']
   readonly submitMemberModelTarget: TeamSidebarProps['submitMemberModelTarget']
@@ -54,9 +58,15 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly checkModelRoute: TeamSidebarProps['checkModelRoute']
   readonly memberSessionId?: SessionId
   readonly openMemberSession: TeamSidebarProps['openMemberSession']
-  readonly onCreatingChange: (request: AgentTeamAddMemberRequest, creating: boolean) => void
+  readonly onCreatingChange: (pending: TeamCreationPending, creating: boolean) => void
   readonly t: TeamSidebarProps['t']
 }
+
+/**
+ * The fields a pending creation is published with. Both creation paths carry them and nothing else, so the projection
+ * that lists in-flight creations keeps one shape instead of borrowing the manual request's configuration fields.
+ */
+export type TeamCreationPending = Pick<AgentTeamAddMemberRequest, 'requestId' | 'workspaceId' | 'handle' | 'description'>
 
 type MemberSessionId = SessionId
 
@@ -138,7 +148,7 @@ function useMemberSessionFollow(
   }, [])
 }
 
-export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
+export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, addMemberFromProfile, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
@@ -150,8 +160,18 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   const [creating, setCreating] = useState(false)
   const [routeVerdict, setRouteVerdict] = useState<AgentTeamCheckMemberModelRouteResult>()
   const [retryRequest, setRetryRequest] = useState<AgentTeamAddMemberRequest>()
+  /** Where the initial configuration comes from: the manual form's own fields, or one shared Profile revision. */
+  const [source, setSource] = useState<'manual' | 'profile'>('manual')
+  const [profileId, setProfileId] = useState<AgentTeamProfileId>()
+  const [revisionId, setRevisionId] = useState<AgentTeamProfileRevisionId>()
+  const [retryProfileRequest, setRetryProfileRequest] = useState<AgentTeamAddMemberFromProfileRequest>()
+  /** What the Host's last accepted creation says: the row exists, its configuration is not applied until it first works. */
+  const [createdNotice, setCreatedNotice] = useState<string>()
+  // The Profile rows are the editor's own read facts, consumed here rather than copied into a second store.
+  const profileSnapshot = useSyncExternalStore(memberProfiles.subscribe, memberProfiles.getSnapshot)
   useEffect(() => {
-    if (!formOpen || importing) { setRouteVerdict(undefined); return }
+    // The manual model route is no input to a Profile creation, so its verdict must not be read, cached or obeyed there.
+    if (!formOpen || importing || source === 'profile') { setRouteVerdict(undefined); return }
     let cancelled = false
     void checkModelRoute({ workspaceId, model: model ?? null }).then(
       (result) => {
@@ -161,7 +181,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
       () => { if (!cancelled) setRouteVerdict(undefined) },
     )
     return () => { cancelled = true }
-  }, [checkModelRoute, formOpen, importing, model, workspaceId])
+  }, [checkModelRoute, formOpen, importing, model, source, workspaceId])
   const triggerRef = useRef<HTMLButtonElement>(null)
   const agentRefs = useMemo(() => members.map(status => status.member.memberId), [members])
   const orderedAgentRefs = useSidebarOrder(workspaceId, 'agents', agentRefs)
@@ -227,6 +247,23 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
     queueMicrotask(() => { triggerRef.current?.focus() })
   }
 
+  /** The fields every creation publishes while it is in flight, whichever source it came from. */
+  const pendingOf = (request: { readonly requestId: TeamCreationPending['requestId']; readonly workspaceId: WorkspaceId; readonly handle: string; readonly description: string }): TeamCreationPending =>
+    ({ requestId: request.requestId, workspaceId: request.workspaceId, handle: request.handle, description: request.description })
+
+  /**
+   * Read the roster back instead of drawing the result: `AgentTeamAgentMemberStatus` carries no `execution`, so a row
+   * built from it has no projection here and would read "unavailable" until a read lands. A read issued before the
+   * commit answers with the roster as it stood then, so the Member can still be missing: read again — once, no loop.
+   */
+  const readBackCreated = async (memberId: string): Promise<AgentTeamClientMemberStatus | undefined> => {
+    await refresh()
+    const installed = installedRoster.current.find(status => status.member.memberId === memberId)
+    if (installed !== undefined) return installed
+    await refresh()
+    return installedRoster.current.find(status => status.member.memberId === memberId)
+  }
+
   const provision = async (request: AgentTeamAddMemberRequest) => {
     setCreating(true)
     onCreatingChange(request, true)
@@ -239,16 +276,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         setDescription('')
         setModel(undefined)
         setFormOpen(false)
-        // Read the roster back instead of drawing the result: `AgentTeamAgentMemberStatus` carries no
-        // `execution`, so a row built from it has no projection here and would read "unavailable" until
-        // a read lands. Refreshing first also keeps the diagnostic below from being cleared by refresh's
-        // own `setError(undefined)`.
-        await refresh()
-        // A read issued before the commit answers with the roster as it stood then, so this Member can still
-        // be missing here. Read again — once, no loop — and judge by the roster this panel just installed
-        // rather than by the result, which carries no projection for this address.
-        const createdId = result.value.status.member.memberId
-        if (!installedRoster.current.some(status => status.member.memberId === createdId)) await refresh()
+        await readBackCreated(result.value.status.member.memberId)
         if (result.value.status.presence === 'unavailable') {
           setError(diagnosticText(result.value.status) || t('statusUnavailable'))
         } else {
@@ -267,11 +295,78 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
     }
   }
 
+  /** The refusal's own word; every branch of it says the same fact first — no Member was created. */
+  const refusalText = (reason: 'unauthorized' | 'host-not-ready' | 'invalid-request' | 'revision-unavailable' | 'preset-unavailable'): string =>
+    reason === 'revision-unavailable'
+      ? t('profileRevisionUnavailable')
+      : reason === 'preset-unavailable' ? t('profilePresetUnavailable') : t('profileCreationRefused', { reason })
+
+  const provisionProfile = async (request: AgentTeamAddMemberFromProfileRequest) => {
+    const pending = pendingOf(request)
+    setCreating(true)
+    onCreatingChange(pending, true)
+    setError(undefined)
+    setRetryProfileRequest(request)
+    try {
+      const result = await addMemberFromProfile(request)
+      if (!result.ok) {
+        await refresh()
+        setError(result.error.message)
+        return
+      }
+      if (result.value.kind === 'rejected') {
+        // A business refusal creates nothing, which is why it is said with the roster behind it: the draft stays so the
+        // Human can pick another revision, and no row is drawn from the answer.
+        await refresh()
+        setError(`${refusalText(result.value.reason)}${t('creationNotCreated')}`)
+        return
+      }
+      setHandle('')
+      setDescription('')
+      setModel(undefined)
+      setProfileId(undefined)
+      setRevisionId(undefined)
+      setFormOpen(false)
+      const status = await readBackCreated(result.value.value.status.member.memberId)
+      if (status?.presence === 'unavailable') {
+        setError(diagnosticText(status) || t('statusUnavailable'))
+        return
+      }
+      setRetryProfileRequest(undefined)
+      // What is true now: the Member exists. Whether its configuration took effect is the address's own answer later,
+      // so the page says when it applies instead of claiming it already did.
+      setCreatedNotice(`${t('creationAccepted', { name: request.handle })} ${t('creationConfigOnFirstWork')}`)
+      queueMicrotask(() => { triggerRef.current?.focus() })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setCreating(false)
+      onCreatingChange(pending, false)
+    }
+  }
+
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const normalizedHandle = handle.trim()
     const normalizedDescription = description.trim()
     if (normalizedHandle.length === 0 || creating) return
+    if (source === 'profile') {
+      if (revisionId === undefined) return
+      // Only the chosen revision answers "what is this Member configured as", so this request carries no second input.
+      const sameProfileRequest = retryProfileRequest !== undefined && retryProfileRequest.workspaceId === workspaceId
+        && retryProfileRequest.handle === normalizedHandle && retryProfileRequest.description === normalizedDescription
+        && retryProfileRequest.profileRevisionId === revisionId
+        && retryProfileRequest.projectRefs.length === 0
+      void provisionProfile(sameProfileRequest ? retryProfileRequest : {
+        requestId: mintRequestId(),
+        workspaceId,
+        handle: normalizedHandle,
+        description: normalizedDescription,
+        projectRefs: [],
+        profileRevisionId: revisionId,
+      })
+      return
+    }
     const sameRequest = retryRequest !== undefined && retryRequest.workspaceId === workspaceId
       && retryRequest.handle === normalizedHandle && retryRequest.description === normalizedDescription
       && sameModel(retryRequest.model, model)
@@ -291,6 +386,12 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   // `members` is empty both before the first successful load and after a failed
   // one, so claiming the roster is empty additionally requires a clear error.
   const showEmptyRoster = !loading && error === undefined && members.length === 0
+  const sharedProfiles = profileSnapshot.profiles.kind === 'ready'
+    ? profileSnapshot.profiles.profiles.filter(profile => !profile.profileId.startsWith('profile:member:'))
+    : []
+  const revisionsRead = profileSnapshot.revisions
+  const routeBlocks = source === 'manual' && routeVerdict?.kind === 'unavailable'
+  const canCreate = handle.trim().length > 0 && (source === 'manual' || revisionId !== undefined)
 
   return (
     <div className={css.panel}>
@@ -300,20 +401,79 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         title={t('addAgent')}
         closeLabel={t('close')}
         contentClassName={createCss.dialogContent!}
-        footer={<><Button variant="outline" disabled={creating} onClick={closeForm}>{t('cancel')}</Button>{!importing && <Button type="submit" form="team-agent-create-form" variant="primary" disabled={creating || handle.trim().length === 0 || routeVerdict?.kind === 'unavailable'}>{creating ? t('creatingAgent') : t('createAgent')}</Button>}</>}
+        footer={<><Button variant="outline" disabled={creating} onClick={closeForm}>{t('cancel')}</Button>{!importing && <Button type="submit" form="team-agent-create-form" variant="primary" disabled={creating || !canCreate || routeBlocks}>{creating ? t('creatingAgent') : t('createAgent')}</Button>}</>}
       >
         <Button className={createCss.modeSwitch!} variant="outline" disabled={creating} aria-expanded={importing} onClick={() => { setImporting(value => !value); setError(undefined) }}>{importing ? t('createAgent') : t('importAgentTitle')}</Button>
         {formOpen && importing ? <TeamAgentImport workspaceId={workspaceId} loadMembers={loadMembers} joinWorkspace={joinWorkspace} onPending={setCreating} onJoined={async () => { await refresh(); setFormOpen(false); queueMicrotask(() => { triggerRef.current?.focus() }) }} t={t} /> : <form id="team-agent-create-form" className={createCss.form} onSubmit={submit}>
           <label className={createCss.field}>
+            <span>{t('initialConfiguration')}</span>
+            <select className={createCss.select!} value={source} disabled={creating} onChange={event => {
+              const next = event.target.value === 'profile' ? 'profile' : 'manual'
+              setSource(next)
+              setError(undefined)
+              setRetryRequest(undefined)
+              setRetryProfileRequest(undefined)
+              // Entering the source is the read's trigger: the list is one Host answer the Human is about to choose
+              // from, so it is re-read on entry rather than cached across dialogs. Nothing here reads during render.
+              if (next === 'profile') void memberProfiles.loadProfiles()
+            }}>
+              <option value="manual">{t('initialConfigurationManual')}</option>
+              <option value="profile">{t('initialConfigurationProfile')}</option>
+            </select>
+          </label>
+          <label className={createCss.field}>
             <span>{t('agentName')}</span>
-            <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); setRetryRequest(undefined) }} disabled={creating} autoFocus />
+            <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); setRetryRequest(undefined); setRetryProfileRequest(undefined) }} disabled={creating} autoFocus />
           </label>
           <label className={createCss.field}>
             <span>{t('agentDescription')}{t('optionalSuffix')}</span>
-            <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); setRetryRequest(undefined) }} disabled={creating} />
+            <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); setRetryRequest(undefined); setRetryProfileRequest(undefined) }} disabled={creating} />
           </label>
-          <ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating} t={t} />
-          {routeVerdict?.kind === 'unavailable' && (
+          {source === 'profile' && <>
+            {profileSnapshot.profiles.kind === 'failed'
+              ? <div className={createCss.failure} role="alert">
+                <p>{t('profileReadFailed', { detail: profileSnapshot.profiles.detail })}</p>
+                <Button variant="outline" disabled={creating} onClick={() => { void memberProfiles.loadProfiles() }}>{t('readAgain')}</Button>
+              </div>
+              : profileSnapshot.profiles.kind === 'ready' && sharedProfiles.length === 0
+                ? <p className={createCss.notice} role="status">{t('profileSharedEmpty')}</p>
+                : <label className={createCss.field}>
+                  <span>{t('sharedProfile')}</span>
+                  <select className={createCss.select!} value={profileId ?? ''} disabled={creating || profileSnapshot.profiles.kind !== 'ready'} onChange={event => {
+                    const next = sharedProfiles.find(profile => profile.profileId === event.target.value)?.profileId
+                    setProfileId(next)
+                    setRevisionId(undefined)
+                    setRetryProfileRequest(undefined)
+                    // Only the chosen Profile's revisions are read, and only when it is chosen.
+                    if (next !== undefined) void memberProfiles.loadRevisions(next)
+                  }}>
+                    <option value="">{profileSnapshot.profiles.kind === 'ready' ? t('sharedProfilePlaceholder') : t('profileLoading')}</option>
+                    {sharedProfiles.map(profile => <option key={profile.profileId} value={profile.profileId}>{profile.name}</option>)}
+                  </select>
+                </label>}
+            {profileId !== undefined && (revisionsRead.kind === 'failed'
+              ? <div className={createCss.failure} role="alert">
+                <p>{t('profileReadFailed', { detail: revisionsRead.detail })}</p>
+                <Button variant="outline" disabled={creating} onClick={() => { void memberProfiles.loadRevisions(profileId) }}>{t('readAgain')}</Button>
+              </div>
+              : <label className={createCss.field}>
+                <span>{t('profileRevision')}</span>
+                <select className={createCss.select!} value={revisionId ?? ''} disabled={creating || revisionsRead.kind !== 'ready'} onChange={event => {
+                  const next = revisionsRead.kind === 'ready'
+                    ? revisionsRead.revisions.find(revision => revision.revisionId === event.target.value)?.revisionId
+                    : undefined
+                  setRevisionId(next)
+                  setRetryProfileRequest(undefined)
+                }}>
+                  <option value="">{revisionsRead.kind === 'ready' ? t('profileRevisionPlaceholder') : t('profileLoading')}</option>
+                  {revisionsRead.kind === 'ready' && revisionsRead.profile.profileId === profileId
+                    ? revisionsRead.revisions.map(revision => <option key={revision.revisionId} value={revision.revisionId}>v{revision.version} {revision.name}</option>)
+                    : []}
+                </select>
+              </label>)}
+          </>}
+          <ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating || source === 'profile'} t={t} />
+          {routeVerdict?.kind === 'unavailable' && source === 'manual' && (
             <p className={createCss.error} role="status">
               {t(model === undefined ? 'modelDefaultUnavailable' : 'modelRouteUnavailable', { detail: routeVerdict.detail })}
               {model === undefined && <> {t('modelUseExplicit')}</>}
@@ -328,7 +488,16 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         onToggle={open => { setSidebarSectionOpen(workspaceId, 'agents', open) }}
         actions={(
           <Tooltip label={t('addAgent')} delayMs={500}>
-            <button ref={triggerRef} type="button" className={css.iconButton} aria-label={t('addAgent')} onClick={() => { setError(undefined); setImporting(false); setFormOpen(true) }}>
+            <button ref={triggerRef} type="button" className={css.iconButton} aria-label={t('addAgent')} onClick={() => {
+              setError(undefined)
+              setImporting(false)
+              setCreatedNotice(undefined)
+              setSource('manual')
+              setProfileId(undefined)
+              setRevisionId(undefined)
+              setRetryProfileRequest(undefined)
+              setFormOpen(true)
+            }}>
               <IconPlusOutlineRegular size={14} />
             </button>
           </Tooltip>
@@ -344,10 +513,11 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
           ))}
         </div>
       </TeamSidebarSection>
+      {!formOpen && createdNotice !== undefined && <p className={css.rowAlert} role="status">{createdNotice}</p>}
       {!formOpen && error !== undefined && (
         <div className={css.retryError} role="alert">
           <span>{error}</span>
-          {retryRequest !== undefined && <button type="button" className={css.textButton} disabled={creating} onClick={() => { setFormOpen(true) }}>{t('retry')}</button>}
+          {(retryRequest !== undefined || retryProfileRequest !== undefined) && <button type="button" className={css.textButton} disabled={creating} onClick={() => { setFormOpen(true) }}>{t('retry')}</button>}
         </div>
       )}
     </div>

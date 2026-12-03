@@ -3,6 +3,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
+  AgentTeamAddMemberFromProfileRequest,
   AgentTeamAddMemberRequest,
   AgentTeamArchiveProjectRequest,
   AgentTeamArchiveMemberRequest,
@@ -328,6 +329,7 @@ function teamSeatInject(
       // parameter rather than a selection, so it can never show another Member's or Workspace's answer.
       memberProfiles: profileAuthoringService(ctx),
       addMember: (request: AgentTeamAddMemberRequest) => ctx.remote.agentTeam.addMember(request),
+      addMemberFromProfile: (request: AgentTeamAddMemberFromProfileRequest) => ctx.remote.agentTeam.addMemberFromProfile(request),
       createProject: (request: AgentTeamCreateProjectRequest) => ctx.remote.agentTeam.createProject(request),
     } : {}),
   }

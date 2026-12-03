@@ -25,6 +25,11 @@ The Client uses these Host projections and mutations:
 - `updateMember` commits Agent handle/description edits and no longer carries a model (an absent field keeps the stored override).
 - `memberModelTarget` reads a Member's accepted model target with its version, derived echo, and read-only application state; a Workspace-scope `changes` wake makes the Client read it again.
 - `submitMemberModelTarget` submits that Member's persistent target narrowly (`null` clears the dedicated target back to Host-default inheritance). A business refusal rides the `rejected` result variant with its closed vocabulary; only a transport failure is a thrown branded error.
+- `addMemberFromProfile` creates a Member whose initial configuration is one shared Profile revision the Human
+  picked: the request carries identity, Workspace, Projects and the revision id, and no preset, model, or
+  capabilities — the revision is the only configuration source. Only shared Profiles are offered (a Member's
+  personal Profile is not a template), the manual model control is disabled rather than hidden, and an
+  unavailable revision is a refusal that says no Member was created while the draft stays editable.
 - `memberToolOptions` reads one Member’s saved selection, current options, effective set, and application status without caching Host-local selection tokens.
 - `submitMemberToolSelection` narrowly saves that Member’s optional-tool choices with a selection-version fence; an empty selection restores tool defaults. Authorization and durable outcomes are defined in [Host authority](../../docs/architecture/host-authority.md#member-capabilities-and-skills).
 - `archiveMember` hides an Agent from every surface with its session log and private memory kept (no restore entry point yet).

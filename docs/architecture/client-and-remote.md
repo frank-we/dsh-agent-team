@@ -57,6 +57,15 @@ A successful refresh swaps the whole snapshot and returns to the first page; lat
 
 The Member tool editor calls `memberToolOptions` and `submitMemberToolSelection` directly through generated Remote, outside the query cache: tokens belong to this Host instance. Workspace changes trigger rereads; tokens and re-confirmation stay in the dialog draft, never browser storage. See [Host authority](host-authority.md#member-capabilities-and-skills) for authorization and [the component](../frontend-design/components.md#member-tool-editor) for interaction.
 
+The Agent creation dialog has two sources for the initial configuration, and the choice is the form's own state:
+the manual form keeps its request, its model route pre-check and its retry identity, while choosing a shared
+Profile revision submits `addMemberFromProfile` with identity, Projects and the revision id alone.
+
+That single source is why the manual model control is disabled — not hidden — in the second mode, and why the
+list holds shared Profiles only: another Member's personal Profile is configuration, not a template. A revision
+the Host cannot use comes back as a business refusal, so the dialog says no Member was created, keeps the draft,
+and waits for the roster rather than drawing a row from the answer.
+
 A roster read that names a Workspace carries each Member's `execution` for that address; a global catalog read omits it and keeps the origin aggregate.
 
 The Client composes the two once, in one view helper shared by the Agent row and the reference chip. The Member's own lifecycle state decides identity and global actions; the address's projection decides the dot, the failure line and whether its Session may be opened. Any surface drawing a Member for a named Workspace — the mention menu's online-first order included — reads that view, not the aggregate; a catalog surface has no address, so it keeps the aggregate.

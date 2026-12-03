@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { IconAgentPresetOutlineRegular, IconChecklistOutlineRegular, IconChevronLeftOutlineMedium, IconChevronLeftOutlineRegular, IconListPenOutlineRegular, IconQueueOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AgentTeamAddMemberRequest, AgentTeamInbox } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamInbox } from '@contexera/dsh-agent-team/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamWorkspaceSelector } from './TeamWorkspaceSelector.tsx'
-import { TeamAgentsPanel } from './TeamAgentsPanel.tsx'
+import { TeamAgentsPanel, type TeamCreationPending } from './TeamAgentsPanel.tsx'
 import { TeamProjectsPanel } from './TeamProjectsPanel.tsx'
 import css from './sidebar.module.css'
 
@@ -33,7 +33,7 @@ function InboxMark({ unread }: { readonly unread: number }) {
   </span>
 }
 
-export function TeamWorkspaceBrowser({ wide, expandSidebar, navigation, selectWorkspace, selectProject, selectInbox, selectBoard, leaveTeam, t, useWorkspaces, loadMembers, loadInbox, subscribeChanges, subscribeReads, addMember, loadProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, humanIdentity, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, memberProfiles, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, openMemberSession }: TeamSidebarProps) {
+export function TeamWorkspaceBrowser({ wide, expandSidebar, navigation, selectWorkspace, selectProject, selectInbox, selectBoard, leaveTeam, t, useWorkspaces, loadMembers, loadInbox, subscribeChanges, subscribeReads, addMember, addMemberFromProfile, loadProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, humanIdentity, updateMember, memberModelTarget, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, memberProfiles, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, openMemberSession }: TeamSidebarProps) {
   const navigationState = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot, navigation.getSnapshot)
   const workspaces = useWorkspaces(state => state.items)
   const selected = navigationState.workspaceId
@@ -45,7 +45,7 @@ export function TeamWorkspaceBrowser({ wide, expandSidebar, navigation, selectWo
   const overviewIsCurrent = navigationState.projectRef === undefined && navigationState.memberSessionId === undefined && navigationState.inbox !== true && navigationState.board !== true
   const inboxIsCurrent = navigationState.inbox === true && navigationState.memberSessionId === undefined
   const boardIsCurrent = navigationState.board === true && navigationState.memberSessionId === undefined
-  const [creatingAgents, setCreatingAgents] = useState<readonly AgentTeamAddMemberRequest[]>([])
+  const [creatingAgents, setCreatingAgents] = useState<readonly TeamCreationPending[]>([])
   // Rail icons request expansion and name the section to reveal once wide.
   const [pendingSection, setPendingSection] = useState<SidebarSection>()
   const projectsRef = useRef<HTMLDivElement>(null)
@@ -154,7 +154,7 @@ export function TeamWorkspaceBrowser({ wide, expandSidebar, navigation, selectWo
         <TeamProjectsPanel key={selectedId} workspaceId={selectedId} loadMembers={loadMembers} loadProjects={loadProjects} subscribeChanges={subscribeChanges} createProject={createProject} updateProject={updateProject} archiveProject={archiveProject} addProjectOwner={addProjectOwner} removeProjectOwner={removeProjectOwner} humanIdentity={humanIdentity} creatingAgents={creatingAgents.filter(request => request.workspaceId === selectedId)} {...(navigationState.memberSessionId !== undefined || navigationState.projectRef === undefined ? {} : { selectedProjectRef: navigationState.projectRef })} selectProject={selectProject} t={t} />
       </div>
       <div ref={agentsRef}>
-        <TeamAgentsPanel key={selectedId} workspaceId={selectedId} loadMembers={loadMembers} subscribeChanges={subscribeChanges} addMember={addMember} updateMember={updateMember} memberProfiles={memberProfiles} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberToolOptions={memberToolOptions} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} recoverMember={recoverMember} archiveMember={archiveMember} joinWorkspace={joinWorkspace} leaveWorkspace={leaveWorkspace} loadModels={loadModels} checkModelRoute={checkModelRoute} {...(navigationState.memberSessionId === undefined ? {} : { memberSessionId: navigationState.memberSessionId })} openMemberSession={openMemberSession} onCreatingChange={(request, creating) => { setCreatingAgents(current => creating ? [...current.filter(item => item.requestId !== request.requestId), request] : current.filter(item => item.requestId !== request.requestId)) }} t={t} />
+        <TeamAgentsPanel key={selectedId} workspaceId={selectedId} loadMembers={loadMembers} subscribeChanges={subscribeChanges} addMember={addMember} addMemberFromProfile={addMemberFromProfile} updateMember={updateMember} memberProfiles={memberProfiles} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberToolOptions={memberToolOptions} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} recoverMember={recoverMember} archiveMember={archiveMember} joinWorkspace={joinWorkspace} leaveWorkspace={leaveWorkspace} loadModels={loadModels} checkModelRoute={checkModelRoute} {...(navigationState.memberSessionId === undefined ? {} : { memberSessionId: navigationState.memberSessionId })} openMemberSession={openMemberSession} onCreatingChange={(request, creating) => { setCreatingAgents(current => creating ? [...current.filter(item => item.requestId !== request.requestId), request] : current.filter(item => item.requestId !== request.requestId)) }} t={t} />
       </div>
     </div>}
     <span className={css.boardFade} aria-hidden="true" />

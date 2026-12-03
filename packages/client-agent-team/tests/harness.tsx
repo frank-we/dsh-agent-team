@@ -1,6 +1,9 @@
 import { RemoteStream, RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
+  AgentTeamAgentProfile,
+  AgentTeamAgentProfileRevisionsResult,
+  AgentTeamAgentProfilesResult,
   AgentTeamChangesRequest,
   AgentTeamLegacyToolGrant,
   AgentTeamMemberToolOptionsContract,
@@ -26,7 +29,7 @@ import { afterEach, expect, vi } from 'vitest'
 import { fireEvent, type RenderResult } from '@testing-library/react'
 import { useState } from 'react'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { AgentTeamAddMemberRequest, AgentTeamCreateProjectRequest, AgentTeamLatestCursor, AgentTeamLatestSnapshot, AgentTeamLatestThreadItem, AgentTeamMemberDiagnostic, AgentTeamMessageRef, AgentTeamMemberId, AgentTeamProjectLatestThreadsRequest, AgentTeamProjectLatestThreadsStateRequest, AgentTeamReplyRequest, AgentTeamTask, AgentTeamTaskRef, AgentTeamThreadRef } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamAddMemberRequest, AgentTeamAddMemberResult, AgentTeamCreateProjectRequest, AgentTeamLatestCursor, AgentTeamLatestSnapshot, AgentTeamLatestThreadItem, AgentTeamMemberDiagnostic, AgentTeamMessageRef, AgentTeamMemberId, AgentTeamProjectLatestThreadsRequest, AgentTeamProjectLatestThreadsStateRequest, AgentTeamReplyRequest, AgentTeamTask, AgentTeamTaskRef, AgentTeamThreadRef } from '@contexera/dsh-agent-team/types'
 import { COMMON_NS, LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { en as commonEn, zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/index.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -302,6 +305,41 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
       workspaceIds: [request.workspaceId],
       sessions: [{ workspaceId: request.workspaceId, sessionId: 'session:new', state: 'active', started: true }],
     } }
+  })
+  /**
+   * The frozen answer union the Host declaration exports; the accepted arm is the manual path's own result, so the mock
+   * states both variants and no third one. The refusal arm is installed by a test with `mockResolvedValue`, because a
+   * refusal creates nothing for the fixture to record.
+   */
+  type AddMemberFromProfileAnswer =
+    | { readonly kind: 'accepted'; readonly value: AgentTeamAddMemberResult }
+    | { readonly kind: 'rejected'; readonly reason: 'unauthorized' | 'host-not-ready' | 'invalid-request' | 'revision-unavailable' | 'preset-unavailable' }
+  const addMemberFromProfile = vi.fn(async (request: {
+    readonly requestId: string
+    readonly workspaceId: string
+    readonly handle: string
+    readonly description: string
+    readonly projectRefs: readonly unknown[]
+    readonly profileRevisionId: string
+  }): Promise<RemoteResult<AddMemberFromProfileAnswer>> => {
+    memberRows = memberRows.filter(entry => entry.member.memberId !== 'member:from-profile')
+    memberRows.push(status('member:from-profile', request.workspaceId, request.handle, 'available'))
+    // The ids here are raw fixture strings, exactly as `addMember` above builds them: the brands and the receipt's
+    // operation facts arrive with the Host, so one cast stands in for them rather than re-typing the whole result.
+    const value = {
+      receipt: {},
+      status: {
+        member: {
+          memberId: 'member:from-profile', workspaceId: request.workspaceId, handle: request.handle,
+          description: request.description, presetId: 'team-member', state: 'enabled', sessionId: 'session:from-profile',
+        },
+        availability: 'active', presence: 'available',
+        sessions: [{ workspaceId: request.workspaceId, sessionId: 'session:from-profile', state: 'active', started: true }],
+      },
+      workspaceIds: [request.workspaceId],
+      sessions: [{ workspaceId: request.workspaceId, sessionId: 'session:from-profile', state: 'active', started: true }],
+    }
+    return { ok: true, value: { kind: 'accepted', value: value as unknown as AgentTeamAddMemberResult } }
   })
   let projects: Array<Record<string, unknown>> = options?.initialProjects === true
     ? [{ projectRef: 'project:engineering', workspaceId: 'w1', name: 'engineering', description: 'Engineering work', createdAtSequence: 1 }]
@@ -592,9 +630,25 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // empty set and a committed write, so every spec starts from "nothing granted".
   const managementGrantSet = { grants: [] as readonly unknown[] }
   // Profile Remotes: the Member editor renders the authoring section, so the bench answers the reads the settings
-  // page already consumed. Empty Host facts rather than fabricated ones: a spec that needs a profile scripts these.
-  const agentProfiles = vi.fn(async (_request: unknown) => ({ ok: true as const, value: { profiles: [] as never[] } }))
-  const agentProfileRevisions = vi.fn(async (_request: unknown) => ({ ok: true as const, value: { kind: 'missing' as const, reason: 'no profile' } }))
+  // page already consumed. Empty Host facts rather than fabricated ones: a spec that needs a profile seeds one.
+  // Both reads answer with the Host's own result types, so "no rows", "rows" and "read failed" stay three facts.
+  let agentProfileRows: readonly AgentTeamAgentProfile[] = []
+  let agentProfileRevisionsAnswer: AgentTeamAgentProfileRevisionsResult = { kind: 'rejected', reason: 'profile-unavailable' }
+  let agentProfileReadFailure: string | undefined
+  const agentProfiles = vi.fn(async (_request: unknown) => agentProfileReadFailure === undefined
+    ? { ok: true as const, value: { profiles: agentProfileRows } }
+    : { ok: false as const, error: { message: agentProfileReadFailure } })
+  const agentProfileRevisions = vi.fn(async (_request: unknown) => agentProfileReadFailure === undefined
+    ? { ok: true as const, value: agentProfileRevisionsAnswer }
+    : { ok: false as const, error: { message: agentProfileReadFailure } })
+  /** Install the Host's shared Profile rows and, when given, the revision list the chosen Profile answers with. */
+  const seedAgentProfiles = (rows: readonly AgentTeamAgentProfile[], revisions?: AgentTeamAgentProfileRevisionsResult): void => {
+    agentProfileRows = rows
+    if (revisions !== undefined) agentProfileRevisionsAnswer = revisions
+    agentProfileReadFailure = undefined
+  }
+  /** Make both Profile reads fail; a failed read is not an empty list, and the dialog must say which it is. */
+  const failAgentProfiles = (message: string): void => { agentProfileReadFailure = message }
   const memberDesiredProfile = vi.fn(async (_request: { memberId: string }) => ({
     ok: true as const,
     value: { source: 'durable' as const, revisionId: 'revision:harness' as never, version: 1 },
@@ -1284,7 +1338,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // refuses by contract.
   runtime.remote.provideNamespaces({
     session: { modelCatalog },
-    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, checkMemberModelRoute, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, projectLatestThreads, projectLatestThreadsState, agentProfiles, agentProfileRevisions, memberDesiredProfile, memberProfileActual, submitAgentProfile, submitMemberProfile, setMemberDesiredProfile },
+    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, addMemberFromProfile, view: viewProjects, inbox, taskBoard: loadTaskBoard, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, checkMemberModelRoute, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, projectLatestThreads, projectLatestThreadsState, agentProfiles, agentProfileRevisions, memberDesiredProfile, memberProfileActual, submitAgentProfile, submitMemberProfile, setMemberDesiredProfile },
   })
   Object.assign(runtime.remote, {
     $stream: <T,>(options: ConstructorParameters<typeof RemoteStream<T>>[1]) => new RemoteStream(connection, options),
@@ -1328,5 +1382,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, publishToolCatalogUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, seedRouteCheck, checkMemberModelRoute, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, seedToolOptions, seedToolOptionsSnapshot, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, toolSavedGrants, failMember }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, addMemberFromProfile, agentProfiles, agentProfileRevisions, seedAgentProfiles, failAgentProfiles, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, publishToolCatalogUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, seedRouteCheck, checkMemberModelRoute, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, seedToolOptions, seedToolOptionsSnapshot, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, toolSavedGrants, failMember }
 }

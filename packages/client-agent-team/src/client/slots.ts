@@ -1,6 +1,8 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
+  AgentTeamAddMemberFromProfileRequest,
+  AgentTeamAddMemberFromProfileResult,
   AgentTeamAddMemberRequest,
   AgentTeamArchiveProjectRequest,
   AgentTeamArchiveProjectResult,
@@ -142,6 +144,9 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     subscribeReads: (listener: () => void) => () => void
     subscribeChanges: SubscribeTeamChanges
     addMember: (request: AgentTeamAddMemberRequest) => Promise<RemoteResult<AgentTeamAddMemberResult>>
+    /** Creation whose initial configuration is one shared Profile revision the Human picked; the Host owns the atomic
+     * creation, so this path carries no second configuration input and no fallback into the manual one. */
+    addMemberFromProfile: (request: AgentTeamAddMemberFromProfileRequest) => Promise<RemoteResult<AgentTeamAddMemberFromProfileResult>>
     loadProjects: (request: AgentTeamViewRequest) => Promise<RemoteResult<AgentTeamView>>
     createProject: (request: AgentTeamCreateProjectRequest) => Promise<RemoteResult<AgentTeamCreateProjectResult>>
     updateProject: (request: AgentTeamUpdateProjectRequest) => Promise<RemoteResult<AgentTeamUpdateProjectResult>>

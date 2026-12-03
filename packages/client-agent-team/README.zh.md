@@ -25,6 +25,10 @@ Client 使用以下 Host 接口：
 - `updateMember`：提交 Agent 名称/说明编辑；不再携模型字段（缺省即保留既有覆盖）。
 - `memberModelTarget`：读取该成员已接受的模型目标、其版本、派生回显与只读应用状态；echo/application 经 `changes` 的 workspace scope 失效后重读。
 - `submitMemberModelTarget`：窄提交该成员的持久模型目标（`null` 即清除专用目标、沿 Host 默认继承）。业务拒绝走结果变体（`rejected` + 封闭词汇），传输失败才是抛出的 branded error。
+- `addMemberFromProfile`：创建时的初始配置取自 Human 选中的一条共享 Profile revision——请求只带身份、Workspace、
+  Projects 与 revision id，不带 preset／model／capabilities，revision 是唯一的配置来源。列表只给共享 Profile
+  （成员个人 Profile 不是模板），手工 model 控件采用**语义 disabled**（不是隐藏），revision 不可用时明确拒绝并说明
+  「没有创建成员」，草稿仍可改。
 - `memberToolOptions`：读取一个 Member 的已保存选择、当前目录、有效集合与应用状态，不缓存 Host 本地选择 token。
 - `submitMemberToolSelection`：带选择版本 fence 窄保存该 Member 的新增工具选择，空集合恢复工具默认。授权与持久结果见 [Host authority](../../docs/architecture/host-authority.zh.md#member-capabilities-与-skills)。
 - `archiveMember`：把 Agent 从所有面收起，会话日志与私有记忆保留（暂无恢复入口）。

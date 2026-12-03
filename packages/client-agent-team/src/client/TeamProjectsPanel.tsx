@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  AgentTeamAddMemberRequest,
   AgentTeamProject,
   AgentTeamProjectRef,
   AgentTeamClientMemberStatus,
@@ -12,6 +11,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlusOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamPresenceDot } from './TeamPresenceDot.tsx'
+import type { TeamCreationPending } from './TeamAgentsPanel.tsx'
 import { memberExecutionView } from './memberExecution.ts'
 import { MultiMenuField } from './multi-menu-field.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
@@ -36,7 +36,7 @@ interface TeamProjectsPanelProps {
   readonly addProjectOwner: TeamSidebarProps['addProjectOwner']
   readonly removeProjectOwner: TeamSidebarProps['removeProjectOwner']
   readonly humanIdentity: TeamSidebarProps['humanIdentity']
-  readonly creatingAgents: readonly AgentTeamAddMemberRequest[]
+  readonly creatingAgents: readonly TeamCreationPending[]
   readonly selectedProjectRef?: AgentTeamProjectRef
   readonly selectProject: TeamSidebarProps['selectProject']
   readonly t: TeamSidebarProps['t']
