@@ -56,9 +56,17 @@ async function world() {
   const host = team as unknown as {
     drainRouteWriters(): Promise<void>
     notificationEffectTails: Map<typeof memberId, Promise<void>>
+    readonly recoveryEffects: Set<Promise<unknown>>
   }
   const settle = async (): Promise<void> => {
-    await new Promise<void>(resolve => setImmediate(resolve))
+    // A B direct fact may now start the B address (#123); that effect is a
+    // tracked recovery effect behind the Member's lifecycle chain, so the drain
+    // covers it too — otherwise the read below races an in-flight activation.
+    for (let round = 0; round < 12; round += 1) {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (host.recoveryEffects.size === 0) break
+      await Promise.allSettled([...host.recoveryEffects])
+    }
     await new Promise<void>(resolve => setTimeout(resolve, 0))
     await origin.agent.whenIdle()
     await host.drainRouteWriters()
@@ -126,7 +134,7 @@ for (const kind of ['main', 'thread'] as const) {
     expect(w.debt(sent), 'and the A fact is still standing').toBe(1)
   })
 
-  it(`B ${kind} with no execution stays owed and never borrows A`, async () => {
+  it(`B ${kind} with no execution summons its own address and never borrows A`, async () => {
     const w = await world()
     const before = w.adapter.requests.length
     const binding = w.binding()
@@ -136,8 +144,12 @@ for (const kind of ['main', 'thread'] as const) {
 
     expect(w.notices().some(text => text.includes(sent.messageRef) || text.includes(`B_${kind}_TOKEN`)),
       'no A notice carries the B fact').toBe(false)
-    expect(w.adapter.requests.slice(before).map(request => String(request.sessionId)),
-      'and no A request is caused').toEqual([])
+    // A B direct fact is first work for a joined B address (#123): it now runs
+    // there, and the source isolation still holds because A runs nothing.
+    expect(w.adapter.requests.slice(before).map(request => String(request.sessionId))
+      .filter(session => session === String(w.origin.agent.session.id)), 'no A request is caused').toEqual([])
+    expect(w.ledger.executionBindingOf(w.memberId, w.beta)?.state,
+      'and the B address came up as its own address').toBe('active')
     expect(w.debt(sent), 'the B fact stays owed where it was posted').toBe(1)
     expect(w.binding(), 'A Binding is untouched').toEqual(binding)
     expect(w.counters(), 'and A delivery bookkeeping is untouched').toEqual(counters)
@@ -150,7 +162,10 @@ it('an A direct notice does not piggyback B unread', async () => {
   const b = await w.post(true, 'main', 'B_PIGGYBACK_TOKEN')
   const a = await w.post(false, 'main', 'A_PIGGYBACK_TOKEN')
   await w.settle()
+  // The B fact starts the B address (#123) and runs there; the routing claim is
+  // about A, so the A request is what this cell names.
   const asked = w.adapter.requests.slice(before)
+    .filter(request => String(request.sessionId) === String(w.origin.agent.session.id))
   expect(asked.map(request => String(request.sessionId)), 'the A notice runs one request in A')
     .toEqual([String(w.origin.agent.session.id)])
   expect(JSON.stringify(asked[0]!.messages), 'that request carries the A fact').toContain('A_PIGGYBACK_TOKEN')
@@ -197,7 +212,10 @@ it('the deferred commit queue keeps each fact on its own source key', async () =
     hold.resolve()
     await tail
     await w.settle()
+    // The B fact also starts the B address (#123), so the routing claim is read
+    // on the A session: one A request, carrying A's fact and never B's.
     const asked = w.adapter.requests.slice(before)
+      .filter(request => String(request.sessionId) === String(w.origin.agent.session.id))
     expect(asked.map(request => String(request.sessionId)), 'the release runs one request in A')
       .toEqual([String(w.origin.agent.session.id)])
     expect(JSON.stringify(asked[0]!.messages), 'carrying the A fact').toContain('A_DEFERRED_TOKEN')
@@ -291,7 +309,7 @@ it('a B fact cannot touch the delivery bookkeeping A already holds', async () =>
 
   expect(w.counters(), 'the B fact does not consume or add A bookkeeping').toEqual(warm)
   expect(w.notices().slice(warmNotices), 'and presents no notice to A').toEqual([])
-  expect(w.adapter.requests.slice(before).map(request => String(request.sessionId)),
-    'and wakes no A request').toEqual([])
+  expect(w.adapter.requests.slice(before).map(request => String(request.sessionId))
+    .filter(session => session === String(w.origin.agent.session.id)), 'and wakes no A request').toEqual([])
   expect(w.debt(sent), 'the B fact stays owed').toBe(1)
 })

@@ -5689,13 +5689,77 @@ export default class AgentTeam extends TypertRemoteService {
       this.notifyMember(owner.agent, cause)
       return
     }
-    // No qualified execution here: this address keeps its own debt. Only the
-    // Member's own durable address may have its recorded transition finished
-    // from a commit — another address must never borrow that repair, nor the
-    // notice it would deliver.
+    // This address keeps its own debt: only the Member's durable address may finish a recorded
+    // transition from a commit, because another address must never borrow that repair or notice.
     const durable = this.originExecutionKeyFor(key.memberId)
-    if (durable === undefined || durable.workspaceId !== key.workspaceId) return
-    void this.finishRecordedTransitionThenNotify(key, cause)
+    if (durable !== undefined && durable.workspaceId === key.workspaceId) {
+      void this.finishRecordedTransitionThenNotify(key, cause)
+      return
+    }
+    this.startAddressAtFirstWork(key, cause, durable)
+  }
+
+  /** The Binding a first start leaves is its latch: a failed start never retries on a later fact; the queued callback re-decides, and a failure reports here rather than rejecting the committed send. */
+  private startAddressAtFirstWork(key: WorkspaceExecutionKey, cause: NotificationCause, durable: WorkspaceExecutionKey | undefined): void {
+    if (cause.kind !== 'commit') return
+    const operation = this.ledger?.getOperation(cause.receipt.operationId)
+    if (operation === undefined) return
+    if (!this.firstWorkSignalOf(operation, key, cause.receipt.sequence, durable)) return
+    if (!this.firstWorkEligible(key)) return
+    const effect = this.enteredMemberChains.run(new Set<AgentTeamMemberId>(), () => this.enqueueLifecycle(key.memberId, async () => {
+      const current = this.ledger?.getOperation(cause.receipt.operationId)
+      if (current === undefined || !this.firstWorkSignalOf(current, key, cause.receipt.sequence, durable)) return
+      if (!this.firstWorkEligible(key)) return
+      try {
+        await this.activateSelectedTarget(key.memberId, key)
+      } catch (error) {
+        this.ctx.logger.warn(`agent-team: first-work activation failed for ${this.memberScope(key.memberId)}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }))
+    this.trackRecoveryEffect(key.memberId, effect)
+  }
+
+  /** Only this commit's own delta summons: a read, an ordinary update or another Member's mention is work about the address, not for it. */
+  private firstWorkSignalOf(operation: AgentTeamOperation, key: WorkspaceExecutionKey, sequence: number, durable: WorkspaceExecutionKey | undefined): boolean {
+    if (durable !== undefined && durable.workspaceId === key.workspaceId) return false
+    if (operation.sequence !== sequence) return false
+    const data = operation.data as {
+      readonly workspaceId?: WorkspaceId
+      readonly inbox?: {
+        readonly directMarkers?: { readonly added?: readonly { readonly memberId: AgentTeamMemberId; readonly sequence: number }[] }
+        readonly mainMarkers?: { readonly added?: readonly ({ readonly memberId: AgentTeamMemberId; readonly sequence: number; readonly messageRef?: unknown })[] }
+        readonly activityMarkers?: { readonly added?: readonly { readonly memberId: AgentTeamMemberId; readonly sequence: number }[] }
+      }
+      readonly task?: { readonly accountable?: AgentTeamMemberId }
+    }
+    if (data.workspaceId !== key.workspaceId) return false
+    const summoning = (marker: { readonly memberId: AgentTeamMemberId; readonly sequence: number }): boolean =>
+      marker.memberId === key.memberId && marker.sequence === sequence
+    const responsibility = (): boolean => data.task?.accountable === key.memberId
+      && (data.inbox?.activityMarkers?.added ?? []).some(summoning)
+    switch (operation.kind) {
+      case 'team/thread-started':
+      case 'team/thread-replied':
+        return (data.inbox?.directMarkers?.added ?? []).some(summoning)
+          || (operation.kind === 'team/thread-started' && responsibility())
+      case 'team/main-message-posted':
+        return (data.inbox?.mainMarkers?.added ?? []).some(marker => summoning(marker) && marker.messageRef !== undefined)
+      case 'team/thread-promoted':
+      case 'team/task-accountable-changed':
+        return responsibility()
+      default:
+        return false
+    }
+  }
+
+  private firstWorkEligible(key: WorkspaceExecutionKey): boolean {
+    if (!this.accepting) return false
+    const ledger = this.requireLedger()
+    if (!ledger.participatesIn(key.memberId, key.workspaceId)) return false
+    const member = ledger.getMember(key.memberId)
+    if (member === undefined || member.state !== 'enabled') return false
+    if (ledger.executionBindingOf(key.memberId, key.workspaceId) !== undefined) return false
+    return this.executionOwners.lookup(key) === undefined
   }
 
   private repairRecycledBindingTransition(binding: AgentTeamWorkspaceExecutionBinding): void {

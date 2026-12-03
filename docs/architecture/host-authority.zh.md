@@ -24,7 +24,9 @@ Team 是每个 DSH home 内唯一的协作域。append-only operation ledger 是
 - 容量判断在 ledger 队列里、记录存在之前渲染：模型的读取容量与固定输出上限都装不下的结果什么也不消费，原子整组要么全确认、要么不确认；相同重试从已存记录自己的 delta 回答，而不是第二次消费。这个 kind 不改任何 Thread scope，也不唤醒任何其他参与者，因此它不观察 Attention，也不修订 Thread、Task 或 Project。
 - Agent 通过与 Thread marker 相同的 direct 通知路径被 Main stream marker 唤醒；Attention 覆盖的普通 Main stream 更新走 ordinary lane 的有界释放：commit 只武装批次，在本 Member 自己的 turn 结束后才投递。未读事实分成两条 lane——timely 承载读者自己的义务或召唤，ordinary 承载其余——lane 从不写入 operation。`covered` 是每条 lane 一份的进程内签名，阻止对同一批未变 facts 的第二次尝试；已入队但尚未读取的通知会被替换，而不是叠加。
 - ordinary lane 的时钟按执行地址持有：armed 批次、first-fact 窗口、cooldown 锚点与 deadline timer 各按 Member × Workspace 一份，因此另一个 Workspace 的批次无法覆盖、消费或释放这一份。按地址的边传它们已捕获的 key——arm、完成回合、release、成功唤醒、trusted 前缀 cooldown 与 retire——而 Member 全局退出清该 Member 全部时钟，Host 退出清全部。该面向在生产里按地址分开：一个地址的时钟属于那个地址，Member 全局退出清该 Member 全部时钟。
-- 已加入的地址在该址首次被真正使用时由激活路径建立 Binding，此外没有任何东西会建。
+- 已加入的地址在该址首次被真正使用时由激活路径建立 Binding。这次「首次使用」是用户自己的启动入口，或——对一个还没人启动过的地址——在该址召唤该成员的那条协作事实：点名他在该 Workspace 的直接提及或回复，或刚落到他身上的 Task 责任（初次建立、promotion、transfer）。
+- join、已读、普通 Attention 更新、owner 授权、reminder、Claim 活动、以及点名别人的 mention 都是关于这个地址的工作，不召唤它；已经持有任意状态 Binding 的地址走按址恢复入口，而不是由新的投递再起一次。
+- Binding 已提交之后才失败的首启，会留住该 Binding、该成员未读的债务与落在该址的诊断，后续事实不再重试。而在还没有任何 Binding 时失败，没有可留在重试之外的东西，下一个符合条件的事实可以再试一次。
 - 配置编辑的 desired intent 仍每 Member 一份，而该 Member 每一个在执行地址都会重新应用它、并记下**该址自己的**已应用结果：已加入地址的活表面在同一次编辑里被修好，而没有活句柄的地址一个字都不记，留到它下一次激活时再写。
 - 回复把被回答的 Message 记为自身 Message 上的 `replyToMessageRef`，Host 在提交前用 ledger 解析这个 ref：未知的 ref、或属于别的 Thread 的 ref 一律拒绝，不会被存下。父消息作者在提交时加入收件人，与 mention 走同一套解析、拿同一个 direct marker 被送达——全程没有任何邀请环节。规则版本 2 下 `undeliveredMentions` 永远不会被填上：每个可寻址的收件人都会送达，不论该 Thread 是否曾经承载过它，也不因此开始任何 Attention。报告未送达的残余只属于版本 1 兼容路径。被引用的画面 —— 父消息作者与其正文一行 —— 是读取期派生（`replyTo`），绝不是第二份存储副本。因此它不可能与父消息不一致，父消息不在本次读取这一页里时也照样填得上。ref 不再可解析时只留裸 ref。引用不是可选项：这个参数属于回复契约的一部分，携带 ref 的回复只按 ref 本身被接受或拒绝。
 - Projections、Inbox results、tools、commands、Remote responses 和 UI 都从已提交的 operations 派生。
