@@ -718,12 +718,14 @@ it('creates two Members from one shared Profile revision and each answers with t
     const row = page.locator('[data-agent-row]').filter({ hasText: 'profile-a' }).first()
     await row.waitFor({ timeout: 20_000 })
     await row.hover()
-    const menu = row.getByRole('button', { name: 'profile-a 的操作' })
+    const menu = row.locator('button[aria-haspopup="menu"]')
     await menu.click()
     await page.getByRole('menuitem', { name: '编辑 Agent', exact: true }).click()
     const editor = page.getByRole('dialog', { name: '编辑 Agent' })
     const region = editor.locator('[data-team-profile-authoring]')
     await expect.poll(() => region.getAttribute('data-member-profile')).toBe(memberId)
+    await expect.poll(async () => await editor.getByLabel('名称', { exact: true })
+      .evaluate(node => document.activeElement === node)).toBe(true)
     const desiredRow = region.locator('[data-desired-revision]')
     await expect.poll(() => desiredRow.getAttribute('data-desired-revision')).toBe(expectedDesired.revisionId)
     return { row, menu, editor, region, desiredRow }
@@ -753,7 +755,22 @@ it('creates two Members from one shared Profile revision and each answers with t
         text: (element?.textContent ?? '').slice(0, 24), inRow: element?.closest('[data-agent-row]') !== null }
     })
     const onMenu = await menu.evaluate(node => document.activeElement === node).catch(() => false)
-    return { ...facts, onMenu }
+    const box = await menu.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      return { width: rect.width, height: rect.height, visibility: getComputedStyle(node).visibility }
+    }).catch(() => ({ width: 0, height: 0, visibility: 'missing' }))
+    return { ...facts, onMenu, box, isVisible: await menu.isVisible().catch(() => false) }
+  }
+  const returnToMenu = async (at: string, menu: Locator): Promise<Record<string, unknown>> => {
+    const reading = await focusOf(menu)
+    const shown = JSON.stringify(reading)
+    expect(reading.onMenu, `${at}: focus returns to the row menu — ${shown}`).toBe(true)
+    const box = reading.box as { width: number; height: number; visibility: string }
+    expect(box.width, `${at}: menu width — ${shown}`).toBeGreaterThan(0)
+    expect(box.height, `${at}: menu height — ${shown}`).toBeGreaterThan(0)
+    expect(box.visibility, `${at}: menu visibility — ${shown}`).not.toBe('hidden')
+    expect(reading.isVisible, `${at}: menu isVisible — ${shown}`).toBe(true)
+    return reading
   }
   const readEditor = async (name: string, label: string, actual: AgentTeamProfileActual): Promise<void> => {
     await switchWorkspace(name)
@@ -767,13 +784,32 @@ it('creates two Members from one shared Profile revision and each answers with t
     await wide.region.screenshot({ path: join(UI05_SHOTS, `profile-state-131-${label}-1440.png`) })
     const wideReading = { desired: await wide.desiredRow.getAttribute('data-desired-revision'),
       address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states, geometry: wideGeometry }
+    await page.mouse.move(1420, 940)
     const cancelWide = wide.editor.getByRole('button', { name: '取消', exact: true })
     await cancelWide.focus()
     expect(await cancelWide.evaluate(element => document.activeElement === element)).toBe(true)
     await page.keyboard.press('Enter')
     await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
-    await wide.row.hover()
-    const wideFocus = await focusOf(wide.menu)
+    const wideFocus = await returnToMenu(`${label}/wide`, wide.menu)
+
+    await page.keyboard.press('Enter')
+    await expect.poll(() => wide.menu.getAttribute('aria-expanded')).toBe('true')
+    await page.getByRole('menuitem', { name: '编辑 Agent', exact: true }).waitFor({ timeout: 20_000 })
+    await page.keyboard.press('Escape')
+    await expect.poll(() => wide.menu.getAttribute('aria-expanded')).toBe('false')
+    const wideMenuEscape = await returnToMenu(`${label}/wide-menu-escape`, wide.menu)
+    await page.keyboard.press('Enter')
+    await expect.poll(() => wide.menu.getAttribute('aria-expanded')).toBe('true')
+    await page.getByRole('menuitem', { name: '编辑 Agent', exact: true }).waitFor({ timeout: 20_000 })
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Enter')
+    const keyboardEditor = page.getByRole('dialog', { name: '编辑 Agent' })
+    await keyboardEditor.waitFor({ timeout: 20_000 })
+    await expect.poll(async () => await keyboardEditor.getByLabel('名称', { exact: true })
+      .evaluate(node => document.activeElement === node)).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+    const wideKeyboard = await returnToMenu(`${label}/wide-keyboard`, wide.menu)
 
     await page.setViewportSize({ width: 390, height: 844 })
     await page.locator('[data-sidebar-collapsed="true"]').waitFor({ timeout: 20_000 })
@@ -786,11 +822,16 @@ it('creates two Members from one shared Profile revision and each answers with t
     await narrow.region.screenshot({ path: join(UI05_SHOTS, `profile-state-131-${label}-390.png`) })
     const narrowReading = { desired: await narrow.desiredRow.getAttribute('data-desired-revision'),
       address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states, geometry: narrowGeometry }
-    await narrow.editor.getByRole('button', { name: '取消', exact: true }).click()
+    await page.mouse.move(380, 820)
+    const cancelNarrow = narrow.editor.getByRole('button', { name: '取消', exact: true })
+    await cancelNarrow.focus()
+    await page.keyboard.press('Enter')
     await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+    const narrowFocus = await returnToMenu(`${label}/narrow`, narrow.menu)
+    pageReadings.push({ label, workspace: name, wide: wideReading, narrow: narrowReading,
+      closeFocus: wideFocus, closeMenuEscape: wideMenuEscape, closeKeyboard: wideKeyboard, closeNarrow: narrowFocus })
     await page.setViewportSize({ width: 1440, height: 960 })
     await settleLayout(page)
-    pageReadings.push({ label, workspace: name, wide: wideReading, narrow: narrowReading, closeFocus: wideFocus })
   }
   await readEditor(beta.title, 'b', actualB)
   noBetaExecution()
