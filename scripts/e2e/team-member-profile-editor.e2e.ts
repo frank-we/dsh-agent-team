@@ -1,10 +1,13 @@
 import { afterEach, it, expect } from 'vitest'
 import { join } from 'node:path'
-import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import { pathToFileURL } from 'node:url'
+import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
 import type { Locator } from 'playwright'
 import type { AgentTeamAgentProfile, AgentTeamAgentProfileRevisionsResult, AgentTeamProfileRevision } from '@contexera/dsh-agent-team/types'
-import { UI05_SHOTS, closeScenario, openSettings, openTeamPage, scaffold, settleLayout } from './__external-agent-team-support.ts'
+import { STAGED_BUNDLE, UI05_SHOTS, closeScenario, openSettings, openTeamPage, scaffold, settleLayout } from './__external-agent-team-support.ts'
 
 afterEach(async () => { await closeScenario() })
 
@@ -92,6 +95,19 @@ const A_INPUT = 'PROFILE_A_INPUT'
 const B_INPUT = 'PROFILE_B_INPUT'
 const A_REPLY = 'acknowledged PROFILE_A_REPLY'
 const B_REPLY = 'acknowledged PROFILE_B_REPLY'
+const AFTER_MODEL_130 = 'template-model-selected'
+const MIGRATION_SUMMARY_130 = 'PROFILE_MIGRATION_SUMMARY_130'
+
+const replyFor = (messages: GenerateOptions['messages']): string => {
+  const asked = messages.filter(message => message.role === 'user')
+    .map(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n'))
+    .join('\n')
+  const marker = asked.match(/PROFILE_[A-Z0-9_]+/g)?.at(-1)
+  if (marker === undefined) return 'acknowledged'
+  if (marker === A_INPUT) return A_REPLY
+  if (marker === B_INPUT) return B_REPLY
+  return `acknowledged ${marker}`
+}
 
 class JourneyAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
@@ -99,7 +115,8 @@ class JourneyAdapter extends LlmAdapter {
   override providerInfo(provider: string): LlmProviderInfo { return { id: provider, name: 'profile journey deterministic' } }
 
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
-    return Promise.resolve([{ provider, id: JOURNEY_MODEL, name: 'template model' }])
+    return Promise.resolve([{ provider, id: JOURNEY_MODEL, name: 'template model' },
+      { provider, id: AFTER_MODEL_130, name: 'selected template model' }])
   }
 
   override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
@@ -108,8 +125,7 @@ class JourneyAdapter extends LlmAdapter {
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(options)
-    const asked = JSON.stringify(options.messages)
-    const body = asked.includes(A_INPUT) ? A_REPLY : asked.includes(B_INPUT) ? B_REPLY : 'acknowledged'
+    const body = options.purpose === 'compaction' ? MIGRATION_SUMMARY_130 : replyFor(options.messages)
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text: body }
     yield { type: 'block-end', index: 0, block: { type: 'text', text: body } }
@@ -125,7 +141,11 @@ interface HostFaces {
   readonly agents: { get(sessionId: unknown): { readonly session: { readonly id: unknown; ownEvents(): readonly unknown[] }; whenIdle(): Promise<void> } | undefined }
   readonly sessionProjections: { snapshot(session: unknown): { readonly values: { readonly modelSelection?: { readonly lastUsed?: unknown } } } }
   readonly llm: { registerAdapter(providers: readonly string[], adapter: unknown): void }
-  readonly agentTeam: { membersForClient(request: { readonly workspaceId: unknown }): readonly { member: { memberId: string; handle: string }; sessions: readonly { workspaceId: string; sessionId: string }[] }[] }
+  readonly agentTeam: {
+    membersForClient(request: { readonly workspaceId: unknown }): readonly { member: { memberId: string; handle: string }; sessions: readonly { workspaceId: string; sessionId: string }[] }[]
+    drainRouteWriters(): Promise<void>
+  }
+  readonly tokenMeter: { measure(session: Agent['session'], header?: unknown): TokenMeasurement }
   readonly agentDefaultModel: { currentSelection(): { readonly provider: string; readonly model: string } }
 }
 
@@ -423,4 +443,216 @@ it('creates two Members from one shared Profile revision and each answers with t
 
   expect(adapter.requests.every(request => request.model === JOURNEY_MODEL)).toBe(true)
   expect(consoleWatch).toEqual({ warnings: [], pageErrors: [] })
+
+  const afterModel = AFTER_MODEL_130
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await settleLayout(page)
+  await backToTeam()
+  const readDesired = async (memberId: string) => await ownerInvoke('memberDesiredProfile', { memberId }) as {
+    revisionId: string
+    version?: number
+    source: string
+  }
+  const readActual = async (memberId: string) => await ownerInvoke('memberProfileActual', { memberId, workspaceId }) as {
+    desired: { revisionId: string }
+    application: { kind: string; revisionId: string }
+  }
+  const captureMember = async (memberId: string) => {
+    const desired = await readDesired(memberId)
+    const personal = await ownerInvoke('agentProfileRevisions', { profileId: `profile:${memberId}` }) as {
+      kind: string
+      revisions: readonly AgentTeamProfileRevision[]
+    }
+    expect(personal.kind).toBe('found')
+    const revision = personal.revisions.find(row => row.revisionId === desired.revisionId)
+    expect(revision).toBeDefined()
+    return structuredClone({ desired, revision })
+  }
+  const addressOf = (handle: string) => {
+    const entry = ctx.agentTeam.membersForClient({ workspaceId }).find(row => row.member.handle === handle)
+    expect(entry).toBeDefined()
+    const session = entry!.sessions.find(row => row.workspaceId === String(workspaceId))
+    expect(session).toBeDefined()
+    return { memberId: entry!.member.memberId, sessionId: session!.sessionId }
+  }
+  const addressA = addressOf('profile-a')
+  const addressB = addressOf('profile-b')
+  const sessionA = String(addressA.sessionId)
+  const sessionB = String(addressB.sessionId)
+  const agentA = ctx.agents.get(addressA.sessionId) as unknown as Agent
+  const agentB = ctx.agents.get(addressB.sessionId) as unknown as Agent
+  expect(agentA).toBeDefined()
+  expect(agentB).toBeDefined()
+  const beforeA = await captureMember(addressA.memberId)
+  const beforeB = await captureMember(addressB.memberId)
+  expect(beforeA.desired.revisionId).toBe(personalRevisions[0])
+  expect(beforeB.desired.revisionId).toBe(personalRevisions[1])
+  const beforeAVersion = beforeA.desired.version
+  expect(beforeAVersion).toBeDefined()
+  const drain = (): Promise<void> => ctx.agentTeam.drainRouteWriters()
+  const normalsAt = (id: string, from: number): GenerateOptions[] => adapter.requests.slice(from)
+    .filter(request => String(request.sessionId) === id && request.purpose === undefined)
+  const asksAt = (id: string, from: number): GenerateOptions[] => adapter.requests.slice(from)
+    .filter(request => String(request.sessionId) === id)
+
+  await agentA.whenIdle()
+  await agentB.whenIdle()
+  await drain()
+  for (let index = 1; index <= 4; index += 1) {
+    agentA.followup(createUserMessage({ source: { kind: 'user' },
+      content: [{ type: 'text', text: `PROFILE_SEED_130_${index} ${'e'.repeat(24_000)}` }] }))
+    await agentA.whenIdle()
+    await drain()
+  }
+  const migrationModule = await import(pathToFileURL(join(STAGED_BUNDLE,
+    'packages/agent-team/lib/member-route-admission.js')).href) as {
+    ROUTE_MIGRATION_RETAIN_TOKENS: number
+    selectRouteMigrationRange: (session: Agent['session'], measurement: TokenMeasurement) => unknown
+  }
+  const measured = ctx.tokenMeter.measure(agentA.session, agentA.session.requestHeader())
+  const migrationRange = migrationModule.selectRouteMigrationRange(agentA.session, measured)
+  expect(measured.surfaceTokens).toBeGreaterThan(migrationModule.ROUTE_MIGRATION_RETAIN_TOKENS)
+  expect(migrationRange).not.toBeNull()
+  console.log('130 H', JSON.stringify({ surfaceTokens: measured.surfaceTokens,
+    retain: migrationModule.ROUTE_MIGRATION_RETAIN_TOKENS, range: migrationRange }))
+
+  const openProfileSettings = async (): Promise<void> => {
+    await backToTeam()
+    await openSettings(page)
+    await settings.getByRole('button', { name: 'Profile', exact: true }).click()
+    await authoring.waitFor({ timeout: 20_000 })
+  }
+  const closeProfileSettings = async (): Promise<void> => {
+    await settings.getByRole('button', { name: '关闭', exact: true }).first().click()
+    await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+  }
+  const profileRowFor = (version: number) => authoring.getByRole('listitem')
+    .filter({ hasText: 'journey-template' })
+    .filter({ has: page.getByText(`v${version}`, { exact: true }) })
+    .filter({ has: page.getByRole('button', { name: '编辑', exact: true }) })
+  await openProfileSettings()
+  await expect.poll(() => profileRowFor(2).count()).toBe(1)
+  await profileRowFor(2).getByRole('button', { name: '编辑', exact: true }).click()
+  await authoring.getByRole('heading', { name: '版本历史', exact: true }).waitFor({ timeout: 20_000 })
+  await settleLayout(page)
+  await expect.poll(async () => await persona.inputValue()).toBe(editedPersona)
+  await persona.fill('')
+  const modelName = authoring.getByLabel('模型名称')
+  await modelName.fill(afterModel)
+  await expect.poll(async () => await modelName.inputValue()).toBe(afterModel)
+  await authoring.getByRole('button', { name: '保存为新版本', exact: true }).click()
+  await expect.poll(() => profileRowFor(3).count()).toBe(1)
+  expect(await profileRowFor(3).textContent()).toContain('journey-template')
+  await closeProfileSettings()
+  const next = await readProfile()
+  expect(next.profile.headVersion).toBe(3)
+  const v3 = structuredClone(next.revisions.find(row => row.revisionId === next.profile.headRevisionId)!)
+  expect(v3.version).toBe(3)
+  expect(v3.revisionId).not.toBe(v2.revisionId)
+  expect(v3.config).toStrictEqual({ ...v1.config,
+    model: { kind: 'pinned', provider: JOURNEY_PROVIDER, model: afterModel } })
+
+  await backToTeam()
+  await openRowSession('profile-a')
+  const stillAStart = adapter.requests.length
+  await turn('PROFILE_STILL_V1_A_130', 'acknowledged PROFILE_STILL_V1_A_130')
+  await agentA.whenIdle()
+  await drain()
+  const stillA = normalsAt(sessionA, stillAStart)
+  expect(stillA.length).toBeGreaterThan(0)
+  expect(stillA.every(request => request.model === JOURNEY_MODEL)).toBe(true)
+  await backToTeam()
+  await openRowSession('profile-b')
+  const stillBStart = adapter.requests.length
+  await turn('PROFILE_STILL_V1_B_130', 'acknowledged PROFILE_STILL_V1_B_130')
+  await agentB.whenIdle()
+  await drain()
+  const stillB = normalsAt(sessionB, stillBStart)
+  expect(stillB.length).toBeGreaterThan(0)
+  expect(stillB.every(request => request.model === JOURNEY_MODEL)).toBe(true)
+  expect(await captureMember(addressA.memberId)).toStrictEqual(beforeA)
+  expect(await captureMember(addressB.memberId)).toStrictEqual(beforeB)
+
+  await openProfileSettings()
+  await expect.poll(() => profileRowFor(3).count()).toBe(1)
+  await profileRowFor(3).getByRole('button', { name: '编辑', exact: true }).click()
+  await authoring.getByRole('heading', { name: '版本历史', exact: true }).waitFor({ timeout: 20_000 })
+  const chooseA = authoring.getByRole('button', { name: 'profile-a', exact: true })
+  await chooseA.click()
+  await expect.poll(async () => await chooseA.getAttribute('aria-pressed')).toBe('true')
+  await expect.poll(async () => (await authoring.textContent())?.includes(`已选（desired）: ${beforeA.desired.revisionId}`) ?? false)
+    .toBe(true)
+  const historyV3 = authoring.getByRole('listitem')
+    .filter({ hasText: 'journey-template' })
+    .filter({ has: page.getByText('v3', { exact: true }) })
+    .filter({ has: page.getByRole('button', { name: '选为 desired', exact: true }) })
+  await expect.poll(() => historyV3.count()).toBe(1)
+  const selectV3 = historyV3.getByRole('button', { name: '选为 desired', exact: true })
+  await expect.poll(async () => await selectV3.isEnabled()).toBe(true)
+  await selectV3.click()
+  await expect.poll(async () => (await authoring.textContent())?.includes('已按 Host 的答复更新所选版本') ?? false).toBe(true)
+  await expect.poll(async () => (await authoring.textContent())?.includes(`已选（desired）: ${v3.revisionId}`) ?? false).toBe(true)
+  expect(await readDesired(addressA.memberId))
+    .toMatchObject({ revisionId: v3.revisionId, version: (beforeAVersion ?? 0) + 1 })
+  expect(await readDesired(addressB.memberId)).toStrictEqual(beforeB.desired)
+  await closeProfileSettings()
+
+  await backToTeam()
+  await openRowSession('profile-a')
+  const input = page.locator('[data-composer-input][contenteditable="true"]').first()
+  const eventCut = agentA.session.ownEvents().length
+  const migrationStart = adapter.requests.length
+  await input.fill('PROFILE_MIGRATE_A_130')
+  await input.press('Enter')
+  await expect.poll(() => agentA.session.ownEvents().slice(eventCut)
+    .some(event => event.type === 'turn/start'), { timeout: 20_000 }).toBe(true)
+  await agentA.whenIdle()
+  await drain()
+  const migrationAsks = asksAt(sessionA, migrationStart)
+  expect(migrationAsks.filter(request => request.purpose === 'compaction').length).toBeGreaterThan(0)
+  expect(normalsAt(sessionA, migrationStart)).toHaveLength(0)
+
+  await backToTeam()
+  await openRowSession('profile-a')
+  const applyStart = adapter.requests.length
+  const applyEventCut = agentA.session.ownEvents().length
+  await turn('PROFILE_APPLY_A_130', 'acknowledged PROFILE_APPLY_A_130')
+  await agentA.whenIdle()
+  await drain()
+  const applied = normalsAt(sessionA, applyStart)
+  expect(applied.length).toBeGreaterThan(0)
+  expect(applied.every(request => request.model === afterModel)).toBe(true)
+
+  await backToTeam()
+  await openRowSession('profile-b')
+  const afterBStart = adapter.requests.length
+  await turn('PROFILE_B_AFTER_130', 'acknowledged PROFILE_B_AFTER_130')
+  await agentB.whenIdle()
+  await drain()
+  const afterB = normalsAt(sessionB, afterBStart)
+  expect(afterB.length).toBeGreaterThan(0)
+  expect(afterB.every(request => request.model === JOURNEY_MODEL)).toBe(true)
+
+  expect(await readActual(addressA.memberId)).toMatchObject({ desired: { revisionId: v3.revisionId },
+    application: { kind: 'applied', revisionId: v3.revisionId } })
+  expect(await readActual(addressB.memberId)).toMatchObject({ desired: { revisionId: beforeB.desired.revisionId },
+    application: { kind: 'applied', revisionId: beforeB.desired.revisionId } })
+  console.log('130 readings', JSON.stringify({
+    surfaceTokens: measured.surfaceTokens,
+    nodes: measured.nodes.length,
+    retain: migrationModule.ROUTE_MIGRATION_RETAIN_TOKENS,
+    range: migrationRange,
+    migration: migrationAsks.map(request => `${request.purpose ?? 'normal'}:${request.model}`),
+    applied: applied.map(request => `${request.purpose ?? 'normal'}:${request.model}`),
+    appliedEvents: agentA.session.ownEvents().slice(applyEventCut).map(event => event.type),
+    appliedDetail: applied.map(request => ({ model: request.model, messages: request.messages.length,
+      last: request.messages.filter(message => message.role === 'user').at(-1)?.content
+        .flatMap(block => block.type === 'text' ? [block.text] : []).join(' ').slice(0, 32) })),
+    bAfter: afterB.map(request => `${request.purpose ?? 'normal'}:${request.model}`),
+    desiredA: await readDesired(addressA.memberId),
+    desiredB: await readDesired(addressB.memberId),
+    actualA: await readActual(addressA.memberId),
+    actualB: await readActual(addressB.memberId),
+    consoleWatch,
+  }))
 })
