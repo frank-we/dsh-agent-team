@@ -1,4 +1,5 @@
 import { afterEach, it, expect } from 'vitest'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -6,7 +7,7 @@ import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelIn
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
 import type { Locator } from 'playwright'
-import type { AgentTeamAgentProfile, AgentTeamAgentProfileRevisionsResult, AgentTeamProfileRevision } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamAgentProfile, AgentTeamAgentProfileRevisionsResult, AgentTeamProfileActual, AgentTeamProfileRevision } from '@contexera/dsh-agent-team/types'
 import { STAGED_BUNDLE, UI05_SHOTS, closeScenario, openSettings, openTeamPage, scaffold, settleLayout } from './__external-agent-team-support.ts'
 
 afterEach(async () => { await closeScenario() })
@@ -142,8 +143,13 @@ interface HostFaces {
   readonly sessionProjections: { snapshot(session: unknown): { readonly values: { readonly modelSelection?: { readonly lastUsed?: unknown } } } }
   readonly llm: { registerAdapter(providers: readonly string[], adapter: unknown): void }
   readonly agentTeam: {
-    membersForClient(request: { readonly workspaceId: unknown }): readonly { member: { memberId: string; handle: string }; sessions: readonly { workspaceId: string; sessionId: string }[] }[]
+    membersForClient(request: { readonly workspaceId: unknown }): readonly {
+      member: { memberId: string; handle: string }
+      sessions: readonly { workspaceId: string; sessionId: string }[]
+      execution?: { readonly availability?: string }
+    }[]
     drainRouteWriters(): Promise<void>
+    executionBinding(memberId: unknown, workspaceId: unknown): unknown
   }
   readonly tokenMeter: { measure(session: Agent['session'], header?: unknown): TokenMeasurement }
   readonly agentDefaultModel: { currentSelection(): { readonly provider: string; readonly model: string } }
@@ -655,4 +661,157 @@ it('creates two Members from one shared Profile revision and each answers with t
     actualB: await readActual(addressB.memberId),
     consoleWatch,
   }))
+
+  const memberId = addressA.memberId
+  const expectedDesired = await readDesired(memberId)
+  expect(expectedDesired.revisionId).toBe(v3.revisionId)
+  const actualAt = async (at: unknown): Promise<AgentTeamProfileActual> =>
+    await ownerInvoke('memberProfileActual', { memberId, workspaceId: at }) as AgentTeamProfileActual
+  const memberAt = (at: unknown) => ctx.agentTeam.membersForClient({ workspaceId: at }).find(row => row.member.memberId === memberId)
+  const noBetaExecution = (): void => {
+    const row = memberAt(beta.id)
+    expect(row).toBeDefined()
+    expect(row!.execution?.availability).toBe('not-started')
+    expect(row!.sessions.some(session => session.workspaceId === String(beta.id))).toBe(false)
+    expect(ctx.agentTeam.executionBinding(memberId, beta.id)).toBeUndefined()
+  }
+  const betaName = 'profile-unstarted-131'
+  const directory = join(scaffold!.workspaceCwd, betaName)
+  await mkdir(directory, { recursive: true })
+  const beta = await scaffold!.ctx.workspaceRegistry.create(directory, betaName)
+  expect(beta.title).toBe(betaName)
+  const sourceName = scaffold!.ctx.workspaceRegistry.list().find(row => row.id === workspaceId)!.title
+  const switchWorkspace = async (name: string): Promise<void> => {
+    await backToTeam()
+    const selector = page.locator('[data-team-workspace-trigger]').first()
+    if (await selector.getAttribute('aria-label') !== `工作区，${name}`) {
+      await selector.click()
+      await page.getByRole('menuitem', { name, exact: true }).click()
+    }
+    await page.getByRole('button', { name: `工作区，${name}`, exact: true }).waitFor({ timeout: 20_000 })
+  }
+  await switchWorkspace(beta.title)
+  await page.getByRole('button', { name: '添加 Agent', exact: true }).click()
+  const add = page.getByRole('dialog', { name: '添加 Agent' })
+  await add.getByRole('button', { name: '从其他 Workspace 引入', exact: true }).click()
+  const importRow = add.locator('[data-team-member-row]')
+    .filter({ has: page.getByText('@profile-a', { exact: true }) })
+  await expect.poll(() => importRow.count()).toBe(1)
+  await importRow.getByRole('button', { name: '引入', exact: true }).click()
+  await expect.poll(() => memberAt(beta.id) !== undefined, { timeout: 30_000 }).toBe(true)
+  await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+  noBetaExecution()
+
+  const actualA = await actualAt(workspaceId)
+  const actualB = await actualAt(beta.id)
+  expect(actualA.key).toMatchObject({ memberId, workspaceId })
+  expect(actualA.desired.revisionId).toBe(expectedDesired.revisionId)
+  expect(actualA.application).toMatchObject({ kind: 'applied', revisionId: v3.revisionId })
+  expect(actualA.fields.find(field => field.field === 'model')?.state).toBe('applied')
+  expect(actualB.key).toMatchObject({ memberId, workspaceId: beta.id })
+  expect(actualB.desired.revisionId).toBe(expectedDesired.revisionId)
+  expect(actualB.application).toMatchObject({ kind: 'pending', reason: 'no-live-execution', revisionId: v3.revisionId })
+  expect(actualB.fields).toHaveLength(0)
+
+  const pageReadings: Record<string, unknown>[] = []
+  const openEditor = async () => {
+    const row = page.locator('[data-agent-row]').filter({ hasText: 'profile-a' }).first()
+    await row.waitFor({ timeout: 20_000 })
+    await row.hover()
+    const menu = row.getByRole('button', { name: 'profile-a 的操作' })
+    await menu.click()
+    await page.getByRole('menuitem', { name: '编辑 Agent', exact: true }).click()
+    const editor = page.getByRole('dialog', { name: '编辑 Agent' })
+    const region = editor.locator('[data-team-profile-authoring]')
+    await expect.poll(() => region.getAttribute('data-member-profile')).toBe(memberId)
+    const desiredRow = region.locator('[data-desired-revision]')
+    await expect.poll(() => desiredRow.getAttribute('data-desired-revision')).toBe(expectedDesired.revisionId)
+    return { row, menu, editor, region, desiredRow }
+  }
+  const assertSurface = async (region: Locator, actual: AgentTeamProfileActual) => {
+    const surface = region.locator('[data-address="this"]')
+    await surface.waitFor({ timeout: 20_000 })
+    const axes = surface.locator('[data-axis]')
+    const states = await axes.evaluateAll(rows => rows.map(element => element.getAttribute('data-axis')))
+    expect(states).toStrictEqual(actual.fields.length === 0 ? ['unreported'] : actual.fields.map(field => field.state))
+    if (actual.fields.length === 0) {
+      expect(await surface.getByText('本地址尚未上报', { exact: true }).isVisible()).toBe(true)
+      expect(await surface.locator('[data-axis="applied"]').count()).toBe(0)
+      expect(await surface.getByText('本地址全部轴已生效', { exact: true }).count()).toBe(0)
+    } else {
+      const modelIndex = actual.fields.findIndex(field => field.field === 'model')
+      expect(modelIndex).toBeGreaterThanOrEqual(0)
+      expect(await axes.nth(modelIndex).textContent()).toBe('已生效')
+      expect(await surface.locator('[data-axis="unreported"]').count()).toBe(0)
+    }
+    return { surface, states }
+  }
+  const focusOf = async (menu: Locator): Promise<Record<string, unknown>> => {
+    const facts = await page.evaluate(() => {
+      const element = document.activeElement as HTMLElement | null
+      return { tag: element?.tagName ?? null, label: element?.getAttribute('aria-label') ?? null,
+        text: (element?.textContent ?? '').slice(0, 24), inRow: element?.closest('[data-agent-row]') !== null }
+    })
+    const onMenu = await menu.evaluate(node => document.activeElement === node).catch(() => false)
+    return { ...facts, onMenu }
+  }
+  const readEditor = async (name: string, label: string, actual: AgentTeamProfileActual): Promise<void> => {
+    await switchWorkspace(name)
+    await page.setViewportSize({ width: 1440, height: 960 })
+    await settleLayout(page)
+    const wide = await openEditor()
+    const wideSeen = await assertSurface(wide.region, actual)
+    await wideSeen.surface.scrollIntoViewIfNeeded()
+    const wideGeometry = await wide.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
+    expect(wideGeometry.scroll).toBeLessThanOrEqual(wideGeometry.client + 1)
+    await wide.region.screenshot({ path: join(UI05_SHOTS, `profile-state-131-${label}-1440.png`) })
+    const wideReading = { desired: await wide.desiredRow.getAttribute('data-desired-revision'),
+      address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states, geometry: wideGeometry }
+    const cancelWide = wide.editor.getByRole('button', { name: '取消', exact: true })
+    await cancelWide.focus()
+    expect(await cancelWide.evaluate(element => document.activeElement === element)).toBe(true)
+    await page.keyboard.press('Enter')
+    await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+    await wide.row.hover()
+    const wideFocus = await focusOf(wide.menu)
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.locator('[data-sidebar-collapsed="true"]').waitFor({ timeout: 20_000 })
+    await page.getByRole('button', { name: '打开侧边栏' }).click()
+    const narrow = await openEditor()
+    const narrowSeen = await assertSurface(narrow.region, actual)
+    await narrowSeen.surface.scrollIntoViewIfNeeded()
+    const narrowGeometry = await narrow.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
+    expect(narrowGeometry.scroll).toBeLessThanOrEqual(narrowGeometry.client + 1)
+    await narrow.region.screenshot({ path: join(UI05_SHOTS, `profile-state-131-${label}-390.png`) })
+    const narrowReading = { desired: await narrow.desiredRow.getAttribute('data-desired-revision'),
+      address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states, geometry: narrowGeometry }
+    await narrow.editor.getByRole('button', { name: '取消', exact: true }).click()
+    await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+    await page.setViewportSize({ width: 1440, height: 960 })
+    await settleLayout(page)
+    pageReadings.push({ label, workspace: name, wide: wideReading, narrow: narrowReading, closeFocus: wideFocus })
+  }
+  await readEditor(beta.title, 'b', actualB)
+  noBetaExecution()
+  await readEditor(sourceName, 'a', actualA)
+  noBetaExecution()
+  expect(await readDesired(memberId)).toStrictEqual(expectedDesired)
+  expect((await actualAt(workspaceId)).application).toStrictEqual(actualA.application)
+  expect((await actualAt(beta.id)).application).toStrictEqual(actualB.application)
+  expect(consoleWatch).toEqual({ warnings: [], pageErrors: [] })
+  console.log('131 readings', JSON.stringify({
+    addresses: { memberId, workspaceA: workspaceId, workspaceB: beta.id, nameA: sourceName, nameB: beta.title },
+    desiredA: await readDesired(memberId),
+    actualA, actualB,
+    fieldsA: actualA.fields.map(field => `${field.field}:${field.state}`),
+    pageReadings,
+    betaExecution: memberAt(beta.id)?.execution,
+    betaSessions: memberAt(beta.id)?.sessions,
+    betaBinding: ctx.agentTeam.executionBinding(memberId, beta.id) ?? null,
+    consoleWatch,
+  }))
+  for (const reading of pageReadings) {
+    expect((reading.closeFocus as { onMenu: boolean }).onMenu, `${String(reading.label)}: cancel returns focus to the row menu`).toBe(true)
+  }
 })
