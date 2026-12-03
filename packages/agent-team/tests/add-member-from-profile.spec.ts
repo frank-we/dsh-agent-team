@@ -366,6 +366,8 @@ it('C6: one-step creation and “create then select the same revision” apply t
   const [oneRead, twoRead] = readings
   expect(oneRead!.models.length, 'the one-step Member really ran a turn').toBeGreaterThan(0)
   expect(twoRead!.models.length, 'and so did the two-step Member').toBeGreaterThan(0)
+  expect(oneRead!.fields.length, 'the one-step address reports its fields').toBeGreaterThan(0)
+  expect(twoRead!.fields.length, 'and so does the two-step address').toBeGreaterThan(0)
   expect(oneRead!.fields, 'the two user actions apply the same effective fields').toStrictEqual(twoRead!.fields)
   expect(oneRead!.models, 'and their turns used the same model').toStrictEqual(twoRead!.models)
   expect(oneRead!.models.every(model => model === 'from-template'), 'which is the revision model').toBe(true)
