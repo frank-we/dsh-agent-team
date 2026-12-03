@@ -433,8 +433,14 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     setArchiving(false)
     if (!archivePending) intentId.current = undefined
   }
-  // The Host steers a live session, rebuilds an orphaned composition, or re-runs a failed activation.
-  const recover = async (): Promise<void> => {
+  // One remote, the row's own state naming it: resume and restart keep the operator wording they had, and a
+  // not-started address starts here under its own word — the recovery entry an errored not-started row keeps is the
+  // same call. The outcome is reported from the projection the refresh installs, one way for every action.
+  const recover = async (action: 'start' | 'restart' = 'restart'): Promise<void> => {
+    // Out here so the transport failure below speaks the clicked action's word, not the operator's.
+    const wording = action === 'start'
+      ? { still: 'startAgentStillUnavailable' as const, failed: 'startAgentFailed' as const }
+      : { still: 'restartStillUnavailable' as const, failed: 'restartFailed' as const }
     try {
       const result = await recoverMember({
         requestId: mintRequestId(),
@@ -444,15 +450,22 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
       })
       await onUpdated()
       if (!result.ok) {
-        setRowAlert(t('restartFailed', { message: result.error.message }))
+        setRowAlert(t(wording.failed, { message: result.error.message }))
         return
       }
       // The result confirms the request only: whether this address recovered is read from the projection the refresh
       // installed, never from the result's origin aggregate and never from the row's pre-recovery snapshot.
       const after = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
       const afterView = after === undefined ? undefined : memberExecutionView(after, workspaceId)
-      if (afterView !== undefined && afterView.availability === 'unavailable') {
-        setRowAlert(t('restartStillUnavailable', { diagnostic: diagnosticText(afterView) || t('statusUnavailable') }))
+      // A start refuses in three shapes — a source that never resolved (not-started), a composition that failed
+      // (unavailable under its own Binding), and a row missing from the refreshed roster. Only start reports the third;
+      // that branch is unobservable today (a dropped row unmounts the AgentRow and takes the alert's host with it), so
+      // the wording is an intent for a panel-level notice, not a user-visible promise. Restart keeps the silent clear.
+      const refused = action === 'start'
+        ? afterView === undefined || afterView.availability === 'unavailable' || afterView.availability === 'not-started'
+        : afterView !== undefined && afterView.availability === 'unavailable'
+      if (refused) {
+        setRowAlert(t(wording.still, { diagnostic: afterView === undefined ? t('statusUnavailable') : diagnosticText(afterView) || t('statusUnavailable') }))
         return
       }
       setRowAlert(undefined)
@@ -460,7 +473,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
       // re-selecting is a no-op when already bound and rebinds when stale.
       if (current === true && afterView?.openable === true && afterView.sessionId !== undefined) openMemberSession(afterView.sessionId)
     } catch (cause) {
-      setRowAlert(t('restartFailed', { message: cause instanceof Error ? cause.message : String(cause) }))
+      setRowAlert(t(wording.failed, { message: cause instanceof Error ? cause.message : String(cause) }))
     }
   }
   /**
@@ -544,12 +557,20 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
               ...((view.presence === 'error' || view.diagnostic?.class === 'notification-stopped')
                 ? [{ id: 'resume', label: t('resumeAgent'), icon: <IconPlayOutlineRegular /> }] : []),
               ...(view.availability === 'unavailable' && restartOffered(view) ? [{ id: 'restart', label: t('restartAgent'), icon: <IconRefreshOutlineRegular /> }] : []),
+              // An address that never started here has no Session to reopen and nothing to restart: it gets its own
+              // entry and its own word, because "restart" would claim a previous run this row never had. A not-started
+              // row that already carries a failure keeps the recovery entry it has — same remote, so one activation
+              // path, two names the row's own state picks between.
+              // The lifecycle conjunct cannot fail today — the projection reports a non-enabled Member as suspended,
+              // retired, or unavailable — and it stays only because it is the one clause that keeps this gate correct
+              // if that early return ever widens.
+              ...(view.availability === 'not-started' && view.presence === 'unavailable' && status.member.state === 'enabled' ? [{ id: 'start', label: t('startAgentHere'), icon: <IconPlayOutlineRegular /> }] : []),
               { id: 'archive', label: t(withdrawing ? 'withdrawAgent' : 'archiveAgent'), icon: <IconArchiveOutlineRegular size={16} />, danger: true },
             ]}
             onSelect={(id) => {
               if (id === 'edit') setEditing(true)
               else if (id === 'archive') openArchive()
-              else void recover()
+              else void recover(id === 'start' ? 'start' : 'restart')
             }}
             onOpenChange={setMenuOpen}
           />

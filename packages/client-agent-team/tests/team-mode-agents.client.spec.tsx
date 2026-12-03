@@ -358,6 +358,7 @@ describe('Team agent surfaces', () => {
     expect(within(healthyMenu).getByRole('menuitem', { name: '编辑 Agent' })).toBeTruthy()
     expect(within(healthyMenu).queryAllByRole('menuitem', { name: '恢复' })).toEqual([])
     expect(within(healthyMenu).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
+    expect(within(healthyMenu).queryAllByRole('menuitem', { name: '在此 Workspace 启动' })).toEqual([])
     // One menu at a time, so each read below belongs to a named Member instead of to whichever menu is still mounted.
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => { expect(within(document.body).queryAllByRole('menu')).toEqual([]) })
@@ -377,22 +378,123 @@ describe('Team agent surfaces', () => {
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:failed' }))
     })
-    // The unavailable Member gets the restart entry for a failed activation.
+    // The unavailable Member gets the restart entry for a failed activation, and an address that never started here
+    // gets its own word: never "restart", which claims a previous run that row never had. Both assertions ride one
+    // cell, so the entry cannot drift onto a row it does not describe.
     fireEvent.click(b.view.getByRole('button', { name: 'offline 的操作' }))
     const offlineMenu = await within(document.body).findByRole('menu')
     expect(within(offlineMenu).queryAllByRole('menuitem', { name: '重启' })).toHaveLength(1)
+    expect(within(offlineMenu).queryAllByRole('menuitem', { name: '在此 Workspace 启动' })).toEqual([])
     fireEvent.click(within(offlineMenu).getByRole('menuitem', { name: '重启' }))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:offline' }))
     })
-    // A restart that leaves the Member unavailable surfaces the diagnostic on the row.
-    const alert = await b.view.findByRole('alert')
-    expect(alert.textContent).toContain('重启已执行，成员仍不可用：preset missing')
-    // A transport rejection surfaces as the row alert too.
-    b.recoverMember.mockRejectedValueOnce(new Error('connection lost'))
+    // A not-started address is the shape a joined second Workspace reports, and it comes in two forms the shared
+    // fixture cannot express: A1 (no failure yet — the entry this card adds) and A2 (an activation already refused —
+    // the recovery entry that already exists). Views stay mutable so every refusal shape below comes from the same
+    // override; each row clears `sessions` (a row still carrying one would draw the session button and fake the
+    // openable premise) and keeps `workspaceIds` (the roster read filters on it).
+    type RowView = { availability: string, presence: string, diagnostic?: { class: string, detail: string } }
+    let freshView: RowView = { availability: 'not-started', presence: 'unavailable' }
+    let offlineView: RowView = { availability: 'unavailable', presence: 'unavailable', diagnostic: { class: 'preset-composition', detail: 'preset missing' } }
+    let offlineMissing = false
+    const attemptedView: RowView = { availability: 'not-started', presence: 'error', diagnostic: { class: 'activation', detail: 'activation is unavailable: no routable model' } }
+    const baseRoster = (await b.members({ workspaceId: 'w1' })).value
+    const freshBase = b.status('member:fresh', 'w1', 'fresh', 'unavailable') as (typeof baseRoster)[number]
+    const attemptedBase = b.status('member:attempted', 'w1', 'attempted', 'error', { class: 'activation', detail: 'activation is unavailable: no routable model' }) as (typeof baseRoster)[number]
+    const offlineBase = baseRoster.find(entry => entry.member.memberId === 'member:offline')!
+    const rowFrom = (base: (typeof baseRoster)[number], view: RowView) => ({
+      ...base,
+      sessions: [] as [],
+      availability: view.availability,
+      presence: view.presence,
+      execution: {
+        workspaceId: base.member.workspaceId,
+        started: view.availability !== 'not-started',
+        availability: view.availability,
+        presence: view.presence,
+        ...(view.diagnostic === undefined ? {} : { diagnostic: view.diagnostic }),
+      },
+    })
+    b.members.mockImplementation((async ({ workspaceId }: { workspaceId?: string }) => {
+      const rows = [
+        rowFrom(freshBase, freshView),
+        rowFrom(attemptedBase, attemptedView),
+        ...baseRoster.filter(entry => entry.member.memberId !== 'member:offline'),
+        ...(offlineMissing ? [] : [rowFrom(offlineBase, offlineView)]),
+      ]
+      return { ok: true as const, value: rows.filter(entry => workspaceId === undefined || entry.workspaceIds.includes(workspaceId)) }
+    }) as typeof b.members)
+    b.publishWorkspaceUpdate()
+    await b.view.findByText('fresh')
+    // The premise is asserted before the entry rides on it: A1 and A2 share `availability`, and only `presence`
+    // tells them apart.
+    expect({ availability: freshView.availability, presence: freshView.presence }).toEqual({ availability: 'not-started', presence: 'unavailable' })
+    // A1: the new entry under its own word, with neither operator word on the row.
+    fireEvent.click(b.view.getByRole('button', { name: 'fresh 的操作' }))
+    const freshMenu = await within(document.body).findByRole('menu')
+    expect(within(freshMenu).getByRole('menuitem', { name: '在此 Workspace 启动' })).toBeTruthy()
+    expect(within(freshMenu).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
+    expect(within(freshMenu).queryAllByRole('menuitem', { name: '恢复' })).toEqual([])
+    fireEvent.click(within(freshMenu).getByRole('menuitem', { name: '在此 Workspace 启动' }))
+    await waitFor(() => {
+      expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:fresh' }))
+    })
+    // 6a: the start's refusal names the start, in the not-started shape it just landed in.
+    await waitFor(() => { expect(b.view.getByText('启动已执行，该址仍不可用：不可用')).toBeTruthy() })
+    // A2: the recovery entry this row already had — the new entry must not ride on it.
+    fireEvent.click(b.view.getByRole('button', { name: 'attempted 的操作' }))
+    const attemptedMenu = await within(document.body).findByRole('menu')
+    expect(within(attemptedMenu).getByRole('menuitem', { name: '恢复' })).toBeTruthy()
+    expect(within(attemptedMenu).queryAllByRole('menuitem', { name: '在此 Workspace 启动' })).toEqual([])
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(within(document.body).queryAllByRole('menu')).toEqual([]) })
+    // 6b: the operator's word on a row that lands not-started says nothing. That is master's semantic, and it is the
+    // half a wide condition would break: an address that ran cannot return to not-started, so "restart ran, still
+    // unavailable" describes a failure that only exists if the start's extra shape leaks onto restart. 6a is the
+    // positive control — same landing shape, other word, and it speaks.
+    b.recoverMember.mockImplementationOnce(async () => {
+      offlineView = { availability: 'not-started', presence: 'unavailable' }
+      return { ok: true as const, value: { status: rowFrom(offlineBase, offlineView) } } as never
+    })
+    const readsBefore6b = b.members.mock.calls.length
     fireEvent.click(b.view.getByRole('button', { name: 'offline 的操作' }))
     fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
-    await waitFor(() => { expect(b.view.getByRole('alert').textContent).toContain('重启执行失败：connection lost') })
+    // The landing is asserted before the silence, so "no alert" cannot be a panel that never re-read: the row has to
+    // have become the not-started one (its menu carries the start word and no longer the operator's) first.
+    await waitFor(() => { expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore6b) })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    fireEvent.click(b.view.getByRole('button', { name: 'offline 的操作' }))
+    const offlineLanded = await within(document.body).findByRole('menu')
+    expect(within(offlineLanded).queryAllByRole('menuitem', { name: '在此 Workspace 启动' })).toHaveLength(1)
+    expect(within(offlineLanded).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
+    expect(b.view.queryByText('重启已执行，成员仍不可用：不可用')).toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(within(document.body).queryAllByRole('menu')).toEqual([]) })
+    // 6c: the other refusal shape — the address ends unavailable under its own Binding — reports the start wording
+    // too, so the wide leg cannot go quiet without a red. The row still reads not-started when the entry is clicked;
+    // the shape lands with the refresh that click triggers, which is the only order a real refusal can happen in.
+    b.recoverMember.mockImplementationOnce(async () => {
+      freshView = { availability: 'unavailable', presence: 'unavailable', diagnostic: { class: 'preset-composition', detail: 'preset missing' } }
+      return { ok: true as const, value: { status: rowFrom(freshBase, freshView) } } as never
+    })
+    fireEvent.click(b.view.getByRole('button', { name: 'fresh 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '在此 Workspace 启动' }))
+    await waitFor(() => { expect(b.view.getByText('启动已执行，该址仍不可用：preset missing')).toBeTruthy() })
+    // 6d: a transport rejection under the start word reports the start failure line, not the operator's. The row is
+    // put back to its unstarted shape first — the entry only exists there — and the panel re-reads it. That re-read
+    // does not clear 6c's notice (a row's alert is replaced by its next attempt, not by a fresh view), so the check
+    // that the old wording is gone rides *after* this attempt: it proves replacement instead of assuming a reset.
+    freshView = { availability: 'not-started', presence: 'unavailable' }
+    const readsBefore = b.members.mock.calls.length
+    b.publishWorkspaceUpdate()
+    await waitFor(() => { expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore) })
+    b.recoverMember.mockRejectedValueOnce(new Error('connection lost'))
+    fireEvent.click(b.view.getByRole('button', { name: 'fresh 的操作' }))
+    const retryEntry = await within(document.body).findByRole('menuitem', { name: '在此 Workspace 启动' })
+    fireEvent.click(retryEntry)
+    await waitFor(() => { expect(b.view.getByText('启动执行失败：connection lost')).toBeTruthy() })
+    expect(b.view.queryByText('启动已执行，该址仍不可用：preset missing')).toBeNull()
     await b.runtime.dispose()
   })
 

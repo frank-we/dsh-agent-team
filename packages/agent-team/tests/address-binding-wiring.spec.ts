@@ -66,17 +66,24 @@ async function joinedWorld(tag: string) {
 }
 
 /** How many Sessions this Member's activations minted; the wiring mints at most one per address. */
-function countCreates(harness: MemberBootResult, after?: () => void): { ids: SessionId[]; restore: () => void } {
-  const agents = harness.ctx.agents as unknown as { create: (options: { sessionId: SessionId }) => Promise<AgentHandle> }
-  const real = agents.create.bind(agents)
+function countCreates(harness: MemberBootResult, after?: () => void): { ids: SessionId[]; cwds: (string | undefined)[]; restore: () => void } {
+  const agents = harness.ctx.agents as unknown as { create: (options: { sessionId: SessionId; meta?: { cwd?: string } }) => Promise<AgentHandle> }
+  // Restore the original method rather than the bound copy: `bind` fixes the receiver, and putting a bound
+  // function back would leave that receiver behind for any later case sharing this process.
+  const original = agents.create
+  const real = original.bind(agents)
   const ids: SessionId[] = []
-  agents.create = async (options: { sessionId: SessionId }) => {
+  // The cwd each minted Session's stored header carries: a later attach validates it, so an empty header is
+  // the difference between "the Binding names a Session" and "that Session can be opened at this address".
+  const cwds: (string | undefined)[] = []
+  agents.create = async (options: { sessionId: SessionId; meta?: { cwd?: string } }) => {
     ids.push(options.sessionId)
+    cwds.push(options.meta?.cwd)
     const handle = await real(options)
     after?.()
     return handle
   }
-  return { ids, restore: () => { agents.create = real } }
+  return { ids, cwds, restore: () => { agents.create = original } }
 }
 
 describe('the joined address opens its own execution Binding', () => {
@@ -116,6 +123,12 @@ describe('the joined address opens its own execution Binding', () => {
     // This is what keeps "Binding first, session later" from passing: it opens that id again.
     expect(created.ids.length > 1 ? 'opened twice' : 'opened once',
       'the minted Session is opened once by the bootstrap and once by the activation, so it exists').toBe('opened twice')
+
+    // The header written at creation is what a later attach validates, so the minted Session has to carry this
+    // address's path from its first write: an empty header is a Session the address holds but cannot open.
+    expect(created.cwds.length === 0 ? ['none'] : [...new Set(created.cwds)],
+      'every Session opened here carries the joined address path in its stored header')
+      .toEqual([w.harness.workspaces.get(w.beta)!.path])
 
     // The origin address is untouched: same Binding, same live Agent.
     expect(w.ledger.executionBindingOf(w.memberId, w.harness.workspaceId), 'the origin Binding is byte-identical')

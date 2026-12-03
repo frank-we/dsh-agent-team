@@ -129,10 +129,12 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
     expect([...sources].sort()).toEqual(readdirSync('packages', { withFileTypes: true })
       .filter(entry => entry.isDirectory() && existsSync(join('packages', entry.name, 'src')))
       .map(entry => `packages/${entry.name}/src`).sort())
-    // Anchors measure line shape, not responsibility; the total answers how many. The bootstrap point mints a bare
-    // Session and disposes it, the activation point creates and mounts an Agent.
-    expect(grep('agents\\.create\\(\\{ sessionId \\}\\)', sources),
-      'the bootstrap point that mints a bare Session and disposes it').toBe(1)
+    // Anchors measure line shape, not responsibility; the total answers how many. The bootstrap point mints the
+    // Session at that address and stamps the header a later attach validates, the activation point creates and
+    // mounts an Agent. The bootstrap anchor carries that cwd because a bare header leaves the address unable to
+    // open the Session it bound.
+    expect(grep('agents\\.create\\(\\{ sessionId, meta: \\{ cwd:', sources),
+      'the bootstrap point that mints that address Session and stamps its cwd').toBe(1)
     expect(grep('^ *: await this\\.ctx\\.agents\\.create\\(\\{$', sources),
       'the activation point that creates and mounts an Agent').toBe(1)
     // A third point turns the total red; an anchor reds only when its own shape is duplicated or changed.

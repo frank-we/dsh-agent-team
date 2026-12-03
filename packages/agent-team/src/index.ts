@@ -1983,10 +1983,10 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Operator nudge for a Member that stopped making progress: steer a continuation prompt into its live session,
-   * rebuild it after an orphaned preset composition, or re-run activation when none is live.
-   * Runtime-only (no ledger operation); also cancels any pending automatic recovery episode.
-   * A non-enabled Member still holding a live handle is an interrupted suspend/archive/remove; recovery finishes that cleanup.
+   * Operator nudge for a Member that stopped making progress, at the Workspace the request names: steer a
+   * continuation prompt into that address's live session, rebuild it after an orphaned preset composition, or
+   * activate it, which creates a Binding when that address has none and keeps an existing one's identity. It also
+   * cancels a pending automatic recovery episode, and finishes the cleanup an interrupted suspend/archive/remove left.
    */
   @Remote('recoverMember')
   async recoverMember(request: AgentTeamRecoverMemberRequest): Promise<AgentTeamRecoverMemberResult> {
@@ -2451,7 +2451,7 @@ export default class AgentTeam extends TypertRemoteService {
     const member = ledger.getMember(memberId)
     if (member === undefined || member.state !== 'enabled') return
     const sessionId = this.newAddressSessionId()
-    const bootstrap = await this.ctx.agents.create({ sessionId })
+    const bootstrap = await this.ctx.agents.create({ sessionId, meta: { cwd: this.requireWorkspace(workspaceId).path } })
     await this.disposeWithWakeGuard(bootstrap)
     const created = await ledger.createExecutionBinding({
       requestId: `agent-team:address-binding:${JSON.stringify([memberId, workspaceId, sessionId])}` as AgentTeamRequestId,
@@ -2471,8 +2471,8 @@ export default class AgentTeam extends TypertRemoteService {
     const resolved = this.resolveActivationSource(memberId, address)
     if (resolved.kind !== 'ready') {
       this.ctx.logger.warn(`agent-team: ${this.memberScope(memberId)} cannot activate: ${resolved.detail}`)
-      // Unavailability is recorded before any activation published an entry, so this address comes from the durable row alone.
-      const unavailable = this.originExecutionKeyFor(memberId)
+      // Recorded under the address asked to activate: a row reads its own key, so an origin key would report this failure on the wrong row.
+      const unavailable = address ?? this.originExecutionKeyFor(memberId)
       if (unavailable !== undefined) this.diagnostics.set(unavailable, 'activation', { class: 'activation', detail: `activation is unavailable: ${resolved.detail}` })
       return
     }

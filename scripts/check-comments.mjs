@@ -500,11 +500,20 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 // row records the measured count, as every earlier raise here has. The zero-slack debt named above is
 // unchanged and still belongs to condensing `scripts/e2e/team-journey.e2e.ts`, not to this change.
 // Counting, traversal, exclusions and citation rules are unchanged.
+// 2026-12-03 (#299 second address start): one new `scripts/e2e/` scenario carries what its code cannot — that the
+// join is a pure ledger relation, so "the address became active" needs a premise read before the click or the click
+// proves nothing; that the row menu is hover-revealed, so the hover belongs to the gesture rather than the setup; and
+// that the address has a word of its own, because "restart" claims a run this row never had. It lives beside the
+// join-only scenario rather than inside it: one file cannot both document the gap and prove the repair. `scripts`
+// re-measures at 4470 — 4393 plus both files' comments — and the row records the measured count, as every earlier
+// raise here has. The zero-slack debt named above is unchanged and still belongs to condensing
+// `scripts/e2e/team-journey.e2e.ts`, not to this change.
+// Counting, traversal, exclusions and citation rules are unchanged.
 const COMMENT_BUDGETS = {
   'packages/agent-team/src': 6200,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4393,
+  'scripts': 4470,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
