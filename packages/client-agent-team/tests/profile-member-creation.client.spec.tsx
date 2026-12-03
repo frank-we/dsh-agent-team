@@ -232,6 +232,28 @@ describe('creating a Member from one shared Profile revision', () => {
     await b.runtime.dispose()
   })
 
+  it('N a reasoning model keeps both controls in manual mode, and Profile mode disables model and effort alike', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    seedSharedTemplate(b)
+    await openCreation(b)
+    await pick(b, '模型', 'DeepSeek Chat')
+    await pick(b, '推理强度', 'high')
+    await pick(b, '初始配置', '使用 Profile revision')
+    const model = b.view.getByRole('button', { name: '模型' }) as HTMLButtonElement
+    const effort = b.view.getByRole('button', { name: '推理强度' }) as HTMLButtonElement
+    expect(model.disabled).toBe(true)
+    expect(effort.disabled).toBe(true)
+    model.focus()
+    expect(document.activeElement).not.toBe(model)
+    effort.focus()
+    expect(document.activeElement).not.toBe(effort)
+    // Back on the manual source both controls answer again: the pair was disabled by the mode, not by the model.
+    await pick(b, '初始配置', '手工创建')
+    expect((b.view.getByRole('button', { name: '模型' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((b.view.getByRole('button', { name: '推理强度' }) as HTMLButtonElement).disabled).toBe(false)
+    await b.runtime.dispose()
+  })
+
   it('U5 the manual path keeps its own request, its route gate and its retry identity', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     await openCreation(b)
