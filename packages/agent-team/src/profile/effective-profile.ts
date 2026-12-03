@@ -104,7 +104,7 @@ const validateConfig = (config: Record<string, unknown>): 'invalid-config' | und
   return undefined
 }
 
-const freezeCopy = <T>(value: T): T => {
+export const freezeCopy = <T>(value: T): T => {
   if (typeof value !== 'object' || value === null) return value
   const copy = Array.isArray(value)
     ? value.map(entry => freezeCopy(entry))

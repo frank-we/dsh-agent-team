@@ -37,6 +37,7 @@ import type {
 import type { AgentTeamWorkspaceExecutionBinding } from "./binding.ts"
 import type {
   AgentTeamAgentProfile,
+  AgentTeamInitialProfile,
   AgentTeamMemberDesiredProfile,
   AgentTeamProfileRevision,
 } from "./profile.ts"
@@ -104,6 +105,7 @@ export interface AgentTeamMemberAddedOperation extends AgentTeamOperationBase {
     readonly member: StoredAgentTeamMember
     readonly projectRefs: readonly AgentTeamProjectRef[]
     readonly fork?: { readonly sourceSessionId: SessionId; readonly throughSeq: number }
+    readonly initialProfile?: AgentTeamInitialProfile
   }
 }
 

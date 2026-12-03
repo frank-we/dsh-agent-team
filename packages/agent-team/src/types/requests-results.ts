@@ -255,6 +255,23 @@ export interface AgentTeamAddMemberResult extends AgentTeamMemberResult {
   readonly inheritedPrefix?: AgentTeamInheritedPrefix
 }
 
+export interface AgentTeamAddMemberFromProfileRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  readonly handle: string
+  readonly description: string
+  readonly projectRefs: readonly AgentTeamProjectRef[]
+  readonly profileRevisionId: AgentTeamProfileRevisionId
+}
+
+export type AgentTeamAddMemberFromProfileRejection =
+  | 'unauthorized' | 'host-not-ready' | 'invalid-request'
+  | 'revision-unavailable' | 'preset-unavailable'
+
+export type AgentTeamAddMemberFromProfileResult =
+  | { readonly kind: 'accepted'; readonly value: AgentTeamAddMemberResult }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamAddMemberFromProfileRejection }
+
 /** Why the derived Session echo of an accepted model target is known to have failed. The target stays saved; the echo rebuilds from durable facts. */
 export type AgentTeamMemberModelEchoFailure =
   /** The live Session refused or missed the echo write, so its effective selection does not reflect the accepted target. */

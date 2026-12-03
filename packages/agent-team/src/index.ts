@@ -104,7 +104,7 @@ export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './s
 import { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 import { CONTEXT_CONTINUITY_PROJECTION_KEY, carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY } from './context-projection.ts'
-import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor, modelTargetOperationOf } from './ledger.ts'
+import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, AgentTeamProfileRevisionUnavailableError, agentTeamHostActor, agentTeamHumanActor, modelTargetOperationOf } from './ledger.ts'
 import { ProjectLatestThreads } from './project-latest-threads.ts'
 import type { AgentTeamLedgerResult } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
@@ -130,6 +130,10 @@ export { ordinaryNoticeSummary } from './execution-notifications.ts'
 import { foldNotificationRecovery, noticeBindingOf, type PersistedNotice, type RecoveryFold } from './notification-recovery.ts'
 import { MemberIdleTracker } from './member-idle.ts'
 import type {
+  AgentTeamAddMemberFromProfileRequest,
+  AgentTeamAgentProfileConfig,
+  AgentTeamMemberCapabilities,
+  AgentTeamAddMemberFromProfileResult,
   AgentTeamAddMemberRequest,
   AgentTeamCheckpointSpawnRequest,
   AgentTeamAddMemberResult,
@@ -496,6 +500,16 @@ function modelSelectionOf(request: unknown): { readonly provider: string; readon
     model: candidate.model,
     ...(typeof candidate.reasoningEffort === 'string' ? { reasoningEffort: candidate.reasoningEffort as ReasoningEffortId } : {}),
   }
+}
+
+const projectedCapabilityAxis = (axis: AgentTeamAgentProfileConfig['tools']): { readonly allow?: readonly string[] } | undefined =>
+  axis.kind === 'limited' ? { allow: [...axis.allow] } : undefined
+
+const capabilitiesFromConfig = (config: AgentTeamAgentProfileConfig): AgentTeamMemberCapabilities | undefined => {
+  const tools = projectedCapabilityAxis(config.tools)
+  const skills = projectedCapabilityAxis(config.skills)
+  if (tools === undefined && skills === undefined) return undefined
+  return { ...(tools === undefined ? {} : { tools }), ...(skills === undefined ? {} : { skills }) }
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -1804,6 +1818,41 @@ export default class AgentTeam extends TypertRemoteService {
     return this.enqueueAddition(request.requestId, () => this.createMember(request))
   }
 
+  @Remote('addMemberFromProfile')
+  async addMemberFromProfile(request: AgentTeamAddMemberFromProfileRequest): Promise<AgentTeamAddMemberFromProfileResult> {
+    if (!this.isToolSelectionHuman()) return { kind: 'rejected', reason: 'unauthorized' }
+    if (!this.accepting || this.ledger === undefined) return { kind: 'rejected', reason: 'host-not-ready' }
+    if (request.handle.trim() === '') return { kind: 'rejected', reason: 'invalid-request' }
+    const source = this.requireLedger().profileRevisionOf(request.profileRevisionId)
+    if (source === undefined) return { kind: 'rejected', reason: 'revision-unavailable' }
+    if (source.profileId.startsWith('profile:member:')) return { kind: 'rejected', reason: 'revision-unavailable' }
+    if (!await this.presetAvailable(source.config.preset)) return { kind: 'rejected', reason: 'preset-unavailable' }
+    try {
+      const value = await this.enqueueAddition(request.requestId, () => this.createMemberFromProfile(request, source))
+      return { kind: 'accepted', value }
+    } catch (error) {
+      if (error instanceof AgentTeamProfileRevisionUnavailableError) return { kind: 'rejected', reason: 'revision-unavailable' }
+      throw error
+    }
+  }
+
+  private async createMemberFromProfile(request: AgentTeamAddMemberFromProfileRequest,
+    source: { readonly config: AgentTeamAgentProfileConfig }): Promise<AgentTeamAddMemberResult> {
+    const config = source.config
+    const model = config.model.kind === 'pinned'
+      ? { provider: config.model.provider, model: config.model.model,
+          ...(config.model.reasoningEffort === undefined ? {} : { reasoningEffort: config.model.reasoningEffort as ReasoningEffortId }) }
+      : undefined
+    const capabilities = capabilitiesFromConfig(config)
+    const derived: AgentTeamAddMemberRequest = {
+      requestId: request.requestId, workspaceId: request.workspaceId, handle: request.handle,
+      description: request.description, projectRefs: request.projectRefs, presetId: config.preset,
+      ...(model === undefined ? {} : { model }),
+      ...(capabilities === undefined ? {} : { capabilities }),
+    }
+    return this.createMember(derived, undefined, { sourceRevisionId: request.profileRevisionId })
+  }
+
   /**
    * The second way a Member is born: from a recorded Checkpoint and the manifest of what it actually received, with no
    * inherited transcript. It shares the one creation path with `addMember` — same `agents.create` call, same `setup` —
@@ -1824,7 +1873,7 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  private async createMember(request: AgentTeamAddMemberRequest, spawn?: AgentTeamInclusionManifest): Promise<AgentTeamAddMemberResult> {
+  private async createMember(request: AgentTeamAddMemberRequest, spawn?: AgentTeamInclusionManifest, initialProfile?: { readonly sourceRevisionId: AgentTeamProfileRevisionId }): Promise<AgentTeamAddMemberResult> {
     return (async () => {
       const workspace = this.requireWorkspace(request.workspaceId)
       await this.assertModelRoute(request.model)
@@ -1856,7 +1905,7 @@ export default class AgentTeam extends TypertRemoteService {
       // baseline creates nothing (the ledger refuses the whole operation), and
       // a complete one mints the identity-proven grants at version 1.
       const baseline = await this.resolveCreationBaseline(member)
-      const result = await ledger.addMember({ ...request, actor: agentTeamHumanActor(), member, sessionId: creationSessionId, baseline: baseline.resolution })
+      const result = await ledger.addMember({ ...request, actor: agentTeamHumanActor(), member, sessionId: creationSessionId, baseline: baseline.resolution, ...(initialProfile === undefined ? {} : { initialProfile }) })
       if (result.committed) {
         this.emitCommitted(result.value.receipt)
         this.optionalTools.adoptBaselineFacts(member.memberId, baseline.facts)

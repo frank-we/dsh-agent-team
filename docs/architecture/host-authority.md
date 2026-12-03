@@ -234,7 +234,10 @@ Runtime credentials bind an exact global definition in this Host instance. Repla
 
 The Host row publishes one service, `ctx.agentTeam`, consumed in two distinct ways with different stability promises. There is no CLI, no `bin`, and no loopback HTTP entry: the Web Client is the only Human control surface, and every change reaches the Host through the typed Remote.
 
-- **Remote methods** (the `@Remote`-decorated ones, e.g. `members`, `view`, `addMember`, `updateMember`, `sendMessage`, `readThread`, `inbox`, `humanProfile`) are the Client contract. They are typed through Typert artefacts generated from the declarations, so the Client, the model-facing tools, and any other consumer compile against the same shape; changing one is a contract change.
+- **Remote methods** (the `@Remote`-decorated ones, e.g. `members`, `view`, `addMember`, `addMemberFromProfile`, `updateMember`, `sendMessage`, `readThread`, `inbox`, `humanProfile`) are the Client contract.
+
+The creation entries differ in one fact: `addMember` and `checkpointSpawn` take explicit fields; `addMemberFromProfile` takes one shared Profile revision and appends a single `team/member-added` operation carrying the Member, a personal Profile revision copy it owns, and its Desired. A missing or personal source is refused with `revision-unavailable` before any write.
+ They are typed through Typert artefacts generated from the declarations, so the Client, the model-facing tools, and any other consumer compile against the same shape; changing one is a contract change.
 - **Host-only service methods** (e.g. `memberForAgent`, `membersForClient`, `status`, and the activation/lifecycle internals) exist for in-process Host callers — the preset row, commit listeners, and startup derivation. They carry no compatibility promise and may move between releases.
 
 Only the Remote set is a contract. Everything else on `ctx.agentTeam` is internal and may change shape without a migration note.

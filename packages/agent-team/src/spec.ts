@@ -680,6 +680,11 @@ const profileAdoptionSchema = z.object({
   profile: agentProfileSchema,
   revision: profileRevisionSchema,
 }).strict()
+const initialProfileSchema = z.object({
+  profile: agentProfileSchema,
+  revision: profileRevisionSchema,
+  desired: desiredProfileSchema,
+}).strict()
 const desiredProfileProjectionSchema = z.object({
   model: z.union([modelSelectionSchema, z.null()]),
   capabilities: memberCapabilitiesSchema.optional(),
@@ -815,6 +820,7 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
       member: memberSchema,
       projectRefs: z.array(projectRefSchema),
       fork: z.object({ sourceSessionId: sessionIdSchema, throughSeq: z.number().int().nonnegative() }).strict().optional(),
+      initialProfile: initialProfileSchema.optional(),
     }).strict(),
   }).strict(),
   z.object({

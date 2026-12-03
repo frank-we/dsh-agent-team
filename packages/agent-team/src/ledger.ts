@@ -265,7 +265,7 @@ import type {
   AgentTeamCheckpointSource, AgentTeamRejectionFinding, AgentTeamInclusionManifest, AgentTeamInclusionEntry,
 } from './types/task-context.ts'
 import type {
-  AgentTeamAgentProfile, AgentTeamAgentProfileConfig, AgentTeamMemberDesiredProfile,
+  AgentTeamAgentProfile, AgentTeamAgentProfileConfig, AgentTeamInitialProfile, AgentTeamMemberDesiredProfile,
   AgentTeamProfileId, AgentTeamProfileOrigin, AgentTeamProfileRevision, AgentTeamProfileRevisionId,
   AgentTeamSetMemberDesiredProfileRequest, AgentTeamSetMemberDesiredProfileResult,
   AgentTeamSubmitAgentProfileRequest, AgentTeamSubmitAgentProfileResult,
@@ -273,6 +273,7 @@ import type {
 } from './types/profile.ts'
 import { applyDiff, normalizeConfig } from './profile/agent-profile-config.ts'
 import { synthesizeProfile } from './profile/profile-synthesis.ts'
+import { freezeCopy } from './profile/effective-profile.ts'
 import { executionTransitionFrom, originBootstrapIntentFrom } from './binding/execution-history-reads.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { resolveBodyMentions } from './mentions.ts'
@@ -346,6 +347,7 @@ export interface AgentTeamAuthorizedAddMemberRequest extends AgentTeamAddMemberR
    * plus an empty legacy set in this same operation, and `refused` creates nothing.
    */
   readonly baseline?: AgentTeamBaselineResolution
+  readonly initialProfile?: { readonly sourceRevisionId: AgentTeamProfileRevisionId }
 }
 
 export interface AgentTeamAuthorizedSetMemberStateRequest extends AgentTeamSetMemberStateRequest {
@@ -1015,6 +1017,14 @@ export class AgentTeamToolCapabilityWriteRefusedError extends Error {
   }
 }
 
+export class AgentTeamProfileRevisionUnavailableError extends Error {
+  readonly reason = 'revision-unavailable' as const
+  constructor() {
+    super("initial Profile revision is unavailable: it must exist and must not be another Member's personal revision")
+    this.name = 'AgentTeamProfileRevisionUnavailableError'
+  }
+}
+
 /** Host-authorized adoption; both halves are resolved by the Host before the ledger queue sees them. */
 export interface AgentTeamAuthorizedToolAdoptionRequest extends AgentTeamMemberToolAdoption {
   readonly actor: AgentTeamHumanActor
@@ -1403,14 +1413,34 @@ export class AgentTeamLedger {
         ...freezeCapabilities(request.member.capabilities),
         ...(createdSelection === undefined ? {} : { toolSelection: createdSelection }),
       }, request.sessionId)
+      const initialProfile = this.initialProfileFor(request, member.memberId)
       const operation: AgentTeamMemberAddedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/member-added',
-        data: Object.freeze({ member, projectRefs, ...(request.fork === undefined ? {} : { fork: Object.freeze({ ...request.fork }) }) }),
+        data: Object.freeze({
+          member, projectRefs,
+          ...(request.fork === undefined ? {} : { fork: Object.freeze({ ...request.fork }) }),
+          ...(initialProfile === undefined ? {} : { initialProfile }),
+        }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
       return this.committed(this.memberResult(operation))
     })
+  }
+
+  private initialProfileFor(request: AgentTeamAuthorizedAddMemberRequest, memberId: AgentTeamMemberId): AgentTeamInitialProfile | undefined {
+    const sourceRevisionId = request.initialProfile?.sourceRevisionId
+    if (sourceRevisionId === undefined) return undefined
+    const source = this.state.agentProfileRevisions.get(sourceRevisionId)
+    if (source === undefined) throw new AgentTeamProfileRevisionUnavailableError()
+    const profileId = `profile:${memberId}` as AgentTeamProfileId
+    if (source.profileId.startsWith('profile:member:')) throw new AgentTeamProfileRevisionUnavailableError()
+    const revision = this.mintProfileRevision(profileId, 1, source.name, freezeCopy(source.config), {
+      kind: 'member-local', memberId, sourceRevisionId, diff: {},
+    })
+    const profile = this.mintProfileHead(revision, undefined)
+    const desired = this.mintDesired(memberId, revision.revisionId, undefined)
+    return Object.freeze({ profile, revision, desired })
   }
 
   /** Human edit of one Member's mutable facts; identity, preset, and lifecycle state are preserved. */
@@ -5350,12 +5380,28 @@ export class AgentTeamLedger {
     }
     if (operation.kind === 'team/member-added') {
       assertHuman()
-      const { member, projectRefs } = operation.data
+      const { member, projectRefs, initialProfile } = operation.data
       const creation = member.toolSelection
       if (projection.members.has(member.memberId) || new Set(projectRefs).size !== projectRefs.length
         || (creation !== undefined && (creation.authority !== 'unified' || creation.version !== 1
           || creation.legacyGrants.length !== 0
           || creation.grants.some(grant => grant.sourceIdentity.kind !== 'baseline')))) throw new Error('invalid Member creation')
+      if (initialProfile !== undefined) {
+        const personalProfileId = `profile:${member.memberId}`
+        const { profile, revision, desired } = initialProfile
+        if (profile.profileId !== personalProfileId || revision.profileId !== personalProfileId
+          || profile.headRevisionId !== revision.revisionId || profile.headVersion !== 1 || profile.name !== revision.name
+          || revision.version !== 1 || desired.version !== 1
+          || desired.memberId !== member.memberId || desired.revisionId !== revision.revisionId
+          || revision.origin.kind !== 'member-local' || revision.origin.memberId !== member.memberId
+          || Object.keys(revision.origin.diff).length !== 0
+          || projection.agentProfiles.has(profile.profileId)
+          || projection.agentProfileRevisions.has(revision.revisionId)
+          || projection.desiredProfiles.has(desired.memberId)) throw new Error('invalid initial Member Profile')
+        const source = projection.agentProfileRevisions.get(revision.origin.sourceRevisionId)
+        if (source === undefined || source.profileId.startsWith('profile:member:')
+          || !isDeepStrictEqual(revision.config, source.config)) throw new Error('invalid initial Member Profile source')
+      }
       this.addRef(refs, member.memberId)
       for (const projectRef of projectRefs) {
         const project = projection.projects.get(projectRef)
@@ -6672,6 +6718,12 @@ export class AgentTeamLedger {
       // stays the default Workspace the Session roots in, immutable after add.
       target.participations.set(operation.data.member.memberId, new Set([operation.data.member.workspaceId]))
       for (const projectRef of operation.data.projectRefs) this.addMembership(target, projectRef, operation.data.member.memberId)
+      const initialProfile = operation.data.initialProfile
+      if (initialProfile !== undefined) {
+        target.agentProfiles.set(initialProfile.profile.profileId, initialProfile.profile)
+        target.agentProfileRevisions.set(initialProfile.revision.revisionId, initialProfile.revision)
+        target.desiredProfiles.set(initialProfile.desired.memberId, initialProfile.desired)
+      }
       return
     }
     if (operation.kind === 'team/member-suspended' || operation.kind === 'team/member-resumed') {
@@ -9184,6 +9236,8 @@ export class AgentTeamLedger {
       || operation.data.member.description !== request.description.trim() || operation.data.member.presetId !== request.presetId.trim()
       || !isDeepStrictEqual(operation.data.member.model ?? undefined, request.member.model ?? undefined)
       || !isDeepStrictEqual(operation.data.member.capabilities ?? undefined, request.member.capabilities ?? undefined)
+      || !isDeepStrictEqual(operation.data.initialProfile?.revision.origin.kind === 'member-local'
+        ? operation.data.initialProfile.revision.origin.sourceRevisionId : undefined, request.initialProfile?.sourceRevisionId)
       || !isDeepStrictEqual(operation.data.fork ?? undefined, request.fork ?? undefined)
       || !this.sameList(operation.data.projectRefs, this.normalizeUnique(request.projectRefs, 'initial Member Projects'))) this.throwRequestCollision(request.requestId)
   }

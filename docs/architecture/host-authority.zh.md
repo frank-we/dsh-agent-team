@@ -221,7 +221,10 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 
 Host row 只发布一个服务 `ctx.agentTeam`，它被两类消费方以不同方式使用，稳定性承诺也不同。没有 CLI、没有 `bin`、也没有 loopback HTTP 入口。Web Client 是唯一的人类控制面，所有变更都经 typed Remote 下发到 Host。
 
-- **Remote 方法**（带 `@Remote` 装饰的，如 `members`、`view`、`addMember`、`updateMember`、`sendMessage`、`readThread`、`inbox`、`humanProfile`）是 Client 契约。它们由声明生成 Typert 产物来定型，所以 Client、模型侧工具和其他消费方编译期对齐同一形状；改动其中任何一个都属契约变更。
+- **Remote 方法**（带 `@Remote` 装饰的，如 `members`、`view`、`addMember`、`addMemberFromProfile`、`updateMember`、`sendMessage`、`readThread`、`inbox`、`humanProfile`）是 Client 契约。
+
+三个创建入口的差别只有一处事实：`addMember` 与 `checkpointSpawn` 按显式字段创建，`addMemberFromProfile` 选定一条共享 Profile revision。后者追加单条 `team/member-added` operation，同时携带 Member、属于它的个人 Profile revision 拷贝与其 Desired，并在源不存在或是个人 revision 时以 `revision-unavailable` 拒绝、什么都不写。
+它们由声明生成 Typert 产物来定型，所以 Client、模型侧工具和其他消费方编译期对齐同一形状；改动其中任何一个都属契约变更。
 - **仅 Host 侧的服务方法**（如 `memberForAgent`、`membersForClient`、`status`，以及激活/生命周期内部实现）供进程内 Host 调用方使用——preset 行、commit listener、启动期的派生逻辑。它们没有兼容承诺，可能随版本调整。
 
 只有 Remote 那一组是契约。`ctx.agentTeam` 上其余部分都是内部实现，改动形状时不会附迁移说明。

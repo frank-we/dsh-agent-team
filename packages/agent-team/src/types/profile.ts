@@ -125,6 +125,12 @@ export interface AgentTeamMemberDesiredProfile {
   readonly updatedAt: string
 }
 
+export interface AgentTeamInitialProfile {
+  readonly profile: AgentTeamAgentProfile
+  readonly revision: AgentTeamProfileRevision
+  readonly desired: AgentTeamMemberDesiredProfile
+}
+
 export interface AgentTeamSubmitAgentProfileRequest {
   readonly requestId: AgentTeamRequestId
     readonly profileId?: AgentTeamProfileId

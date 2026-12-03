@@ -1,0 +1,405 @@
+/**
+ * Task 125: one creation request that selects an existing shared Profile revision
+ * lands the Member, its personal Profile revision copy and its Desired in the same
+ * `member-added` operation, then the existing activation starts the first address.
+ *
+ * Every cell reaches the shipped entries through the real owner gateway (Typert
+ * plugins plus an authenticated `owner` browser Peer), which is how the Client
+ * calls them; a direct `ctx.agentTeam` call carries no invocation peer.
+ *
+ * Cells, one predicate each:
+ *   C1      two Members created from one shared revision each own a personal copy;
+ *           the copy is deep-equal to the source, keeps the source revision as its
+ *           provenance and its Desired points at itself, all in one operation.
+ *   C1a/C1b limited maps to the allow-list and unrestricted is omitted — both axes,
+ *           both directions; a reversed mapping would still satisfy "from revision".
+ *   C2      a later revision on the source Profile moves neither Member.
+ *   C3/C4   a missing revision, or another Member's personal revision, is refused
+ *           through the business union and the ledger gains nothing.
+ *   C5      creation without a revision still writes no Profile, and the read back
+ *           stays on legacy synthesis.
+ *   C7      repeating the same request returns the committed Member and writes no
+ *           second operation.
+ *
+ * Not proved here: that the Client form offers the choice (task 126), and the
+ * per-field executor status for axes that stay `not-enforced/failed`.
+ */
+import { afterEach, expect, it } from 'vitest'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { Peer } from '@deepseek-ai/dsh-client-connection'
+import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
+import TypertGateway from '@deepseek-ai/dsh-api-gateway'
+import { AgentTeamLedger, AgentTeamProfileRevisionUnavailableError, agentTeamHumanActor } from '../src/ledger.ts'
+import { storedMember } from '../src/types/entities.ts'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { AgentTeamOperationId } from '../src/types.ts'
+import type {
+  AgentTeamAddMemberFromProfileRequest,
+  AgentTeamAddMemberFromProfileResult,
+  AgentTeamAddMemberResult,
+  AgentTeamProfileRevisionId,
+  AgentTeamSubmitAgentProfileResult,
+} from '../src/types.ts'
+import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-boot.ts'
+import type { MemberBootResult } from './helpers/member-boot.ts'
+
+const boots: MemberBootResult[] = []
+afterEach(async () => {
+  for (const harness of boots.splice(0).reverse()) await harness.dispose()
+})
+
+const unset = { kind: 'unset' } as const
+
+const templateConfig = (tools: readonly string[] | undefined, skills: readonly string[] | undefined) => ({
+  persona: '',
+  preset: 'team-member',
+  model: { provider: 'mock', model: 'from-template' },
+  ...(tools === undefined ? {} : { tools }),
+  ...(skills === undefined ? {} : { skills }),
+  permissions: { shell: unset, fileWrite: unset, network: unset },
+  delegation: unset,
+  concurrency: { maxParallelAttempts: unset },
+  budget: { maxTokensPerAttempt: unset, maxAttemptsPerTask: unset },
+  memoryPolicy: { autoPublish: unset, requireConfirmation: unset },
+})
+
+async function boot() {
+  const adapter = new ScriptedAdapter()
+  for (let index = 0; index < 24; index += 1) adapter.enqueue(textResponse('noted'))
+  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+  boots.push(harness)
+  await harness.ctx.plugin(TypertRegistry)
+  await harness.ctx.plugin(RemoteAccess)
+  await harness.ctx.plugin(TypertGateway)
+  const peer = new Peer(harness.ctx.root, { principal: { kind: 'owner' } })
+  harness.ctx.provide('connection', { browserPeer: peer } as never)
+  const invoke = <T>(method: string, request: unknown): Promise<T> =>
+    harness.ctx.typertGateway.invoke({ peer, namespace: 'agentTeam', method, args: { request } }) as Promise<T>
+  const team = harness.ctx.agentTeam
+  const ledger = team['ledger'] as AgentTeamLedger
+  const template = async (config: ReturnType<typeof templateConfig>) =>
+    invoke<AgentTeamSubmitAgentProfileResult>('submitAgentProfile', {
+      requestId: requestId(`template-${Math.random()}`), expectedVersion: 0, name: 'Template', config,
+    })
+  const add = (request: AgentTeamAddMemberFromProfileRequest) =>
+    invoke<AgentTeamAddMemberFromProfileResult>('addMemberFromProfile', request)
+  const request = (handle: string, revisionId: AgentTeamProfileRevisionId): AgentTeamAddMemberFromProfileRequest => ({
+    requestId: requestId(handle), workspaceId: harness.workspaceId, handle, description: '',
+    projectRefs: [], profileRevisionId: revisionId,
+  })
+  return { adapter, harness, team, ledger, invoke, template, add, request }
+}
+
+it('C1: one shared revision creates two Members that each own a personal copy, origins and Desired', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task'], undefined))
+  expect(authored.kind, 'the shared template was created').toBe('accepted')
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+
+  const first = await w.add(w.request('first', authored.revision.revisionId))
+  const second = await w.add(w.request('second', authored.revision.revisionId))
+  expect(first.kind, 'the first creation was accepted').toBe('accepted')
+  expect(second.kind, 'the second creation was accepted').toBe('accepted')
+  if (first.kind !== 'accepted' || second.kind !== 'accepted') throw new Error('creation refused')
+
+  const personal = []
+  for (const result of [first, second]) {
+    const memberId = result.value.status.member.memberId
+    const desired = w.ledger.desiredProfileOf(memberId)
+    expect(desired, 'the Member has a Desired').toBeDefined()
+    const revision = w.ledger.profileRevisionOf(desired!.revisionId)
+    expect(revision, 'and its Desired names a stored revision').toBeDefined()
+    expect(revision!.profileId, 'the revision is the Member’s own personal copy').toBe(`profile:${memberId}`)
+    expect(revision!.config, 'the copy carries the source configuration field for field').toStrictEqual(authored.revision.config)
+    expect(revision!.origin, 'and names the source revision as its provenance').toStrictEqual({
+      kind: 'member-local', memberId, sourceRevisionId: authored.revision.revisionId, diff: {},
+    })
+    expect(revision!.version, 'the personal revision starts at version one').toBe(1)
+    expect(desired!.version, 'and so does the Desired').toBe(1)
+    expect(result.value.status.member.presetId, 'the Member takes its preset from the revision').toBe('team-member')
+    expect(result.value.status.member.model, 'and its model').toStrictEqual({ provider: 'mock', model: 'from-template' })
+    const operation = w.ledger.getOperation(result.value.receipt.operationId)
+    expect(operation?.kind, 'the creation is one member-added operation').toBe('team/member-added')
+    if (operation?.kind !== 'team/member-added') throw new Error('creation operation missing')
+    expect(operation.data.initialProfile?.desired, 'and it carries the same Desired in the same operation').toStrictEqual(desired)
+    personal.push(revision!.revisionId)
+  }
+  expect(personal[0] === personal[1], 'the two personal revisions are different objects').toBe(false)
+
+  const firstId = first.value.status.member.memberId
+  const binding = w.ledger.executionBindingOf(firstId, w.harness.workspaceId)
+  expect(binding, 'creation started the first execution address').toBeDefined()
+  const agent = w.harness.ctx.agents.get(binding!.currentSessionId)
+  expect(agent, 'and its Agent is live').toBeDefined()
+  if (agent !== undefined && agent.status !== 'idle') await agent.whenIdle()
+  await w.team.drainRouteWriters()
+  const start = w.adapter.requests.length
+  w.adapter.enqueue(textResponse('from configured Member'))
+  agent!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work' }] }))
+  await agent!.whenIdle()
+  await w.team.drainRouteWriters()
+  const sent = w.adapter.requests.slice(start)
+  expect(sent.length, 'the Member really ran a turn').toBeGreaterThan(0)
+  expect(sent.every(request => request.model === 'from-template'), 'and every request used the revision model').toBe(true)
+  expect(w.team.memberProfileActualForClient({ memberId: firstId, workspaceId: w.harness.workspaceId }).application.kind,
+    'the address reports the profile applied').toBe('applied')
+})
+
+it('C1a/C1b: limited maps to the allow-list and unrestricted is omitted, on both axes', async () => {
+  const w = await boot()
+  const limited = await w.template(templateConfig(['team_task', 'working_directory'], ['plain-skill']))
+  if (limited.kind !== 'accepted') throw new Error('template was not created')
+  const made = await w.add(w.request('mapped', limited.revision.revisionId))
+  if (made.kind !== 'accepted') throw new Error('creation refused')
+
+  const member = made.value.status.member
+  expect(member.capabilities?.tools?.allow, 'limited tools become the allow-list').toStrictEqual(['team_task', 'working_directory'])
+  expect(member.capabilities?.skills?.allow, 'limited skills become the allow-list').toStrictEqual(['plain-skill'])
+
+  const open = await w.template(templateConfig(undefined, undefined))
+  if (open.kind !== 'accepted') throw new Error('template was not created')
+  const unrestricted = await w.add(w.request('unrestricted', open.revision.revisionId))
+  if (unrestricted.kind !== 'accepted') throw new Error('creation refused')
+  const wild = unrestricted.value.status.member
+  expect(wild.capabilities?.tools, 'unrestricted tools leave the axis absent, not empty').toBeUndefined()
+  expect(wild.capabilities?.skills, 'and so do unrestricted skills').toBeUndefined()
+})
+
+it('C1-honest: a configured axis the address cannot install stays an honest failure', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task', 'not-visible-tool'], undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const made = await w.add(w.request('honest', authored.revision.revisionId))
+  if (made.kind !== 'accepted') throw new Error('creation refused')
+  const memberId = made.value.status.member.memberId
+  const binding = w.ledger.executionBindingOf(memberId, w.harness.workspaceId)!
+  const agent = w.harness.ctx.agents.get(binding.currentSessionId)
+  if (agent !== undefined && agent.status !== 'idle') await agent.whenIdle()
+  await w.team.drainRouteWriters()
+  w.adapter.enqueue(textResponse('noted'))
+  agent!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work' }] }))
+  await agent!.whenIdle()
+  await w.team.drainRouteWriters()
+  const actual = w.team.memberProfileActualForClient({ memberId, workspaceId: w.harness.workspaceId })
+  expect(actual.application.kind, 'the address does not claim an axis it cannot install').toBe('failed')
+  expect(JSON.stringify(actual.fields.find(field => field.field === 'tools')),
+    'and names the tool it could not install').toContain('not-visible-tool')
+})
+
+it('C2: a later revision on the source Profile moves neither existing Member', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task'], undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const made = await w.add(w.request('pinned', authored.revision.revisionId))
+  if (made.kind !== 'accepted') throw new Error('creation refused')
+  const memberId = made.value.status.member.memberId
+  const binding = w.ledger.executionBindingOf(memberId, w.harness.workspaceId)!
+  const agent = w.harness.ctx.agents.get(binding.currentSessionId)
+  const runTurn = async (reply: string) => {
+    if (agent !== undefined && agent.status !== 'idle') await agent.whenIdle()
+    await w.team.drainRouteWriters()
+    const start = w.adapter.requests.length
+    w.adapter.enqueue(textResponse(reply))
+    agent!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work' }] }))
+    await agent!.whenIdle()
+    await w.team.drainRouteWriters()
+    return w.adapter.requests.slice(start).map(request => request.model)
+  }
+
+  expect((await runTurn('settle the first application')).every(model => model === 'from-template'),
+    'the first turn used the copied revision').toBe(true)
+  const before = w.ledger.desiredProfileOf(memberId)
+  const revisionBefore = w.ledger.profileRevisionOf(before!.revisionId)
+  const actualBefore = w.team.memberProfileActualForClient({ memberId, workspaceId: w.harness.workspaceId })
+  expect(actualBefore.application.kind, 'the address is settled before the source moves').toBe('applied')
+
+  const revised = await w.invoke<AgentTeamSubmitAgentProfileResult>('submitAgentProfile', {
+    requestId: requestId('template-revised'), profileId: authored.profile.profileId, expectedVersion: 1,
+    name: 'Template', config: templateConfig(['team_task', 'working_directory'], undefined),
+  })
+  expect(revised.kind, 'the source Profile gained a revision').toBe('accepted')
+  expect(w.ledger.desiredProfileOf(memberId), 'the Member’s Desired did not move').toStrictEqual(before)
+  expect(w.ledger.profileRevisionOf(before!.revisionId), 'and its personal copy is still the same').toStrictEqual(revisionBefore)
+
+  expect((await runTurn('still the revision model')).every(model => model === 'from-template'),
+    'the turn after the source moved still used the copied model').toBe(true)
+  expect(w.team.memberProfileActualForClient({ memberId, workspaceId: w.harness.workspaceId }).fields,
+    'and the per-address actual did not move').toStrictEqual(actualBefore.fields)
+})
+
+it('C3/C4: a missing or personal revision is refused through the union and writes nothing', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task'], undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const owner = await w.add(w.request('owner', authored.revision.revisionId))
+  if (owner.kind !== 'accepted') throw new Error('creation refused')
+  const ownerId = owner.value.status.member.memberId
+  const personalRevisionId = w.ledger.desiredProfileOf(ownerId)!.revisionId
+
+  const before = w.team.status()
+  const membersBefore = w.team.membersForClient({ workspaceId: w.harness.workspaceId }).map(row => row.member.memberId)
+  const profilesBefore = w.ledger.agentProfiles()
+
+  const missing = await w.add(w.request('missing', 'profile-revision:missing' as AgentTeamProfileRevisionId))
+  expect(missing, 'a missing revision is refused by name').toStrictEqual({ kind: 'rejected', reason: 'revision-unavailable' })
+  const personal = await w.add(w.request('personal', personalRevisionId))
+  expect(personal, 'another Member’s personal revision is refused the same way').toStrictEqual({ kind: 'rejected', reason: 'revision-unavailable' })
+
+  expect(w.team.status().sequence, 'no operation was appended').toBe(before.sequence)
+  expect(w.team.status().agentMemberCount, 'and no Member was created').toBe(before.agentMemberCount)
+  expect(w.team.membersForClient({ workspaceId: w.harness.workspaceId }).map(row => row.member.memberId),
+    'the roster is unchanged').toStrictEqual(membersBefore)
+  expect(w.ledger.agentProfiles(), 'and no Profile was minted').toStrictEqual(profilesBefore)
+})
+
+it('C4-ledger: the ledger guard alone refuses another Member’s personal revision and writes nothing', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task'], undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const owner = await w.add(w.request('guard-owner', authored.revision.revisionId))
+  if (owner.kind !== 'accepted') throw new Error('creation refused')
+  const personalRevisionId = w.ledger.desiredProfileOf(owner.value.status.member.memberId)!.revisionId
+
+  const before = w.team.status()
+  const rosterBefore = w.team.membersForClient({ workspaceId: w.harness.workspaceId }).map(row => row.member.memberId)
+  const profilesBefore = w.ledger.agentProfiles()
+  const memberId = `member:${crypto.randomUUID()}` as never
+  const stored = storedMember({
+    memberId, workspaceId: w.harness.workspaceId, handle: 'guarded', description: '',
+    presetId: 'team-member', privateMemoryPath: `/tmp/${memberId}`, state: 'enabled',
+  }, SessionId(`session:${memberId}`))
+  const refused = await w.ledger.addMember({
+    requestId: requestId('guarded'), actor: agentTeamHumanActor(), member: stored, sessionId: stored.sessionId,
+    workspaceId: w.harness.workspaceId, handle: 'guarded', description: '', presetId: 'team-member', projectRefs: [],
+    initialProfile: { sourceRevisionId: personalRevisionId },
+  }).then(() => undefined, (error: unknown) => error)
+
+  expect(refused instanceof AgentTeamProfileRevisionUnavailableError,
+    'the ledger itself refuses it, not only the Host precheck').toBe(true)
+  expect(w.team.status().sequence, 'and it appends no operation').toBe(before.sequence)
+  expect(w.team.status().agentMemberCount, 'and creates no Member').toBe(before.agentMemberCount)
+  expect(w.team.membersForClient({ workspaceId: w.harness.workspaceId }).map(row => row.member.memberId),
+    'the roster is unchanged').toStrictEqual(rosterBefore)
+  expect(w.ledger.agentProfiles(), 'and no Profile was minted').toStrictEqual(profilesBefore)
+})
+
+it('C5: creation without a revision still writes no Profile and reads back as legacy synthesis', async () => {
+  const w = await boot()
+  const added = await w.invoke<AgentTeamAddMemberResult>('addMember', {
+    requestId: requestId('legacy'), workspaceId: w.harness.workspaceId, handle: 'legacy', description: '',
+    presetId: 'team-member', projectRefs: [],
+  })
+  const memberId = added.status.member.memberId
+  expect(w.ledger.desiredProfileOf(memberId), 'creation wrote no Desired').toBeUndefined()
+  const desired = await w.invoke<{ readonly source: string }>('memberDesiredProfile', { memberId })
+  expect(desired.source, 'the read back stays legacy synthesis').toBe('legacy-synthesis')
+})
+
+it('C7: repeating the same request returns the committed Member and writes no second operation', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task'], undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const request = w.request('replayed', authored.revision.revisionId)
+  const first = await w.add(request)
+  if (first.kind !== 'accepted') throw new Error('creation refused')
+  const sequenceAfterFirst = w.team.status().sequence
+
+  const again = await w.add(request)
+  expect(again.kind, 'the replay is accepted').toBe('accepted')
+  if (again.kind !== 'accepted') throw new Error('replay refused')
+  expect(again.value.status.member.memberId, 'with the same Member').toBe(first.value.status.member.memberId)
+  expect(again.value.receipt.operationId, 'and the same operation').toBe(first.value.receipt.operationId)
+  expect(w.team.status().sequence, 'no second operation was appended').toBe(sequenceAfterFirst)
+})
+
+it('C6: one-step creation and “create then select the same revision” apply the same effective configuration', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task'], undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+
+  const oneStep = await w.add(w.request('one-step', authored.revision.revisionId))
+  if (oneStep.kind !== 'accepted') throw new Error('one-step creation refused')
+  const twoStep = await w.invoke<AgentTeamAddMemberResult>('addMember', {
+    requestId: requestId('two-step'), workspaceId: w.harness.workspaceId, handle: 'two-step', description: '',
+    presetId: 'team-member', model: { provider: 'mock', model: 'from-template' },
+    capabilities: { tools: { allow: ['team_task'] } }, projectRefs: [],
+  })
+  const selected = await w.invoke<{ kind: string }>('setMemberDesiredProfile', {
+    requestId: requestId('two-step-select'), memberId: twoStep.status.member.memberId,
+    revisionId: authored.revision.revisionId, expectedDesiredVersion: 0,
+  })
+  expect(selected.kind, 'the two-step Member selected the same revision').toBe('accepted')
+
+  const readings = []
+  for (const memberId of [oneStep.value.status.member.memberId, twoStep.status.member.memberId]) {
+    const binding = w.ledger.executionBindingOf(memberId, w.harness.workspaceId)!
+    const agent = w.harness.ctx.agents.get(binding.currentSessionId)
+    if (agent !== undefined && agent.status !== 'idle') await agent.whenIdle()
+    await w.team.drainRouteWriters()
+    const start = w.adapter.requests.length
+    w.adapter.enqueue(textResponse('same effective configuration'))
+    agent!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work' }] }))
+    await agent!.whenIdle()
+    await w.team.drainRouteWriters()
+    const fields = w.team.memberProfileActualForClient({ memberId, workspaceId: w.harness.workspaceId }).fields
+      .filter(field => ['model', 'preset', 'tools', 'skills'].includes(field.field))
+    readings.push({ fields, models: w.adapter.requests.slice(start).map(request => request.model) })
+  }
+  const [oneRead, twoRead] = readings
+  expect(oneRead!.fields, 'the two user actions apply the same effective fields').toStrictEqual(twoRead!.fields)
+  expect(oneRead!.models, 'and their turns used the same model').toStrictEqual(twoRead!.models)
+  expect(oneRead!.models.every(model => model === 'from-template'), 'which is the revision model').toBe(true)
+})
+
+it('C7-cold: a legal record cold-reads back the same three facts, and an old Member stays legacy', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task'], undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const made = await w.add(w.request('cold-legal', authored.revision.revisionId))
+  if (made.kind !== 'accepted') throw new Error('creation refused')
+  const memberId = made.value.status.member.memberId
+  const desired = w.ledger.desiredProfileOf(memberId)!
+  const revision = w.ledger.profileRevisionOf(desired.revisionId)!
+  const legacy = await w.invoke<AgentTeamAddMemberResult>('addMember', {
+    requestId: requestId('cold-legacy'), workspaceId: w.harness.workspaceId, handle: 'cold-legacy',
+    description: '', presetId: 'team-member', projectRefs: [],
+  })
+
+  const table = w.harness.storageDomain.get('agent_team')!.table('operations')
+  const cold = new AgentTeamLedger(table as never)
+  expect(cold.desiredProfileOf(memberId), 'the cold ledger reads the same Desired').toStrictEqual(desired)
+  expect(cold.profileRevisionOf(desired.revisionId), 'and the same personal revision').toStrictEqual(revision)
+  expect(cold.agentProfiles().some(profile => profile.profileId === `profile:${memberId}`),
+    'and the personal Profile is a durable row').toBe(true)
+  expect(cold.desiredProfileOf(legacy.status.member.memberId),
+    'while the Member created without a revision still has no Desired').toBeUndefined()
+})
+
+it('C8-cold: a corrupted initialProfile is refused by the unconditional validator', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(['team_task'], undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const made = await w.add(w.request('corrupted', authored.revision.revisionId))
+  if (made.kind !== 'accepted') throw new Error('creation refused')
+
+  const table = w.harness.storageDomain.get('agent_team')!.table('operations') as unknown as {
+    get(key: string): unknown
+    put(key: string, value: unknown): Promise<void>
+  }
+  const key = String(made.value.receipt.operationId)
+  const committed = table.get(key) as { kind: string; data: { initialProfile?: { revision: { version: number } } } }
+  const corrupted = {
+    ...committed,
+    data: {
+      ...committed.data,
+      initialProfile: { ...committed.data.initialProfile!, revision: { ...committed.data.initialProfile!.revision, version: 2 } },
+    },
+  }
+  await table.put(key, corrupted)
+
+  expect(() => w.team.validateLedger(), 'the unconditional validator refuses the inconsistent payload')
+    .toThrow(/invalid initial Member Profile/)
+  expect(w.ledger.desiredProfileOf(made.value.status.member.memberId),
+    'the live projection keeps its committed facts').toBeDefined()
+})
