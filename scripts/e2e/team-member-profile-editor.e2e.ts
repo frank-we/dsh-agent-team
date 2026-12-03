@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Locator } from 'playwright'
+import type { AgentTeamAgentProfile, AgentTeamAgentProfileRevisionsResult, AgentTeamProfileRevision } from '@contexera/dsh-agent-team/types'
 import { UI05_SHOTS, closeScenario, openSettings, openTeamPage, scaffold, settleLayout } from './__external-agent-team-support.ts'
 
 afterEach(async () => { await closeScenario() })
@@ -172,19 +173,78 @@ it('creates two Members from one shared Profile revision and each answers with t
   await authoring.getByLabel('模型名称').fill(JOURNEY_MODEL)
   await authoring.getByRole('button', { name: '保存为新版本' }).click()
   await expect.poll(async () => (await authoring.textContent())?.includes('journey-template') ?? false, { timeout: 20_000 }).toBe(true)
-  await settings.getByRole('button', { name: '关闭', exact: true }).first().click()
-  await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
   const authored = await ctx.typertGateway.invoke({
     peer: ctx.connection.browserPeer, namespace: 'agentTeam', method: 'agentProfiles', args: { _request: {} },
   }) as { profiles: readonly { profileId: string; name: string; headRevisionId: string }[] }
   const template = authored.profiles.find(profile => profile.name === 'journey-template')!
   const profileId = template.profileId
-  const chosenRevision = template.headRevisionId
-  const sourceRevisions = await ownerInvoke('agentProfileRevisions', { profileId }) as {
-    kind: string
-    revisions?: readonly { revisionId: string; config: unknown }[]
+  const readProfile = async (): Promise<{ profile: AgentTeamAgentProfile; revisions: readonly AgentTeamProfileRevision[] }> => {
+    const result = await ownerInvoke('agentProfileRevisions', { profileId }) as AgentTeamAgentProfileRevisionsResult
+    expect(result.kind).toBe('found')
+    return result as { profile: AgentTeamAgentProfile; revisions: readonly AgentTeamProfileRevision[] }
   }
-  const templateConfig = sourceRevisions.revisions!.find(revision => revision.revisionId === chosenRevision)!.config
+  const v1Read = await readProfile()
+  expect(v1Read.profile.headVersion).toBe(1)
+  const chosenRevision = v1Read.profile.headRevisionId
+  const v1 = structuredClone(v1Read.revisions.find(row => row.revisionId === chosenRevision)!)
+  expect(v1.version).toBe(1)
+  const templateConfig = structuredClone(v1.config)
+  const editedPersona = 'PROFILE_EDIT_V2_129'
+  const authoredRow = authoring.getByRole('listitem')
+    .filter({ hasText: 'journey-template' })
+    .filter({ has: page.getByRole('button', { name: '编辑', exact: true }) })
+  await authoredRow.getByRole('button', { name: '编辑', exact: true }).click()
+  await authoring.getByRole('heading', { name: '版本历史', exact: true }).waitFor({ timeout: 20_000 })
+  await settleLayout(page)
+  const persona = authoring.getByLabel('人设', { exact: true })
+  await persona.fill(editedPersona)
+  await expect.poll(async () => await persona.inputValue()).toBe(editedPersona)
+  await authoring.getByRole('button', { name: '保存为新版本', exact: true }).click()
+  await expect.poll(async () => await authoredRow.textContent()).toContain('v2')
+  for (const version of ['v1', 'v2']) {
+    const historyRow = authoring.getByRole('listitem')
+      .filter({ has: page.getByRole('button', { name: '选为 desired', exact: true }) })
+      .filter({ hasText: 'journey-template' })
+      .filter({ has: page.getByText(version, { exact: true }) })
+    await expect.poll(() => historyRow.count()).toBe(1)
+    expect(await historyRow.isVisible()).toBe(true)
+  }
+  const revised = await readProfile()
+  expect(revised.profile.profileId).toBe(profileId)
+  expect(revised.profile.headVersion).toBe(2)
+  expect(revised.revisions.map(row => row.version)).toStrictEqual([1, 2])
+  const v2 = structuredClone(revised.revisions.find(row => row.revisionId === revised.profile.headRevisionId)!)
+  expect(v2.version).toBe(2)
+  expect(v2.revisionId).not.toBe(v1.revisionId)
+  expect(v2.config).toStrictEqual({ ...v1.config, persona: editedPersona })
+  expect(revised.revisions.find(row => row.revisionId === v1.revisionId)).toStrictEqual(v1)
+  await settings.getByRole('button', { name: '关闭', exact: true }).first().click()
+  await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+
+  const entriesOf = (): Array<{ id: string; fiber: { restart(): Promise<void> } }> =>
+    [...scaffold!.ctx.loader.entries()] as unknown as Array<{ id: string; fiber: { restart(): Promise<void> } }>
+  const hostEntry = entriesOf().find(entry => entry.id.includes('contexera-agent-team-host'))
+  expect(hostEntry).toBeDefined()
+  const controllerEntry = entriesOf().find(entry => entry.id.includes('session-controller'))
+  expect(controllerEntry).toBeDefined()
+  const hostLedger = (): unknown =>
+    Object.getOwnPropertyDescriptor(scaffold!.ctx.get('agentTeam') as object, 'ledger')?.value
+  const ledgerBefore = hostLedger()
+  expect(ledgerBefore).toBeDefined()
+  expect(hostLedger()).toBe(ledgerBefore)
+  const controllerFiber = controllerEntry!.fiber
+  await hostEntry!.fiber.restart()
+  await expect.poll(() => {
+    const ledger = hostLedger()
+    return ledger !== undefined && ledger !== ledgerBefore
+  }, { timeout: 20_000 }).toBe(true)
+  expect(entriesOf().find(entry => entry.id.includes('session-controller'))?.fiber === controllerFiber).toBe(true)
+  const cold = await readProfile()
+  expect(cold.profile.headVersion).toBe(2)
+  expect(cold.profile.headRevisionId).toBe(v2.revisionId)
+  expect(cold.revisions.map(row => row.version)).toStrictEqual([1, 2])
+  expect(cold.revisions.find(row => row.revisionId === v1.revisionId)).toStrictEqual(v1)
+  expect(cold.revisions.find(row => row.revisionId === v2.revisionId)).toStrictEqual(v2)
 
   const trigger = (dialog: Locator, label: string) => dialog.getByRole('button', { name: label, exact: true })
   const chooseRow = async (dialog: Locator, label: string, row: string): Promise<void> => {
