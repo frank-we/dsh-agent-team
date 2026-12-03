@@ -38,6 +38,12 @@ export default defineConfig({
     ],
   },
   test: {
+    // Keep the transform cache inside this checkout. The default lives under
+    // `node_modules`, which every linked worktree shares as one symlink, so each
+    // tree's entries pile into one directory that nothing evicts until the
+    // lockfile changes. Per-checkout placement makes a tree's cache die with it
+    // and lets teardown drop one tree without discarding another's warm cache.
+    fsModuleCachePath: resolve(import.meta.dirname, '.vitest-cache'),
     // Timeout policy lives here rather than in per-file `vi.setConfig` calls, so
     // no file can quietly widen the budget for the whole suite. Only the
     // file-shared boot in `member-tool-policy.spec.ts` needs headroom — its
