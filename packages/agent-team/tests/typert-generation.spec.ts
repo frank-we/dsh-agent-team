@@ -16,6 +16,7 @@ interface GeneratedRemote {
 
 const EXPECTED_REMOTE_METHODS = [
   'addMember',
+  'addMemberFromProfile',
   'addProjectOwner',
   'agentProfileRevisions',
   'agentProfiles',
