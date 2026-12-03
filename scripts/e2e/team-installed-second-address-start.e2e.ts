@@ -299,6 +299,17 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   await openAddressSession(page, BETA_NAME, HANDLE)
   await shows(page, B_INPUT)
   await shows(page, B_REPLY)
+  const priorInput = await page.getByText(B_INPUT, { exact: true }).first().elementHandle()
+  const priorReply = await page.getByText(B_REPLY, { exact: true }).first().elementHandle()
+  expect(priorInput, 'the original B input is rendered on return').not.toBeNull()
+  expect(priorReply, 'the original B answer is rendered on return').not.toBeNull()
+  const priorInOrder = await priorInput!.evaluate((input, reply) =>
+    input.isConnected && reply.isConnected
+      && (input.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+    priorReply!,
+  )
+  expect(priorInOrder, 'the original input precedes its answer on the returned page').toBe(true)
+  console.log(`WORKSPACE_RETURN priorInOrder=${String(priorInOrder)} betaSession=${String(betaSessionId)}`)
   const bPageA = await page.getByText(A_INPUT, { exact: true }).count()
   const bPageAReply = await page.getByText(A_REPLY, { exact: true }).count()
   expect(bPageA, 'the B page shows nothing typed on A').toBe(0)
