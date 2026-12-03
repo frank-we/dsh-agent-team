@@ -127,23 +127,25 @@ it('C1: one shared revision creates two Members that each own a personal copy, o
   }
   expect(personal[0] === personal[1], 'the two personal revisions are different objects').toBe(false)
 
-  const firstId = first.value.status.member.memberId
-  const binding = w.ledger.executionBindingOf(firstId, w.harness.workspaceId)
-  expect(binding, 'creation started the first execution address').toBeDefined()
-  const agent = w.harness.ctx.agents.get(binding!.currentSessionId)
-  expect(agent, 'and its Agent is live').toBeDefined()
-  if (agent !== undefined && agent.status !== 'idle') await agent.whenIdle()
-  await w.team.drainRouteWriters()
-  const start = w.adapter.requests.length
-  w.adapter.enqueue(textResponse('from configured Member'))
-  agent!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work' }] }))
-  await agent!.whenIdle()
-  await w.team.drainRouteWriters()
-  const sent = w.adapter.requests.slice(start)
-  expect(sent.length, 'the Member really ran a turn').toBeGreaterThan(0)
-  expect(sent.every(request => request.model === 'from-template'), 'and every request used the revision model').toBe(true)
-  expect(w.team.memberProfileActualForClient({ memberId: firstId, workspaceId: w.harness.workspaceId }).application.kind,
-    'the address reports the profile applied').toBe('applied')
+  for (const result of [first, second]) {
+    const memberId = result.value.status.member.memberId
+    const binding = w.ledger.executionBindingOf(memberId, w.harness.workspaceId)
+    expect(binding, 'creation started the first execution address').toBeDefined()
+    const agent = w.harness.ctx.agents.get(binding!.currentSessionId)
+    expect(agent, 'and its Agent is live').toBeDefined()
+    if (agent !== undefined && agent.status !== 'idle') await agent.whenIdle()
+    await w.team.drainRouteWriters()
+    const start = w.adapter.requests.length
+    w.adapter.enqueue(textResponse('from configured Member'))
+    agent!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work' }] }))
+    await agent!.whenIdle()
+    await w.team.drainRouteWriters()
+    const sent = w.adapter.requests.slice(start)
+    expect(sent.length, 'the Member really ran a turn').toBeGreaterThan(0)
+    expect(sent.every(request => request.model === 'from-template'), 'and every request used the revision model').toBe(true)
+    expect(w.team.memberProfileActualForClient({ memberId, workspaceId: w.harness.workspaceId }).application.kind,
+      'the address reports the profile applied').toBe('applied')
+  }
 })
 
 it('C1a/C1b: limited maps to the allow-list and unrestricted is omitted, on both axes', async () => {
@@ -187,16 +189,19 @@ it('C1-honest: a configured axis the address cannot install stays an honest fail
     'and names the tool it could not install').toContain('not-visible-tool')
 })
 
-it('C2: a later revision on the source Profile moves neither existing Member', async () => {
+it('C2: a later source revision and an edit of A move neither B’s config nor either actual', async () => {
   const w = await boot()
   const authored = await w.template(templateConfig(['team_task'], undefined))
   if (authored.kind !== 'accepted') throw new Error('template was not created')
-  const made = await w.add(w.request('pinned', authored.revision.revisionId))
-  if (made.kind !== 'accepted') throw new Error('creation refused')
-  const memberId = made.value.status.member.memberId
-  const binding = w.ledger.executionBindingOf(memberId, w.harness.workspaceId)!
-  const agent = w.harness.ctx.agents.get(binding.currentSessionId)
-  const runTurn = async (reply: string) => {
+  const madeA = await w.add(w.request('edit-a', authored.revision.revisionId))
+  const madeB = await w.add(w.request('edit-b', authored.revision.revisionId))
+  if (madeA.kind !== 'accepted' || madeB.kind !== 'accepted') throw new Error('creation refused')
+  const idA = madeA.value.status.member.memberId
+  const idB = madeB.value.status.member.memberId
+
+  const turn = async (memberId: string, reply: string) => {
+    const binding = w.ledger.executionBindingOf(memberId as never, w.harness.workspaceId)!
+    const agent = w.harness.ctx.agents.get(binding.currentSessionId)
     if (agent !== undefined && agent.status !== 'idle') await agent.whenIdle()
     await w.team.drainRouteWriters()
     const start = w.adapter.requests.length
@@ -204,28 +209,40 @@ it('C2: a later revision on the source Profile moves neither existing Member', a
     agent!.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'work' }] }))
     await agent!.whenIdle()
     await w.team.drainRouteWriters()
-    return w.adapter.requests.slice(start).map(request => request.model)
+    return w.adapter.requests.slice(start)
   }
 
-  expect((await runTurn('settle the first application')).every(model => model === 'from-template'),
-    'the first turn used the copied revision').toBe(true)
-  const before = w.ledger.desiredProfileOf(memberId)
-  const revisionBefore = w.ledger.profileRevisionOf(before!.revisionId)
-  const actualBefore = w.team.memberProfileActualForClient({ memberId, workspaceId: w.harness.workspaceId })
-  expect(actualBefore.application.kind, 'the address is settled before the source moves').toBe('applied')
+  const firstA = await turn(idA, 'settle A')
+  const firstB = await turn(idB, 'settle B')
+  expect(firstA.length, 'A really ran a turn').toBeGreaterThan(0)
+  expect(firstB.length, 'B really ran a turn').toBeGreaterThan(0)
+  expect(firstA.every(request => request.model === 'from-template'), 'A used the copied revision').toBe(true)
+  expect(firstB.every(request => request.model === 'from-template'), 'B used the copied revision').toBe(true)
+  const actualB = w.team.memberProfileActualForClient({ memberId: idB as never, workspaceId: w.harness.workspaceId })
+  const desiredB = w.ledger.desiredProfileOf(idB as never)
+  const revisionB = w.ledger.profileRevisionOf(desiredB!.revisionId)
 
   const revised = await w.invoke<AgentTeamSubmitAgentProfileResult>('submitAgentProfile', {
     requestId: requestId('template-revised'), profileId: authored.profile.profileId, expectedVersion: 1,
     name: 'Template', config: templateConfig(['team_task', 'working_directory'], undefined),
   })
   expect(revised.kind, 'the source Profile gained a revision').toBe('accepted')
-  expect(w.ledger.desiredProfileOf(memberId), 'the Member’s Desired did not move').toStrictEqual(before)
-  expect(w.ledger.profileRevisionOf(before!.revisionId), 'and its personal copy is still the same').toStrictEqual(revisionBefore)
 
-  expect((await runTurn('still the revision model')).every(model => model === 'from-template'),
-    'the turn after the source moved still used the copied model').toBe(true)
-  expect(w.team.memberProfileActualForClient({ memberId, workspaceId: w.harness.workspaceId }).fields,
-    'and the per-address actual did not move').toStrictEqual(actualBefore.fields)
+  const editedA = await w.invoke<{ kind: string }>('submitMemberProfile', {
+    requestId: requestId('edit-a-profile'), memberId: idA, expectedVersion: 1,
+    sourceRevisionId: authored.revision.revisionId, name: '', persona: 'edited persona',
+  })
+  expect(editedA.kind, 'A’s own configuration was edited').toBe('accepted')
+
+  const afterB = await turn(idB, 'B after the source and A moved')
+  expect(afterB.length, 'B really ran a turn after both moves').toBeGreaterThan(0)
+  expect(afterB.every(request => request.model === 'from-template'), 'B still used the copied model').toBe(true)
+  expect(w.ledger.desiredProfileOf(idB as never), 'B’s Desired did not move').toStrictEqual(desiredB)
+  expect(w.ledger.profileRevisionOf(desiredB!.revisionId), 'and B’s personal copy is still the same').toStrictEqual(revisionB)
+  expect(w.team.memberProfileActualForClient({ memberId: idB as never, workspaceId: w.harness.workspaceId }).fields,
+    'and B’s per-address actual did not move').toStrictEqual(actualB.fields)
+  expect(w.ledger.profileRevisionOf(w.ledger.desiredProfileOf(idA as never)!.revisionId)!.config.persona,
+    'while A carries its own edit').toBe('edited persona')
 })
 
 it('C3/C4: a missing or personal revision is refused through the union and writes nothing', async () => {
@@ -347,6 +364,8 @@ it('C6: one-step creation and “create then select the same revision” apply t
     readings.push({ fields, models: w.adapter.requests.slice(start).map(request => request.model) })
   }
   const [oneRead, twoRead] = readings
+  expect(oneRead!.models.length, 'the one-step Member really ran a turn').toBeGreaterThan(0)
+  expect(twoRead!.models.length, 'and so did the two-step Member').toBeGreaterThan(0)
   expect(oneRead!.fields, 'the two user actions apply the same effective fields').toStrictEqual(twoRead!.fields)
   expect(oneRead!.models, 'and their turns used the same model').toStrictEqual(twoRead!.models)
   expect(oneRead!.models.every(model => model === 'from-template'), 'which is the revision model').toBe(true)
