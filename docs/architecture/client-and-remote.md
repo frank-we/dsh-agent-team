@@ -66,6 +66,14 @@ list holds shared Profiles only: another Member's personal Profile is configurat
 the Host cannot use comes back as a business refusal, so the dialog says no Member was created, keeps the draft,
 and waits for the roster rather than drawing a row from the answer.
 
+Every single-choice field in those dialogs — the creation source, the shared Profile, the revision, and the editor's
+model and effort — is one local presentation component composed from the public `Menu`: the trigger carries the
+existing select styling and the portaled list is the shared card, so a menu opens, moves and returns focus the same
+way wherever it appears.
+
+That component owns its open/closed state and nothing else: the Profile reads, the request and the durable facts stay
+where they were.
+
 A roster read that names a Workspace carries each Member's `execution` for that address; a global catalog read omits it and keeps the origin aggregate.
 
 The Client composes the two once, in one view helper shared by the Agent row and the reference chip. The Member's own lifecycle state decides identity and global actions; the address's projection decides the dot, the failure line and whether its Session may be opened. Any surface drawing a Member for a named Workspace — the mention menu's online-first order included — reads that view, not the aggregate; a catalog surface has no address, so it keeps the aggregate.

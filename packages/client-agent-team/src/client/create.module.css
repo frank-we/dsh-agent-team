@@ -23,12 +23,6 @@
   width: 100%;
 }
 
-/* A native select carries the same box as `.input`, so the source mode and the two Profile fields read as one form. */
-.select {
-  box-sizing: border-box;
-  width: 100%;
-}
-
 /* Picker lists cap their card and scroll internally so growing model
    catalogs cannot stretch the dialog. */
 .menuCap {

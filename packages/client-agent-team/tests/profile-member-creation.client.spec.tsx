@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
 import type { AgentTeamAgentProfile, AgentTeamProfileRevision } from '@contexera/dsh-agent-team/types'
 import { runtimeWithTeam } from './harness.tsx'
@@ -61,13 +61,23 @@ function seedSharedTemplate(b: Harness) {
   b.seedAgentProfiles([sharedProfile, personalProfile], { kind: 'found', profile: sharedProfile, revisions: [olderRevision, headRevision] })
 }
 
+/** One single-choice field's row, picked the way the page now presents it: a named trigger and a menu row. */
+async function openField(b: Harness, field: string) {
+  // A field still reading its own list is disabled, not empty: the wait is for that read, never for a row that is absent.
+  await waitFor(() => { expect((b.view.getByRole('button', { name: field }) as HTMLButtonElement).disabled).toBe(false) })
+  fireEvent.click(b.view.getByRole('button', { name: field }))
+}
+
+async function pick(b: Harness, field: string, row: string) {
+  await openField(b, field)
+  fireEvent.click(await b.view.findByRole('menuitem', { name: row }))
+}
+
 /** Choose the Profile source and one concrete older revision, leaving only the name to fill. */
 async function chooseRevision(b: Harness, handle: string, revision = olderRevision) {
-  fireEvent.change(b.view.getByLabelText('初始配置'), { target: { value: 'profile' } })
-  await b.view.findByRole('option', { name: sharedProfile.name })
-  fireEvent.change(b.view.getByLabelText('共享 Profile'), { target: { value: sharedProfile.profileId } })
-  await b.view.findByRole('option', { name: `v${revision.version} ${revision.name}` })
-  fireEvent.change(b.view.getByLabelText('Profile revision'), { target: { value: revision.revisionId } })
+  await pick(b, '初始配置', '使用 Profile revision')
+  await pick(b, '共享 Profile', sharedProfile.name)
+  await pick(b, 'Profile revision', `v${revision.version} ${revision.name}`)
   fireEvent.change(b.view.getByLabelText('名称'), { target: { value: handle } })
 }
 
@@ -78,12 +88,12 @@ describe('creating a Member from one shared Profile revision', () => {
     await openCreation(b)
 
     // U1: the shared list is what the dialog offers, and a Member's own personal Profile is never a template.
-    fireEvent.change(b.view.getByLabelText('初始配置'), { target: { value: 'profile' } })
-    await b.view.findByRole('option', { name: sharedProfile.name })
-    expect(b.view.queryByRole('option', { name: personalProfile.name })).toBeNull()
-    fireEvent.change(b.view.getByLabelText('共享 Profile'), { target: { value: sharedProfile.profileId } })
-    await b.view.findByRole('option', { name: `v${olderRevision.version} ${olderRevision.name}` })
-    fireEvent.change(b.view.getByLabelText('Profile revision'), { target: { value: olderRevision.revisionId } })
+    await pick(b, '初始配置', '使用 Profile revision')
+    await openField(b, '共享 Profile')
+    await b.view.findByRole('menuitem', { name: sharedProfile.name })
+    expect(b.view.queryByRole('menuitem', { name: personalProfile.name })).toBeNull()
+    fireEvent.click(b.view.getByRole('menuitem', { name: sharedProfile.name }))
+    await pick(b, 'Profile revision', `v${olderRevision.version} ${olderRevision.name}`)
     fireEvent.change(b.view.getByLabelText('名称'), { target: { value: 'profile-created' } })
 
     // Hold the answer so the page's mid-flight state is observable: no row may appear before the Host answered.
@@ -134,7 +144,7 @@ describe('creating a Member from one shared Profile revision', () => {
     // No row, no silent switch back to the manual form, and the roster is re-read behind the refusal.
     expect(b.view.queryAllByText('refused-one')).toHaveLength(0)
     expect((b.view.getByLabelText('名称') as HTMLInputElement).value).toBe('refused-one')
-    expect(b.view.getByLabelText('初始配置')).toHaveProperty('value', 'profile')
+    expect(b.view.getByRole('button', { name: '初始配置' }).textContent).toContain('使用 Profile revision')
     expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore)
     expect(b.addMember).not.toHaveBeenCalled()
     await b.runtime.dispose()
@@ -144,15 +154,15 @@ describe('creating a Member from one shared Profile revision', () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     await openCreation(b)
     b.seedAgentProfiles([personalProfile])
-    fireEvent.change(b.view.getByLabelText('初始配置'), { target: { value: 'profile' } })
+    await pick(b, '初始配置', '使用 Profile revision')
     // A personal Profile is not a template: the list is empty rather than offering something creation cannot use.
     const empty = await b.view.findByText('还没有可用的共享 Profile revision')
     expect(empty.textContent).not.toContain('读取失败')
     expect(b.view.queryByRole('button', { name: '重新读取' })).toBeNull()
 
     b.failAgentProfiles('socket closed')
-    fireEvent.change(b.view.getByLabelText('初始配置'), { target: { value: 'manual' } })
-    fireEvent.change(b.view.getByLabelText('初始配置'), { target: { value: 'profile' } })
+    await pick(b, '初始配置', '手工创建')
+    await pick(b, '初始配置', '使用 Profile revision')
     const failed = await b.view.findByText(/读取失败/)
     expect(failed.textContent).toContain('socket closed')
     const calls = b.agentProfiles.mock.calls.length
@@ -177,6 +187,51 @@ describe('creating a Member from one shared Profile revision', () => {
     await b.runtime.dispose()
   })
 
+  it('V the create dialog\'s single-choice fields and the editor\'s model field are one trigger, and the menu is keyboard-walked', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    seedSharedTemplate(b)
+    const { dialog } = await openCreation(b)
+    // V: no native select survives in the creation form, and every choice field presents the same trigger shape.
+    expect(dialog.querySelector('select')).toBeNull()
+    const source = b.view.getByRole('button', { name: '初始配置' })
+    const model = b.view.getByRole('button', { name: '模型' }) as HTMLButtonElement
+    expect(source.className).toBe(model.className)
+    expect(source.querySelector('[aria-hidden]')?.className).toBe(model.querySelector('[aria-hidden]')?.className)
+
+    // K: the keyboard opens the list, walks it, and the chosen row lands as the trigger's value.
+    source.focus()
+    expect(document.activeElement).toBe(source)
+    fireEvent.click(source)
+    const profileRow = await b.view.findByRole('menuitem', { name: '使用 Profile revision' })
+    fireEvent.keyDown(document, { key: 'End' })
+    expect(document.activeElement).toBe(profileRow)
+    fireEvent.keyDown(document, { key: 'Tab' })
+    await waitFor(() => { expect(source.textContent).toContain('使用 Profile revision') })
+    // The Profile fields appear with the value, and the manual model control is the one that lost its say.
+    await b.view.findByRole('button', { name: '共享 Profile' })
+    expect(model.disabled).toBe(true)
+
+    // Escape closes the list only: the dialog stays, and the keyboard returns to the trigger.
+    fireEvent.click(b.view.getByRole('button', { name: '初始配置' }))
+    await b.view.findByRole('menuitem', { name: '手工创建' })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => { expect(b.view.queryAllByRole('menuitem')).toHaveLength(0) })
+    expect(b.view.queryByRole('dialog', { name: '添加 Agent' })).not.toBeNull()
+    expect(document.activeElement).toBe(b.view.getByRole('button', { name: '初始配置' }))
+
+    // The edit dialog draws the same control: the comparison crosses the two dialogs instead of reading one twice.
+    const sourceClass = source.className
+    const sourceChevron = source.querySelector('[aria-hidden]')?.className
+    fireEvent.click(b.view.getByRole('button', { name: '取消' }))
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
+    const editor = await b.view.findByRole('dialog', { name: '编辑 Agent' }) as HTMLElement
+    const editorModel = within(editor).getByRole('button', { name: '模型' })
+    expect(editorModel.className).toBe(sourceClass)
+    expect(editorModel.querySelector('[aria-hidden]')?.className).toBe(sourceChevron)
+    await b.runtime.dispose()
+  })
+
   it('U5 the manual path keeps its own request, its route gate and its retry identity', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     await openCreation(b)
@@ -192,11 +247,11 @@ describe('creating a Member from one shared Profile revision', () => {
     fireEvent.click(b.view.getByRole('button', { name: '添加 Agent' }))
     fireEvent.change(b.view.getByLabelText('名称'), { target: { value: 'blocked-one' } })
     await waitFor(() => expect((b.view.getByRole('button', { name: '创建 Agent' }) as HTMLButtonElement).disabled).toBe(true))
-    fireEvent.change(b.view.getByLabelText('初始配置'), { target: { value: 'profile' } })
+    await pick(b, '初始配置', '使用 Profile revision')
     await waitFor(() => expect((b.view.getByRole('button', { name: '创建 Agent' }) as HTMLButtonElement).disabled).toBe(true))
     seedSharedTemplate(b)
-    fireEvent.change(b.view.getByLabelText('初始配置'), { target: { value: 'manual' } })
-    fireEvent.change(b.view.getByLabelText('初始配置'), { target: { value: 'profile' } })
+    await pick(b, '初始配置', '手工创建')
+    await pick(b, '初始配置', '使用 Profile revision')
     await chooseRevision(b, 'not-blocked')
     expect((b.view.getByRole('button', { name: '创建 Agent' }) as HTMLButtonElement).disabled).toBe(false)
     await b.runtime.dispose()

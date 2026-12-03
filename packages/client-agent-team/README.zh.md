@@ -28,7 +28,9 @@ Client 使用以下 Host 接口：
 - `addMemberFromProfile`：创建时的初始配置取自 Human 选中的一条共享 Profile revision——请求只带身份、Workspace、
   Projects 与 revision id，不带 preset／model／capabilities，revision 是唯一的配置来源。列表只给共享 Profile
   （成员个人 Profile 不是模板），手工 model 控件采用**语义 disabled**（不是隐藏），revision 不可用时明确拒绝并说明
-  「没有创建成员」，草稿仍可改。
+  「没有创建成员」，草稿仍可改。创建与编辑对话框里的单选字段——来源、共享 Profile、revision、model、effort——都是同一个
+  基于公共 `Menu` 的本地控件，因此两个对话框共用一套 trigger 与键盘语言（Enter/Space 打开、方向键/Home/End 移动、
+  Enter 选定、Escape 只关列表并把焦点还给 trigger）。
 - `memberToolOptions`：读取一个 Member 的已保存选择、当前目录、有效集合与应用状态，不缓存 Host 本地选择 token。
 - `submitMemberToolSelection`：带选择版本 fence 窄保存该 Member 的新增工具选择，空集合恢复工具默认。授权与持久结果见 [Host authority](../../docs/architecture/host-authority.zh.md#member-capabilities-与-skills)。
 - `archiveMember`：把 Agent 从所有面收起，会话日志与私有记忆保留（暂无恢复入口）。

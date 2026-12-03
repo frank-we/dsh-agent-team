@@ -2,6 +2,7 @@ import { afterEach, it, expect } from 'vitest'
 import { join } from 'node:path'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { Locator } from 'playwright'
 import { UI05_SHOTS, closeScenario, openSettings, openTeamPage, scaffold, settleLayout } from './__external-agent-team-support.ts'
 
 afterEach(async () => { await closeScenario() })
@@ -185,19 +186,50 @@ it('creates two Members from one shared Profile revision and each answers with t
   }
   const templateConfig = sourceRevisions.revisions!.find(revision => revision.revisionId === chosenRevision)!.config
 
+  const trigger = (dialog: Locator, label: string) => dialog.getByRole('button', { name: label, exact: true })
+  const chooseRow = async (dialog: Locator, label: string, row: string): Promise<void> => {
+    const field = trigger(dialog, label)
+    await expect.poll(async () => await field.isDisabled()).toBe(false)
+    await field.click()
+    await page.getByRole('menuitem', { name: row, exact: true }).click()
+  }
+  const triggerStyle = async (locator: Locator): Promise<string> => locator.evaluate(element => {
+    const style = getComputedStyle(element)
+    return [style.borderRadius, style.fontSize, style.minHeight, style.padding, style.backgroundColor].join('|')
+  })
+  let createSourceClass: string | null = null
+  let createSourceStyle: string | null = null
   const createFromTemplate = async (handle: string): Promise<void> => {
     await backToTeam()
     await page.getByRole('button', { name: '添加 Agent' }).click()
     const dialog = page.getByRole('dialog', { name: '添加 Agent' })
-    const selects = dialog.locator('select')
-    await selects.nth(0).selectOption('profile')
-    await dialog.getByRole('option', { name: 'journey-template' }).waitFor({ state: 'attached', timeout: 20_000 })
-    await selects.nth(1).selectOption(profileId)
-    await dialog.getByRole('option', { name: 'v1 journey-template' }).waitFor({ state: 'attached', timeout: 20_000 })
-    await selects.nth(2).selectOption(chosenRevision)
+    expect(await dialog.locator('select').count()).toBe(0)
+    const source = trigger(dialog, '初始配置')
+    await source.focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('menuitem', { name: '使用 Profile revision', exact: true }).waitFor({ timeout: 20_000 })
+    await page.keyboard.press('End')
+    await page.keyboard.press('Enter')
+    await expect.poll(async () => (await source.textContent())?.includes('使用 Profile revision') ?? false).toBe(true)
+    await chooseRow(dialog, '共享 Profile', 'journey-template')
+    await chooseRow(dialog, 'Profile revision', 'v1 journey-template')
+    expect(await trigger(dialog, '模型').isDisabled()).toBe(true)
     await dialog.getByLabel('名称', { exact: true }).fill(handle)
     await settleLayout(page)
-    if (handle === 'profile-a') await page.screenshot({ path: join(UI05_SHOTS, 'profile-create-dialog-desktop.png'), fullPage: true })
+    if (handle === 'profile-a') {
+      createSourceClass = await source.getAttribute('class')
+      createSourceStyle = await triggerStyle(source)
+      await page.screenshot({ path: join(UI05_SHOTS, 'profile-create-dialog-desktop.png'), fullPage: true })
+      // The expanded card is its own reading: the portaled list, not the closed trigger, is what the human compares.
+      await trigger(dialog, '共享 Profile').click()
+      await page.getByRole('menuitem', { name: 'journey-template', exact: true }).waitFor({ timeout: 20_000 })
+      await settleLayout(page)
+      await page.screenshot({ path: join(UI05_SHOTS, 'profile-create-menu-desktop.png'), fullPage: true })
+      await page.keyboard.press('Escape')
+      await expect.poll(() => page.getByRole('menuitem').count()).toBe(0)
+      expect(await page.getByRole('dialog').count()).toBe(1)
+      await expect.poll(async () => await trigger(dialog, '共享 Profile').evaluate(element => document.activeElement === element)).toBe(true)
+    }
     await dialog.getByRole('button', { name: '创建 Agent' }).click()
     await page.locator('[data-agent-row]').filter({ hasText: handle }).first().waitFor({ timeout: 30_000 })
   }
@@ -238,25 +270,71 @@ it('creates two Members from one shared Profile revision and each answers with t
   }
   expect(personalRevisions[0]).not.toBe(personalRevisions[1])
 
+  // The edit dialog renders the same control: its model field is the shared trigger, and its list is the same card.
+  await backToTeam()
+  const profileRow = page.locator('[class*="agentRow"]').filter({ hasText: 'profile-a' }).first()
+  await profileRow.hover()
+  await profileRow.getByRole('button', { name: 'profile-a 的操作' }).click()
+  await page.getByRole('menuitem', { name: '编辑 Agent', exact: true }).click()
+  const editor = page.getByRole('dialog', { name: '编辑 Agent' })
+  await editor.waitFor({ timeout: 20_000 })
+  const editorModel = trigger(editor, '模型')
+  await expect.poll(async () => editorModel.getAttribute('aria-haspopup')).toBe('menu')
+  // Compared across the two dialogs, not a trigger against itself: class and computed box must both carry over.
+  expect(await editorModel.getAttribute('class')).toBe(createSourceClass)
+  expect(await triggerStyle(editorModel)).toBe(createSourceStyle)
+  await editorModel.click()
+  await page.getByRole('menuitem', { name: '跟随全局默认', exact: true }).waitFor({ timeout: 20_000 })
+  await settleLayout(page)
+  await page.screenshot({ path: join(UI05_SHOTS, 'profile-edit-menu-desktop.png'), fullPage: true })
+  await page.keyboard.press('Escape')
+  await expect.poll(() => page.getByRole('menuitem').count()).toBe(0)
+  expect(await page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(1)
+  await expect.poll(async () => await editorModel.evaluate(element => document.activeElement === element)).toBe(true)
+  await editor.getByRole('button', { name: '取消' }).click()
+  await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+
   await backToTeam()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.locator('[data-sidebar-collapsed="true"]').waitFor({ timeout: 20_000 })
   await page.getByRole('button', { name: '打开侧边栏' }).click()
   await page.getByRole('button', { name: '添加 Agent' }).click()
   const narrow = page.getByRole('dialog', { name: '添加 Agent' })
-  await narrow.locator('select').nth(0).selectOption('profile')
-  await narrow.getByRole('option', { name: 'journey-template' }).waitFor({ state: 'attached', timeout: 20_000 })
-  await narrow.locator('select').nth(1).selectOption(profileId)
-  await narrow.getByRole('option', { name: 'v1 journey-template' }).waitFor({ state: 'attached', timeout: 20_000 })
-  await narrow.locator('select').nth(2).selectOption(chosenRevision)
+  expect(await narrow.locator('select').count()).toBe(0)
+  const narrowSource = trigger(narrow, '初始配置')
+  await narrowSource.focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('menuitem', { name: '使用 Profile revision', exact: true }).waitFor({ timeout: 20_000 })
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await narrowSource.textContent())?.includes('使用 Profile revision') ?? false).toBe(true)
+  await chooseRow(narrow, '共享 Profile', 'journey-template')
+  await chooseRow(narrow, 'Profile revision', 'v1 journey-template')
   await settleLayout(page)
-  await expect.poll(async () => await narrow.locator('select').nth(2).isVisible()).toBe(true)
+  await expect.poll(async () => await trigger(narrow, 'Profile revision').isVisible()).toBe(true)
   await expect.poll(async () => await narrow.getByLabel('名称', { exact: true }).isVisible()).toBe(true)
-  const modelTrigger = narrow.locator('button[aria-label="模型"]')
+  const modelTrigger = trigger(narrow, '模型')
   await expect.poll(async () => await modelTrigger.isDisabled()).toBe(true)
   await modelTrigger.focus()
   await expect.poll(async () => await modelTrigger.evaluate(element => document.activeElement === element)).toBe(false)
+  // The keyboard leaves the disabled control out of the walk: Tab from the revision field never lands on the model.
+  await trigger(narrow, 'Profile revision').focus()
+  await page.keyboard.press('Tab')
+  expect(await modelTrigger.evaluate(element => document.activeElement === element)).toBe(false)
   await page.screenshot({ path: join(UI05_SHOTS, 'profile-create-dialog-mobile.png'), fullPage: true })
+  await trigger(narrow, 'Profile revision').click()
+  await page.getByRole('menuitem', { name: 'v1 journey-template', exact: true }).waitFor({ timeout: 20_000 })
+  await settleLayout(page)
+  const card = await page.getByRole('menu').boundingBox()
+  const viewport = page.viewportSize()!
+  expect(card).not.toBeNull()
+  expect(card!.x).toBeGreaterThanOrEqual(0)
+  expect(card!.x + card!.width).toBeLessThanOrEqual(viewport.width)
+  expect(card!.y).toBeGreaterThanOrEqual(0)
+  expect(card!.y + card!.height).toBeLessThanOrEqual(viewport.height)
+  await page.screenshot({ path: join(UI05_SHOTS, 'profile-create-menu-mobile.png'), fullPage: true })
+  await page.keyboard.press('Escape')
+  await expect.poll(() => page.getByRole('menuitem').count()).toBe(0)
   await narrow.getByRole('button', { name: '取消' }).click()
   await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
   await expect.poll(async () => await page.getByRole('button', { name: '添加 Agent' }).evaluate(element => document.activeElement === element)).toBe(true)

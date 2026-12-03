@@ -29,7 +29,10 @@ The Client uses these Host projections and mutations:
   picked: the request carries identity, Workspace, Projects and the revision id, and no preset, model, or
   capabilities — the revision is the only configuration source. Only shared Profiles are offered (a Member's
   personal Profile is not a template), the manual model control is disabled rather than hidden, and an
-  unavailable revision is a refusal that says no Member was created while the draft stays editable.
+  unavailable revision is a refusal that says no Member was created while the draft stays editable. Every
+  single-choice field in the create and edit dialogs — source, shared Profile, revision, model, effort — is the
+  same local control built on the public `Menu`, so the two dialogs share one trigger and one keyboard language
+  (Enter/Space opens, arrows/Home/End move, Enter selects, Escape closes the list and returns focus).
 - `memberToolOptions` reads one Member’s saved selection, current options, effective set, and application status without caching Host-local selection tokens.
 - `submitMemberToolSelection` narrowly saves that Member’s optional-tool choices with a selection-version fence; an empty selection restores tool defaults. Authorization and durable outcomes are defined in [Host authority](../../docs/architecture/host-authority.md#member-capabilities-and-skills).
 - `archiveMember` hides an Agent from every surface with its session log and private memory kept (no restore entry point yet).

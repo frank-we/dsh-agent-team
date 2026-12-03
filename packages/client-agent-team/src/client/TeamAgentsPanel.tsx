@@ -23,6 +23,7 @@ import { diagnosticText, restartOffered } from './TeamPresenceDot.tsx'
 import { TeamRowMenu } from './TeamRowMenu.tsx'
 import { TeamSidebarSection } from './TeamSidebarSection.tsx'
 import { AgentEditorDialog, ModelPickerField, sameModel, warmModelCatalog } from './TeamMemberEditor.tsx'
+import { SingleMenuField } from './single-menu-field.tsx'
 import { TeamAgentImport } from './TeamAgentImport.tsx'
 import createCss from './create.module.css'
 import { archiveKey, departuresOf, withdrawKey, type DepartureFlight } from './departures.ts'
@@ -390,6 +391,9 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
     ? profileSnapshot.profiles.profiles.filter(profile => !profile.profileId.startsWith('profile:member:'))
     : []
   const revisionsRead = profileSnapshot.revisions
+  const chosenProfile = sharedProfiles.find(profile => profile.profileId === profileId)
+  const revisionChoices = revisionsRead.kind === 'ready' && revisionsRead.profile.profileId === profileId ? revisionsRead.revisions : []
+  const chosenRevision = revisionChoices.find(revision => revision.revisionId === revisionId)
   const routeBlocks = source === 'manual' && routeVerdict?.kind === 'unavailable'
   const canCreate = handle.trim().length > 0 && (source === 'manual' || revisionId !== undefined)
 
@@ -405,10 +409,17 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
       >
         <Button className={createCss.modeSwitch!} variant="outline" disabled={creating} aria-expanded={importing} onClick={() => { setImporting(value => !value); setError(undefined) }}>{importing ? t('createAgent') : t('importAgentTitle')}</Button>
         {formOpen && importing ? <TeamAgentImport workspaceId={workspaceId} loadMembers={loadMembers} joinWorkspace={joinWorkspace} onPending={setCreating} onJoined={async () => { await refresh(); setFormOpen(false); queueMicrotask(() => { triggerRef.current?.focus() }) }} t={t} /> : <form id="team-agent-create-form" className={createCss.form} onSubmit={submit}>
-          <label className={createCss.field}>
-            <span>{t('initialConfiguration')}</span>
-            <select className={createCss.select!} value={source} disabled={creating} onChange={event => {
-              const next = event.target.value === 'profile' ? 'profile' : 'manual'
+          <SingleMenuField
+            label={t('initialConfiguration')}
+            items={[
+              { id: 'manual', label: t('initialConfigurationManual') },
+              { id: 'profile', label: t('initialConfigurationProfile') },
+            ]}
+            selectedId={source}
+            valueLabel={source === 'profile' ? t('initialConfigurationProfile') : t('initialConfigurationManual')}
+            disabled={creating}
+            onSelect={id => {
+              const next = id === 'profile' ? 'profile' : 'manual'
               setSource(next)
               setError(undefined)
               setRetryRequest(undefined)
@@ -416,11 +427,8 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
               // Entering the source is the read's trigger: the list is one Host answer the Human is about to choose
               // from, so it is re-read on entry rather than cached across dialogs. Nothing here reads during render.
               if (next === 'profile') void memberProfiles.loadProfiles()
-            }}>
-              <option value="manual">{t('initialConfigurationManual')}</option>
-              <option value="profile">{t('initialConfigurationProfile')}</option>
-            </select>
-          </label>
+            }}
+          />
           <label className={createCss.field}>
             <span>{t('agentName')}</span>
             <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); setRetryRequest(undefined); setRetryProfileRequest(undefined) }} disabled={creating} autoFocus />
@@ -437,40 +445,45 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
               </div>
               : profileSnapshot.profiles.kind === 'ready' && sharedProfiles.length === 0
                 ? <p className={createCss.notice} role="status">{t('profileSharedEmpty')}</p>
-                : <label className={createCss.field}>
-                  <span>{t('sharedProfile')}</span>
-                  <select className={createCss.select!} value={profileId ?? ''} disabled={creating || profileSnapshot.profiles.kind !== 'ready'} onChange={event => {
-                    const next = sharedProfiles.find(profile => profile.profileId === event.target.value)?.profileId
+                : <SingleMenuField
+                  label={t('sharedProfile')}
+                  items={[
+                    { id: '', label: profileSnapshot.profiles.kind === 'ready' ? t('sharedProfilePlaceholder') : t('profileLoading') },
+                    ...sharedProfiles.map(profile => ({ id: profile.profileId, label: profile.name })),
+                  ]}
+                  selectedId={profileId ?? ''}
+                  valueLabel={chosenProfile?.name ?? (profileSnapshot.profiles.kind === 'ready' ? t('sharedProfilePlaceholder') : t('profileLoading'))}
+                  disabled={creating || profileSnapshot.profiles.kind !== 'ready'}
+                  onSelect={id => {
+                    const next = sharedProfiles.find(profile => profile.profileId === id)?.profileId
                     setProfileId(next)
                     setRevisionId(undefined)
                     setRetryProfileRequest(undefined)
                     // Only the chosen Profile's revisions are read, and only when it is chosen.
                     if (next !== undefined) void memberProfiles.loadRevisions(next)
-                  }}>
-                    <option value="">{profileSnapshot.profiles.kind === 'ready' ? t('sharedProfilePlaceholder') : t('profileLoading')}</option>
-                    {sharedProfiles.map(profile => <option key={profile.profileId} value={profile.profileId}>{profile.name}</option>)}
-                  </select>
-                </label>}
+                  }}
+                />}
             {profileId !== undefined && (revisionsRead.kind === 'failed'
               ? <div className={createCss.failure} role="alert">
                 <p>{t('profileReadFailed', { detail: revisionsRead.detail })}</p>
                 <Button variant="outline" disabled={creating} onClick={() => { void memberProfiles.loadRevisions(profileId) }}>{t('readAgain')}</Button>
               </div>
-              : <label className={createCss.field}>
-                <span>{t('profileRevision')}</span>
-                <select className={createCss.select!} value={revisionId ?? ''} disabled={creating || revisionsRead.kind !== 'ready'} onChange={event => {
-                  const next = revisionsRead.kind === 'ready'
-                    ? revisionsRead.revisions.find(revision => revision.revisionId === event.target.value)?.revisionId
-                    : undefined
-                  setRevisionId(next)
+              : <SingleMenuField
+                label={t('profileRevision')}
+                items={[
+                  { id: '', label: revisionsRead.kind === 'ready' ? t('profileRevisionPlaceholder') : t('profileLoading') },
+                  ...revisionChoices.map(revision => ({ id: revision.revisionId, label: `v${revision.version} ${revision.name}` })),
+                ]}
+                selectedId={revisionId ?? ''}
+                valueLabel={chosenRevision === undefined
+                  ? (revisionsRead.kind === 'ready' ? t('profileRevisionPlaceholder') : t('profileLoading'))
+                  : `v${chosenRevision.version} ${chosenRevision.name}`}
+                disabled={creating || revisionsRead.kind !== 'ready'}
+                onSelect={id => {
+                  setRevisionId(revisionChoices.find(revision => revision.revisionId === id)?.revisionId)
                   setRetryProfileRequest(undefined)
-                }}>
-                  <option value="">{revisionsRead.kind === 'ready' ? t('profileRevisionPlaceholder') : t('profileLoading')}</option>
-                  {revisionsRead.kind === 'ready' && revisionsRead.profile.profileId === profileId
-                    ? revisionsRead.revisions.map(revision => <option key={revision.revisionId} value={revision.revisionId}>v{revision.version} {revision.name}</option>)
-                    : []}
-                </select>
-              </label>)}
+                }}
+              />)}
           </>}
           <ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating || source === 'profile'} t={t} />
           {routeVerdict?.kind === 'unavailable' && source === 'manual' && (

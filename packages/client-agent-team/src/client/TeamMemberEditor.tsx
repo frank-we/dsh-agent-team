@@ -10,12 +10,13 @@ import type {
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { TeamModelCatalog, TeamModelEffortOption, TeamModelProviderGroup, TeamSidebarProps } from './slots.ts'
-import { Button, IconChevronDownOutlineRegular, Input, Menu, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { applicationLocaleKey, echoLocaleKey, pausedRouteKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
 import { ToolSelectionField, useMemberToolSelection } from './TeamMemberToolSelection.tsx'
 import { ManagementField, useMemberManagement } from './TeamMemberManagement.tsx'
 import { MemberProfileSection } from './profile/MemberProfileSection.tsx'
+import { SingleMenuField } from './single-menu-field.tsx'
 import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
 import createCss from './create.module.css'
@@ -99,8 +100,6 @@ export function ModelPickerField({ model, onModelChange, loadModels, disabled, t
   const [groups, setGroups] = useState<readonly TeamModelProviderGroup[] | undefined>(() => peekCatalogGroups(loadModels))
   const [modelsError, setModelsError] = useState<string>()
   const [reloadToken, setReloadToken] = useState(0)
-  const [open, setModelOpen] = useState(false)
-  const [effortOpen, setEffortOpen] = useState(false)
   useEffect(() => {
     let mounted = true
     let pending: Promise<RemoteResult<TeamModelCatalog>>
@@ -153,83 +152,53 @@ export function ModelPickerField({ model, onModelChange, loadModels, disabled, t
     ? t('effortFollowDefault')
     : efforts.find(effort => effort.id === selectedEffort)?.name ?? selectedEffort
 
-  return <div className={createCss.field}>
-    <span>{t('memberModel')}</span>
-    {groups === undefined && modelsError === undefined && <small className={css.editHint}>{t('modelsLoading')}</small>}
-    {modelsError !== undefined && (
-      <p className={css.editHint}>
-        <span role="alert">{t('modelsLoadFailed', { message: modelsError })}</span>
-        {' '}
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={disabled}
-          onClick={() => { setModelsError(undefined); setReloadToken(token => token + 1) }}
-        >
-          {t('retry')}
-        </Button>
-      </p>
-    )}
-    {groups !== undefined && (
-      <Menu
-        open={open}
-        portal
-        className={createCss.menuCap!}
-        items={items}
-        selectedId={selectedModelKey}
-        onSelect={key => {
-          setModelOpen(false)
-          const choice = byKey.get(key)
-          onModelChange(choice === undefined ? undefined : { provider: choice.provider, model: choice.id })
-        }}
-        onClose={() => { setModelOpen(false) }}
-        anchor={
-          <button
-            type="button"
-            className={createCss.selectTrigger!}
-            aria-label={t('memberModel')}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            disabled={disabled}
-            onClick={() => { setModelOpen(value => !value) }}
-          >
-            <span className={createCss.selectValue}>{triggerLabel}</span>
-            <span className={`${createCss.chevron!} ${open ? createCss.chevronOpen! : ''}`} aria-hidden><IconChevronDownOutlineRegular /></span>
-          </button>
-        }
-      />
-    )}
-    {model !== undefined && efforts.length > 0 && (
-      <Menu
-        open={effortOpen}
-        portal
-        className={createCss.menuCap!}
-        items={effortItems}
-        selectedId={selectedEffort}
-        onSelect={key => {
-          setEffortOpen(false)
-          onModelChange(key === ''
-            ? { provider: model.provider, model: model.model }
-            : { provider: model.provider, model: model.model, reasoningEffort: key as NonNullable<AgentTeamModelSelection['reasoningEffort']> })
-        }}
-        onClose={() => { setEffortOpen(false) }}
-        anchor={
-          <button
-            type="button"
-            className={createCss.selectTrigger!}
-            aria-label={t('reasoningEffort')}
-            aria-haspopup="menu"
-            aria-expanded={effortOpen}
-            disabled={disabled}
-            onClick={() => { setEffortOpen(value => !value) }}
-          >
-            <span className={createCss.selectValue}>{`${t('reasoningEffort')} · ${effortTriggerLabel}`}</span>
-            <span className={`${createCss.chevron!} ${effortOpen ? createCss.chevronOpen! : ''}`} aria-hidden><IconChevronDownOutlineRegular /></span>
-          </button>
-        }
-      />
-    )}
-  </div>
+  const modelsStatus = modelsError !== undefined
+    ? <p className={css.editHint}>
+      <span role="alert">{t('modelsLoadFailed', { message: modelsError })}</span>
+      {' '}
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={disabled}
+        onClick={() => { setModelsError(undefined); setReloadToken(token => token + 1) }}
+      >
+        {t('retry')}
+      </Button>
+    </p>
+    : groups === undefined ? <small className={css.editHint}>{t('modelsLoading')}</small> : undefined
+
+  if (groups === undefined) {
+    return <div className={createCss.field}>
+      <span>{t('memberModel')}</span>
+      {modelsStatus}
+    </div>
+  }
+  return <>
+    {modelsStatus !== undefined && <div className={createCss.field}>{modelsStatus}</div>}
+    <SingleMenuField
+      label={t('memberModel')}
+      items={items}
+      selectedId={selectedModelKey}
+      valueLabel={triggerLabel}
+      disabled={disabled}
+      onSelect={key => {
+        const choice = byKey.get(key)
+        onModelChange(choice === undefined ? undefined : { provider: choice.provider, model: choice.id })
+      }}
+    />
+    {model !== undefined && efforts.length > 0 && <SingleMenuField
+      label={t('reasoningEffort')}
+      items={effortItems}
+      selectedId={selectedEffort}
+      valueLabel={effortTriggerLabel}
+      disabled={disabled}
+      onSelect={key => {
+        onModelChange(key === ''
+          ? { provider: model.provider, model: model.model }
+          : { provider: model.provider, model: model.model, reasoningEffort: key as NonNullable<AgentTeamModelSelection['reasoningEffort']> })
+      }}
+    />}
+  </>
 }
 
 /** The target projection the open dialog holds: still reading, the accepted facts, or the read's own failure. */
