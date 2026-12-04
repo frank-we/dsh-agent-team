@@ -3,7 +3,7 @@
 [English](generated-and-seams.md) | 中文
 
 ## UI 改动与浏览器证据
-可见 UI、Client bundle、slot、Remote activation 或交互行为改动必须运行 `npm run test:browser`。该脚本把本次 journey 的截图写入 Git 忽略的 `artifacts/browser/`，不会覆盖归档证据或制造工作区 diff。检查截图时至少覆盖：
+可见 UI、Client bundle、slot、Remote activation 或交互行为改动必须运行 `npm run test:browser`。每次 run 独占 `artifacts/browser/runs/<runId>/`（本次截图、`run.log` 与原 `run.json` 描述），因此两个不同候选的 run 可以重叠而不互相覆盖证据；该目录被 Git 忽略，不会覆盖归档证据或制造工作区 diff。检查截图时至少覆盖：
 
 ```text
 1440×960：信息层级、空/加载/错误状态、控件密度与普通 DSH 恢复

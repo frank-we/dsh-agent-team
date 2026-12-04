@@ -1,78 +1,59 @@
-import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { constants } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { tmpdir } from 'node:os'
+import { constants, createWriteStream } from 'node:fs'
+import { access, readdir, readFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { harnessDir } from './harness-dir.mjs'
 import { assertScreenshotEvidence } from './browser-evidence.mjs'
+import { prepareRun } from './browser-run-isolation.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const harness = harnessDir
 const chrome = process.env.CHROME_PATH ?? '/usr/bin/google-chrome'
-const temporary = await mkdtemp(join(tmpdir(), 'dsh-agent-team-browser-'))
-const home = join(temporary, 'home')
-/** The screenshots this run leaves for review: desktop and the 390×844 narrow lane. */
-const artifacts = join(root, 'artifacts', 'browser')
 const evidenceWidths = [1440, 390]
-// Extra arguments narrow the run (a filename, or a `-t` pattern), so it owes no
-// whole-run evidence set; the full run is what the acceptance lane stands on.
 const narrowed = process.argv.slice(2).some(argument => !argument.startsWith('-') || /^--?(t|testNamePattern|test-name-pattern)(=|$)/.test(argument))
-// Every scenario is its own file under scripts/e2e/, so the runner renders and
-// runs each one inside the harness checkout. Keeping them separate means one
-// slow journey cannot widen another's budget, and a failure names its file.
-// `support.ts` rides along as a sibling, because the rendered files import it
-// relatively — exactly where the one monolithic script used to sit. The B3.5
-// installed artifact-process lanes add two more siblings: their shared support
-// module and the child scripts the parent scenario spawns, which must exist in
-// the same checkout for their relative imports to resolve.
 const sourceDir = join(root, 'scripts', 'e2e')
 const scenarios = (await readdir(sourceDir))
-  .filter(name => name.endsWith('.e2e.ts') || name === 'support.ts'
-    || name.includes('-b35'))
+  .filter(name => name.endsWith('.e2e.ts') || name === 'support.ts' || name.includes('-b35'))
   .sort()
 
-const quote = value => value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")
+const browserRun = await prepareRun({ teamRoot: root, harnessRoot: harness, chrome })
+process.env.DSH_BROWSER_RUN_ID = browserRun.runId
+console.log(`browser run ${browserRun.runId} → ${browserRun.artifacts}`)
 
 const run = (command, args, cwd) => new Promise((resolveRun, reject) => {
-  // Windows: bare-name pnpm shim spawns fail (.cmd ENOENT, and Node 22+ refuses shell-less .cmd spawns), so go through cmd.exe with the argument string quoted.
+  const log = createWriteStream(browserRun.logPath, { flags: 'a' })
+  const forward = (stream, sink) => stream.on('data', chunk => { sink.write(chunk); log.write(chunk) })
+  const options = { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] }
   const child = process.platform === 'win32'
-    ? spawn(`${command} ${args.join(' ')}`, { cwd, stdio: 'inherit', env: process.env, shell: true })
-    : spawn(command, args, { cwd, stdio: 'inherit', env: process.env })
-  child.once('error', reject)
-  child.once('exit', code => code === 0 ? resolveRun() : reject(new Error(`${command} exited with ${code}`)))
+    ? spawn(`${command} ${args.join(' ')}`, { ...options, shell: true })
+    : spawn(command, args, options)
+  forward(child.stdout, process.stdout)
+  forward(child.stderr, process.stderr)
+  child.once('error', error => { log.end(); reject(error) })
+  child.once('close', code => {
+    log.end()
+    log.once('close', () => code === 0 ? resolveRun() : reject(new Error(`${command} exited with ${code}`)))
+  })
 })
 
-const rendered = []
+let status = 'failed'
 try {
   await access(join(harness, 'apps/web/dist/index.html'), constants.R_OK)
   await access(chrome, constants.X_OK)
-  // The run owns its screenshots, so the one clear happens here, before the
-  // first scenario writes one. A scenario that cleared them would delete
-  // evidence another scenario already produced, and vitest decides that order.
-  await rm(artifacts, { recursive: true, force: true })
-  const vitestFiles = []
+  const e2e = []
   for (const scenario of scenarios) {
     const template = await readFile(join(sourceDir, scenario), 'utf8')
-    const isChild = scenario.includes('-b35-child')
-    const target = join(harness, 'apps/web', 'tests', scenario === 'support.ts' ? '__external-agent-team-support.ts' : `__external-agent-team-${scenario}`)
-    await writeFile(target, template
-      .replaceAll('__TEAM_ROOT__', quote(root))
-      .replaceAll('__HOME__', quote(home))
-      .replaceAll('__CHROME__', quote(chrome)))
-    // Every rendered file is removed again, support included: a leftover in the
-    // Harness checkout is a stray untracked file in a repository this bundle
-    // must not modify.
-    rendered.push(target)
-    if (!isChild) vitestFiles.push(target)
+    const target = await browserRun.writeScenario(scenario, template)
+    if (scenario.endsWith('.e2e.ts')) e2e.push(target)
   }
-  await run('corepack', ['pnpm', 'exec', 'vitest', 'run', '--config', 'vitest.web.config.ts',
-    ...vitestFiles.map(path => path.slice(harness.length + 1).replaceAll('\\', '/')),
+  const configPath = await browserRun.writeConfig(e2e)
+  await browserRun.writeDescriptor({ status: 'running', args: process.argv.slice(2), config: basename(configPath), startedAt: new Date().toISOString() })
+  await run('corepack', ['pnpm', 'exec', 'vitest', 'run', '--config', basename(configPath),
     '--reporter=verbose', ...process.argv.slice(2)], harness)
-  // A green suite whose directory is empty or unreadable is the failure this
-  // gate exists for: the screenshots are the acceptance evidence.
-  if (!narrowed) console.log(`browser evidence: ${await assertScreenshotEvidence(artifacts, evidenceWidths)} screenshots`)
+  if (!narrowed) console.log(`browser evidence: ${await assertScreenshotEvidence(browserRun.artifacts, evidenceWidths)} screenshots in ${browserRun.artifacts}`)
+  status = 'passed'
 } finally {
-  await Promise.all(rendered.map(path => rm(path, { force: true })))
-  await rm(temporary, { recursive: true, force: true })
+  await browserRun.writeDescriptor({ status, finishedAt: new Date().toISOString() }).catch(() => {})
+  await browserRun.dispose()
 }

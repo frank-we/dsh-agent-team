@@ -3,7 +3,7 @@
 English | [中文](generated-and-seams.zh.md)
 
 ## UI changes and browser evidence
-Visible UI, Client bundle, slot, Remote activation, or interaction changes must run `npm run test:browser`. Screenshots go to ignored `artifacts/browser/` and do not overwrite archived evidence. Review at least:
+Visible UI, Client bundle, slot, Remote activation, or interaction changes must run `npm run test:browser`. Each run owns `artifacts/browser/runs/<runId>/` — its screenshots, its `run.log`, and its `run.json` descriptor — so two runs of different candidates can overlap without overwriting each other's evidence; the directory is ignored and never overwrites archived evidence. Review at least:
 
 ```text
 1440×960: hierarchy, empty/loading/error states, density, and ordinary DSH restoration
