@@ -36,6 +36,7 @@ Client 使用以下 Host 接口：
 - `memberToolOptions`：读取一个 Member 的已保存选择、当前目录、有效集合与应用状态，不缓存 Host 本地选择 token。
 - `submitMemberToolSelection`：带选择版本 fence 窄保存该 Member 的新增工具选择，空集合恢复工具默认。授权与持久结果见 [Host authority](../../docs/architecture/host-authority.zh.md#member-capabilities-与-skills)。
 - `archiveMember`：把 Agent 从所有面收起，会话日志与私有记忆保留（暂无恢复入口）。
+- 成员编辑区的 Profile 段单独读取该成员的个人 Profile：`profile:${memberId}` 及其 head 指向的那条 revision，绝不读共享模板的版本历史，因此展开共享 revision 列表不会覆盖个人草稿。它显示个人 revision、Host 记在该 revision 上的来源 revision、该差异里的字段及其值，以及一句 head 版本说明。个人提交复用现成 `submitMemberProfile`，用 captured 的个人 head 版本与来源；accepted 答复采用 Host 的 revision 并重读 desired 行与该址应用态——保存不等于已应用。origin 为历史个人来源、或差异含 persona 之外字段时，说明为何不能在此编辑，而不是静默丢弃那些改动。
 Host Remote 仍提供 `threadObservations` 和 `changeAttention`；两个 Thread 面都渲染关注控件，观察历史仍不作渲染。`changes` 是按 scope 订阅的流式 Remote，通过 Harness `ctx.remote.$stream()` 消费。每个页面内同 scope 共享一个逻辑订阅，Harness 将其复用到该页面的共享 WebSocket，因此多个 Team 页面不会因通知长期占用普通 HTTP 连接。每次开场或重连基线都触发重新读取 Host，包括版本未变化的情况；最后一个订阅者离开时取消该 scope。打开 Thread 时并行完成首次读取，允许基线到达后补读，但私有已读确认不会形成共享通知循环。scope 与恢复契约见[架构文档](../../docs/architecture/host-authority.zh.md)。
 
 浏览器持久化 Team mode、当前 Workspace，以及最后选中的 Project 或 Thread，返回 Team 时会恢复之前的位置。Attention、未读数量、revision、observations 和 Thread facts 始终由 Host 管理。持久化操作提交或拒绝后，Client 会重新读取 Host 投影。

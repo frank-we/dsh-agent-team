@@ -100,6 +100,15 @@ application record and revision: a row whose read failed is that row's own failu
 application, one address's failed read does not suppress the others, the partial sentence is stated only when a row is
 known to miss the selected target, and no sentence here claims the Profile is applied at every address.
 
+The same editor reads one Member's personal Profile as its own short-lived read: the profile id is
+`profile:${memberId}`, the revision is the one its head names, and an answer naming another profile, another Member
+or a revision the head does not point at is that read's failure rather than a row borrowed from elsewhere.
+
+A personal submission carries the captured personal head version and the source revision the Host recorded on that
+revision. An accepted answer installs the Host revision and re-reads the desired row and this address's applied state,
+so the editor never presents a save as an application. A revision whose origin is legacy, or whose recorded difference
+reaches beyond persona, is stated as not editable here instead of being saved with those fields dropped.
+
 The Team sidebar keeps Projects/Agents ordering as a browser-only `localStorage` preference, merged over Remote defaults.
 
 An embedded Member Session uses the shipped composer unmodified: the Team registers no member-session composer surface — no seat shadow, no trigger sources, no dock strip. rc.1 moved the trigger-menu overlay into `conversation.composer.bar`'s children, where a shadowing entry would inherit — and strand — the overlay. The Team's own command/member reference entry points carried no irreplaceable value over the shipped vocabulary, so they were removed together.

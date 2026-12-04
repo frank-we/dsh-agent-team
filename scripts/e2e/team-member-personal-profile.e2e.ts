@@ -13,14 +13,7 @@ import { UI05_SHOTS, closeScenario, openTeamPage, scaffold, settleLayout } from 
 
 afterEach(async () => { await closeScenario() })
 
-/**
- * 146 · the personal persona slice in the original Member editor, in a real browser.
- *
- * The shared template and the two Members are necessary setup and are authored through the owner gateway (the same
- * Host writes the settings page performs); the reading under test is the Human's own action: open A's editor, edit
- * the personal persona with the keyboard, save, and see the Host's personal revision, its shared source and the
- * difference in place. Setup does not re-verify 125's creation model.
- */
+// 146 · setup via the Host gateway; reading: the Human's personal-persona edit, save, and in-place source/difference.
 const NEUTRAL_CONFIG = {
   persona: 'TEMPLATE_V1',
   preset: 'team-member',
