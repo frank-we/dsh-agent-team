@@ -69,6 +69,22 @@ export type RevisionsRead =
   }
   | { readonly kind: 'failed'; readonly detail: string }
 
+/**
+ * One Member's personal profile row: the Host's head and the complete revision it points at. It is a read of its
+ * own rather than a reuse of `RevisionsRead` because expanding a shared profile's history must not overwrite what a
+ * personal draft was captured from; an answer keyed to another Member is dropped like any other read.
+ */
+export type MemberPersonalRead =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading'; readonly address: MemberAddress }
+  | {
+    readonly kind: 'ready'
+    readonly address: MemberAddress
+    readonly profile: AgentTeamAgentProfile
+    readonly revision: AgentTeamProfileRevision
+  }
+  | { readonly kind: 'failed'; readonly address: MemberAddress; readonly detail: string }
+
 export type MembersRead =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
@@ -126,6 +142,7 @@ export interface ProfileAuthoringSnapshot {
   readonly members: MembersRead
   readonly member: MemberRead
   readonly overview: OverviewRead
+  readonly personal: MemberPersonalRead
   readonly submission: SubmissionRead
 }
 
@@ -147,6 +164,7 @@ const INITIAL: ProfileAuthoringSnapshot = {
   members: { kind: 'idle' },
   member: { kind: 'idle' },
   overview: { kind: 'idle' },
+  personal: { kind: 'idle' },
   submission: { kind: 'idle' },
 }
 
@@ -189,6 +207,8 @@ export class ProfileAuthoringService {
    * so an answer for a Member, an address or a target the surface already moved past is dropped instead of written.
    */
   private generation = 0
+  /** The personal read's own generation: a shared history answer never supersedes it and vice versa. */
+  private personalGeneration = 0
 
   constructor(
     private readonly remote: ProfileAuthoringRemote,
@@ -250,6 +270,43 @@ export class ProfileAuthoringService {
         ? { kind: 'ready', members: result.value }
         : { kind: 'failed', detail: detailOf(result.error) },
     })
+  }
+
+  /**
+   * Read one Member's personal profile head and the revision it points at, keyed to the address it was asked for.
+   * The personal row is short-lived and independent of the shared list: `profile:${memberId}` is the only profile
+   * requested, an answer naming another profile or another Member is a failed read rather than someone else's row,
+   * and a head whose revision is not in the answer is exactly that — not a revision this surface invents.
+   */
+  async loadMemberPersonal(address: MemberAddress): Promise<void> {
+    const generation = ++this.personalGeneration
+    this.update({ personal: { kind: 'loading', address } })
+    const profileId = `profile:${String(address.memberId)}` as AgentTeamProfileId
+    const result = await this.remote.agentProfileRevisions({ profileId })
+    if (generation !== this.personalGeneration) return
+    if (!result.ok) {
+      this.update({ personal: { kind: 'failed', address, detail: detailOf(result.error) } })
+      return
+    }
+    const value = result.value
+    if (value.kind !== 'found') {
+      this.update({ personal: { kind: 'failed', address, detail: value.reason } })
+      return
+    }
+    if (value.profile.profileId !== profileId) {
+      this.update({ personal: { kind: 'failed', address, detail: 'the answer names another profile' } })
+      return
+    }
+    const revision = value.revisions.find(row => row.revisionId === value.profile.headRevisionId)
+    if (revision === undefined) {
+      this.update({ personal: { kind: 'failed', address, detail: 'the head revision is not in the answer' } })
+      return
+    }
+    if (revision.origin.kind === 'member-local' && revision.origin.memberId !== address.memberId) {
+      this.update({ personal: { kind: 'failed', address, detail: 'the revision names another member' } })
+      return
+    }
+    this.update({ personal: { kind: 'ready', address, profile: value.profile, revision } })
   }
 
   /**
@@ -376,7 +433,17 @@ export class ProfileAuthoringService {
       sourceRevisionId: input.sourceRevisionId,
       draft: input.draft,
     }))
-    return this.settleOutcome(result.ok ? outcomeOf(result.value) : { kind: 'failed', detail: detailOf(result.error) })
+    const outcome = this.settleOutcome(result.ok ? outcomeOf(result.value) : { kind: 'failed', detail: detailOf(result.error) })
+    if (outcome.kind === 'accepted' || outcome.kind === 'unchanged') {
+      // The Host's answer carries the Member's new personal head; adopt it, then re-read the desired row and this
+      // address's applied state, because the accepted revision becomes the desired one and is not applied by that.
+      const personal = this.snapshot.personal
+      if (personal.kind === 'ready' && sameAddress(personal.address, input.address)) {
+        this.update({ personal: { kind: 'ready', address: input.address, profile: outcome.profile, revision: outcome.revision } })
+      }
+      if (this.current(input.address)) await this.loadMember(input.address)
+    }
+    return outcome
   }
 
   /**

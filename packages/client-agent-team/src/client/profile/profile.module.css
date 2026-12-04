@@ -144,3 +144,31 @@
     align-items: flex-start;
   }
 }
+
+.personalDraft {
+  display: block;
+  width: 100%;
+  min-height: 72px;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-l1);
+  color: inherit;
+  font: inherit;
+}
+
+.personalButton {
+  padding: 4px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-l1);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.personalButton:disabled {
+  cursor: default;
+  opacity: 0.6;
+}

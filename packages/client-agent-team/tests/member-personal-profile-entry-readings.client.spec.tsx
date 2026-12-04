@@ -430,12 +430,22 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     const calls: RecordedCall[] = []
     const heldRevisions = Promise.withResolvers<RemoteResult<AgentTeamAgentProfileRevisionsResult>>()
     const otherMemberId = 'm-b' as never
-    const ownHeadB: AgentTeamAgentProfile = { ...ownHead146, profileId: 'profile:m-b' as never }
     const revisionB: AgentTeamProfileRevision = {
       ...newOwnRevision146,
       profileId: 'profile:m-b' as never,
       config: { ...newOwnRevision146.config, persona: 'PERSONAL_NEW_B' },
       origin: { kind: 'member-local', memberId: otherMemberId, sourceRevisionId: sharedV1Id, diff: { persona: 'PERSONAL_NEW_B' } },
+    }
+    const ownHeadB: AgentTeamAgentProfile = {
+      ...ownHead146,
+      profileId: 'profile:m-b' as never,
+      headVersion: 8,
+      headRevisionId: revisionB.revisionId,
+    }
+    const rosterB: AgentTeamClientMemberStatus = {
+      ...memberStatus,
+      member: { ...memberStatus.member, memberId: otherMemberId, handle: 're-b' },
+      workspaceIds: [workspaceId],
     }
     const base = remoteWithRealRowsAndRecorder(calls)
     const service = new ProfileAuthoringService({
@@ -455,14 +465,21 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
       memberProfileActual: async (request) => {
         calls.push({ name: 'memberProfileActual', request })
         return request.memberId === otherMemberId
-          ? ok({ ...oldActual146, key: { memberId: otherMemberId, workspaceId }, application: { kind: 'applied', revisionId: revisionB.revisionId } })
+          ? ok({ ...oldActual146, key: { memberId: otherMemberId, workspaceId }, desired: { revisionId: revisionB.revisionId, source: 'durable' }, application: { kind: 'applied', revisionId: revisionB.revisionId } })
           : ok(oldActual146)
+      },
+      members: async (request) => {
+        calls.push({ name: 'members', request })
+        return ok([memberStatus, rosterB])
       },
     }, () => 'req-146' as AgentTeamRequestId)
     const view = mount146(service)
     view.rerender(<MemberProfileSection service={service} memberId={otherMemberId} workspaceId={workspaceId} t={t} />)
+    await waitFor(() => { expect(calls.filter(call => call.name === 'agentProfileRevisions' && (call.request as { profileId: string }).profileId === personalProfileId)).toHaveLength(1) })
     await waitFor(() => { expect(calls.filter(call => call.name === 'memberDesiredProfile' && (call.request as { memberId: string }).memberId === 'm-b')).toHaveLength(1) })
+    await waitFor(() => { expect(personalAreaOf(view).getByText('PERSONAL_NEW_B', { exact: true })).toBeTruthy() })
     heldRevisions.resolve(ok({ kind: 'found', profile: ownHead146, revisions: [personalHead146] }))
+    await waitFor(() => { expect(personalAreaOf(view).queryByText('PERSONAL_NEW_B', { exact: true })).toBeTruthy() })
     const areaB = personalAreaOf(view)
     expect(areaB.queryByText('PERSONAL_OLD', { exact: true })).toBeNull()
     expect(areaB.queryByText('PERSONAL_NEW_B', { exact: true })).toBeTruthy()
@@ -501,7 +518,7 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     const service = new ProfileAuthoringService(remote146(calls, { origin: legacyOrigin }), () => 'req-146' as AgentTeamRequestId)
     const view = mount146(service)
     const area = personalAreaOf(view)
+    await waitFor(() => { expect(area.getByText('rev-legacy-1', { exact: true })).toBeTruthy() })
     expect(area.queryByRole('button', { name: '编辑个人人设' })).toBeNull()
-    expect(area.getByText('rev-legacy-1', { exact: true })).toBeTruthy()
   })
 })
