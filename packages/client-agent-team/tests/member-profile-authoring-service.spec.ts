@@ -272,9 +272,15 @@ describe('an overview answers only the collection it was started for', () => {
       () => requestId as AgentTeamRequestId,
     )
   type OverviewShape = {
+    readonly kind?: string
     readonly address?: unknown
     readonly targetRevisionId?: unknown
-    readonly records?: readonly { readonly key: { readonly workspaceId: WorkspaceId }; readonly application: { readonly kind: string; readonly revisionId?: string } }[]
+    readonly records?: readonly {
+      readonly key: { readonly workspaceId: WorkspaceId }
+      readonly kind?: string
+      readonly application?: { readonly kind: string; readonly revisionId?: string }
+      readonly detail?: string
+    }[]
   }
   const overviewOf = (service: ProfileAuthoringService): OverviewShape | undefined =>
     (service.getSnapshot() as { overview?: OverviewShape }).overview
@@ -302,7 +308,7 @@ describe('an overview answers only the collection it was started for', () => {
     expect(overview).toBeDefined()
     expect(overview!.address).toEqual(memberB)
     const fresh = overview!.records!.find(record => record.key.workspaceId === workspace('ws-a'))
-    expect(fresh?.application.kind).toBe('applied')
+    expect(fresh?.application?.kind).toBe('applied')
   })
 
   it('keeps the Host-accepted target when a selection lands while the overview is still being read', async () => {
@@ -326,9 +332,37 @@ describe('an overview answers only the collection it was started for', () => {
     await vi.waitFor(() => expect(overviewOf(service)?.targetRevisionId).toBe('rev-3'))
     const row = vi.waitFor(() => {
       const record = overviewOf(service)!.records!.find(entry => entry.key.workspaceId === workspace('ws-b'))
-      expect(record?.application.kind).toBe('applied')
-      expect(record?.application.revisionId).toBe('rev-1')
+      expect(record?.application?.kind).toBe('applied')
+      expect(record?.application?.revisionId).toBe('rev-1')
     })
     await row
+  })
+
+  it('collects the other addresses while this address row reports its own read failure', async () => {
+    const s = stub()
+    const remote: ProfileAuthoringRemote = {
+      ...s.remote,
+      members: async request => ok([{
+        member: { memberId: request.workspaceId === workspace('ws-a') ? member('m-a') : member('m-b') },
+        workspaceIds: [workspace('ws-a'), workspace('ws-b')],
+        sessions: [],
+      }] as never),
+      memberProfileActual: async request => request.workspaceId === workspace('ws-a')
+        ? closed
+        : ok(actual({ memberId: member('m-a'), workspaceId: workspace('ws-b') })),
+    }
+    const service = new ProfileAuthoringService(remote, () => 'req-current-fail' as AgentTeamRequestId)
+    await service.loadMember(memberA)
+    // This address keeps its own read failure as the Member state; the other address is still collected.
+    const read = service.getSnapshot().member
+    expect(read.kind).toBe('failed')
+    const overview = overviewOf(service)
+    expect(overview?.kind).toBe('ready')
+    const other = overview?.records?.find(record => record.key.workspaceId === workspace('ws-b'))
+    expect(other?.kind).toBe('record')
+    expect(other?.application?.kind).toBe('applied')
+    const own = overview?.records?.find(record => record.key.workspaceId === workspace('ws-a'))
+    expect(own?.kind).toBe('read-failure')
+    expect(own?.detail).toContain('carrier closed')
   })
 })
