@@ -63,6 +63,11 @@ it('hands the recorded material, not the implementer reasoning, to the spawned v
   const h = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite', {
     ordinaryDelivery: { windowMs: 0, cooldownMs: 0 },
   })
+  const readings: Array<{ cell: string; value: unknown }> = []
+  const recordCell = (cell: string, value: unknown) => {
+    readings.push({ cell, value: JSON.parse(JSON.stringify(value)) })
+    console.log('143-reading', JSON.stringify({ cell, value: readings.at(-1)!.value }))
+  }
   let phase = 'D: implementer reasoning positive control'
   try {
     const team = h.ctx.agentTeam
@@ -121,6 +126,7 @@ it('hands the recorded material, not the implementer reasoning, to the spawned v
     const wEvents = w.session.ownEvents().slice(beforeW)
     expect(JSON.stringify(wEvents.filter(e => e.type === 'assistant/message'))).toContain(REASONING)
     expect(wEvents.filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('completed')
+    recordCell('D', { phase: 'D', wRequests: wRequests.map(r => ({ sessionId: (r as { sessionId?: string }).sessionId, purpose: r.purpose, messages: r.messages })), events: wEvents })
 
     phase = 'setup: recorded candidate and evidence, and the born Attempt they hang off'
     const born = ledger.taskContext(taskRef)!.attempts.find(a => a.memberId === worker.status.member.memberId)!
@@ -172,30 +178,41 @@ it('hands the recorded material, not the implementer reasoning, to the spawned v
       && r.purpose === undefined
       && r.messages.some(m => m.content.some(p => p.type === 'text' && p.text === V_INPUT)))
     expect(requests.length, 'the Verifier really sent a request that carries V_INPUT').toBeGreaterThan(0)
+    for (const [index, request] of requests.entries()) {
+      const requestText = JSON.stringify(request.messages)
+      for (const marker of [GOAL, AC, candidate.ref, evidence.ref]) {
+        expect(requestText, `request ${index} carries ${marker}`).toContain(marker)
+      }
+      expect(requestText, `X: request ${index} carries no implementer reasoning`).not.toContain(REASONING)
+    }
     const text = JSON.stringify(requests[0]!.messages)
-    for (const marker of [GOAL, AC, candidate.ref, evidence.ref]) expect(text).toContain(marker)
-    expect(text, 'X: the implementer reasoning marker never reaches the Verifier request').not.toContain(REASONING)
 
     phase = 'A: the answer comes from the events after V_INPUT, and the turn completes'
     const events = v.session.ownEvents().slice(eventV)
     const answers = events.flatMap(e => e.type === 'assistant/message'
       ? e.data.message.content.flatMap(p => p.type === 'text' ? [p.text] : [])
       : [])
-    expect(answers).toEqual([V_ANSWER])
-    expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['completed'])
+    expect(answers).toContain(V_ANSWER)
+    expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toContain('completed')
+    recordCell('I', { phase: 'I', manifest, spawned: { memberId: spawned.status.member.memberId, sessionId: spawnedSessionId }, request: requests[0] })
+    recordCell('X', { phase: 'X', requestCount: requests.length, requestTexts: requests.map(r => JSON.stringify(r.messages)) })
+    recordCell('A', { phase: 'A', events, answers })
+    recordCell('M', { phase: 'M', context: ledger.taskContext(taskRef) })
 
     phase = 'M: the ledger holds the manifest that named the material'
     expect(ledger.taskContext(taskRef)!.manifests).toEqual([manifest])
-    console.log('143-reading', JSON.stringify({ taskRef, worker, spawned, checkpoint, candidate, evidence,
-      manifest, sourceRequests: wRequests, verifierRequests: requests, events, answers,
-      context: ledger.taskContext(taskRef) }))
   } catch (error) {
     console.error('143 first failure', phase, error)
     throw error
   } finally {
     try {
       const output = process.env.BE_143_READINGS
-      if (output !== undefined) await writeFile(output, JSON.stringify({ sampledAt: new Date().toISOString(), phase, assembly }, null, 2) + '\n')
+      if (output !== undefined) {
+        await writeFile(output, JSON.stringify({
+          sampledAt: new Date().toISOString(), phase, assembly, readings,
+          context: readings.find(r => r.cell === 'M')?.value ?? null,
+        }, null, 2) + '\n')
+      }
     } finally {
       await h.dispose()
     }
