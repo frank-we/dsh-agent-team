@@ -163,6 +163,12 @@ const addressOf = (read: MemberRead): MemberAddress | undefined =>
 
 const detailOf = (failure: { readonly message: string }): string => failure.message
 
+/** The row identity the overview and its renderer address rows by: the Member and the Workspace itself. */
+const overviewKeyOf = (address: MemberAddress, workspaceId: WorkspaceId): ProfileOverviewAddress => ({
+  memberId: String(address.memberId),
+  workspaceId: String(workspaceId),
+})
+
 /** One overview row from the answer the Host gave for that address; the row is the record, nothing is re-judged. */
 const overviewRecordOf = (
   address: MemberAddress,
@@ -170,7 +176,7 @@ const overviewRecordOf = (
   workspaceId: WorkspaceId = address.workspaceId,
 ): ProfileOverviewRecord => ({
   kind: 'record',
-  key: { memberId: String(address.memberId), workspaceId: String(workspaceId) },
+  key: overviewKeyOf(address, workspaceId),
   application: applicationOf(actual),
   axes: axesOf(actual),
 })
@@ -271,26 +277,27 @@ export class ProfileAuthoringService {
     const target: OverviewTargetState = { targetRevisionId: desired.value.revisionId, targetSource: desired.value.source }
     if (!actual.ok) {
       const detail = detailOf(actual.error)
-      this.update({
-        member: { kind: 'failed', address, detail },
-        overview: { kind: 'failed', address, ...target, detail },
-      })
+      this.update({ member: { kind: 'failed', address, detail } })
+      // This address's own read failed, but the other participating addresses are still worth reading: the overview
+      // states this row as its own read failure and collects the rest, rather than failing the whole set.
+      await this.collectOverview(address, target, { kind: 'read-failure', key: overviewKeyOf(address, address.workspaceId), detail }, generation)
       return
     }
     this.update({ member: { kind: 'ready', address, desired: desired.value, actual: actual.value } })
-    await this.collectOverview(address, target, actual.value, generation)
+    await this.collectOverview(address, target, overviewRecordOf(address, actual.value), generation)
   }
 
   /**
    * Collect every participating address of one Member. The participating set is the Host's own `members` answer for
    * this Workspace, found by this Member's id: a missing Member, an empty set or a set without the current address is
    * an overview that could not be read, never a defaulted single-address success. This address's own record is the
-   * one the Member read already reported, so one collection cannot state two different things about one address.
+   * one the Member read already reported (or its read failure), so one collection cannot state two different things
+   * about one address, and one address's failure never suppresses the rest.
    */
   private async collectOverview(
     address: MemberAddress,
     target: OverviewTargetState,
-    currentActual: AgentTeamProfileActual,
+    currentRecord: ProfileOverviewRecord,
     generation: number,
   ): Promise<void> {
     this.update({ overview: { kind: 'loading', address, ...target } })
@@ -308,7 +315,7 @@ export class ProfileAuthoringService {
     }
     const records = await Promise.all(participating.map(async workspaceId =>
       workspaceId === address.workspaceId
-        ? overviewRecordOf(address, currentActual)
+        ? currentRecord
         : await this.overviewRecordAt(address, workspaceId)))
     if (generation !== this.generation) return
     this.update({ overview: { kind: 'ready', address, ...target, records } })
@@ -317,7 +324,7 @@ export class ProfileAuthoringService {
   /** One address's row. A read that failed, or an answer keyed to another address, is that row's own failure. */
   private async overviewRecordAt(address: MemberAddress, workspaceId: WorkspaceId): Promise<ProfileOverviewRecord> {
     const answer = await this.remote.memberProfileActual({ memberId: address.memberId, workspaceId })
-    const key: ProfileOverviewAddress = { memberId: String(address.memberId), workspaceId: String(workspaceId) }
+    const key = overviewKeyOf(address, workspaceId)
     if (!answer.ok) return { kind: 'read-failure', key, detail: detailOf(answer.error) }
     const actual = answer.value
     if (actual.key.memberId !== address.memberId || actual.key.workspaceId !== workspaceId) {
@@ -402,7 +409,7 @@ export class ProfileAuthoringService {
         await this.collectOverview(
           address,
           { targetRevisionId: outcome.desired.revisionId, targetSource: 'durable' },
-          current.actual,
+          overviewRecordOf(address, current.actual),
           generation,
         )
       }
