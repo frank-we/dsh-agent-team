@@ -16,7 +16,7 @@ import type {
 } from '@contexera/dsh-agent-team/types'
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import type { TeamConversationProps } from '../slots.ts'
-import { axesOf, submissionOf } from './profile-actual-view.ts'
+import { submissionOf } from './profile-actual-view.ts'
 import { desiredRecoveryOf } from './profile-authoring.ts'
 import type { MemberAddress, ProfileAuthoringService } from './profile-authoring-service.ts'
 import css from './profile.module.css'
@@ -62,9 +62,9 @@ export function MemberProfileSection({ service, memberId, workspaceId, t }: Memb
       {member.desired.version === undefined && <p className={css.notice}>{t('profileAuthoringNoVersion')}</p>}
       <ProfileSurfacePanel
         workspaceId={String(member.address.workspaceId)}
-        describedWorkspaceId={String(member.actual.key.workspaceId)}
+        desired={member.desired}
+        actual={member.actual}
         {...(saved === undefined ? {} : { submission: saved })}
-        axes={axesOf(member.actual)}
         t={t}
       />
     </>}

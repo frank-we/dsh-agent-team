@@ -1,25 +1,37 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
+import type { AgentTeamProfileActual } from '@contexera/dsh-agent-team/types'
 import { zh } from '../src/client/locales.ts'
 import type { TeamConversationProps } from '../src/client/slots.ts'
 import { ProfileSurfacePanel } from '../src/client/ProfileSurfacePanel.tsx'
-import type { ProfileAxisState } from '../src/client/profile-surface.ts'
+import type { ProfileSubmissionState, ProfileTargetState } from '../src/client/profile-surface.ts'
 
 const t = ((key: keyof typeof zh) => zh[key]) as TeamConversationProps['t']
 
 afterEach(cleanup)
 
+const target: ProfileTargetState = { revisionId: 'rev-4', source: 'durable' }
+
+/** One Host answer for this address; every case below varies exactly one fact of it. */
+const actualOf = (overrides: Partial<AgentTeamProfileActual> = {}): AgentTeamProfileActual => ({
+  key: { memberId: 'm-a' as never, workspaceId: 'ws-a' as never },
+  desired: { revisionId: 'rev-4' as never, source: 'durable' },
+  application: { kind: 'applied', revisionId: 'rev-4' as never },
+  fields: [],
+  ...overrides,
+})
+
 const renderPanel = (props: {
   workspaceId?: string
-  describedWorkspaceId?: string
-  submission?: Parameters<typeof ProfileSurfacePanel>[0]['submission']
-  axes?: readonly ProfileAxisState[]
+  desired?: ProfileTargetState
+  actual?: AgentTeamProfileActual
+  submission?: ProfileSubmissionState
 }) => render(<ProfileSurfacePanel
   workspaceId={props.workspaceId ?? 'ws-a'}
-  describedWorkspaceId={props.describedWorkspaceId ?? 'ws-a'}
+  desired={props.desired ?? target}
+  actual={props.actual ?? actualOf()}
   submission={props.submission}
-  axes={props.axes ?? []}
   t={t}
 />)
 
@@ -33,33 +45,78 @@ describe('profile surface panel', () => {
   it('renders none of another address state', () => {
     const view = renderPanel({
       workspaceId: 'ws-a',
-      describedWorkspaceId: 'ws-b',
-      axes: [{ kind: 'applied' }],
+      actual: actualOf({
+        key: { memberId: 'm-a' as never, workspaceId: 'ws-b' as never },
+        fields: [{ field: 'model', state: 'applied' }],
+      }),
     })
     expect(view.getByText(zh.profileOtherAddress)).toBeTruthy()
     expect(view.queryByText(zh.profileAxisApplied)).toBeNull()
-    expect(view.queryByText(zh.profileAppliedBanner)).toBeNull()
+    expect(view.queryByText(zh.profileTargetApplied)).toBeNull()
+    expect(view.container.querySelector('[data-profile-application]')).toBeNull()
     expect(view.container.querySelectorAll('li').length).toBe(0)
   })
 
-  it('gives an unenforced axis its own line instead of reusing the applied one', () => {
-    const view = renderPanel({ axes: [{ kind: 'not-enforced' }] })
+  it('gives an unenforced field its own line and names the field', () => {
+    const view = renderPanel({ actual: actualOf({ fields: [{ field: 'tools', state: 'not-enforced' }] }) })
     expect(view.getByText(zh.profileAxisNotEnforced)).toBeTruthy()
+    expect(view.getByText(zh.profileFieldTools)).toBeTruthy()
     expect(view.queryByText(zh.profileAxisApplied)).toBeNull()
   })
 
-  it('says unreported when the address reported no axis, rather than showing it as applied', () => {
-    const view = renderPanel({ axes: [] })
+  it('says unreported when the address reported no field, rather than showing it as applied', () => {
+    const view = renderPanel({ actual: actualOf({ fields: [] }) })
     expect(view.getByText(zh.profileAxisUnreported)).toBeTruthy()
     expect(view.queryByText(zh.profileAxisApplied)).toBeNull()
   })
 
-  it('shows the applied line only when every reported axis is applied', () => {
-    const applied = renderPanel({ axes: [{ kind: 'applied' }, { kind: 'applied' }] })
-    expect(applied.getByText(zh.profileAppliedBanner)).toBeTruthy()
+  it('states the applied record it was given, and the target sentence only when that record is the target', () => {
+    const applied = renderPanel({})
+    expect(applied.getByText(zh.profileTargetApplied)).toBeTruthy()
+    expect(applied.container.querySelector('[data-profile-application]')?.textContent).toBe(`${zh.profileActualApplied}: rev-4`)
     cleanup()
-    const pending = renderPanel({ axes: [{ kind: 'applied' }, { kind: 'pending', reason: 'x' }] })
-    expect(pending.queryByText(zh.profileAppliedBanner)).toBeNull()
-    expect(pending.getByText(zh.profileAxisPending)).toBeTruthy()
+    const older = renderPanel({ actual: actualOf({ application: { kind: 'applied', revisionId: 'rev-old' as never } }) })
+    expect(older.getByText(zh.profileActualApplied)).toBeTruthy()
+    expect(older.queryByText(zh.profileTargetApplied)).toBeNull()
+    expect(older.queryByText(zh.profileTargetIncomplete)).toBeNull()
+    expect(older.container.querySelector('[data-profile-application]')?.textContent).toContain('rev-old')
+  })
+
+  it('never reads a failed or pending record as the target being applied', () => {
+    const failed = renderPanel({ actual: actualOf({
+      application: { kind: 'failed', revisionId: 'rev-4' as never, code: 'capability-apply-failed', detail: 'tools failed' },
+      fields: [{ field: 'tools', state: 'failed' }],
+    }) })
+    expect(failed.getByText(zh.profileTargetIncomplete)).toBeTruthy()
+    expect(failed.getByText(zh.profileActualFailed)).toBeTruthy()
+    expect(failed.queryByText(zh.profileTargetApplied)).toBeNull()
+    cleanup()
+    const pending = renderPanel({ actual: actualOf({
+      application: { kind: 'pending', revisionId: 'rev-4' as never, reason: 'awaiting-retry' },
+      fields: [{ field: 'tools', state: 'pending' }],
+    }) })
+    expect(pending.getByText(zh.profileActualPending)).toBeTruthy()
+    expect(pending.getByText(zh.profileTargetIncomplete)).toBeTruthy()
+    cleanup()
+    // A pending record that reported no field has nothing to call incomplete; the axis list says unreported.
+    const silent = renderPanel({ actual: actualOf({
+      application: { kind: 'pending', revisionId: 'rev-4' as never, reason: 'awaiting-retry' },
+      fields: [],
+    }) })
+    expect(silent.getByText(zh.profileAxisUnreported)).toBeTruthy()
+    expect(silent.queryByText(zh.profileTargetIncomplete)).toBeNull()
+  })
+
+  it('never says a legacy-synthesis target was saved', () => {
+    const view = renderPanel({
+      desired: { revisionId: 'rev-4', source: 'legacy-synthesis' },
+      actual: actualOf({
+        desired: { revisionId: 'rev-4' as never, source: 'legacy-synthesis' },
+        application: { kind: 'failed', revisionId: 'rev-4' as never, code: 'capability-apply-failed', detail: 'tools failed' },
+        fields: [{ field: 'tools', state: 'failed' }],
+      }),
+    })
+    expect(view.getByText(zh.profileIncompleteNeutral)).toBeTruthy()
+    expect(view.queryByText(zh.profileTargetIncomplete)).toBeNull()
   })
 })

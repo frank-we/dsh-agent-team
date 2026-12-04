@@ -22,9 +22,29 @@
   color: var(--dsh-text-success, #047857);
 }
 
+.incomplete {
+  margin: 0;
+  color: var(--dsh-text-warning, #b45309);
+}
+
+.application {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.applicationLabel {
+  color: var(--dsh-text-primary, #111827);
+}
+
 .axes {
   margin: 0;
   padding-left: 16px;
+}
+
+.axisName {
+  margin-right: 6px;
+  color: var(--dsh-text-primary, #111827);
 }
 
 .foreign {

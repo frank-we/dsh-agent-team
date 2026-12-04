@@ -105,14 +105,17 @@ describe('the surface renders Host answers', () => {
     expect(view.getByText('v4')).toBeTruthy()
   })
 
-  it('gives an unenforced field its own line and withholds the applied banner', async () => {
+  it('gives an unenforced field its own line while the target sentence reads the application record', async () => {
     const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.getByRole('button', { name: '@worker' })).toBeTruthy() })
     fireEvent.click(view.getByRole('button', { name: '@worker' }))
     await waitFor(() => { expect(view.getByText(zh.profileAxisNotEnforced)).toBeTruthy() })
-    expect(view.queryByText(zh.profileAppliedBanner)).toBeNull()
+    // The field keeps its own word, and the record — applied at this target — still says so: one unenforced field is
+    // not a veto over the Host's application record (#135 §4).
     expect(view.getByText(zh.profileAxisApplied)).toBeTruthy()
+    expect(view.getByText(zh.profileTargetApplied)).toBeTruthy()
+    expect(view.getByText(zh.profileActualApplied)).toBeTruthy()
   })
 
   it('reports the selection the Host answered with, not the click', async () => {

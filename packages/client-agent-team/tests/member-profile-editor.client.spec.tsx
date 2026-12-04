@@ -142,7 +142,7 @@ describe('the section reads this address and no other', () => {
     )
     const view = mount(service)
     await waitFor(() => { expect(view.getByText(zh.profileOtherAddress)).toBeTruthy() })
-    expect(view.queryByText(zh.profileAppliedBanner)).toBeNull()
+    expect(view.queryByText(zh.profileTargetApplied)).toBeNull()
   })
 
   it('reports a failed read instead of an empty success', async () => {
@@ -194,5 +194,88 @@ describe('the section writes only through the Member-scoped path', () => {
     // The negative half: selecting a revision for this Member must not revise a Team-wide profile.
     expect(calls.filter(call => call.name === 'submitAgentProfile')).toHaveLength(0)
     expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(0)
+  })
+})
+
+describe('the application record is stated for this address, not borrowed from the desired row', () => {
+  it('labels the applied record and every incomplete state from the Host answer alone', async () => {
+    const target: AgentTeamMemberDesiredProfileResult = { source: 'durable', revisionId: 'rev-new' as never, version: 5 }
+    let answer: AgentTeamProfileActual = {
+      key: { memberId, workspaceId },
+      desired: { revisionId: 'rev-new' as never, source: 'durable' },
+      application: { kind: 'applied', revisionId: 'rev-old' as never },
+      fields: [{ field: 'model', state: 'applied' }, { field: 'persona', state: 'unconfigured' }],
+    }
+    const service = new ProfileAuthoringService(
+      remote({ desired: async () => ok(target), actual: async () => ok(answer) }),
+      () => 'req-1' as AgentTeamRequestId,
+    )
+    const view = mount(service)
+    const applicationLine = () => view.container.querySelector('[data-profile-application]')
+    const lineText = () => applicationLine()?.textContent ?? ''
+    await waitFor(() => { expect(applicationLine()).toBeTruthy() })
+    // The desired row keeps naming the target; the application line names the record the Host reported.
+    expect(view.container.querySelector('[data-desired-revision]')?.textContent).toContain('rev-new')
+    expect(lineText()).toContain('实际已应用版本')
+    expect(lineText()).toContain('rev-old')
+    expect(lineText()).not.toContain('rev-new')
+    expect(view.queryByText('本现场已应用目标版本')).toBeNull()
+    expect(view.queryByText('目标已保存，但本现场未完全应用')).toBeNull()
+    // Same legal fixture: the Host applied the current target even though one field stays unconfigured. The
+    // application record, not the axis list, is what the success sentence reads.
+    answer = { ...answer, application: { kind: 'applied', revisionId: 'rev-new' as never } }
+    await service.loadMember({ memberId, workspaceId })
+    await waitFor(() => { expect(view.getByText('本现场已应用目标版本')).toBeTruthy() })
+    // Same address failed on one field: no success sentence, and the failed field is named next to its state.
+    answer = {
+      ...answer,
+      application: { kind: 'failed', revisionId: 'rev-new' as never, code: 'capability-apply-failed', detail: 'tools failed' },
+      fields: [{ field: 'tools', state: 'failed' }],
+    }
+    await service.loadMember({ memberId, workspaceId })
+    await waitFor(() => { expect(view.getByText('目标已保存，但本现场未完全应用')).toBeTruthy() })
+    expect(lineText()).toContain('应用失败版本')
+    expect(lineText()).not.toContain('实际已应用版本')
+    expect(view.getByText('应用失败').closest('li')?.textContent).toContain('工具')
+    expect(view.queryByText('本现场已应用目标版本')).toBeNull()
+    // A pending application with field records is incomplete too, under its own version label.
+    answer = {
+      ...answer,
+      application: { kind: 'pending', revisionId: 'rev-new' as never, reason: 'awaiting-retry' },
+      fields: [{ field: 'tools', state: 'pending' }],
+    }
+    await service.loadMember({ memberId, workspaceId })
+    await waitFor(() => { expect(lineText()).toContain('待应用版本') })
+    expect(view.getByText('目标已保存，但本现场未完全应用')).toBeTruthy()
+    // Pending with no field records at all has nothing to report: unreported, not failed.
+    answer = { ...answer, fields: [] }
+    await service.loadMember({ memberId, workspaceId })
+    await waitFor(() => { expect(view.getByText('本地址尚未上报')).toBeTruthy() })
+    expect(view.queryByText('目标已保存，但本现场未完全应用')).toBeNull()
+    // A foreign answer keys no application line and no axis: the other-address line is all this address shows.
+    answer = { ...answer, key: { memberId, workspaceId: otherWorkspaceId } }
+    await service.loadMember({ memberId, workspaceId })
+    await waitFor(() => { expect(view.getByText(zh.profileOtherAddress)).toBeTruthy() })
+    expect(view.container.querySelector('[data-profile-application]')).toBeNull()
+    expect(view.container.querySelector('[data-axis]')).toBeNull()
+  })
+
+  it('never says the target was saved from a legacy-synthesis read alone', async () => {
+    const answer: AgentTeamProfileActual = {
+      key: { memberId, workspaceId },
+      desired: { revisionId: 'rev-new' as never, source: 'legacy-synthesis' },
+      application: { kind: 'failed', revisionId: 'rev-new' as never, code: 'capability-apply-failed', detail: 'tools failed' },
+      fields: [{ field: 'tools', state: 'failed' }],
+    }
+    const service = new ProfileAuthoringService(
+      remote({
+        desired: async () => ok({ source: 'legacy-synthesis', revisionId: 'rev-new' as never }),
+        actual: async () => ok(answer),
+      }),
+      () => 'req-1' as AgentTeamRequestId,
+    )
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('本现场未完全应用')).toBeTruthy() })
+    expect(view.queryByText('目标已保存，但本现场未完全应用')).toBeNull()
   })
 })

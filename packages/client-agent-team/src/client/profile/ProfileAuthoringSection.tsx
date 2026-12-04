@@ -11,7 +11,7 @@ import type {
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import type { TeamNavigationSource } from '../slots.ts'
 import { recoveryOf, desiredRecoveryOf, draftOf, type ProfileDraft, type ProfileDraftBase } from './profile-authoring.ts'
-import { axesOf, submissionOf } from './profile-actual-view.ts'
+import { submissionOf } from './profile-actual-view.ts'
 import type { MemberAddress, ProfileAuthoringService, ProfileAuthoringSnapshot } from './profile-authoring-service.ts'
 import css from './profile.module.css'
 
@@ -191,8 +191,8 @@ export function ProfileAuthoringSection({ service, navigation, t }: ProfileAutho
         {snapshot.member.desired.version === undefined && <p className={css.notice}>{t('profileAuthoringNoVersion')}</p>}
         <ProfileSurfacePanel
           workspaceId={String(snapshot.member.address.workspaceId)}
-          describedWorkspaceId={String(snapshot.member.actual.key.workspaceId)}
-          axes={axesOf(snapshot.member.actual)}
+          desired={snapshot.member.desired}
+          actual={snapshot.member.actual}
           t={t}
         />
       </div>}

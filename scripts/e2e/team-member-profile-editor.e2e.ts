@@ -759,7 +759,8 @@ it('creates two Members from one shared Profile revision and each answers with t
     if (actual.fields.length === 0) {
       expect(await surface.getByText('本地址尚未上报', { exact: true }).isVisible()).toBe(true)
       expect(await surface.locator('[data-axis="applied"]').count()).toBe(0)
-      expect(await surface.getByText('本地址全部轴已生效', { exact: true }).count()).toBe(0)
+      expect(await surface.getByText('本现场已应用目标版本', { exact: true }).count()).toBe(0)
+      expect(await surface.getByText('目标已保存，但本现场未完全应用', { exact: true }).count()).toBe(0)
     } else {
       const modelIndex = actual.fields.findIndex(field => field.field === 'model')
       expect(modelIndex).toBeGreaterThanOrEqual(0)
@@ -1019,24 +1020,49 @@ it('creates two Members from one shared Profile revision and each answers with t
     expect(betaTools?.detail ?? '', 'and names the tool it could not apply').toContain('team_view')
 
     const readings134: Record<string, unknown>[] = []
+    // 135: what the page says about this address's own application record, read from the rendered words at one width.
+    const readExpression = async (
+      at: string, surface: Locator, application: AgentTeamProfileActual['application'],
+    ): Promise<Record<string, unknown>> => {
+      const applicationLine = await surface.locator('[data-profile-application]').textContent().catch(() => null)
+      const appliedSentence = await surface.getByText('本现场已应用目标版本', { exact: true }).count()
+      const incompleteSentence = await surface.getByText('目标已保存，但本现场未完全应用', { exact: true }).count()
+      const fieldNames = await surface.locator('li > span:not([data-axis])').allTextContents()
+      const states = await surface.locator('li > span[data-axis]').allTextContents()
+      expect(await surface.locator('[data-profile-application]').count(), `${at}: one application record line`).toBe(1)
+      if (application.kind === 'applied') {
+        expect(appliedSentence, `${at}: the record is this target, so it says applied here`).toBe(1)
+        expect(incompleteSentence, `${at}: and the same record is not also called incomplete`).toBe(0)
+        expect(applicationLine, `${at}: the version line names the applied record, not the desired row`)
+          .toBe(`实际已应用版本: ${application.revisionId}`)
+      } else {
+        expect(appliedSentence, `${at}: a failed record never says the target was applied`).toBe(0)
+        expect(incompleteSentence, `${at}: a failed record says saved but not fully applied here`).toBe(1)
+        expect(applicationLine, `${at}: the version line names the failed record`)
+          .toBe(`应用失败版本: ${application.revisionId}`)
+        expect(await surface.locator('[data-axis="unreported"]').count(), `${at}: a failed address did report its fields`).toBe(0)
+        expect(fieldNames, `${at}: the failed axis names its field`).toContain('工具')
+        expect(states, `${at}: the failed axis keeps its own state word`).toContain('应用失败')
+      }
+      return { applicationLine, appliedSentence, incompleteSentence, fieldNames, states }
+    }
     const readPage134 = async (name: string, label: string, actual: AgentTeamProfileActual): Promise<void> => {
       await switchWorkspace(name)
       await page.setViewportSize({ width: 1440, height: 960 })
       await settleLayout(page)
       const wide = await openEditor(r4.revisionId)
       const wideSeen = await assertSurface(wide.region, actual)
-      if (label === 'b') {
-        expect(await wideSeen.surface.getByText('应用失败', { exact: true }).count(),
-          'the second address shows its failed axis in words').toBeGreaterThan(0)
-        expect(await wideSeen.surface.getByText('本地址全部轴已生效', { exact: true }).count(),
-          'and never borrows the applied banner').toBe(0)
+      const wideExpression = await readExpression(`${label}/wide`, wideSeen.surface, actual.application)
+      const wideText = (await wide.editor.textContent()) ?? ''
+      for (const claim of ['已实际生效', '全部现场', '全局已应用']) {
+        expect(wideText, `${label}/wide: the page makes no "${claim}" claim`).not.toContain(claim)
       }
       const wideGeometry = await wide.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
       expect(wideGeometry.scroll).toBeLessThanOrEqual(wideGeometry.client + 1)
       await wide.region.screenshot({ path: join(UI05_SHOTS, `profile-state-134-${label}-1440.png`) })
       const wideReading = { desired: await wide.desiredRow.getAttribute('data-desired-revision'),
         address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states,
-        text: (await wide.region.textContent()) ?? '', geometry: wideGeometry }
+        text: (await wide.region.textContent()) ?? '', geometry: wideGeometry, expression: wideExpression }
       await page.mouse.move(1420, 940)
       const cancelWide = wide.editor.getByRole('button', { name: '取消', exact: true })
       await cancelWide.focus()
@@ -1049,18 +1075,17 @@ it('creates two Members from one shared Profile revision and each answers with t
       await page.getByRole('button', { name: '打开侧边栏' }).click()
       const narrow = await openEditor(r4.revisionId)
       const narrowSeen = await assertSurface(narrow.region, actual)
-      if (label === 'b') {
-        expect(await narrowSeen.surface.getByText('应用失败', { exact: true }).count(),
-          'the second address keeps its failed axis at 390×844').toBeGreaterThan(0)
-        expect(await narrowSeen.surface.getByText('本地址全部轴已生效', { exact: true }).count(),
-          'and still no applied banner').toBe(0)
+      const narrowExpression = await readExpression(`${label}/narrow`, narrowSeen.surface, actual.application)
+      const narrowText = (await narrow.editor.textContent()) ?? ''
+      for (const claim of ['已实际生效', '全部现场', '全局已应用']) {
+        expect(narrowText, `${label}/narrow: the page makes no "${claim}" claim`).not.toContain(claim)
       }
       const narrowGeometry = await narrow.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
       expect(narrowGeometry.scroll).toBeLessThanOrEqual(narrowGeometry.client + 1)
       await narrow.region.screenshot({ path: join(UI05_SHOTS, `profile-state-134-${label}-390.png`) })
       const narrowReading = { desired: await narrow.desiredRow.getAttribute('data-desired-revision'),
         address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states,
-        text: (await narrow.region.textContent()) ?? '', geometry: narrowGeometry }
+        text: (await narrow.region.textContent()) ?? '', geometry: narrowGeometry, expression: narrowExpression }
       await page.mouse.move(380, 820)
       const cancelNarrow = narrow.editor.getByRole('button', { name: '取消', exact: true })
       await cancelNarrow.focus()

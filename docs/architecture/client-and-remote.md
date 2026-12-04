@@ -80,6 +80,21 @@ The Client composes the two once, in one view helper shared by the Agent row and
 
 A projection naming another Workspace is no answer for this one, never a reason to fall back to the aggregate. Opening and recovering send the Workspace being drawn, and a rollover is followed only once the seat's own address reports itself active.
 
+The Member editor's Profile section and the Profile settings page share one presentation module for the address's
+applied state, and it states separate facts rather than a summed-up claim: the desired revision, the revision this
+address's own application record names, one line per reported field with its own name, and at most one sentence about
+the target.
+
+That sentence reads the record — applied at the selected revision says the target version is applied here; failed, or
+pending with fields already reported, says the target is saved but not fully applied at this address, while a
+synthesis reading that saved nothing gets neutral wording instead; a pending record with no reported field is
+unreported rather than failed.
+
+No sum of field states stands in for the record's revision, and a record at an older revision names that older
+revision. Neighbouring records keep their own scope: the row chip states that this address's capability record is
+updated or pending, and the optional-tool line names the saved selection, so neither reads as the whole Profile
+taking effect.
+
 The Team sidebar keeps Projects/Agents ordering as a browser-only `localStorage` preference, merged over Remote defaults.
 
 An embedded Member Session uses the shipped composer unmodified: the Team registers no member-session composer surface — no seat shadow, no trigger sources, no dock strip. rc.1 moved the trigger-menu overlay into `conversation.composer.bar`'s children, where a shadowing entry would inherit — and strand — the overlay. The Team's own command/member reference entry points carried no irreplaceable value over the shipped vocabulary, so they were removed together.

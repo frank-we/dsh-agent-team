@@ -2,9 +2,10 @@
  * Profile surface expression against the real copy table.
  *
  * The seam asserted here is the **selection**: which production key a Client-side view state resolves to, and
- * that the key is landed in both locales. The three display rules under test are the ones a Profile screen can
- * get wrong while every Host call still succeeds: a save read as an application, an axis nobody enforced read
- * as effective, and one address's green borrowed by another.
+ * that the key is landed in both locales. The display rules under test are the ones a Profile screen can get
+ * wrong while every Host call still succeeds: a save read as an application, an axis nobody enforced read as
+ * effective, one address's green borrowed by another, and a field list read as a statement about the whole
+ * Profile.
  *
  * The view states are the Client's own. They are not the Host's request or result types, which stay in the
  * generated Remote declaration and are not restated here.
@@ -12,9 +13,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   addressKey,
+  applicationKey,
+  applicationSummary,
   axisKey,
-  mayShowApplied,
   submissionKey,
+  type ProfileApplicationState,
   type ProfileAxisState,
   type ProfileSurfaceKey,
 } from '../src/client/profile-surface.ts'
@@ -24,6 +27,11 @@ const EVERY_KEY: readonly ProfileSurfaceKey[] = [
   'profileSavedNotApplied', 'profileUnchanged', 'profileConflict', 'profileRejected',
   'profileAxisApplied', 'profileAxisPending', 'profileAxisNotEnforced', 'profileAxisUnconfigured',
   'profileAxisFailed', 'profileAxisUnreported', 'profileThisAddress', 'profileOtherAddress',
+  'profileTargetApplied', 'profileTargetIncomplete', 'profileIncompleteNeutral',
+  'profileActualApplied', 'profileActualPending', 'profileActualFailed',
+  'profileFieldModel', 'profileFieldSkills', 'profileFieldTools', 'profileFieldPreset', 'profileFieldPersona',
+  'profileFieldPermissions', 'profileFieldConcurrency', 'profileFieldBudget', 'profileFieldMemoryPolicy',
+  'profileFieldDelegation',
 ]
 
 const EVERY_AXIS: readonly ProfileAxisState[] = [
@@ -33,6 +41,14 @@ const EVERY_AXIS: readonly ProfileAxisState[] = [
   { kind: 'unconfigured' },
   { kind: 'failed', code: 'preset-unavailable' },
 ]
+
+const EVERY_APPLICATION: readonly ProfileApplicationState[] = [
+  { kind: 'applied', revisionId: 'rev-4' },
+  { kind: 'pending', revisionId: 'rev-4' },
+  { kind: 'failed', revisionId: 'rev-4' },
+]
+
+const durable = { revisionId: 'rev-4', source: 'durable' } as const
 
 describe('profile surface copy keys', () => {
   it('lands every key in both locales with its own copy', () => {
@@ -69,15 +85,32 @@ describe('profile surface copy keys', () => {
     expect(axisKey(undefined)).not.toBe(axisKey({ kind: 'unconfigured' }))
   })
 
+  it('names each application record by its own version word', () => {
+    const keys = EVERY_APPLICATION.map(application => applicationKey(application))
+    expect(new Set(keys).size, 'each application kind selects a distinct label').toBe(EVERY_APPLICATION.length)
+    expect(applicationKey({ kind: 'applied', revisionId: 'rev-4' })).toBe('profileActualApplied')
+    expect(applicationKey({ kind: 'failed', revisionId: 'rev-4' })).not.toBe(applicationKey({ kind: 'applied', revisionId: 'rev-4' }))
+  })
+
+  it('reads the target sentence from the application record, not from the field list', () => {
+    const applied: ProfileApplicationState = { kind: 'applied', revisionId: 'rev-4' }
+    expect(applicationSummary(durable, applied, 0)).toBe('profileTargetApplied')
+    // The fields of one record say nothing about the record: no count turns a failed one into the success sentence.
+    for (const count of [0, 1, 3]) {
+      expect(applicationSummary(durable, { kind: 'failed', revisionId: 'rev-4' }, count)).toBe('profileTargetIncomplete')
+      expect(applicationSummary(durable, { kind: 'pending', revisionId: 'rev-4' }, count))
+        .toBe(count === 0 ? undefined : 'profileTargetIncomplete')
+    }
+    // An applied record at an older revision is not this target, and claims neither sentence.
+    expect(applicationSummary(durable, { kind: 'applied', revisionId: 'rev-old' }, 1)).toBeUndefined()
+    // A synthesis reading saved nothing, so its incomplete state is never the saved sentence.
+    const synthesised = { revisionId: 'rev-4', source: 'legacy-synthesis' } as const
+    expect(applicationSummary(synthesised, { kind: 'failed', revisionId: 'rev-4' }, 1)).toBe('profileIncompleteNeutral')
+    expect(applicationSummary(synthesised, { kind: 'pending', revisionId: 'rev-4' }, 1)).not.toBe('profileTargetIncomplete')
+  })
+
   it('never lets one address describe another', () => {
     expect(addressKey('ws-a', 'ws-a')).toBe('profileThisAddress')
     expect(addressKey('ws-a', 'ws-b')).toBe('profileOtherAddress')
-
-    const applied = [{ kind: 'applied' } as const]
-    expect(mayShowApplied('ws-a', 'ws-a', applied)).toBe(true)
-    expect(mayShowApplied('ws-a', 'ws-b', applied)).toBe(false)
-    expect(mayShowApplied('ws-a', 'ws-a', [{ kind: 'pending', reason: 'x' }])).toBe(false)
-    expect(mayShowApplied('ws-a', 'ws-a', [{ kind: 'not-enforced' }])).toBe(false)
-    expect(mayShowApplied('ws-a', 'ws-a', [])).toBe(false)
   })
 })

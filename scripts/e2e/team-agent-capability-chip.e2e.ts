@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { UI10_SHOTS, closeScenario, openTeamPage, settleLayout } from './__external-agent-team-support.ts'
 
 /** The word each state owes the reader, so a chip that renders the wrong one cannot pass as right. */
-const WORD = { applied: '配置已在此生效', pending: '配置待在此生效' } as const
+const WORD = { applied: '本址能力记录已更新', pending: '本址能力记录待更新' } as const
 
 afterEach(async () => { await closeScenario() })
 

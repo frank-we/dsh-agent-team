@@ -1036,14 +1036,14 @@ describe('Team member editor partial update payload', () => {
     expect(chip.closest('[data-agent-row]')!.textContent).toContain('builder')
     expect(chip.getAttribute('data-team-member-capability')).toBe('pending')
     // The word is per state, not one sentence both states borrow: each reading names its own.
-    expect(chip.textContent).toBe('配置待在此生效')
+    expect(chip.textContent).toBe('本址能力记录待更新')
     b.members.mockImplementation(async () => ({ ok: true, value: [{ ...pending(), capabilityState: 'applied' } as never] }))
     b.publishPresence()
     await waitFor(() => {
       const found = b.view.container.querySelector('[data-team-member-capability]')
       expect(found?.getAttribute('data-team-member-capability')).toBe('applied')
     })
-    expect(b.view.container.querySelector('[data-team-member-capability]')!.textContent).toBe('配置已在此生效')
+    expect(b.view.container.querySelector('[data-team-member-capability]')!.textContent).toBe('本址能力记录已更新')
     await b.runtime.dispose()
   })
 

@@ -1,11 +1,23 @@
 /**
  * The bridge from the Host's applied-profile answer to the display rules the Profile surface already selects.
  *
- * It carries facts and nothing else: which field reported which state, which address answered. The words come from
- * `profile-surface.ts` and its landed copy, so this module can never invent a second wording for "pending".
+ * It carries facts and nothing else: which field reported which state, which revision the application record names,
+ * which address answered. The words come from `profile-surface.ts` and its landed copy, so this module can never
+ * invent a second wording for "pending".
  */
-import type { AgentTeamProfileActual, AgentTeamProfileFieldActual } from '@contexera/dsh-agent-team/types'
-import type { ProfileAxisState, ProfileSubmissionState } from '../profile-surface.ts'
+import type {
+  AgentTeamProfileActual,
+  AgentTeamProfileApplicationState,
+  AgentTeamProfileFieldActual,
+  AgentTeamProfileFieldName,
+} from '@contexera/dsh-agent-team/types'
+import type {
+  ProfileApplicationState,
+  ProfileAxis,
+  ProfileAxisState,
+  ProfileSubmissionState,
+  ProfileSurfaceKey,
+} from '../profile-surface.ts'
 import type { ProfileOutcome } from './profile-authoring.ts'
 
 /** One field's state as the surface renders it. `detail` is the Host's own text; it is never the reason we show. */
@@ -20,9 +32,32 @@ function axisOf(field: AgentTeamProfileFieldActual): ProfileAxisState {
   }
 }
 
-/** Every field the Host reported, in its own order. An address that reported none renders the "unreported" line. */
-export function axesOf(actual: AgentTeamProfileActual): readonly ProfileAxisState[] {
-  return actual.fields.map(axisOf)
+/** Each Host field name has its own label; a field the surface cannot name is not silently left unnamed. */
+const FIELD_KEYS: Record<AgentTeamProfileFieldName, ProfileSurfaceKey> = {
+  model: 'profileFieldModel',
+  skills: 'profileFieldSkills',
+  tools: 'profileFieldTools',
+  preset: 'profileFieldPreset',
+  persona: 'profileFieldPersona',
+  permissions: 'profileFieldPermissions',
+  concurrency: 'profileFieldConcurrency',
+  budget: 'profileFieldBudget',
+  memoryPolicy: 'profileFieldMemoryPolicy',
+  delegation: 'profileFieldDelegation',
+}
+
+/** Every field the Host reported, in its own order, named by the copy key its label reads. */
+export function axesOf(actual: AgentTeamProfileActual): readonly ProfileAxis[] {
+  return actual.fields.map(field => ({ label: FIELD_KEYS[field.field], state: axisOf(field) }))
+}
+
+/**
+ * The record this address applied, as the surface states it. The revision comes from the record itself, never from the
+ * desired row: an application that names an older revision is that older revision, whatever the Human selected.
+ */
+export function applicationOf(actual: AgentTeamProfileActual): ProfileApplicationState {
+  const application: AgentTeamProfileApplicationState = actual.application
+  return { kind: application.kind, revisionId: application.revisionId }
 }
 
 /**
