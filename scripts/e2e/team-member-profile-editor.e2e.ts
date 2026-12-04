@@ -1053,7 +1053,8 @@ it('creates two Members from one shared Profile revision and each answers with t
       const wide = await openEditor(r4.revisionId)
       const wideSeen = await assertSurface(wide.region, actual)
       const wideExpression = await readExpression(`${label}/wide`, wideSeen.surface, actual.application)
-      const wideText = (await wide.editor.textContent()) ?? ''
+      // §4 reads the whole page, not just the editor: a neighbouring surface must not claim overall effect either.
+      const wideText = await page.evaluate(() => document.body.innerText)
       for (const claim of ['已实际生效', '全部现场', '全局已应用']) {
         expect(wideText, `${label}/wide: the page makes no "${claim}" claim`).not.toContain(claim)
       }
@@ -1076,7 +1077,7 @@ it('creates two Members from one shared Profile revision and each answers with t
       const narrow = await openEditor(r4.revisionId)
       const narrowSeen = await assertSurface(narrow.region, actual)
       const narrowExpression = await readExpression(`${label}/narrow`, narrowSeen.surface, actual.application)
-      const narrowText = (await narrow.editor.textContent()) ?? ''
+      const narrowText = await page.evaluate(() => document.body.innerText)
       for (const claim of ['已实际生效', '全部现场', '全局已应用']) {
         expect(narrowText, `${label}/narrow: the page makes no "${claim}" claim`).not.toContain(claim)
       }
