@@ -156,6 +156,7 @@ describe('Team Member failed input projection', () => {
     ])
     const allFailedMessages = failedNodes(pendingWorld).flatMap(node => node.data.messages)
 
+    expect(allFailedMessages.some(message => message.id === claimedNextTurn.id && message.content === claimedNextTurn.content)).toBe(true)
     expect(allFailedMessages.some(message => message.id === claimedNextStep.id && message.content === claimedNextStep.content)).toBe(true)
     expect(allFailedMessages.some(message => message.id === claimedSecond.id && message.content === claimedSecond.content)).toBe(true)
     expect(allFailedMessages.some(message => message.id === pending.id || message.content === pending.content)).toBe(false)
