@@ -43,7 +43,7 @@ Host Remote 仍提供 `threadObservations` 和 `changeAttention`；两个 Thread
 
 ## 组合边界
 
-这个 package 通过 Harness 的公开 slot API 提供 Team workspace、conversation 和 footer slots。它不修改 Harness 源码、不替换 shipped stores，也不读取 operation ledger。面向模型的 Team tools 和 guidance 仍只在 `team-member` preset 中启用。
+这个 package 通过 Harness 的公开 slot API 提供 Team workspace、conversation 和 footer slots。它也注册 Team 自有 Chat node：当 Team 预检 guard 在普通 transcript 接纳前拒绝 Member Session 输入时，从该 Session 的 Inbox 事件重建原输入，并通过现有 Chat user-content factory 呈现。该集成使用公开的 `@deepseek-ai/dsh-client-ui-chat` slot 与 type contract，并将 Chat 声明为 Client peer dependency。它不修改 Harness 源码、不替换 shipped stores，也不读取 operation ledger。面向模型的 Team tools 和 guidance 仍只在 `team-member` preset 中启用。
 
 ## 开发检查
 

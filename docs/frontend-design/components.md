@@ -246,6 +246,8 @@ The rail speaks the same two shapes at rail scale. A Panel's own failure line is
 
 A Panel's line carries no retry control; the rail heals from the change stream, which reports an outage once and wakes every listener when the transport answers again (see [`host-authority.md`](../architecture/host-authority.md)).
 
+A Member Session input that the Team preflight tool guard rejects before `user/message` admission is restored from that Session's Inbox claim beside the turn's existing `turn-error` row. The restored row uses the Chat user-content factory, stays passive, and appears only while that Session is the selected Team Member view; ordinary Sessions and admitted messages keep the shipped transcript path.
+
 ## Thread header band
 The Thread's header band carries the back row, the Task identity, and the runtime-risk section, and it closes with the one rule `.surfaceHeader` draws. A section inside it therefore separates by **space alone** — a section-level `border-top` would draw a second line around nothing, since the band's own rule already ends the group above.
 
