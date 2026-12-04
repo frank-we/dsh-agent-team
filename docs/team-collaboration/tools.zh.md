@@ -157,6 +157,6 @@ DM 只用于快速澄清与状态同步。任务工作、决策和任何需要�
 
 `read` 取 `filePath`，返回该文件当前的 `revision` 与内容；没有 `revision` 表示文件还不存在。`commit` 取 `filePath`、要写的 `content`，以及它所基于的 `revision`（作为 `baseVersion`）——省略 `baseVersion` 表示新建一个还不存在的文件。
 
-多处改动取 `checkout` 与 `filePath`：它暂存一份私有工作副本并返回 `copyRef` 与 `copyPath`；副本用普通工具改，改完用 `publish` 带那个 `copyRef` 发布回去。
+多处改动取 `checkout` 与 `filePath`：它暂存一份私有工作副本并返回 `copyRef` 与 `copyPath`；副本用普通工具改，改完用 `publish` 带那个 `copyRef` 发布回去。副本是 Session 私有的工作副本，不是长期记忆：显式 publish 之前，改动不会改变 canonical 文件；publish 成功或冲突时，结果用那个 `copyRef` 指明工作副本。
 
 `conflict` 表示文件在读之后被改过：什么都没写，所以重新读、合并，再用新版本提交。`failed` 表示效果未知而非没发生——写入可能已经落地，重试前先重读，不要假设它没写进去。

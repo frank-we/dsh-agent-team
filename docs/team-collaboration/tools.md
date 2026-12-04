@@ -181,6 +181,6 @@ Saving writes the target and stops there: no model request runs, the target Memb
 
 `read` takes `filePath` and returns the file's current `revision` and its content; no `revision` means the file does not exist yet. `commit` takes `filePath`, the `content` to write, and the `revision` it is based on as `baseVersion` — omitting `baseVersion` creates a file that does not exist yet.
 
-A batch of edits takes `checkout` with `filePath`, which stages a private working copy and returns `copyRef` and `copyPath`; the copy is edited with ordinary tools and published back with `publish` and that `copyRef`.
+A batch of edits takes `checkout` with `filePath`, which stages a private working copy and returns `copyRef` and `copyPath`; the copy is edited with ordinary tools and published back with `publish` and that `copyRef`. The copy is Session-private and not durable memory: edits do not change the canonical file until that explicit publish, and a committed or conflicting publish names the working copy by that `copyRef`.
 
 A `conflict` means the file moved since the read: nothing was written, so re-read, merge, and commit again with the new revision. A `failed` result means the effect is unknown rather than absent — the write may already have landed, so re-read before retrying instead of assuming it did not.

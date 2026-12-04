@@ -121,6 +121,7 @@ it('reads and commits one shared memory.md from both live addresses of the same 
     expect(ref, 'C: the tool render names the copyRef').toBeDefined()
     expect(path, 'C: the tool render names the copyPath').toBeDefined()
     expect(path!.startsWith(rootA! + '/'), 'C: the working copy is not inside the canonical root').toBe(false)
+    expect(checkoutText, 'C: the render denies durability before publish').toContain('not durable memory')
     await promisify(execFile)(process.execPath, ['-e',
       "require('node:fs').writeFileSync(process.argv[1], 'COPY_B_140')", path!])
     expect(await readFile(path!, 'utf8'), 'C: the real child process wrote the copy').toBe('COPY_B_140')
@@ -133,6 +134,9 @@ it('reads and commits one shared memory.md from both live addresses of the same 
     expect(published.isError, 'P: publish through the real tool').not.toBe(true)
     const publishText = text(published)
     expect(publishText, 'P: the publish render says it committed').toContain('Committed')
+    expect(publishText, 'P: the render names the request copy').toContain(ref!)
+    expect(publishText, 'P: the render names the canonical object').toContain('canonical private-memory file')
+    expect(publishText, 'P: no missing field reaches the model').not.toContain('undefined')
     const seen = await read(a)
     expect(seen.kind === 'read' ? seen.content : undefined, 'P: A reads the published bytes').toBe('COPY_B_140')
     expect(await h.ctx.fs.readText(await h.ctx.fs.resolve(join(rootA!, 'memory.md'))),
@@ -150,6 +154,8 @@ it('reads and commits one shared memory.md from both live addresses of the same 
     const conflictText = text(conflict)
     expect(conflictText, 'S: the stale publish renders a conflict').toContain('Conflict')
     expect(conflictText, 'S: it does not claim to have committed').not.toContain('Committed')
+    expect(conflictText, 'S: the render names the stale request copy').toContain(staleRef!)
+    expect(conflictText, 'S: no missing field reaches the model').not.toContain('undefined')
     expect(await h.ctx.fs.readText(await h.ctx.fs.resolve(join(rootA!, 'memory.md'))),
       'S: the conflict left A bytes in place').toBe('ADVANCED_A_140')
     console.log('140-copy', JSON.stringify({ checkoutText, publishText, conflictText, copyPath: path }))

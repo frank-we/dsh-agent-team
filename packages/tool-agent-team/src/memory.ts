@@ -56,7 +56,14 @@ const teamMemory = markAgentTeamPreset(defineTool({
       effect: { type: 'string' },
       reason: { type: 'string' },
     } },
-    render: (_args, value) => {
+    render: (rawArgs, value) => {
+      const args = rawArgs as { readonly copyRef?: unknown }
+      const requestedRef = typeof args.copyRef === 'string' && args.copyRef !== '' ? args.copyRef : undefined
+      // A publish is the only result that names a copy rather than a file: the Host answers committed
+      // and conflict with the version alone, so the request's own copyRef identifies the object touched.
+      const publishSubject = requestedRef === undefined
+        ? 'the private-memory file'
+        : `the canonical private-memory file for working copy ${requestedRef}`
       if (value.kind === 'read') {
         const header = value.revision === undefined
           ? `Read ${value.filePath} — it does not exist yet.`
@@ -69,14 +76,15 @@ const teamMemory = markAgentTeamPreset(defineTool({
           `copyRef: ${value.copyRef}`,
           `copyPath: ${value.copyPath}`,
           'Edit the copy, then publish it with this copyRef.',
+          'This Session-private working copy is not durable memory. Edits do not change canonical private memory until you explicitly publish it.',
         ].join('\n') }]
       }
       if (value.kind === 'committed') {
-        return [{ type: 'text', text: `Committed ${value.filePath}${value.newRevision === undefined ? '' : ` at revision ${value.newRevision}`}.` }]
+        return [{ type: 'text', text: `Committed ${value.filePath ?? publishSubject}${value.newRevision === undefined ? '' : ` at revision ${value.newRevision}`}.` }]
       }
       if (value.kind === 'conflict') {
         return [{ type: 'text', text: [
-          `Conflict — ${value.filePath} changed since the base revision you read. Nothing was written.`,
+          `Conflict — ${value.filePath ?? publishSubject} changed ${value.filePath === undefined ? 'since checkout' : 'since the base revision you read'}. Nothing was written.`,
           'Re-read the file, merge your change into the current content, and commit again with the new revision.',
         ].join('\n') }]
       }
