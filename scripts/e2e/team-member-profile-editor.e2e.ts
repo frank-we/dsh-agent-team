@@ -1046,6 +1046,15 @@ it('creates two Members from one shared Profile revision and each answers with t
       }
       return { applicationLine, appliedSentence, incompleteSentence, fieldNames, states }
     }
+    // The absence assertions are only worth something if the read point really held the page: record what it saw.
+    const pageTextOf = (text: string): Record<string, unknown> => ({
+      length: text.length,
+      sentences: {
+        applied: text.includes('本现场已应用目标版本'),
+        incomplete: text.includes('目标已保存，但本现场未完全应用'),
+        unreported: text.includes('本地址尚未上报'),
+      },
+    })
     const readPage134 = async (name: string, label: string, actual: AgentTeamProfileActual): Promise<void> => {
       await switchWorkspace(name)
       await page.setViewportSize({ width: 1440, height: 960 })
@@ -1063,7 +1072,8 @@ it('creates two Members from one shared Profile revision and each answers with t
       await wide.region.screenshot({ path: join(UI05_SHOTS, `profile-state-134-${label}-1440.png`) })
       const wideReading = { desired: await wide.desiredRow.getAttribute('data-desired-revision'),
         address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states,
-        text: (await wide.region.textContent()) ?? '', geometry: wideGeometry, expression: wideExpression }
+        text: (await wide.region.textContent()) ?? '', geometry: wideGeometry, expression: wideExpression,
+        pageText: pageTextOf(wideText) }
       await page.mouse.move(1420, 940)
       const cancelWide = wide.editor.getByRole('button', { name: '取消', exact: true })
       await cancelWide.focus()
@@ -1086,7 +1096,8 @@ it('creates two Members from one shared Profile revision and each answers with t
       await narrow.region.screenshot({ path: join(UI05_SHOTS, `profile-state-134-${label}-390.png`) })
       const narrowReading = { desired: await narrow.desiredRow.getAttribute('data-desired-revision'),
         address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states,
-        text: (await narrow.region.textContent()) ?? '', geometry: narrowGeometry, expression: narrowExpression }
+        text: (await narrow.region.textContent()) ?? '', geometry: narrowGeometry, expression: narrowExpression,
+        pageText: pageTextOf(narrowText) }
       await page.mouse.move(380, 820)
       const cancelNarrow = narrow.editor.getByRole('button', { name: '取消', exact: true })
       await cancelNarrow.focus()
