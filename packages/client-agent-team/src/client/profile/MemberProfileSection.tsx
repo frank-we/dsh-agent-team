@@ -15,6 +15,7 @@ import type {
   AgentTeamProfileRevisionId,
 } from '@contexera/dsh-agent-team/types'
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
+import { MemberProfileOverview } from './MemberProfileOverview.tsx'
 import type { TeamConversationProps } from '../slots.ts'
 import { submissionOf } from './profile-actual-view.ts'
 import { desiredRecoveryOf } from './profile-authoring.ts'
@@ -67,6 +68,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, t }: Memb
         {...(saved === undefined ? {} : { submission: saved })}
         t={t}
       />
+      <MemberProfileOverview overview={snapshot.overview} t={t} />
     </>}
 
     <h3 className={css.groupHeading}>{t('profileAuthoringRevisions')}</h3>

@@ -84,6 +84,61 @@
   color: var(--dsw-alias-label-error);
 }
 
+.overview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  min-width: 0;
+}
+
+.overviewRows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.overviewRow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.overviewAddress {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.overviewRecord {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.overviewFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.overviewFailure {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-error);
+}
+
 @container (max-width: 420px) {
   .row {
     align-items: flex-start;

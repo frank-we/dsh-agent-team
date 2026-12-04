@@ -34,6 +34,8 @@ import type {
   AgentTeamSubmitAgentProfileResult,
   AgentTeamSubmitMemberProfileWireResult,
 } from '@contexera/dsh-agent-team/types'
+import type { ProfileOverviewAddress, ProfileOverviewRecord } from '../profile-surface.ts'
+import { applicationOf, axesOf } from './profile-actual-view.ts'
 import {
   agentProfileRequest,
   desiredOutcomeOf,
@@ -90,11 +92,40 @@ export type SubmissionRead =
   | { readonly kind: 'settled'; readonly outcome: ProfileOutcome }
   | { readonly kind: 'selected'; readonly outcome: DesiredOutcome }
 
+/** The target a collection is judged against; unknown until this Member's own desired read answers. */
+export interface OverviewTargetState {
+  readonly targetRevisionId: AgentTeamProfileRevisionId
+  readonly targetSource: 'durable' | 'legacy-synthesis'
+}
+
+/**
+ * Every participating address of one Member, as one collection read them. The target travels with the collection
+ * because it is what the rows are compared against, and a row that could not be read is stated as that: it never
+ * becomes a pending or failed application the Host did not report.
+ */
+export type OverviewRead =
+  | { readonly kind: 'idle' }
+  | ({
+    readonly kind: 'loading'
+    readonly address: MemberAddress
+  } & Partial<OverviewTargetState>)
+  | ({
+    readonly kind: 'ready'
+    readonly address: MemberAddress
+    readonly records: readonly ProfileOverviewRecord[]
+  } & OverviewTargetState)
+  | ({
+    readonly kind: 'failed'
+    readonly address: MemberAddress
+    readonly detail?: string
+  } & Partial<OverviewTargetState>)
+
 export interface ProfileAuthoringSnapshot {
   readonly profiles: ProfilesRead
   readonly revisions: RevisionsRead
   readonly members: MembersRead
   readonly member: MemberRead
+  readonly overview: OverviewRead
   readonly submission: SubmissionRead
 }
 
@@ -115,6 +146,7 @@ const INITIAL: ProfileAuthoringSnapshot = {
   revisions: { kind: 'idle' },
   members: { kind: 'idle' },
   member: { kind: 'idle' },
+  overview: { kind: 'idle' },
   submission: { kind: 'idle' },
 }
 
@@ -131,9 +163,26 @@ const addressOf = (read: MemberRead): MemberAddress | undefined =>
 
 const detailOf = (failure: { readonly message: string }): string => failure.message
 
+/** One overview row from the answer the Host gave for that address; the row is the record, nothing is re-judged. */
+const overviewRecordOf = (
+  address: MemberAddress,
+  actual: AgentTeamProfileActual,
+  workspaceId: WorkspaceId = address.workspaceId,
+): ProfileOverviewRecord => ({
+  kind: 'record',
+  key: { memberId: String(address.memberId), workspaceId: String(workspaceId) },
+  application: applicationOf(actual),
+  axes: axesOf(actual),
+})
+
 export class ProfileAuthoringService {
   private snapshot: ProfileAuthoringSnapshot = INITIAL
   private readonly listeners = new Set<() => void>()
+  /**
+   * The collection the surface is waiting for. Every Member read and every Host-accepted selection opens a new one,
+   * so an answer for a Member, an address or a target the surface already moved past is dropped instead of written.
+   */
+  private generation = 0
 
   constructor(
     private readonly remote: ProfileAuthoringRemote,
@@ -199,24 +248,82 @@ export class ProfileAuthoringService {
 
   /**
    * Read one Member's desired row and this Workspace's applied state together. They are two questions about one
-   * address, so the surface shows them as one answer and a half-answer is not offered as a whole one.
+   * address, so the surface shows them as one answer and a half-answer is not offered as a whole one. The
+   * participating-address overview is collected from the same answer, so its rows are read for the same Member and
+   * the same target the surface is showing.
    */
   async loadMember(address: MemberAddress): Promise<void> {
-    this.update({ member: { kind: 'loading', address } })
+    const generation = ++this.generation
+    this.update({ member: { kind: 'loading', address }, overview: { kind: 'loading', address } })
     const [desired, actual] = await Promise.all([
       this.remote.memberDesiredProfile({ memberId: address.memberId }),
       this.remote.memberProfileActual({ memberId: address.memberId, workspaceId: address.workspaceId }),
     ])
-    if (!this.current(address)) return
+    if (generation !== this.generation) return
     if (!desired.ok) {
-      this.update({ member: { kind: 'failed', address, detail: detailOf(desired.error) } })
+      const detail = detailOf(desired.error)
+      this.update({
+        member: { kind: 'failed', address, detail },
+        overview: { kind: 'failed', address, detail },
+      })
       return
     }
+    const target: OverviewTargetState = { targetRevisionId: desired.value.revisionId, targetSource: desired.value.source }
     if (!actual.ok) {
-      this.update({ member: { kind: 'failed', address, detail: detailOf(actual.error) } })
+      const detail = detailOf(actual.error)
+      this.update({
+        member: { kind: 'failed', address, detail },
+        overview: { kind: 'failed', address, ...target, detail },
+      })
       return
     }
     this.update({ member: { kind: 'ready', address, desired: desired.value, actual: actual.value } })
+    await this.collectOverview(address, target, actual.value, generation)
+  }
+
+  /**
+   * Collect every participating address of one Member. The participating set is the Host's own `members` answer for
+   * this Workspace, found by this Member's id: a missing Member, an empty set or a set without the current address is
+   * an overview that could not be read, never a defaulted single-address success. This address's own record is the
+   * one the Member read already reported, so one collection cannot state two different things about one address.
+   */
+  private async collectOverview(
+    address: MemberAddress,
+    target: OverviewTargetState,
+    currentActual: AgentTeamProfileActual,
+    generation: number,
+  ): Promise<void> {
+    this.update({ overview: { kind: 'loading', address, ...target } })
+    const roster = await this.remote.members({ workspaceId: address.workspaceId })
+    if (generation !== this.generation) return
+    if (!roster.ok) {
+      this.update({ overview: { kind: 'failed', address, ...target, detail: detailOf(roster.error) } })
+      return
+    }
+    const member = roster.value.find(row => row.member.memberId === address.memberId)
+    const participating = member?.workspaceIds ?? []
+    if (member === undefined || !participating.some(id => id === address.workspaceId)) {
+      this.update({ overview: { kind: 'failed', address, ...target } })
+      return
+    }
+    const records = await Promise.all(participating.map(async workspaceId =>
+      workspaceId === address.workspaceId
+        ? overviewRecordOf(address, currentActual)
+        : await this.overviewRecordAt(address, workspaceId)))
+    if (generation !== this.generation) return
+    this.update({ overview: { kind: 'ready', address, ...target, records } })
+  }
+
+  /** One address's row. A read that failed, or an answer keyed to another address, is that row's own failure. */
+  private async overviewRecordAt(address: MemberAddress, workspaceId: WorkspaceId): Promise<ProfileOverviewRecord> {
+    const answer = await this.remote.memberProfileActual({ memberId: address.memberId, workspaceId })
+    const key: ProfileOverviewAddress = { memberId: String(address.memberId), workspaceId: String(workspaceId) }
+    if (!answer.ok) return { kind: 'read-failure', key, detail: detailOf(answer.error) }
+    const actual = answer.value
+    if (actual.key.memberId !== address.memberId || actual.key.workspaceId !== workspaceId) {
+      return { kind: 'read-failure', key, detail: '' }
+    }
+    return overviewRecordOf(address, actual, workspaceId)
   }
 
   /** Install the Host's own profile row: an accepted edit replaces the row it fenced on and nothing else. */
@@ -288,6 +395,16 @@ export class ProfileAuthoringService {
         this.update({
           member: { ...current, desired: { ...current.desired, revisionId: outcome.desired.revisionId, version: outcome.desired.version } },
         })
+        // The accepted target moves the overview: what was collected for the previous target is no longer about it,
+        // and a collection still in flight for it must not land under this one. A refused, conflicting or dropped
+        // selection changes nothing here, so the last read still stands.
+        const generation = ++this.generation
+        await this.collectOverview(
+          address,
+          { targetRevisionId: outcome.desired.revisionId, targetSource: 'durable' },
+          current.actual,
+          generation,
+        )
       }
     }
     this.update({ submission: { kind: 'selected', outcome } })

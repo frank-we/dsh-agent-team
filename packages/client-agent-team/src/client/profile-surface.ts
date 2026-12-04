@@ -47,6 +47,8 @@ export type ProfileSurfaceKey =
   | 'profileFieldBudget'
   | 'profileFieldMemoryPolicy'
   | 'profileFieldDelegation'
+  | 'profileOverviewPartial'
+  | 'profileOverviewPartialNeutral'
 
 /** What one axis of an execution address reports. `unreported` is absence of an answer, not an answer. */
 export type ProfileAxisState =
@@ -144,4 +146,60 @@ export function applicationSummary(
  */
 export function addressKey(renderedWorkspaceId: string, describedWorkspaceId: string): ProfileSurfaceKey {
   return renderedWorkspaceId === describedWorkspaceId ? 'profileThisAddress' : 'profileOtherAddress'
+}
+
+/** The address one overview row answers for; the Workspace id itself is the label the Human reads. */
+export interface ProfileOverviewAddress {
+  readonly memberId: string
+  readonly workspaceId: string
+}
+
+/**
+ * One participating address in the overview: either the record the Host reported there, or the read that did not
+ * answer. A read failure is its own row fact — it is never filled in as a pending or failed application.
+ */
+export type ProfileOverviewRecord =
+  | {
+    readonly kind: 'record'
+    readonly key: ProfileOverviewAddress
+    readonly application: ProfileApplicationState
+    readonly axes: readonly ProfileAxis[]
+  }
+  | {
+    readonly kind: 'read-failure'
+    readonly key: ProfileOverviewAddress
+    readonly detail: string
+  }
+
+/**
+ * Whether this record is a known miss of the target the Human picked: applied somewhere older than the target, a
+ * failed application, or a pending one that already reported fields. A pending record with no reported field has
+ * nothing to report yet, and a read that failed proves nothing, so neither counts.
+ */
+export function recordMissesTarget(
+  target: ProfileTargetState,
+  application: ProfileApplicationState,
+  reportedFields: number,
+): boolean {
+  switch (application.kind) {
+    case 'applied': return application.revisionId !== target.revisionId
+    case 'failed': return true
+    case 'pending': return reportedFields > 0
+  }
+}
+
+/**
+ * The sentence the overview may state about the whole participating set. Only a known miss earns it: a set of rows
+ * that are all applied at the target says nothing here (the per-address records speak for themselves), and rows that
+ * could not be read leave the question open rather than answered either way. Nothing in this surface can say the
+ * whole Profile is applied at every address, because no read here proves that.
+ */
+export function overviewSummary(
+  target: ProfileTargetState,
+  records: readonly ProfileOverviewRecord[],
+): ProfileSurfaceKey | undefined {
+  const missed = records.some(record =>
+    record.kind === 'record' && recordMissesTarget(target, record.application, record.axes.length))
+  if (!missed) return undefined
+  return target.source === 'durable' ? 'profileOverviewPartial' : 'profileOverviewPartialNeutral'
 }
