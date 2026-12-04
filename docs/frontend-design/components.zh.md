@@ -54,6 +54,8 @@
 - 只有侧栏 Agents 在写法上不同。它像目录那样直呼 `builder`，其余花名册按 composer 的称呼写 `@builder`。
 
 ## Member 工具编辑器
+「编辑 Agent」对话框的 Profile 段在 desired 行下方承载该成员的个人 Profile：个人 revision、Host 记在其上的来源 revision、记录下的差异字段与其值，以及一份在 Human 用按钮打开前保持只读的 persona 草稿——按钮必须是 `type="button"`，因为这一段位于外层对话框 form 里，不得再嵌套 form。保存以 captured 的个人 head 版本与来源 revision 为 fence；accepted 答复在 Host 的 revision 上关闭草稿，拒绝或冲突保留草稿，取消回到只读 persona 且不写。origin 为历史个人来源或差异超出 persona 时，这一段说明为何不可编辑。
+
 现有「编辑 Agent」对话框在模型选择器下方放置新增工具，由原「保存」按钮提交。每个 checkbox 用工具名作可访问名称；用途、来源未知、未经 Team 验证与不可用原因保留为可见文字。目录读取失败带「重试」，成功读到空集才显示空目录。对话框限高且内部可滚动，长描述可能需要滚动查看。
 
 已保存授权、当前有效集合与应用状态分行显示。效果无法确认、无 live Session 各有独立文案，不画成空的已生效集合。accepted 不证明应用成功：编辑器重读 Host 投影，只按投影显示 applied。协议与授权分别见 [Client/Remote 边界](../architecture/client-and-remote.zh.md)与 [Host authority](../architecture/host-authority.zh.md#member-capabilities-与-skills)。

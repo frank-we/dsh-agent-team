@@ -74,6 +74,15 @@ The membership action is the row's only chrome — one `Button size="sm" variant
 Membership law follows the Host: joining needs `availability === 'active'` (the Host refuses any other availability), while leaving needs only the membership fact, so an already-joined Member who is temporarily down keeps a working 移除. The sidebar Agent list is the exception on spelling: it names Members as the directory does (`builder`), while rosters address them the way the composer does (`@builder`).
 
 ## Member tool editor
+The Edit Agent dialog's Profile section carries the Member's personal Profile below the desired row: its revision,
+the source revision the Host recorded on it, the recorded difference fields with their values, and a persona draft
+that stays read-only until the Human opens it with a `type="button"` control — the section sits inside the outer
+dialog form, so it must not nest another form.
+
+Save fences on the captured personal head version and source revision. An accepted answer closes the draft on the
+Host revision, a refusal or conflict keeps it, and Cancel returns to the read-only persona without writing. Where the
+origin is legacy or the difference reaches beyond persona, the section states why it is not editable.
+
 The existing Edit Agent dialog places optional tools below the model picker and submits them through its original Save button. Each checkbox has the tool name as its accessible label; description, unknown origin, unverified status, and unavailable reason remain visible text. A failed directory read has Retry, while an empty directory requires a successful read. Long descriptions may require scrolling inside the height-bounded dialog.
 
 Saved grants, the effective set, and application status are separate lines. Unknown effects and no live Session have their own wording rather than an empty applied set. An accepted save is not proof of application: the editor rereads the Host projection and shows applied only on that projection's word. The protocol and authorization belong to [Client/Remote boundaries](../architecture/client-and-remote.md) and [Host authority](../architecture/host-authority.md#member-capabilities-and-skills).
