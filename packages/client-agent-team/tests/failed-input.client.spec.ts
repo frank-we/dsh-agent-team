@@ -120,50 +120,57 @@ describe('Team Member failed input projection', () => {
     expect(ordinaryError.some(node => node.kind === 'team-member-failed-input')).toBe(false)
   })
 
-  it('shows only the claimed input when two next-turn messages are pending at guard failure', () => {
-    const claimed = humanMessage('claimed-question', 'claimed input')
+  it('shows only the claimed input when a pending next-turn message precedes it', () => {
     const pending = humanMessage('pending-question', 'still queued')
+    const claimed = humanMessage('claimed-question', 'claimed input')
     const nodes = assemble([
-      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [claimed] }),
-      input(2, 'agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [pending] }),
+      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [pending] }),
+      input(2, 'agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [claimed] }),
       input(3, 'turn/start', { turn: 1 }),
-      input(4, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
+      input(4, 'agent/inbox/spliced', { target: 'next-turn', start: 1, removedCount: 1, inserted: [] }),
       guardFailure(1, 5),
     ])
     const failed = failedNodes(nodes)
 
     expect(failed).toHaveLength(1)
     expect(failed[0]?.data).toMatchObject({ turn: 1, messages: [{ id: claimed.id, content: claimed.content }] })
-    expect(failed[0]?.data.messages).toHaveLength(1)
-    expect(failed[0]?.data.messages.some(message => message.id === pending.id)).toBe(false)
   })
 
-  it('does not project a pending next-turn message and claims a next-step input', () => {
-    const claimed = humanMessage('claimed-with-pending', 'claimed input remains visible')
+  it('excludes unclaimed pending messages across every failed row and claims next-step input', () => {
+    const claimedNextTurn = humanMessage('claimed-next-turn', 'claimed next-turn input')
+    const claimedSecond = humanMessage('claimed-second', 'second claimed input')
+    const claimedNextStep = humanMessage('claimed-next-step', 'claimed next-step input')
     const pending = humanMessage('unclaimed-pending', 'must stay queued')
     const pendingWorld = assemble([
-      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [claimed] }),
+      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [claimedNextTurn] }),
       input(2, 'agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [pending] }),
-      input(3, 'turn/start', { turn: 1 }),
-      input(4, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
-      guardFailure(1, 5),
+      input(3, 'agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [claimedNextStep] }),
+      input(4, 'turn/start', { turn: 1 }),
+      input(5, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] }),
+      input(6, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
+      guardFailure(1, 7),
+      input(8, 'agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [claimedSecond] }),
+      input(9, 'turn/start', { turn: 2 }),
+      input(10, 'agent/inbox/spliced', { target: 'next-turn', start: 1, removedCount: 1, inserted: [] }),
+      guardFailure(2, 11),
     ])
-    const pendingFailure = failedNodes(pendingWorld)[0]
+    const allFailedMessages = failedNodes(pendingWorld).flatMap(node => node.data.messages)
 
-    expect(pendingFailure?.data.messages).toMatchObject([{ id: claimed.id, content: claimed.content }])
-    expect(pendingFailure?.data.messages.some(message => message.id === pending.id)).toBe(false)
+    expect(allFailedMessages.some(message => message.id === claimedNextStep.id && message.content === claimedNextStep.content)).toBe(true)
+    expect(allFailedMessages.some(message => message.id === claimedSecond.id && message.content === claimedSecond.content)).toBe(true)
+    expect(allFailedMessages.some(message => message.id === pending.id || message.content === pending.content)).toBe(false)
 
     const nextStep = humanMessage('next-step-question', 'claimed from next-step')
     const nextStepWorld = assemble([
       input(1, 'agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [nextStep] }),
-      input(2, 'turn/start', { turn: 2 }),
+      input(2, 'turn/start', { turn: 3 }),
       input(3, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] }),
-      guardFailure(2, 4),
+      guardFailure(3, 4),
     ])
     const nextStepFailed = failedNodes(nextStepWorld)
 
     expect(nextStepFailed).toHaveLength(1)
-    expect(nextStepFailed[0]?.data).toMatchObject({ turn: 2, messages: [{ id: nextStep.id, content: nextStep.content }] })
+    expect(nextStepFailed[0]?.data).toMatchObject({ turn: 3, messages: [{ id: nextStep.id, content: nextStep.content }] })
   })
 
   it('keeps each Session assembler isolated with positive controls on both sides', () => {
@@ -198,11 +205,11 @@ describe('Team Member failed input projection', () => {
     const alphaFailed = failedNodes(alphaNodes)
     const betaFailed = failedNodes(betaNodes)
 
+    expect(JSON.stringify(alphaNodes)).not.toContain(String(betaMessage.id))
+    expect(JSON.stringify(betaNodes)).not.toContain(String(alphaMessage.id))
     expect(betaFailed).toHaveLength(1)
     expect(betaFailed[0]?.data.messages).toMatchObject([{ id: betaMessage.id, content: betaMessage.content }])
     expect(alphaFailed).toHaveLength(1)
     expect(alphaFailed[0]?.data.messages).toMatchObject([{ id: alphaMessage.id, content: alphaMessage.content }])
-    expect(alphaFailed.flatMap(node => node.data.messages).some(message => message.id === betaMessage.id)).toBe(false)
-    expect(betaFailed.flatMap(node => node.data.messages).some(message => message.id === alphaMessage.id)).toBe(false)
   })
 })
