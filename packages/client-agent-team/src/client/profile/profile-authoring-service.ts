@@ -317,6 +317,10 @@ export class ProfileAuthoringService {
    */
   async loadMember(address: MemberAddress): Promise<void> {
     const generation = ++this.generation
+    // A submission outcome belongs to the address it was made at. Reading a different address starts a new
+    // surface, so a stale "submitting" or a settled refusal from the previous one is not carried onto it.
+    const previous = addressOf(this.snapshot.member)
+    if (previous !== undefined && !sameAddress(previous, address)) this.update({ submission: { kind: 'idle' } })
     this.update({ member: { kind: 'loading', address }, overview: { kind: 'loading', address } })
     const [desired, actual] = await Promise.all([
       this.remote.memberDesiredProfile({ memberId: address.memberId }),
@@ -425,6 +429,7 @@ export class ProfileAuthoringService {
     readonly expectedVersion: number
     readonly draft: ProfileDraft
   }): Promise<ProfileOutcome> {
+    const generation = this.generation
     this.update({ submission: { kind: 'submitting' } })
     const result = await this.remote.submitMemberProfile(memberProfileRequest({
       requestId: this.mintRequestId(),
@@ -433,7 +438,11 @@ export class ProfileAuthoringService {
       sourceRevisionId: input.sourceRevisionId,
       draft: input.draft,
     }))
-    const outcome = this.settleOutcome(result.ok ? outcomeOf(result.value) : { kind: 'failed', detail: detailOf(result.error) })
+    const outcome = result.ok ? outcomeOf(result.value) : { kind: 'failed' as const, detail: detailOf(result.error) }
+    // An answer for an address the surface already left is that address's fact: it installs nothing here and is
+    // reported to the caller only.
+    if (generation !== this.generation) return outcome
+    this.settleOutcome(outcome)
     if (outcome.kind === 'accepted' || outcome.kind === 'unchanged') {
       // The Host's answer carries the Member's new personal head; adopt it, then re-read the desired row and this
       // address's applied state, because the accepted revision becomes the desired one and is not applied by that.
@@ -455,6 +464,7 @@ export class ProfileAuthoringService {
     if (read.kind !== 'ready' || !sameAddress(read.address, address)) return { kind: 'no-fence' }
     const fence = read.desired.version
     if (fence === undefined) return { kind: 'no-fence' }
+    const generation = this.generation
     this.update({ submission: { kind: 'submitting' } })
     const result = await this.remote.setMemberDesiredProfile({
       requestId: this.mintRequestId(),
@@ -463,6 +473,7 @@ export class ProfileAuthoringService {
       expectedDesiredVersion: fence,
     })
     const outcome: DesiredOutcome = result.ok ? desiredOutcomeOf(result.value) : { kind: 'failed', detail: detailOf(result.error) }
+    if (generation !== this.generation) return { kind: 'settled', outcome }
     if ((outcome.kind === 'accepted' || outcome.kind === 'unchanged') && this.current(address)) {
       const current = this.snapshot.member
       if (current.kind === 'ready') {
