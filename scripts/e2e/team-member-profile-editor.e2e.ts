@@ -2,7 +2,7 @@ import { afterEach, it, expect } from 'vitest'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
@@ -139,7 +139,27 @@ interface HostFaces {
   readonly workspaceRegistry: { list(): readonly { readonly id: unknown }[] }
   readonly typertGateway: { invoke(request: { readonly namespace: string; readonly method: string; readonly args: Readonly<Record<string, unknown>>; readonly peer: unknown }): Promise<unknown> }
   readonly connection: { readonly browserPeer: unknown }
-  readonly agents: { get(sessionId: unknown): { readonly session: { readonly id: unknown; ownEvents(): readonly unknown[] }; whenIdle(): Promise<void> } | undefined }
+  readonly agents: {
+    get(sessionId: unknown): {
+      readonly session: { readonly id: unknown; ownEvents(): readonly { readonly type?: string }[] }
+      whenIdle(): Promise<void>
+      readonly ctx: { readonly tools: { restrict(filter: { readonly deny: readonly string[] }): () => void } }
+    } | undefined
+  }
+  readonly tools: {
+    schemas(scope?: unknown): readonly { readonly name: string }[]
+    execute(input: {
+      readonly agent?: unknown
+      readonly name: string
+      readonly arguments: unknown
+      readonly callId: unknown
+      readonly signal: AbortSignal
+    }): Promise<{ readonly isError?: boolean }>
+  }
+  readonly on: {
+    (event: 'tools/execute', handler: (exec: { readonly agent?: unknown; readonly callId?: unknown }, next: () => Promise<unknown>) => Promise<unknown>): () => void
+    (event: 'agent/error', handler: (payload: { readonly agent?: unknown; readonly error?: unknown }) => void): () => void
+  }
   readonly sessionProjections: { snapshot(session: unknown): { readonly values: { readonly modelSelection?: { readonly lastUsed?: unknown } } } }
   readonly llm: { registerAdapter(providers: readonly string[], adapter: unknown): void }
   readonly agentTeam: {
@@ -149,7 +169,7 @@ interface HostFaces {
       execution?: { readonly availability?: string }
     }[]
     drainRouteWriters(): Promise<void>
-    executionBinding(memberId: unknown, workspaceId: unknown): unknown
+    executionBinding(memberId: unknown, workspaceId: unknown): { readonly currentSessionId: unknown; readonly state?: string } | undefined
   }
   readonly tokenMeter: { measure(session: Agent['session'], header?: unknown): TokenMeasurement }
   readonly agentDefaultModel: { currentSelection(): { readonly provider: string; readonly model: string } }
@@ -714,7 +734,7 @@ it('creates two Members from one shared Profile revision and each answers with t
   expect(actualB.fields).toHaveLength(0)
 
   const pageReadings: Record<string, unknown>[] = []
-  const openEditor = async () => {
+  const openEditor = async (desiredRevision: string = expectedDesired.revisionId) => {
     const row = page.locator('[data-agent-row]').filter({ hasText: 'profile-a' }).first()
     await row.waitFor({ timeout: 20_000 })
     await row.hover()
@@ -727,7 +747,7 @@ it('creates two Members from one shared Profile revision and each answers with t
     await expect.poll(async () => await editor.getByLabel('名称', { exact: true })
       .evaluate(node => document.activeElement === node)).toBe(true)
     const desiredRow = region.locator('[data-desired-revision]')
-    await expect.poll(() => desiredRow.getAttribute('data-desired-revision')).toBe(expectedDesired.revisionId)
+    await expect.poll(() => desiredRow.getAttribute('data-desired-revision')).toBe(desiredRevision)
     return { row, menu, editor, region, desiredRow }
   }
   const assertSurface = async (region: Locator, actual: AgentTeamProfileActual) => {
@@ -855,4 +875,250 @@ it('creates two Members from one shared Profile revision and each answers with t
   for (const reading of pageReadings) {
     expect((reading.closeFocus as { onMenu: boolean }).onMenu, `${String(reading.label)}: cancel returns focus to the row menu`).toBe(true)
   }
+
+  await switchWorkspace(beta.title)
+  const betaRow134 = page.locator('[data-agent-row]').filter({ hasText: 'profile-a' }).first()
+  await betaRow134.waitFor({ timeout: 20_000 })
+  await betaRow134.hover()
+  await betaRow134.locator('button[aria-haspopup="menu"]').click()
+  await page.getByRole('menuitem', { name: '在此 Workspace 启动', exact: true }).click()
+  await expect.poll(() => memberAt(beta.id)?.execution?.availability, { timeout: 60_000 }).toBe('active')
+  const bindingB = ctx.agentTeam.executionBinding(memberId, beta.id)
+  expect(bindingB?.state, 'the second address holds a Binding of its own').toBe('active')
+  expect(String(bindingB!.currentSessionId), 'and a Session of its own').not.toBe(String(agentA.session.id))
+  const liveB = ctx.agents.get(bindingB!.currentSessionId) as unknown as Agent
+  expect(liveB, 'the second address runs a live Agent').toBeDefined()
+  await openRowSession('profile-a')
+  await turn('PROFILE_BASE_B_134', 'acknowledged PROFILE_BASE_B_134')
+  await liveB.whenIdle()
+  await drain()
+  const baseB = await actualAt(beta.id)
+  expect(baseB.key, 'the base reading is keyed to the second address').toEqual({ memberId, workspaceId: beta.id })
+  expect(baseB.application, 'and the second address applied the revision it inherited')
+    .toMatchObject({ kind: 'applied', revisionId: v3.revisionId })
+  const beforeBindings = structuredClone({ a: ctx.agentTeam.executionBinding(memberId, workspaceId), b: bindingB })
+  const release = liveB.ctx.tools.restrict({ deny: ['team_view'] })
+  try {
+    expect(ctx.tools.schemas(agentA).map(tool => tool.name), 'the deny did not touch the first address').toContain('team_view')
+    expect(ctx.tools.schemas(liveB).map(tool => tool.name), 'the second address no longer sees the required tool')
+      .not.toContain('team_view')
+
+    const { agentTeamHumanActor } = await import(pathToFileURL(join(STAGED_BUNDLE,
+      'packages/agent-team/lib/ledger.js')).href) as { agentTeamHumanActor(): unknown }
+    const ledger = hostLedger() as {
+      submitAgentProfile(request: {
+        requestId: string
+        actor: unknown
+        profileId: string
+        expectedVersion: number
+        name: string
+        config: unknown
+      }): Promise<{ value: { kind: string } }>
+    }
+    const config = v3.config
+    const model = config.model
+    if (model.kind !== 'pinned') throw new Error('the original v3 fixture no longer pins a model')
+    const seeded = await ledger.submitAgentProfile({
+      requestId: '134-template-r4',
+      actor: agentTeamHumanActor(),
+      profileId: v3.profileId,
+      expectedVersion: v3.version,
+      name: v3.name,
+      config: {
+        persona: config.persona,
+        preset: config.preset,
+        model: { provider: model.provider, model: model.model,
+          ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort }) },
+        ...(config.skills.kind === 'unrestricted' ? {} : { skills: config.skills.allow }),
+        tools: ['team_view'],
+        permissions: config.permissions,
+        delegation: config.delegation,
+        concurrency: config.concurrency,
+        budget: config.budget,
+        memoryPolicy: config.memoryPolicy,
+      },
+    })
+    if (seeded.value.kind !== 'accepted') throw new Error(`R4 fixture writer refused: ${seeded.value.kind}`)
+    const r4Read = await readProfile()
+    expect(r4Read.profile.headVersion, 'the template writer moved the shared profile to v4').toBe(4)
+    const r4 = r4Read.revisions.find(row => row.version === 4)!
+    expect(r4, 'and the fourth revision is readable').toBeDefined()
+    expect(r4.config.tools, 'only the tools axis differs from v3').toStrictEqual({ kind: 'limited', allow: ['team_view'] })
+    expect({ ...r4.config, tools: v3.config.tools }, 'the rest of the v3 config carried over').toStrictEqual(v3.config)
+
+    await switchWorkspace(sourceName)
+    await page.setViewportSize({ width: 1440, height: 960 })
+    await settleLayout(page)
+    const selectView = await openEditor()
+    const templateRow = selectView.region.getByRole('listitem')
+      .filter({ hasText: 'journey-template' })
+      .filter({ has: page.getByRole('button', { name: '编辑', exact: true }) })
+      .filter({ has: page.getByText('v4', { exact: true }) })
+    await expect.poll(() => templateRow.count()).toBe(1)
+    await templateRow.getByRole('button', { name: '编辑', exact: true }).click()
+    const r4Row = templateRow.locator('ul').first().getByRole('listitem')
+      .filter({ has: page.getByText('v4', { exact: true }) })
+      .filter({ has: page.getByRole('button', { name: '选为 desired', exact: true }) })
+    await expect.poll(() => r4Row.count()).toBe(1)
+    const selectR4 = r4Row.getByRole('button', { name: '选为 desired', exact: true })
+    await expect.poll(async () => await selectR4.isEnabled()).toBe(true)
+    const desiredBeforeR4 = await readDesired(memberId)
+    await selectR4.click()
+    await expect.poll(() => selectView.desiredRow.getAttribute('data-desired-revision')).toBe(r4.revisionId)
+    const desiredAfterR4 = await readDesired(memberId)
+    expect(desiredAfterR4).toMatchObject({ revisionId: r4.revisionId, version: (desiredBeforeR4.version ?? 0) + 1 })
+    const selectionCopy = (await selectView.region.textContent()) ?? ''
+    await page.mouse.move(1420, 940)
+    const cancelSelect = selectView.editor.getByRole('button', { name: '取消', exact: true })
+    await cancelSelect.focus()
+    await page.keyboard.press('Enter')
+    await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+    const selectFocus = await returnToMenu('a/134-select', selectView.menu)
+
+    await backToTeam()
+    await openRowSession('profile-a')
+    const applyAStart = adapter.requests.length
+    await turn('PROFILE_APPLY_A_134', 'acknowledged PROFILE_APPLY_A_134')
+    await agentA.whenIdle()
+    await drain()
+    const appliedA134 = normalsAt(sessionA, applyAStart)
+    expect(appliedA134.length, 'the first address really asked its model again').toBeGreaterThan(0)
+
+    await backToTeam()
+    await switchWorkspace(beta.title)
+    await openRowSession('profile-a')
+    const guardErrors: unknown[] = []
+    const offError = ctx.on('agent/error', payload => {
+      if (payload.agent !== liveB) return
+      const error = payload.error as { name?: string; message?: string } | undefined
+      guardErrors.push({ name: error?.name ?? null, message: error?.message ?? String(payload.error) })
+    })
+    const betaTurnEnds = (): number => liveB.session.ownEvents().filter(event => event.type === 'turn/end').length
+    const beforeBetaTurn = betaTurnEnds()
+    try {
+      const betaInput = page.locator('[data-composer-input][contenteditable="true"]').first()
+      await betaInput.fill('PROFILE_APPLY_B_134')
+      await betaInput.press('Enter')
+      await expect.poll(() => betaTurnEnds() > beforeBetaTurn, { timeout: 60_000 }).toBe(true)
+      await liveB.whenIdle()
+      await drain()
+    } finally { offError() }
+    const betaTurnEnd = liveB.session.ownEvents().filter(event => event.type === 'turn/end').at(-1) as
+      { readonly data?: { readonly reason?: unknown } } | undefined
+
+    const actualA4 = await actualAt(workspaceId)
+    const actualB4 = await actualAt(beta.id)
+    expect(actualA4.desired, 'the first address reads the one new Desired').toMatchObject({ revisionId: r4.revisionId })
+    expect(actualB4.desired, 'the second address reads the same new Desired').toMatchObject({ revisionId: r4.revisionId })
+    expect(actualA4.application, 'the first address applied R4').toMatchObject({ kind: 'applied', revisionId: r4.revisionId })
+    expect(actualA4.fields.find(field => field.field === 'tools'), 'its tools axis is applied').toMatchObject({ state: 'applied' })
+    expect(actualB4.application, 'the second address failed its own R4 application')
+      .toMatchObject({ kind: 'failed', revisionId: r4.revisionId, code: 'capability-apply-failed' })
+    const betaTools = actualB4.fields.find(field => field.field === 'tools')
+    expect(betaTools, 'the second address reports the tools axis as the failed one').toMatchObject({ state: 'failed' })
+    expect(betaTools?.detail ?? '', 'and names the tool it could not apply').toContain('team_view')
+
+    const readings134: Record<string, unknown>[] = []
+    const readPage134 = async (name: string, label: string, actual: AgentTeamProfileActual): Promise<void> => {
+      await switchWorkspace(name)
+      await page.setViewportSize({ width: 1440, height: 960 })
+      await settleLayout(page)
+      const wide = await openEditor(r4.revisionId)
+      const wideSeen = await assertSurface(wide.region, actual)
+      if (label === 'b') {
+        expect(await wideSeen.surface.getByText('应用失败', { exact: true }).count(),
+          'the second address shows its failed axis in words').toBeGreaterThan(0)
+        expect(await wideSeen.surface.getByText('本地址全部轴已生效', { exact: true }).count(),
+          'and never borrows the applied banner').toBe(0)
+      }
+      const wideGeometry = await wide.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
+      expect(wideGeometry.scroll).toBeLessThanOrEqual(wideGeometry.client + 1)
+      await wide.region.screenshot({ path: join(UI05_SHOTS, `profile-state-134-${label}-1440.png`) })
+      const wideReading = { desired: await wide.desiredRow.getAttribute('data-desired-revision'),
+        address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states,
+        text: (await wide.region.textContent()) ?? '', geometry: wideGeometry }
+      await page.mouse.move(1420, 940)
+      const cancelWide = wide.editor.getByRole('button', { name: '取消', exact: true })
+      await cancelWide.focus()
+      await page.keyboard.press('Enter')
+      await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+      const wideFocus = await returnToMenu(`${label}/134-wide`, wide.menu)
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.locator('[data-sidebar-collapsed="true"]').waitFor({ timeout: 20_000 })
+      await page.getByRole('button', { name: '打开侧边栏' }).click()
+      const narrow = await openEditor(r4.revisionId)
+      const narrowSeen = await assertSurface(narrow.region, actual)
+      if (label === 'b') {
+        expect(await narrowSeen.surface.getByText('应用失败', { exact: true }).count(),
+          'the second address keeps its failed axis at 390×844').toBeGreaterThan(0)
+        expect(await narrowSeen.surface.getByText('本地址全部轴已生效', { exact: true }).count(),
+          'and still no applied banner').toBe(0)
+      }
+      const narrowGeometry = await narrow.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
+      expect(narrowGeometry.scroll).toBeLessThanOrEqual(narrowGeometry.client + 1)
+      await narrow.region.screenshot({ path: join(UI05_SHOTS, `profile-state-134-${label}-390.png`) })
+      const narrowReading = { desired: await narrow.desiredRow.getAttribute('data-desired-revision'),
+        address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states,
+        text: (await narrow.region.textContent()) ?? '', geometry: narrowGeometry }
+      await page.mouse.move(380, 820)
+      const cancelNarrow = narrow.editor.getByRole('button', { name: '取消', exact: true })
+      await cancelNarrow.focus()
+      await page.keyboard.press('Enter')
+      await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+      const narrowFocus = await returnToMenu(`${label}/134-narrow`, narrow.menu)
+      readings134.push({ label, workspace: name, wide: wideReading, narrow: narrowReading,
+        closeFocus: wideFocus, closeNarrow: narrowFocus })
+      await page.setViewportSize({ width: 1440, height: 960 })
+      await settleLayout(page)
+    }
+    await readPage134(beta.title, 'b', actualB4)
+    await readPage134(sourceName, 'a', actualA4)
+
+    const dispatched: string[] = []
+    const offDispatch = ctx.on('tools/execute', async (exec, next) => {
+      const callId = String(exec.callId)
+      if (callId === '134-effect-a' || callId === '134-effect-b') dispatched.push(callId)
+      return next()
+    })
+    let effectA: { readonly isError?: boolean } | undefined
+    let effectB: { readonly isError?: boolean } | undefined
+    try {
+      effectA = await ctx.tools.execute({ agent: agentA, name: 'team_view', arguments: { workspace: workspaceId },
+        callId: ToolCallId('134-effect-a'), signal: new AbortController().signal })
+      effectB = await ctx.tools.execute({ agent: liveB, name: 'team_view', arguments: { workspace: beta.id },
+        callId: ToolCallId('134-effect-b'), signal: new AbortController().signal })
+      expect(effectA.isError, 'the first address executes the same tool as the success control').toBe(false)
+      expect(effectB.isError, 'the second address is refused after its own failed application').toBe(true)
+      expect(dispatched, 'the refused call never reached dispatch').toEqual(['134-effect-a'])
+    } finally { offDispatch() }
+
+    expect(ctx.agentTeam.executionBinding(memberId, workspaceId), 'the first address keeps its Binding').toEqual(beforeBindings.a)
+    expect(ctx.agentTeam.executionBinding(memberId, beta.id), 'the second address keeps its own').toEqual(beforeBindings.b)
+    expect(ctx.agents.get(bindingB!.currentSessionId), 'and its Agent is still the one it started').toBe(liveB)
+    expect(memberAt(beta.id)?.execution?.availability, 'the second address is still live after the failed application').toBe('active')
+
+    const copyOf = (text: string): Record<string, boolean> => ({
+      savedSentence: text.includes('已保存'),
+      partialSentence: text.includes('部分') && text.includes('未应用'),
+      appliedRevisionLabel: /已应用|应用版本|实际版本/.test(text),
+    })
+    console.log('134 readings', JSON.stringify({
+      addresses: { memberId, workspaceA: workspaceId, workspaceB: beta.id, nameA: sourceName, nameB: beta.title },
+      v3Tools: v3.config.tools,
+      r4: { revisionId: r4.revisionId, version: r4.version, tools: r4.config.tools },
+      desiredBeforeR4, desiredAfterR4, selectionCopy, selectFocus,
+      baseB, actualA4, actualB4,
+      fieldsA: actualA4.fields.map(field => `${field.field}:${field.state}`),
+      fieldsB: actualB4.fields.map(field => `${field.field}:${field.state}`),
+      pageReadings: readings134,
+      pageCopy: readings134.map(reading => ({ label: reading.label,
+        wide: copyOf((reading.wide as { text: string }).text),
+        narrow: copyOf((reading.narrow as { text: string }).text) })),
+      guardErrors, betaTurnEnd, dispatched, effectA, effectB,
+      bindings: { a: ctx.agentTeam.executionBinding(memberId, workspaceId), b: ctx.agentTeam.executionBinding(memberId, beta.id) },
+      consoleWatch,
+    }))
+    expect(consoleWatch.pageErrors, 'no uncaught page error on the failed-application journey').toEqual([])
+  } finally { release() }
 })
