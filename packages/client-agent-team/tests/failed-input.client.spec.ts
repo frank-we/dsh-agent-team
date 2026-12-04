@@ -10,6 +10,7 @@ import type { SessionSeq, SessionEvent } from '@deepseek-ai/dsh-session/types'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
 import { MessageId } from '@deepseek-ai/dsh-llm/brand'
 import { failedInputDefinition, inboxFoldDefinition } from '../src/client/failed-input.tsx'
+import type { TeamMemberFailedInputData } from '../src/client/failed-input.tsx'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
@@ -45,14 +46,6 @@ function humanMessage(id: string, text: string): UserMessage {
   }
 }
 
-function eventFor(question: UserMessage): SessionEventLikeEntry[] {
-  return [
-    input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [question] }),
-    input(2, 'turn/start', { turn: 1 }),
-    input(3, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
-  ]
-}
-
 function viewDefinition(): ConversationViewDefinition<ConversationViewNode, readonly ConversationViewNode[]> {
   return {
     target: 'chat',
@@ -72,6 +65,16 @@ function viewDefinition(): ConversationViewDefinition<ConversationViewNode, read
   }
 }
 
+function failedNodes(nodes: readonly ConversationViewNode[]): { data: TeamMemberFailedInputData }[] {
+  return nodes.filter(node => node.kind === 'team-member-failed-input') as { data: TeamMemberFailedInputData }[]
+}
+
+function guardFailure(turn: number, seq: number): SessionEventLikeEntry {
+  return input(seq, 'turn/end', { turn, reason: { kind: 'error', error: {
+    code: 'UNKNOWN', message: 'Team Member tool replaced: team_view',
+  } } })
+}
+
 function assemble(events: readonly SessionEventLikeEntry[]): readonly ConversationViewNode[] {
   const views = { entries: () => [viewDefinition()] }
   const assembler = new ConversationNodeAssembler(
@@ -85,30 +88,14 @@ function assemble(events: readonly SessionEventLikeEntry[]): readonly Conversati
 }
 
 describe('Team Member failed input projection', () => {
-  it('shows exactly the claimed, not-admitted question on a Team tool guard failure', () => {
-    const question = humanMessage('failed-question', 'PROFILE_BUSINESS_B_145 请调用 team_view')
-    const failedEntry = input(4, 'turn/end', { turn: 1, reason: { kind: 'error', error: {
-      code: 'UNKNOWN', message: 'Team Member tool replaced: team_view',
-    } } })
-    const nodes = assemble([
-      ...eventFor(question),
-      failedEntry,
-    ])
-
-    const failed = nodes.filter(node => node.kind === 'team-member-failed-input')
-    expect(failed).toHaveLength(1)
-    expect(failedEntry.event.type).toBe('turn/end')
-    expect(failed[0]?.data).toMatchObject({ turn: 1, messages: [{ id: question.id, content: question.content }] })
-  })
-
   it('does not duplicate an admitted input when the same turn later fails', () => {
     const question = humanMessage('admitted-question', 'already in transcript')
     const nodes = assemble([
-      ...eventFor(question),
+      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [question] }),
+      input(2, 'turn/start', { turn: 1 }),
+      input(3, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
       input(4, 'user/message', question),
-      input(5, 'turn/end', { turn: 1, reason: { kind: 'error', error: {
-        code: 'UNKNOWN', message: 'Team Member tool replaced: team_view',
-      } } }),
+      guardFailure(1, 5),
     ])
 
     expect(nodes.some(node => node.kind === 'team-member-failed-input')).toBe(false)
@@ -120,12 +107,12 @@ describe('Team Member failed input projection', () => {
       input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [question] }),
       input(2, 'turn/start', { turn: 1 }),
       input(3, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' }),
-      input(4, 'turn/end', { turn: 1, reason: { kind: 'error', error: {
-        code: 'UNKNOWN', message: 'Team Member tool replaced: team_view',
-      } } }),
+      guardFailure(1, 4),
     ])
     const ordinaryError = assemble([
-      ...eventFor(question),
+      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [question] }),
+      input(2, 'turn/start', { turn: 1 }),
+      input(3, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
       input(4, 'turn/end', { turn: 1, reason: { kind: 'error', error: { code: 'UNKNOWN', message: 'provider failed' } } }),
     ])
 
@@ -133,17 +120,97 @@ describe('Team Member failed input projection', () => {
     expect(ordinaryError.some(node => node.kind === 'team-member-failed-input')).toBe(false)
   })
 
-  it('keeps each Session assembler isolated', () => {
-    const question = humanMessage('beta-question', 'only B')
-    const beta = assemble([
-      ...eventFor(question),
-      input(4, 'turn/end', { turn: 1, reason: { kind: 'error', error: {
-        code: 'UNKNOWN', message: 'Team Member tool replaced: team_view',
-      } } }),
+  it('shows only the claimed input when a pending next-turn message precedes it', () => {
+    const pending = humanMessage('pending-question', 'still queued')
+    const claimed = humanMessage('claimed-question', 'claimed input')
+    const nodes = assemble([
+      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [pending] }),
+      input(2, 'agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [claimed] }),
+      input(3, 'turn/start', { turn: 1 }),
+      input(4, 'agent/inbox/spliced', { target: 'next-turn', start: 1, removedCount: 1, inserted: [] }),
+      guardFailure(1, 5),
     ])
-    const alpha: readonly ConversationViewNode[] = []
+    const failed = failedNodes(nodes)
 
-    expect(beta.some(node => node.kind === 'team-member-failed-input')).toBe(true)
-    expect(alpha.some(node => node.kind === 'team-member-failed-input')).toBe(false)
+    expect(failed).toHaveLength(1)
+    expect(failed[0]?.data).toMatchObject({ turn: 1, messages: [{ id: claimed.id, content: claimed.content }] })
+  })
+
+  it('excludes unclaimed pending messages across every failed row and claims next-step input', () => {
+    const claimedNextTurn = humanMessage('claimed-next-turn', 'claimed next-turn input')
+    const claimedSecond = humanMessage('claimed-second', 'second claimed input')
+    const claimedNextStep = humanMessage('claimed-next-step', 'claimed next-step input')
+    const pending = humanMessage('unclaimed-pending', 'must stay queued')
+    const pendingWorld = assemble([
+      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [claimedNextTurn] }),
+      input(2, 'agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [pending] }),
+      input(3, 'agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [claimedNextStep] }),
+      input(4, 'turn/start', { turn: 1 }),
+      input(5, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] }),
+      input(6, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
+      guardFailure(1, 7),
+      input(8, 'agent/inbox/spliced', { target: 'next-turn', start: 1, inserted: [claimedSecond] }),
+      input(9, 'turn/start', { turn: 2 }),
+      input(10, 'agent/inbox/spliced', { target: 'next-turn', start: 1, removedCount: 1, inserted: [] }),
+      guardFailure(2, 11),
+    ])
+    const allFailedMessages = failedNodes(pendingWorld).flatMap(node => node.data.messages)
+
+    expect(allFailedMessages.some(message => message.id === claimedNextTurn.id && message.content === claimedNextTurn.content)).toBe(true)
+    expect(allFailedMessages.some(message => message.id === claimedNextStep.id && message.content === claimedNextStep.content)).toBe(true)
+    expect(allFailedMessages.some(message => message.id === claimedSecond.id && message.content === claimedSecond.content)).toBe(true)
+    expect(allFailedMessages.some(message => message.id === pending.id || message.content === pending.content)).toBe(false)
+
+    const nextStep = humanMessage('next-step-question', 'claimed from next-step')
+    const nextStepWorld = assemble([
+      input(1, 'agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [nextStep] }),
+      input(2, 'turn/start', { turn: 3 }),
+      input(3, 'agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] }),
+      guardFailure(3, 4),
+    ])
+    const nextStepFailed = failedNodes(nextStepWorld)
+
+    expect(nextStepFailed).toHaveLength(1)
+    expect(nextStepFailed[0]?.data).toMatchObject({ turn: 3, messages: [{ id: nextStep.id, content: nextStep.content }] })
+  })
+
+  it('keeps each Session assembler isolated with positive controls on both sides', () => {
+    const alphaMessage = humanMessage('alpha-question', 'only alpha')
+    const betaMessage = humanMessage('beta-question', 'only beta')
+    const alpha = new ConversationNodeAssembler(
+      new EventDefinitions([inboxFoldDefinition, failedInputDefinition]),
+      { entries: () => [viewDefinition()] },
+    )
+    const beta = new ConversationNodeAssembler(
+      new EventDefinitions([inboxFoldDefinition, failedInputDefinition]),
+      { entries: () => [viewDefinition()] },
+    )
+    alpha.replaceWindow([
+      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [alphaMessage] }),
+      input(2, 'turn/start', { turn: 1 }),
+      input(3, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
+      guardFailure(1, 4),
+    ], false)
+    beta.replaceWindow([
+      input(1, 'agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [betaMessage] }),
+      input(2, 'turn/start', { turn: 1 }),
+      input(3, 'agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] }),
+      guardFailure(1, 4),
+    ], false)
+    alpha.activateTarget('chat')
+    beta.activateTarget('chat')
+    alpha.flush()
+    beta.flush()
+    const alphaNodes = alpha.snapshot('chat') as readonly ConversationViewNode[]
+    const betaNodes = beta.snapshot('chat') as readonly ConversationViewNode[]
+    const alphaFailed = failedNodes(alphaNodes)
+    const betaFailed = failedNodes(betaNodes)
+
+    expect(JSON.stringify(alphaNodes)).not.toContain(String(betaMessage.id))
+    expect(JSON.stringify(betaNodes)).not.toContain(String(alphaMessage.id))
+    expect(betaFailed).toHaveLength(1)
+    expect(betaFailed[0]?.data.messages).toMatchObject([{ id: betaMessage.id, content: betaMessage.content }])
+    expect(alphaFailed).toHaveLength(1)
+    expect(alphaFailed[0]?.data.messages).toMatchObject([{ id: alphaMessage.id, content: alphaMessage.content }])
   })
 })
