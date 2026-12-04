@@ -65,22 +65,25 @@ export async function prepareRun({ teamRoot, harnessRoot, chrome, runId = random
     return target
   }
 
+  const descriptor = {
+    runId,
+    teamRoot,
+    harnessRoot,
+    chrome,
+    artifacts,
+    temporary,
+    home,
+    cacheDir,
+    moduleCache,
+    supportPath,
+    configPath,
+    generated,
+  }
+
   const writeDescriptor = async fields => {
-    await writeFile(descriptorPath, `${JSON.stringify({
-      runId,
-      teamRoot,
-      harnessRoot,
-      chrome,
-      artifacts,
-      temporary,
-      home,
-      cacheDir,
-      moduleCache,
-      supportPath,
-      configPath,
-      generated: [...generated],
-      ...fields,
-    }, null, 2)}\n`)
+    Object.assign(descriptor, fields)
+    descriptor.generated = [...generated]
+    await writeFile(descriptorPath, `${JSON.stringify(descriptor, null, 2)}\n`)
   }
 
   const dispose = async () => {

@@ -33,11 +33,18 @@ const run = (command, args, cwd) => new Promise((resolveRun, reject) => {
   child.once('error', error => { log.end(); reject(error) })
   child.once('close', code => {
     log.end()
-    log.once('close', () => code === 0 ? resolveRun() : reject(new Error(`${command} exited with ${code}`)))
+    log.once('close', () => {
+      if (code === 0) return resolveRun(code)
+      const failure = new Error(`${command} exited with ${code}`)
+      failure.exitCode = code
+      reject(failure)
+    })
   })
 })
 
 let status = 'failed'
+let exitCode = null
+let failure = null
 try {
   await access(join(harness, 'apps/web/dist/index.html'), constants.R_OK)
   await access(chrome, constants.X_OK)
@@ -49,11 +56,24 @@ try {
   }
   const configPath = await browserRun.writeConfig(e2e)
   await browserRun.writeDescriptor({ status: 'running', args: process.argv.slice(2), config: basename(configPath), startedAt: new Date().toISOString() })
-  await run('corepack', ['pnpm', 'exec', 'vitest', 'run', '--config', basename(configPath),
+  exitCode = await run('corepack', ['pnpm', 'exec', 'vitest', 'run', '--config', basename(configPath),
     '--reporter=verbose', ...process.argv.slice(2)], harness)
   if (!narrowed) console.log(`browser evidence: ${await assertScreenshotEvidence(browserRun.artifacts, evidenceWidths)} screenshots in ${browserRun.artifacts}`)
   status = 'passed'
+} catch (error) {
+  failure = error
+  exitCode = typeof error.exitCode === 'number' ? error.exitCode : exitCode
+  throw error
 } finally {
-  await browserRun.writeDescriptor({ status, finishedAt: new Date().toISOString() }).catch(() => {})
+  try {
+    await browserRun.writeDescriptor({
+      status,
+      exitCode,
+      error: failure === null ? null : { name: failure.name, message: failure.message },
+      finishedAt: new Date().toISOString(),
+    })
+  } catch (error) {
+    console.error(`run descriptor ${browserRun.descriptorPath} was not written: ${error.message}`)
+  }
   await browserRun.dispose()
 }
