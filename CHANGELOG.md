@@ -36,6 +36,9 @@ All notable changes to this project are documented in this file. The format foll
 
 **Fixed**
 
+- The Team Client now declares `@deepseek-ai/dsh-client-ui-chat` as a peer dependency for its public keyed Chat-node and user-content slot integration.
+- A Member Session request rejected by the Team's preflight tool guard remains visible as the original user input in Chat beside the existing turn-error row; the guard still refuses the unavailable tool, and ordinary Sessions are unchanged.
+
 - A Member's `team_memory` result now says a checked-out working copy is not durable memory until the explicit publish, and a published or conflicting result names that working copy by its real `copyRef` instead of rendering `undefined`.
 - A Member's Profile surface now states what this address actually applied instead of what was selected: the desired revision keeps its own row, the application record names its own revision under a label for its state (actually applied, pending, failed), every field line carries its own name, and one sentence is read from that record alone — the target version is applied here, the target is saved but not fully applied here, or (for a synthesis reading that saved nothing) that this address is not fully applied. A pending record with no reported field stays unreported rather than failed, an applied record at an older revision is never called the new target, and the neighbouring capability chip and optional-tool line now say they are records rather than claiming the whole Profile took effect.
 - Closing the Edit Agent dialog with Cancel or Escape now returns focus to the same Member row's menu button — the one the dialog was opened from — instead of leaving the page body focused, so Enter reopens that menu. The dialog's name input takes initial focus through the dialog's own autofocus marker, which keeps the invoking button as the return target.

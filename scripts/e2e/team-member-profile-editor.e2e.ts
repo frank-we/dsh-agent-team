@@ -1026,6 +1026,8 @@ it('creates two Members from one shared Profile revision and each answers with t
     await drain()
     const appliedA134 = normalsAt(sessionA, applyAStart)
     expect(appliedA134.length, 'the first address really asked its model again').toBeGreaterThan(0)
+    await expect.poll(() => page.getByText('PROFILE_APPLY_A_134', { exact: true }).count(),
+      { timeout: 20_000 }).toBe(1)
 
     await backToTeam()
     await switchWorkspace(beta.title)
@@ -1037,18 +1039,64 @@ it('creates two Members from one shared Profile revision and each answers with t
       guardErrors.push({ name: error?.name ?? null, message: error?.message ?? String(payload.error) })
     })
     const betaTurnEnds = (): number => liveB.session.ownEvents().filter(event => event.type === 'turn/end').length
+    const question145 = 'PROFILE_BUSINESS_B_145 请调用 team_view，查询当前 Workspace 的 Team 目录并列出可见 Project；未取得工具结果不得宣称查询完成。'
+    const betaEventCut = liveB.session.ownEvents().length
     const beforeBetaTurn = betaTurnEnds()
+    let betaTurnEvents: ReturnType<typeof liveB.session.ownEvents> = []
     try {
       const betaInput = page.locator('[data-composer-input][contenteditable="true"]').first()
-      await betaInput.fill('PROFILE_APPLY_B_134')
+      await betaInput.fill(question145)
       await betaInput.press('Enter')
       await expect.poll(() => betaTurnEnds() > beforeBetaTurn, { timeout: 60_000 }).toBe(true)
+      betaTurnEvents = liveB.session.ownEvents().slice(betaEventCut)
+      expect(betaTurnEvents.some(event => event.type === 'turn/end'
+        && event.data.reason.kind === 'error'
+        && event.data.reason.error.message.startsWith('Team Member tool replaced: team_view')),
+      'the exact B turn ended with the existing Team preflight guard').toBe(true)
+      const failedQuestion = page.getByText(question145, { exact: true })
+      await expect.poll(() => failedQuestion.count(), { timeout: 20_000 }).toBe(1)
+      const betaErrorRow = page.locator('[data-chat-flow-kind="turn-error"]')
+      await expect.poll(() => betaErrorRow.count(), { timeout: 20_000 }).toBeGreaterThan(0)
+      expect(guardErrors.some(error => JSON.stringify(error).includes('Team Member tool replaced: team_view')),
+        'the current B Session error names the refused tool').toBe(true)
+      expect(await betaErrorRow.last().isVisible(), 'the existing turn-error row remains visible').toBe(true)
+      expect(betaTurnEvents.filter(event => event.type === 'assistant/message'), 'B produced no successful answer for this request').toHaveLength(0)
+      await settleLayout(page)
+      await page.screenshot({ path: join(UI05_SHOTS, 'profile-business-error-145-1440.png') })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await settleLayout(page)
+      await expect.poll(() => failedQuestion.count(), { timeout: 20_000 }).toBe(1)
+      expect(await betaErrorRow.last().isVisible(), 'the existing turn-error row remains visible').toBe(true)
+      await page.screenshot({ path: join(UI05_SHOTS, 'profile-business-error-145-390.png') })
+      const errorFocusableCount = await betaErrorRow.last().locator('button, input, textarea, select, [tabindex]:not([tabindex="-1"])').count()
+      expect(errorFocusableCount, 'the passive failure row does not capture keyboard focus').toBe(0)
+      const composer145 = page.locator('[data-composer-input][contenteditable="true"]').first()
+      await composer145.focus()
+      expect(await composer145.evaluate(element => document.activeElement === element), 'the original composer remains keyboard reachable').toBe(true)
+      expect(await composer145.inputValue().catch(() => ''), 'the submitted question is not left in the composer').toBe('')
+      await page.reload()
+      await page.setViewportSize({ width: 1440, height: 960 })
+      await settleLayout(page)
+      await page.locator('[data-team-workspace-trigger]').waitFor({ timeout: 20_000 })
+      await switchWorkspace(beta.title)
+      await openRowSession('profile-a')
+      await expect.poll(() => failedQuestion.count(), { timeout: 20_000 }).toBe(1)
+      expect(await betaErrorRow.last().isVisible(), 'the existing turn-error row remains visible after reload').toBe(true)
+      expect(adapter.requests.filter(request => String(request.sessionId) === String(liveB.session.id)
+        && request.purpose === undefined).some(request => JSON.stringify(request.messages).includes('PROFILE_BUSINESS_B_145')),
+      'the failed input did not become an assistant success after cold reopen').toBe(false)
+      await page.setViewportSize({ width: 1440, height: 960 })
+      await settleLayout(page)
       await liveB.whenIdle()
       await drain()
     } finally { offError() }
-    const betaTurnEnd = liveB.session.ownEvents().filter(event => event.type === 'turn/end').at(-1) as
+    const betaTurnEnd = betaTurnEvents.filter(event => event.type === 'turn/end').at(-1) as
       { readonly data?: { readonly reason?: unknown } } | undefined
 
+    const betaInputSplice = betaTurnEvents.find(event => event.type === 'agent/inbox/spliced'
+      && event.data.inserted.some(message => message.content.some(block => block.type === 'text' && block.text === question145)))
+    expect(betaInputSplice, 'the original question entered B’s durable Inbox').toBeDefined()
+    expect(betaTurnEvents.filter(event => event.type === 'assistant/message'), 'B produced no successful answer for this request').toHaveLength(0)
     const actualA4 = await actualAt(workspaceId)
     const actualB4 = await actualAt(beta.id)
     expect(actualA4.desired, 'the first address reads the one new Desired').toMatchObject({ revisionId: r4.revisionId })

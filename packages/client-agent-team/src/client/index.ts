@@ -83,6 +83,7 @@ import { installSettingsNavIcon } from './settings-nav-icon.ts'
 import { mintRequestId } from './requests.ts'
 import { ProfileAuthoringSection } from './profile/ProfileAuthoringSection.tsx'
 import { ProfileAuthoringService } from './profile/profile-authoring-service.ts'
+import { registerFailedMemberInput } from './failed-input.tsx'
 
 export type { TeamMode, TeamNavigationActions, TeamNavigationSnapshot } from './navigation.ts'
 export type { TeamKey } from './locales.ts'
@@ -102,11 +103,13 @@ function currentMainSessionId(ctx: ClientContext): SessionId | undefined {
     .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
 }
 
-/**
- * Member session ids this client opened. The workspace service exposes no clear, so excluding them from the
- * next capture keeps a stale Member selection from becoming a false return target.
- */
 const openedMemberSessions = new WeakMap<ClientContext, Set<string>>()
+
+function memberSessionsFor(ctx: ClientContext): Set<string> {
+  const memberSessions = openedMemberSessions.get(ctx) ?? new Set<string>()
+  openedMemberSessions.set(ctx, memberSessions)
+  return memberSessions
+}
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -164,8 +167,7 @@ function openMemberSessionImpl(
   const snapshot = navigation.getSnapshot()
   const current = currentMainSessionId(ctx)
   // Captured on first entry only, so switching between Member Sessions keeps the original return target.
-  const memberSessions = openedMemberSessions.get(ctx) ?? new Set<string>()
-  openedMemberSessions.set(ctx, memberSessions)
+  const memberSessions = memberSessionsFor(ctx)
   memberSessions.add(sessionId)
   const returnTo = snapshot.memberSessionId === undefined && current !== undefined && current !== sessionId && !memberSessions.has(current) ? current : undefined
   navigation.actions().enterMemberSession(sessionId, returnTo)
@@ -398,6 +400,9 @@ function profileAuthoringService(ctx: ClientContext): ProfileAuthoringService {
 }
 
 function applyUi(ctx: ClientContext): void {
+  ctx.inject(['uiConversation'], (conversationCtx: ClientContext) => {
+    registerFailedMemberInput(conversationCtx, navigation)
+  })
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'agent-team: dictionaries')
   if (typeof document !== 'undefined') {
     ctx.effect(() => installSettingsNavIcon(document, () => ctx.locale.bind(NS)('teamSettingsNav')), 'agent-team: settings nav mark')

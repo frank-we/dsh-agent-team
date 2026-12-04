@@ -732,6 +732,14 @@
   padding-left: 18px;
 }
 
+.failedInput {
+  align-items: flex-end;
+  display: flex;
+  justify-content: flex-end;
+  margin: 6px 0;
+  width: 100%;
+}
+
 .refLink {
   background: none;
   border: none;

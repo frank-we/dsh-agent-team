@@ -143,6 +143,8 @@
 - Panel 失败按 Panel 记：每个挂载中的 Panel 各自报告自己看到的那次断连。所以一次断连会在侧栏出现同一条消息，正文自身读取也失败时再在页面上出现一次。
 - Panel 失败行不带重试按钮：侧栏靠 change stream 自愈。断连只上报一次，传输恢复后唤醒全部 listener（见 [`host-authority.md`](../architecture/host-authority.md)）。
 
+当 Member Session 输入被 Team 预检工具 guard 在 `user/message` 接纳前拒绝时，Client 从同一 Session 的 Inbox claim 恢复这条输入，并放在原有的 `turn-error` 行旁边。恢复行复用 Chat user-content factory，不可交互；只有该 Session 当前正由 Team 的 Member 视图选中时才呈现。普通 Session 与已接纳消息仍沿用 shipped transcript 路径。
+
 ## Thread 顶层栏（header band）
 - Thread 顶层栏装的是返回行、Task 身份与运行风险区，整条带由 `.surfaceHeader` 自己那一条底边收口。因此带内分区**只靠间距分层**。分区级 `border-top` 会在什么都没围住的地方再画一条线，带上方的组已经由带自己的边线结束。这里「分隔线条数」是可量测的设计属性而非口味问题。shipped DSH 的分隔线只画在组与组之间，见 `PluginInventorySettingsTab.module.css` 的 `.group + .group { border-top: 0.5px solid … }`。所以原先每个分区各带一条 `1px solid var(--dsw-alias-border-l2)` 既不合房规也是多余的。保留的是：页头带自己的 `border-bottom`（真实结构边界）与时间线里的未读边界线（语义边界）。
 - 顶层栏是**有高度预算**的，不只是「整齐」问题。两个 Member 处于错误态时，顶层栏占到 960px 视口里的 426px，把对话内容整个推到首屏以下。改成分区间距分层后同样内容只占 360px。

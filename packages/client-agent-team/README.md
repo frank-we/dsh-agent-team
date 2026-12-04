@@ -52,7 +52,7 @@ Team mode, selected Workspace, and the last selected Project or Thread are persi
 
 ## Composition boundary
 
-The package contributes the Team workspace, conversation, and footer slots through the public Harness slot APIs. It does not modify Harness source, replace shipped stores, or read the operation ledger. The `team-member` preset remains the only place where model-facing Team tools and guidance are enabled.
+The package contributes the Team workspace, conversation, and footer slots through the public Harness slot APIs. It also registers a Team-owned Chat node for a Member Session input that a Team preflight guard rejects before the ordinary transcript admits it; the input is reconstructed from that Session's inbox events and rendered through the existing Chat user-content factory. This integration consumes the public `@deepseek-ai/dsh-client-ui-chat` slot and type contract, declared as a Client peer. It does not modify Harness source, replace shipped stores, or read the operation ledger. The `team-member` preset remains the only place where model-facing Team tools and guidance are enabled.
 
 ## Development
 
