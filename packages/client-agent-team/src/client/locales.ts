@@ -205,6 +205,13 @@ export const zh = {
   profileFieldBudget: '预算',
   profileFieldMemoryPolicy: '记忆策略',
   profileFieldDelegation: '委派',
+  // 参与现场总览：逐址真实记录，只对已知未到目标说一句部分未应用，从不说整体已生效。
+  profileOverviewTitle: '参与现场的应用记录',
+  profileOverviewLoading: '正在读取各参与现场的记录…',
+  profileOverviewIncompleteRead: '总览未完整读回',
+  profileOverviewReadFailed: '未知（读取失败）',
+  profileOverviewPartial: '目标已保存，但部分现场未应用',
+  profileOverviewPartialNeutral: '部分现场未应用',
   // Profile 撰写面：每条都是 Host 的答复，失败留下的是上一次读到的值，恢复句给的是下一步动作。
   profileAuthoringTitle: 'Profile',
   profileAuthoringNew: '新建 Profile',
@@ -778,6 +785,14 @@ export const en = {
   profileFieldBudget: 'Budget',
   profileFieldMemoryPolicy: 'Memory policy',
   profileFieldDelegation: 'Delegation',
+  // Participating-address overview: every row is a real record, the partial sentence needs a known miss, and no
+  // sentence here can say the whole Profile is applied everywhere.
+  profileOverviewTitle: 'Application record at each participating address',
+  profileOverviewLoading: 'Reading the record of each participating address…',
+  profileOverviewIncompleteRead: 'The overview did not read back completely',
+  profileOverviewReadFailed: 'Unknown (read failed)',
+  profileOverviewPartial: 'The target is saved, but not applied at every address yet',
+  profileOverviewPartialNeutral: 'Not applied at every address yet',
   // Profile authoring: every row is a Host answer, a failure leaves the last read standing, and the recovery
   // sentence names the next action rather than describing the refusal.
   profileAuthoringTitle: 'Profiles',

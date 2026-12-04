@@ -78,7 +78,7 @@ const actual = (address: MemberAddress): AgentTeamProfileActual => ({
 interface Stub {
   readonly remote: ProfileAuthoringRemote
   readonly calls: { readonly name: string }[]
-  readonly deferred: Map<string, { resolve: (value: unknown) => void }>
+  readonly deferred: Map<string, { resolve: (value: unknown) => void; entered?: () => void }>
 }
 
 /** A remote whose Member reads answer on command, so a superseded answer can be made to land late. */
@@ -88,7 +88,7 @@ function stub(options: {
   readonly selection?: 'accepted' | 'closed'
 } = {}): Stub {
   const calls: { name: string }[] = []
-  const deferred = new Map<string, { resolve: (value: unknown) => void }>()
+  const deferred = new Map<string, { resolve: (value: unknown) => void; entered?: () => void }>()
   const note = (name: string): void => { calls.push({ name }) }
   const remote: ProfileAuthoringRemote = {
     agentProfiles: async () => { note('agentProfiles'); return ok({ profiles: [profile(4)] }) },
@@ -97,12 +97,14 @@ function stub(options: {
       note(`memberDesiredProfile:${request.memberId}`)
       const answer = options.desired ?? desired('rev-4', 4)
       if (!deferred.has(String(request.memberId))) return ok(answer)
+      deferred.get(String(request.memberId))!.entered?.()
       return new Promise(resolve => { deferred.get(String(request.memberId))!.resolve = value => { resolve(value as RemoteResult<AgentTeamMemberDesiredProfileResult>) } }) as never
     },
     memberProfileActual: async request => {
       note(`memberProfileActual:${String(request.workspaceId)}`)
       const answer = options.actual ?? actual({ memberId: request.memberId, workspaceId: request.workspaceId })
       if (!deferred.has(String(request.workspaceId))) return ok(answer)
+      deferred.get(String(request.workspaceId))!.entered?.()
       return new Promise(resolve => { deferred.get(String(request.workspaceId))!.resolve = value => { resolve(value as RemoteResult<AgentTeamProfileActual>) } }) as never
     },
     members: async () => { note('members'); return ok([]) },
@@ -126,11 +128,17 @@ function stub(options: {
 const build = (s: Stub): ProfileAuthoringService =>
   new ProfileAuthoringService(s.remote, () => 'req-1' as AgentTeamRequestId)
 
-/** A Member read whose two answers stay in flight until the test resolves them. */
-function hold(s: Stub, key: string): { resolve: (value: unknown) => void } {
-  const entry = { resolve: (_value: unknown): void => {} }
+/**
+ * A Member read whose answers stay in flight until the test resolves them. `entered` resolves only when a read
+ * actually took the held branch, so a test can detach the hold after the request exists instead of guessing a
+ * number of microtask flushes.
+ */
+function hold(s: Stub, key: string): { resolve: (value: unknown) => void; entered: Promise<void> } {
+  let signalEntered = (): void => {}
+  const entered = new Promise<void>(resolve => { signalEntered = resolve })
+  const entry: { resolve: (value: unknown) => void; entered?: () => void } = { resolve: (_value: unknown): void => {}, entered: signalEntered }
   s.deferred.set(key, entry)
-  return entry
+  return { resolve: value => { entry.resolve(value) }, entered }
 }
 
 describe('a displayed desired profile only comes from a Host answer', () => {
@@ -158,6 +166,9 @@ describe('a displayed desired profile only comes from a Host answer', () => {
     expect(read.desired.revisionId).toBe('rev-4')
     expect(read.desired.version).toBe(4)
     expect(service.getSnapshot().submission).toEqual({ kind: 'selected', outcome: { kind: 'failed', detail: 'carrier closed' } })
+    // A failed selection never publishes the attempted revision as the overview's target.
+    const overviewTarget = (service.getSnapshot() as { overview?: { targetRevisionId?: unknown } }).overview
+    expect(overviewTarget?.targetRevisionId).toBe('rev-4')
   })
 
   it('refuses to fence a selection the Host gave no version for, without calling the write at all', async () => {
@@ -244,5 +255,114 @@ describe('a read that fails is its own state', () => {
     const seen = listener.mock.calls.length
     await service.loadProfiles()
     expect(listener.mock.calls.length).toBe(seen)
+  })
+})
+describe('an overview answers only the collection it was started for', () => {
+  // Each requested address gets a legal participating row for the member that owns it, never a borrowed one.
+  const withAddresses = (s: Stub, requestId: string): ProfileAuthoringService =>
+    new ProfileAuthoringService(
+      {
+        ...s.remote,
+        members: async request => ok([{
+          member: { memberId: request.workspaceId === workspace('ws-a') ? member('m-a') : member('m-b') },
+          workspaceIds: [workspace('ws-a'), workspace('ws-b')],
+          sessions: [],
+        }] as never),
+      },
+      () => requestId as AgentTeamRequestId,
+    )
+  type OverviewShape = {
+    readonly kind?: string
+    readonly address?: unknown
+    readonly targetRevisionId?: unknown
+    readonly records?: readonly {
+      readonly key: { readonly workspaceId: WorkspaceId }
+      readonly kind?: string
+      readonly application?: { readonly kind: string; readonly revisionId?: string }
+      readonly detail?: string
+    }[]
+  }
+  const overviewOf = (service: ProfileAuthoringService): OverviewShape | undefined =>
+    (service.getSnapshot() as { overview?: OverviewShape }).overview
+
+  it('keeps the newly selected member when a previous collection answers late', async () => {
+    const s = stub()
+    const service = withAddresses(s, 'req-overview')
+    const lateActual = hold(s, 'ws-a')
+    const stale = service.loadMember(memberA)
+    await lateActual.entered
+    // Detaching the hold only after the read claimed it lets the second collection answer for real while the
+    // stale one is still in flight; a fixed number of microtask flushes would hide the guard either way.
+    s.deferred.delete('ws-a')
+    await service.loadMember(memberB)
+    lateActual.resolve(ok({
+      ...actual({ memberId: member('m-a'), workspaceId: workspace('ws-a') }),
+      application: { kind: 'failed', revisionId: 'rev-4' as never, code: 'capability-apply-failed', detail: 'tools failed' },
+    }))
+    await stale
+    const read = service.getSnapshot().member
+    expect(read.kind).toBe('ready')
+    if (read.kind !== 'ready') return
+    expect(read.address).toEqual(memberB)
+    const overview = overviewOf(service)
+    expect(overview).toBeDefined()
+    expect(overview!.address).toEqual(memberB)
+    const fresh = overview!.records!.find(record => record.key.workspaceId === workspace('ws-a'))
+    expect(fresh?.application?.kind).toBe('applied')
+  })
+
+  it('keeps the Host-accepted target when a selection lands while the overview is still being read', async () => {
+    const s = stub()
+    const service = withAddresses(s, 'req-target')
+    const lateActual = hold(s, 'ws-b')
+    const collecting = service.loadMember(memberA)
+    // The overview read state exists from the moment the collection starts, while this address's row is still held.
+    expect(overviewOf(service)).toBeDefined()
+    await lateActual.entered
+    s.deferred.delete('ws-b')
+    await vi.waitFor(() => expect(service.getSnapshot().member.kind).toBe('ready'))
+    const attempt = await service.selectDesired(memberA, 'rev-7' as never)
+    expect(attempt.kind).toBe('settled')
+    // The released answer carries the world as it was before the selection: a real failed record under the old target.
+    lateActual.resolve(ok({
+      ...actual({ memberId: member('m-a'), workspaceId: workspace('ws-b') }),
+      application: { kind: 'failed', revisionId: 'rev-4' as never, code: 'capability-apply-failed', detail: 'tools failed' },
+    }))
+    await collecting
+    await vi.waitFor(() => expect(overviewOf(service)?.targetRevisionId).toBe('rev-3'))
+    const row = vi.waitFor(() => {
+      const record = overviewOf(service)!.records!.find(entry => entry.key.workspaceId === workspace('ws-b'))
+      expect(record?.application?.kind).toBe('applied')
+      expect(record?.application?.revisionId).toBe('rev-1')
+    })
+    await row
+  })
+
+  it('collects the other addresses while this address row reports its own read failure', async () => {
+    const s = stub()
+    const remote: ProfileAuthoringRemote = {
+      ...s.remote,
+      members: async request => ok([{
+        member: { memberId: request.workspaceId === workspace('ws-a') ? member('m-a') : member('m-b') },
+        workspaceIds: [workspace('ws-a'), workspace('ws-b')],
+        sessions: [],
+      }] as never),
+      memberProfileActual: async request => request.workspaceId === workspace('ws-a')
+        ? closed
+        : ok(actual({ memberId: member('m-a'), workspaceId: workspace('ws-b') })),
+    }
+    const service = new ProfileAuthoringService(remote, () => 'req-current-fail' as AgentTeamRequestId)
+    await service.loadMember(memberA)
+    // This address keeps its own read failure as the Member state; the other address is still collected.
+    const read = service.getSnapshot().member
+    expect(read.kind).toBe('failed')
+    const overview = overviewOf(service)
+    expect(overview?.kind).toBe('ready')
+    const other = overview?.records?.find(record => record.key.workspaceId === workspace('ws-b'))
+    expect(other?.kind).toBe('record')
+    expect(other?.application?.kind).toBe('applied')
+    const own = overview?.records?.find(record => record.key.workspaceId === workspace('ws-a'))
+    expect(own?.kind).toBe('read-failure')
+    expect(own?.detail).toContain('carrier closed')
   })
 })

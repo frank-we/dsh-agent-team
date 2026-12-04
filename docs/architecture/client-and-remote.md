@@ -95,6 +95,11 @@ revision. Neighbouring records keep their own scope: the row chip states that th
 updated or pending, and the optional-tool line names the saved selection, so neither reads as the whole Profile
 taking effect.
 
+The Member editor also reads the Member's participating Workspaces and states one row per address, each with its own
+application record and revision: a row whose read failed is that row's own failure rather than a pending or failed
+application, one address's failed read does not suppress the others, the partial sentence is stated only when a row is
+known to miss the selected target, and no sentence here claims the Profile is applied at every address.
+
 The Team sidebar keeps Projects/Agents ordering as a browser-only `localStorage` preference, merged over Remote defaults.
 
 An embedded Member Session uses the shipped composer unmodified: the Team registers no member-session composer surface — no seat shadow, no trigger sources, no dock strip. rc.1 moved the trigger-menu overlay into `conversation.composer.bar`'s children, where a shadowing entry would inherit — and strand — the overlay. The Team's own command/member reference entry points carried no irreplaceable value over the shipped vocabulary, so they were removed together.

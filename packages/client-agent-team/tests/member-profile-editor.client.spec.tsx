@@ -279,3 +279,85 @@ describe('the application record is stated for this address, not borrowed from t
     expect(view.queryByText('目标已保存，但本现场未完全应用')).toBeNull()
   })
 })
+
+describe('the overview reports every participating address, not only this one', () => {
+  it('collects both rows, shows the partial sentence, and never a global success', async () => {
+    const a = actual([{ field: 'model', state: 'applied' }], workspaceId)
+    const b = {
+      ...actual([{ field: 'tools', state: 'failed' }], otherWorkspaceId),
+      application: { kind: 'failed', revisionId: desired.revisionId, code: 'capability-apply-failed', detail: 'tools failed' },
+    } as AgentTeamProfileActual
+    const calls: RecordedCall[] = []
+    const r: ProfileAuthoringRemote = {
+      ...remote({}, calls),
+      members: async () => ok([{ member: { memberId }, workspaceIds: [workspaceId, otherWorkspaceId], sessions: [] }] as never),
+      memberProfileActual: async request => {
+        calls.push({ name: 'memberProfileActual', request })
+        return ok(request.workspaceId === workspaceId ? a : b)
+      },
+    }
+    const service = new ProfileAuthoringService(r, () => 'req-overview' as AgentTeamRequestId)
+    const view = mount(service)
+    const overview = () => view.container.querySelector('[data-profile-overview]')
+    const row = (id: string) => overview()?.querySelector(`[data-profile-workspace="${id}"]`)
+    await waitFor(() => expect(overview()).toBeTruthy())
+    await waitFor(() => expect(overview()!.textContent).toContain('目标已保存，但部分现场未应用'))
+    expect(row(String(workspaceId))?.textContent).toContain(String(a.application.revisionId))
+    expect(row(String(workspaceId))?.textContent).toContain('实际已应用版本')
+    expect(row(String(otherWorkspaceId))?.textContent).toContain('应用失败版本')
+    expect(row(String(otherWorkspaceId))?.textContent).toContain('工具')
+    expect(view.queryByText('全局已应用')).toBeNull()
+    view.unmount()
+    // Fresh mount for each legal B answer: the same remote shape, one changed row.
+    const cases = [
+      { actual: { ...b, fields: [], application: { kind: 'pending', revisionId: desired.revisionId, reason: 'no-live-execution' } }, word: '尚未上报', partial: false },
+      { actual: { ...a, key: b.key, application: { kind: 'applied', revisionId: 'rev-old' as never } }, word: 'rev-old', partial: true },
+    ] as const
+    for (const entry of cases) {
+      const next = new ProfileAuthoringService(
+        { ...r, memberProfileActual: async request => ok(request.workspaceId === workspaceId ? a : entry.actual as AgentTeamProfileActual) },
+        () => 'req-case' as AgentTeamRequestId,
+      )
+      const seen = mount(next)
+      await waitFor(() => expect(seen.container.querySelector(`[data-profile-workspace="${String(otherWorkspaceId)}"]`)?.textContent).toContain(entry.word))
+      const text = seen.container.querySelector('[data-profile-overview]')!.textContent!
+      expect(text.includes('目标已保存，但部分现场未应用')).toBe(entry.partial)
+      if (!entry.partial) expect(seen.container.querySelector(`[data-profile-workspace="${String(otherWorkspaceId)}"]`)?.textContent).not.toContain('应用失败')
+      seen.unmount()
+    }
+    const closedResult = { ok: false, error: { message: 'carrier closed' } } as RemoteResult<never>
+    const failing = new ProfileAuthoringService(
+      { ...r, memberProfileActual: async request => request.workspaceId === workspaceId ? ok(a) : closedResult },
+      () => 'req-fail' as AgentTeamRequestId,
+    )
+    const failedView = mount(failing)
+    await waitFor(() => expect(failedView.container.querySelector(`[data-profile-workspace="${String(otherWorkspaceId)}"]`)?.textContent).toContain('未知（读取失败）'))
+    expect(failedView.container.querySelector(`[data-profile-workspace="${String(workspaceId)}"]`)?.textContent).toContain('实际已应用版本')
+    expect(failedView.container.querySelector('[data-profile-overview]')!.textContent).not.toContain('目标已保存，但部分现场未应用')
+    failedView.unmount()
+    const legacy = new ProfileAuthoringService(
+      { ...r, memberDesiredProfile: async () => ok({ source: 'legacy-synthesis', revisionId: desired.revisionId }) },
+      () => 'req-legacy' as AgentTeamRequestId,
+    )
+    const legacyView = mount(legacy)
+    await waitFor(() => expect(legacyView.container.querySelector('[data-profile-overview]')?.textContent).toContain('部分现场未应用'))
+    expect(legacyView.container.querySelector('[data-profile-overview]')!.textContent).not.toContain('目标已保存')
+    legacyView.unmount()
+  })
+
+  it('treats a foreign-keyed answer as that row read failure, never as another row', async () => {
+    const a = actual([{ field: 'model', state: 'applied' }], workspaceId)
+    const wrongKey = actual([{ field: 'tools', state: 'failed' }], workspaceId)
+    const r: ProfileAuthoringRemote = {
+      ...remote({}),
+      members: async () => ok([{ member: { memberId }, workspaceIds: [workspaceId, otherWorkspaceId], sessions: [] }] as never),
+      memberProfileActual: async request => ok(request.workspaceId === workspaceId ? a : wrongKey),
+    }
+    const service = new ProfileAuthoringService(r, () => 'req-key' as AgentTeamRequestId)
+    const view = mount(service)
+    const row = (id: string) => view.container.querySelector(`[data-profile-workspace="${id}"]`)
+    await waitFor(() => expect(row(String(otherWorkspaceId))?.textContent).toContain('未知（读取失败）'))
+    expect(row(String(workspaceId))?.textContent).toContain('实际已应用版本')
+    expect(row(String(workspaceId))?.textContent).not.toContain('应用失败版本')
+  })
+})

@@ -793,18 +793,52 @@ it('creates two Members from one shared Profile revision and each answers with t
     expect(reading.isVisible, `${at}: menu isVisible — ${shown}`).toBe(true)
     return reading
   }
+  // The participating-address overview, read at the editor: one row per address the Host reports, no row borrowed
+  // from another, and the whole-set sentence only when a row is known to miss the target.
+  const readOverview = async (at: string, region: Locator, expected: {
+    readonly rows: readonly { readonly workspaceId: string; readonly contains: readonly string[] }[]
+    readonly partial: boolean
+  }): Promise<Record<string, unknown>> => {
+    const overview = region.locator('[data-profile-overview]')
+    await expect.poll(() => overview.count(), { timeout: 20_000 }).toBe(1)
+    await expect.poll(() => overview.locator('[data-profile-workspace]').count()).toBe(expected.rows.length)
+    const ids = await overview.locator('[data-profile-workspace]')
+      .evaluateAll(list => list.map(row => row.getAttribute('data-profile-workspace')))
+    expect([...ids].sort(), `${at}: the overview lists exactly the participating addresses`)
+      .toEqual(expected.rows.map(row => row.workspaceId).sort())
+    const texts: string[] = []
+    for (const row of expected.rows) {
+      const text = (await overview.locator(`[data-profile-workspace="${row.workspaceId}"]`).textContent()) ?? ''
+      for (const word of row.contains) expect(text, `${at}: row ${row.workspaceId} says "${word}"`).toContain(word)
+      texts.push(text)
+    }
+    const partial = await overview.getByText('目标已保存，但部分现场未应用', { exact: true }).count()
+    expect(partial, `${at}: the partial sentence appears exactly when a row misses the target`)
+      .toBe(expected.partial ? 1 : 0)
+    expect(await overview.getByText('全局已应用', { exact: false }).count(),
+      `${at}: the overview never claims a global success`).toBe(0)
+    return { ids, texts, partial }
+  }
   const readEditor = async (name: string, label: string, actual: AgentTeamProfileActual): Promise<void> => {
     await switchWorkspace(name)
     await page.setViewportSize({ width: 1440, height: 960 })
     await settleLayout(page)
     const wide = await openEditor()
     const wideSeen = await assertSurface(wide.region, actual)
+    const wideOverview = await readOverview(`${label}/wide-131`, wide.region, {
+      rows: [
+        { workspaceId: String(workspaceId), contains: [`实际已应用版本: ${v3.revisionId}`] },
+        { workspaceId: String(beta.id), contains: ['尚未上报'] },
+      ],
+      partial: false,
+    })
     await wideSeen.surface.scrollIntoViewIfNeeded()
     const wideGeometry = await wide.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
     expect(wideGeometry.scroll).toBeLessThanOrEqual(wideGeometry.client + 1)
     await wide.region.screenshot({ path: join(UI05_SHOTS, `profile-state-131-${label}-1440.png`) })
     const wideReading = { desired: await wide.desiredRow.getAttribute('data-desired-revision'),
-      address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states, geometry: wideGeometry }
+      address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states, geometry: wideGeometry,
+      overview: wideOverview }
     await page.mouse.move(1420, 940)
     const cancelWide = wide.editor.getByRole('button', { name: '取消', exact: true })
     await cancelWide.focus()
@@ -837,12 +871,20 @@ it('creates two Members from one shared Profile revision and each answers with t
     await page.getByRole('button', { name: '打开侧边栏' }).click()
     const narrow = await openEditor()
     const narrowSeen = await assertSurface(narrow.region, actual)
+    const narrowOverview = await readOverview(`${label}/narrow-131`, narrow.region, {
+      rows: [
+        { workspaceId: String(workspaceId), contains: [`实际已应用版本: ${v3.revisionId}`] },
+        { workspaceId: String(beta.id), contains: ['尚未上报'] },
+      ],
+      partial: false,
+    })
     await narrowSeen.surface.scrollIntoViewIfNeeded()
     const narrowGeometry = await narrow.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
     expect(narrowGeometry.scroll).toBeLessThanOrEqual(narrowGeometry.client + 1)
     await narrow.region.screenshot({ path: join(UI05_SHOTS, `profile-state-131-${label}-390.png`) })
     const narrowReading = { desired: await narrow.desiredRow.getAttribute('data-desired-revision'),
-      address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states, geometry: narrowGeometry }
+      address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states, geometry: narrowGeometry,
+      overview: narrowOverview }
     await page.mouse.move(380, 820)
     const cancelNarrow = narrow.editor.getByRole('button', { name: '取消', exact: true })
     await cancelNarrow.focus()
@@ -1053,8 +1095,17 @@ it('creates two Members from one shared Profile revision and each answers with t
         applied: text.includes('本现场已应用目标版本'),
         incomplete: text.includes('目标已保存，但本现场未完全应用'),
         unreported: text.includes('本地址尚未上报'),
+        partial: text.includes('目标已保存，但部分现场未应用'),
       },
     })
+    // Both addresses are participants of this one Member: the first applied the template, the second failed its own.
+    const overviewRows134 = {
+      rows: [
+        { workspaceId: String(workspaceId), contains: [`实际已应用版本: ${r4.revisionId}`] },
+        { workspaceId: String(beta.id), contains: [`应用失败版本: ${r4.revisionId}`, '工具'] },
+      ],
+      partial: true,
+    } as const
     const readPage134 = async (name: string, label: string, actual: AgentTeamProfileActual): Promise<void> => {
       await switchWorkspace(name)
       await page.setViewportSize({ width: 1440, height: 960 })
@@ -1062,18 +1113,21 @@ it('creates two Members from one shared Profile revision and each answers with t
       const wide = await openEditor(r4.revisionId)
       const wideSeen = await assertSurface(wide.region, actual)
       const wideExpression = await readExpression(`${label}/wide`, wideSeen.surface, actual.application)
+      const wideOverview = await readOverview(`${label}/wide-134`, wide.region, overviewRows134)
       // §4 reads the whole page, not just the editor: a neighbouring surface must not claim overall effect either.
       const wideText = await page.evaluate(() => document.body.innerText)
       for (const claim of ['已实际生效', '全部现场', '全局已应用']) {
         expect(wideText, `${label}/wide: the page makes no "${claim}" claim`).not.toContain(claim)
       }
+      const widePage = pageTextOf(wideText)
+      expect(widePage.sentences, `${label}/wide: the whole-page read held the dialog`).toMatchObject({ partial: true })
       const wideGeometry = await wide.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
       expect(wideGeometry.scroll).toBeLessThanOrEqual(wideGeometry.client + 1)
       await wide.region.screenshot({ path: join(UI05_SHOTS, `profile-state-134-${label}-1440.png`) })
       const wideReading = { desired: await wide.desiredRow.getAttribute('data-desired-revision'),
         address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states,
         text: (await wide.region.textContent()) ?? '', geometry: wideGeometry, expression: wideExpression,
-        pageText: pageTextOf(wideText) }
+        overview: wideOverview, pageText: widePage }
       await page.mouse.move(1420, 940)
       const cancelWide = wide.editor.getByRole('button', { name: '取消', exact: true })
       await cancelWide.focus()
@@ -1087,17 +1141,20 @@ it('creates two Members from one shared Profile revision and each answers with t
       const narrow = await openEditor(r4.revisionId)
       const narrowSeen = await assertSurface(narrow.region, actual)
       const narrowExpression = await readExpression(`${label}/narrow`, narrowSeen.surface, actual.application)
+      const narrowOverview = await readOverview(`${label}/narrow-134`, narrow.region, overviewRows134)
       const narrowText = await page.evaluate(() => document.body.innerText)
       for (const claim of ['已实际生效', '全部现场', '全局已应用']) {
         expect(narrowText, `${label}/narrow: the page makes no "${claim}" claim`).not.toContain(claim)
       }
+      const narrowPage = pageTextOf(narrowText)
+      expect(narrowPage.sentences, `${label}/narrow: the whole-page read held the dialog`).toMatchObject({ partial: true })
       const narrowGeometry = await narrow.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
       expect(narrowGeometry.scroll).toBeLessThanOrEqual(narrowGeometry.client + 1)
       await narrow.region.screenshot({ path: join(UI05_SHOTS, `profile-state-134-${label}-390.png`) })
       const narrowReading = { desired: await narrow.desiredRow.getAttribute('data-desired-revision'),
         address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states,
         text: (await narrow.region.textContent()) ?? '', geometry: narrowGeometry, expression: narrowExpression,
-        pageText: pageTextOf(narrowText) }
+        overview: narrowOverview, pageText: narrowPage }
       await page.mouse.move(380, 820)
       const cancelNarrow = narrow.editor.getByRole('button', { name: '取消', exact: true })
       await cancelNarrow.focus()
