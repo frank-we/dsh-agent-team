@@ -47,10 +47,15 @@ describe('team_memory: four actions, honest results, strict entry', () => {
     expect(checkout.kind, 'T1: checkout normalizes').toBe('checked-out')
     expect(checkout.copyRef).toBeDefined()
     expect(checkout.copyPath).toBeDefined()
+    const definition = tool()
+    const checkoutText = renderText(definition, { action: 'checkout', filePath: 'memory.md' }, checkout)
 
     // Nothing wrote between checkout and publish, so a conflict here would be a defect, not a race.
-    const publish = await call({ action: 'publish', copyRef: checkout.copyRef }, world.agentA) as { kind: string }
+    const publishArgs = { action: 'publish', copyRef: checkout.copyRef }
+    const publish = await call(publishArgs, world.agentA) as { kind: string; newRevision?: string }
     expect(publish.kind, 'T1: an untouched copy publishes as committed').toBe('committed')
+    expect(publish.newRevision).toBeDefined()
+    const publishText = renderText(definition, publishArgs, publish)
     expect(await world.canonicalBytes('memory.md'), 'T1: publish moved the copy content into canonical').toBe('from the tool')
 
     // The other half, kept separate so neither path can hide behind the other: a real advance between
@@ -58,10 +63,79 @@ describe('team_memory: four actions, honest results, strict entry', () => {
     const stale = await call({ action: 'checkout', filePath: 'memory.md' }, world.agentA) as { copyRef?: string }
     const advanced = await call({ action: 'commit', filePath: 'memory.md', baseVersion: (await call({ action: 'read', filePath: 'memory.md' }, world.agentA) as { revision?: string }).revision, content: 'advanced elsewhere' }, world.agentA) as { kind: string }
     expect(advanced.kind).toBe('committed')
-    const conflicted = await call({ action: 'publish', copyRef: stale.copyRef }, world.agentA) as { kind: string }
+    expect(stale.copyRef).toBeDefined()
+    const conflictArgs = { action: 'publish', copyRef: stale.copyRef }
+    const conflicted = await call(conflictArgs, world.agentA) as { kind: string }
     expect(conflicted.kind, 'T1: a copy overtaken by another commit conflicts').toBe('conflict')
+    const conflictText = renderText(definition, conflictArgs, conflicted)
     expect(await world.canonicalBytes('memory.md'), 'T1: a conflict leaves canonical alone').toBe('advanced elsewhere')
+
+    if (process.env.RE2_142_READINGS === '1') console.info('RE2_142_READINGS', JSON.stringify({
+      sampledAt: new Date().toISOString(), checkout, checkoutText, publishArgs, publish, publishText,
+      conflictArgs, conflicted, conflictText, canonicalAfterConflict: await world.canonicalBytes('memory.md'),
+    }))
+    expect.soft(checkoutText, 'T1-U: real checkout is not durable memory').toContain('not durable memory')
+    expect.soft(checkoutText, 'T1-U: durability requires explicit publish').toContain('until you explicitly publish')
+    expect.soft(checkoutText).toContain(checkout.copyRef!)
+    expect.soft(checkoutText).toContain(checkout.copyPath!)
+    expect.soft(checkoutText).not.toContain('Committed')
+    expect.soft(publishText, 'T1-P: real publish identifies the request copy').toContain(checkout.copyRef!)
+    expect.soft(publishText).toContain('canonical private-memory file')
+    expect.soft(publishText).toContain('Committed')
+    expect.soft(publishText).toContain(publish.newRevision!)
+    expect.soft(publishText).not.toContain('undefined')
+    expect.soft(conflictText, 'T1-S: real conflict identifies the stale request copy').toContain(stale.copyRef!)
+    expect.soft(conflictText).toContain('canonical private-memory file')
+    expect.soft(conflictText).toContain('since checkout')
+    expect.soft(conflictText).toContain('Conflict')
+    expect.soft(conflictText).toContain('Nothing was written')
+    expect.soft(conflictText).toContain('Re-read')
+    expect.soft(conflictText).not.toContain('Committed')
+    expect.soft(conflictText).not.toContain('undefined')
   }, 60_000)
+
+  it('U: synthetic checkout render preserves the copy and explicitly denies durability before publish', () => {
+    const text = renderText(tool(), { action: 'checkout', filePath: 'notes/synthetic.md' }, {
+      kind: 'checked-out', filePath: 'notes/synthetic.md', copyRef: 'copy:red', copyPath: '/synthetic/copy',
+    })
+    expect({
+      namesFile: text.includes('notes/synthetic.md'),
+      namesCopy: text.includes('copyRef: copy:red'),
+      namesPath: text.includes('copyPath: /synthetic/copy'),
+      keepsInstruction: text.includes('Edit the copy, then publish it with this copyRef.'),
+      sessionPrivate: text.includes('Session-private working copy'),
+      notDurable: text.includes('not durable memory'),
+      explicitPublish: text.includes('until you explicitly publish'),
+      claimsCommit: text.includes('Committed'),
+    }).toEqual({ namesFile: true, namesCopy: true, namesPath: true, keepsInstruction: true,
+      sessionPrivate: true, notDurable: true, explicitPublish: true, claimsCommit: false })
+  })
+
+  it('P: synthetic publish render names the request copy and actual revision without inventing a filename', () => {
+    const text = renderText(tool(), { action: 'publish', copyRef: 'copy:red' }, { kind: 'committed', newRevision: 'v2' })
+    expect({
+      committed: text.includes('Committed'),
+      namesObject: text.includes('the canonical private-memory file for working copy copy:red'),
+      actualRevision: text.includes('at revision v2'),
+      missingField: text.includes('undefined'),
+      guessesFilename: text.includes('memory.md'),
+    }).toEqual({ committed: true, namesObject: true, actualRevision: true, missingField: false, guessesFilename: false })
+  })
+
+  it('S: synthetic stale publish render names the request copy and retains no-effect recovery', () => {
+    const text = renderText(tool(), { action: 'publish', copyRef: 'copy:red' }, { kind: 'conflict', code: 'FS_STALE_VERSION' })
+    expect({
+      conflict: text.includes('Conflict'),
+      namesObject: text.includes('the canonical private-memory file for working copy copy:red'),
+      sinceCheckout: text.includes('since checkout'),
+      noEffect: text.includes('Nothing was written'),
+      recovery: text.includes('Re-read') && text.includes('merge'),
+      claimsCommit: text.includes('Committed'),
+      missingField: text.includes('undefined'),
+      guessesFilename: text.includes('memory.md'),
+    }).toEqual({ conflict: true, namesObject: true, sinceCheckout: true, noEffect: true,
+      recovery: true, claimsCommit: false, missingField: false, guessesFilename: false })
+  })
 
   it('T2: each of the four result classes renders its own truth and none impersonates another', () => {
     const definition = tool()
@@ -71,6 +145,10 @@ describe('team_memory: four actions, honest results, strict entry', () => {
     const failed = renderText(definition, {}, { kind: 'failed', code: 'EIO', effect: 'unknown', reason: 'the write failed mid-flight' })
 
     expect(committed).toContain('Committed')
+    expect.soft(committed, 'T2: missing synthetic copyRef uses a neutral object').toContain('the private-memory file')
+    expect.soft(committed).not.toContain('undefined')
+    expect.soft(conflict, 'T2: missing synthetic copyRef uses a neutral object').toContain('the private-memory file')
+    expect.soft(conflict).not.toContain('undefined')
     expect(conflict, 'T2: a conflict is never a success').toContain('Conflict')
     expect(conflict).toContain('Nothing was written')
     expect(conflict, 'T2: a conflict tells the model how to recover').toContain('Re-read')
