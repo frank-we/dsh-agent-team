@@ -158,6 +158,9 @@ describe('a displayed desired profile only comes from a Host answer', () => {
     expect(read.desired.revisionId).toBe('rev-4')
     expect(read.desired.version).toBe(4)
     expect(service.getSnapshot().submission).toEqual({ kind: 'selected', outcome: { kind: 'failed', detail: 'carrier closed' } })
+    // A failed selection never publishes the attempted revision as the overview's target.
+    const overviewTarget = (service.getSnapshot() as { overview?: { targetRevisionId?: unknown } }).overview
+    expect(overviewTarget?.targetRevisionId).toBe('rev-4')
   })
 
   it('refuses to fence a selection the Host gave no version for, without calling the write at all', async () => {
@@ -244,5 +247,63 @@ describe('a read that fails is its own state', () => {
     const seen = listener.mock.calls.length
     await service.loadProfiles()
     expect(listener.mock.calls.length).toBe(seen)
+  })
+})
+describe('an overview answers only the collection it was started for', () => {
+  const withAddresses = (s: Stub, requestId: string): ProfileAuthoringService =>
+    new ProfileAuthoringService(
+      { ...s.remote, members: async () => ok([{ member: { memberId: member('m-a') }, workspaceIds: [workspace('ws-a'), workspace('ws-b')], sessions: [] }] as never) },
+      () => requestId as AgentTeamRequestId,
+    )
+  type OverviewShape = {
+    readonly address?: unknown
+    readonly targetRevisionId?: unknown
+    readonly records?: readonly { readonly key: { readonly workspaceId: WorkspaceId }; readonly application: { readonly kind: string; readonly revisionId?: string } }[]
+  }
+  const overviewOf = (service: ProfileAuthoringService): OverviewShape | undefined =>
+    (service.getSnapshot() as { overview?: OverviewShape }).overview
+
+  it('keeps the newly selected member when a previous collection answers late', async () => {
+    const s = stub()
+    const service = withAddresses(s, 'req-overview')
+    const lateActual = hold(s, 'ws-b')
+    const stale = service.loadMember(memberA)
+    // Detaching the hold after the first read claimed it lets the second collection answer for real while the
+    // stale one is still in flight; a fixed number of microtask flushes would hide the guard either way.
+    s.deferred.delete('ws-b')
+    await service.loadMember(memberB)
+    lateActual.resolve(ok({
+      ...actual({ memberId: member('m-a'), workspaceId: workspace('ws-b') }),
+      application: { kind: 'failed', revisionId: 'rev-4' as never, code: 'capability-apply-failed', detail: 'tools failed' },
+    }))
+    await stale
+    const read = service.getSnapshot().member
+    expect(read.kind).toBe('ready')
+    if (read.kind !== 'ready') return
+    expect(read.address).toEqual(memberB)
+    const overview = overviewOf(service)
+    expect(overview).toBeDefined()
+    expect(overview!.address).toEqual(memberB)
+    const fresh = overview!.records!.find(record => record.key.workspaceId === workspace('ws-b'))
+    expect(fresh?.application.kind).toBe('applied')
+  })
+
+  it('keeps the Host-accepted target when a re-read answers the old world', async () => {
+    const s = stub()
+    const service = withAddresses(s, 'req-target')
+    await service.loadMember(memberA)
+    const attempt = await service.selectDesired(memberA, 'rev-7' as never)
+    expect(attempt.kind).toBe('settled')
+    const lateActual = hold(s, 'ws-a')
+    const recollect = service.loadMember(memberA)
+    // The re-read carries the world as it was before the selection: a real applied record under the old target.
+    lateActual.resolve(ok(actual({ memberId: member('m-a'), workspaceId: workspace('ws-a') })))
+    await recollect
+    const overview = overviewOf(service)
+    expect(overview).toBeDefined()
+    expect(overview!.targetRevisionId).toBe('rev-3')
+    const current = overview!.records!.find(record => record.key.workspaceId === workspace('ws-a'))
+    expect(current?.application.kind).toBe('applied')
+    expect(current?.application.revisionId).toBe('rev-1')
   })
 })
