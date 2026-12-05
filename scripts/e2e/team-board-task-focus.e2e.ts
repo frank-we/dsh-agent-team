@@ -4,9 +4,7 @@ import { UI04_SHOTS, closeScenario, openTeamPage, settleLayout } from './__exter
 
 afterEach(async () => { await closeScenario() })
 
-// Starting a Task from the Project composer switches to the board and the composer
-// unmounts, so focus has to land somewhere. It lands on the Task's own new card —
-// not the tab, whose `:focus-visible` ring read as a stray blue circle at the top.
+// Starting a Task swaps the composer for the board, so focus lands on its card, not the tab whose ring looked stray.
 // These assertions pin the landing target and the two input modalities apart: a
 // keyboard send rings the card, a mouse send focuses it without a visible ring.
 it('lands a started Task on its board card, keyboard and mouse', async () => {
