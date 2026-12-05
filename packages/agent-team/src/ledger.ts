@@ -2628,9 +2628,18 @@ export class AgentTeamLedger {
       if (size > INCLUSION_MANIFEST_MAX_CHARS) {
         throw new Error(`Inclusion Manifest '${manifest.manifestId}' is ${size} characters, over the ${INCLUSION_MANIFEST_MAX_CHARS}-character bound`)
       }
-      if (this.state.taskContexts.get(task.taskRef)?.manifests.some(entry => entry.manifestId === manifest.manifestId) === true) {
+      const held = this.state.taskContexts.get(task.taskRef)
+      if (held?.manifests.some(entry => entry.manifestId === manifest.manifestId) === true) {
         throw new Error(`Inclusion Manifest '${manifest.manifestId}' is already recorded on this Task`)
       }
+      manifest.entries.forEach((entry, index) => {
+        if (entry.kind === 'fact' && held?.checkpoints.some(owned => owned.checkpointId === entry.checkpointId) !== true) {
+          throw new Error(`Inclusion Manifest '${manifest.manifestId}' entry ${index} names Checkpoint '${entry.checkpointId}', which this Task does not hold`)
+        }
+        if (entry.kind === 'artifact' && held?.artifacts.some(owned => owned.artifactId === entry.artifactId) !== true) {
+          throw new Error(`Inclusion Manifest '${manifest.manifestId}' entry ${index} names Artifact '${entry.artifactId}', which this Task does not hold`)
+        }
+      })
       const operation: AgentTeamTaskManifestRecordedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/task-manifest-recorded',
         data: Object.freeze({ taskRef: task.taskRef, manifest: freezeManifest(manifest) }),

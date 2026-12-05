@@ -41,7 +41,10 @@ async function world() {
     startThread(request: unknown): Promise<{ task?: { taskRef: unknown }; thread: { threadRef: string } }>
     addMember(request: unknown): Promise<{ status: { member: AgentTeamAgentMember }; sessions: ReadonlyArray<{ sessionId: string }> }>
     checkpointSpawn(request: unknown): Promise<{ status: { member: AgentTeamAgentMember } }>
-    ledger: { recordTaskCheckpoint(request: unknown): Promise<unknown>; recordTaskManifest(request: unknown): Promise<unknown> }
+    ledger: {
+      recordTaskCheckpoint(request: unknown): Promise<unknown>; recordTaskManifest(request: unknown): Promise<unknown>
+      recordTaskAttempt(request: unknown): Promise<unknown>; recordTaskArtifact(request: unknown): Promise<unknown>
+    }
   }
   const project = await team.createProject({ requestId: requestId('spawn-project'), workspaceId: boot.workspaceId, name: 'Spawn', description: 'Spawn' })
   const projectRef = project.project.projectRef
@@ -59,6 +62,30 @@ async function world() {
   return { adapter, boot, team, projectRef, taskRef, manifest }
 }
 
+type SpawnTeam = Awaited<ReturnType<typeof world>>['team']
+
+const spawnAttempt = (boot: MemberBootResult, taskRef: unknown) => ({
+  requestId: requestId('spawn-attempt'), workspaceId: boot.workspaceId, taskRef,
+  actor: { kind: 'host', handle: 'agent-team' },
+  attempt: {
+    attemptId: 'attempt:spawn-1', checkpointId: 'checkpoint:spawn-1', profileRevisionId: 'profile-revision:spawn-1',
+    memberId: 'member:spawn-1', kind: 'implementation', candidateRevision: 1,
+    inheritedPrefix: { fromSeq: 0, throughSeq: 4 }, status: 'completed',
+  },
+})
+
+const spawnArtifact = (boot: MemberBootResult, taskRef: unknown) => ({
+  requestId: requestId('spawn-artifact'), workspaceId: boot.workspaceId, taskRef,
+  actor: { kind: 'host', handle: 'agent-team' },
+  artifact: { artifactId: 'artifact:spawn-1', attemptId: 'attempt:spawn-1', candidateRevision: 1, kind: 'code', ref: ARTIFACT_MARKER },
+})
+
+/** A manifest may only name what this Task holds, so the Attempt and its Artifact land before the spawn names them. */
+const seedArtifact = async (team: SpawnTeam, boot: MemberBootResult, taskRef: unknown): Promise<void> => {
+  await team.ledger.recordTaskAttempt(spawnAttempt(boot, taskRef))
+  await team.ledger.recordTaskArtifact(spawnArtifact(boot, taskRef))
+}
+
 const checkpointOf = (boot: MemberBootResult, taskRef: unknown) => ({
   requestId: requestId('spawn-checkpoint'), workspaceId: boot.workspaceId, taskRef,
   actor: { kind: 'host', handle: 'agent-team' },
@@ -74,6 +101,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
     const parentEvents = boot.ctx.agents.get(originSessionFor(team, parent.status.member) as never)!.session.ownEvents().length
     expect(parentEvents).toBeGreaterThan(0)
     await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
+    await seedArtifact(team, boot, taskRef)
     const spawned = await team.checkpointSpawn({ requestId: requestId('spawn-one'), workspaceId: boot.workspaceId, taskRef, manifest,
       handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
     const session = boot.ctx.agents.get(originSessionFor(team, spawned.status.member) as never)!.session
@@ -84,6 +112,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
   it('② hands over exactly the recorded entries, one context snapshot carrying each once', async () => {
     const { boot, team, projectRef, taskRef, manifest } = await world()
     await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
+    await seedArtifact(team, boot, taskRef)
     const spawned = await team.checkpointSpawn({ requestId: requestId('spawn-two'), workspaceId: boot.workspaceId, taskRef, manifest,
       handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
     const assembly = await assembleFor(boot, originSessionFor(team, spawned.status.member))
@@ -100,6 +129,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
   it('③ keeps the two ways of being born apart on one Task', async () => {
     const { boot, team, projectRef, taskRef, manifest } = await world()
     await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
+    await seedArtifact(team, boot, taskRef)
     const source = await team.addMember({ requestId: requestId('spawn-source'), workspaceId: boot.workspaceId, handle: 'spawn-source', description: '', presetId: 'team-member', projectRefs: [projectRef] })
     await waitForIdle(boot.ctx, boot.ctx.agents.get(originSessionFor(team, source.status.member) as never)!)
     const forked = await team.addMember({ requestId: requestId('spawn-forked'), workspaceId: boot.workspaceId, handle: 'spawn-forked', description: '', presetId: 'team-member', projectRefs: [projectRef],
@@ -149,6 +179,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
   it('④ counts the real creation call too, so an alias cannot hide a second path', async () => {
     const { boot, team, projectRef, taskRef, manifest } = await world()
     await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
+    await seedArtifact(team, boot, taskRef)
     const agents = (boot.ctx as unknown as { agents: { create: (options: Record<string, unknown>) => Promise<unknown> } }).agents
     const real = agents.create.bind(agents)
     const seen: Record<string, unknown>[] = []
@@ -173,6 +204,7 @@ describe('a Checkpoint spawn inherits no transcript and receives its manifest', 
   it('⑤ hands the manifest to the spawn alone — no context, and no request text, on an ordinary Member', async () => {
     const { adapter, boot, team, projectRef, taskRef, manifest } = await world()
     await team.ledger.recordTaskCheckpoint(checkpointOf(boot, taskRef))
+    await seedArtifact(team, boot, taskRef)
     const spawned = await team.checkpointSpawn({ requestId: requestId('spawn-five'), workspaceId: boot.workspaceId, taskRef, manifest,
       handle: 'spawned', description: '', presetId: 'team-member', projectRefs: [projectRef] })
     const ordinary = await team.addMember({ requestId: requestId('spawn-ordinary'), workspaceId: boot.workspaceId, handle: 'spawn-ordinary', description: '', presetId: 'team-member', projectRefs: [projectRef] })
