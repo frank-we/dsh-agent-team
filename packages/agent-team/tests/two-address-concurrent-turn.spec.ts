@@ -6,7 +6,7 @@
  * other address is still open. "Both addresses are live" — which a second
  * address that idled in turn would satisfy just as well — is not the claim.
  *
- * Five cells, in the order that makes each readable on its own:
+ * Six cells, in the order that makes each readable on its own:
  *   D1 the two addresses hold different Agent objects, each filed under its own
  *      key; with one Agent under both keys a later green would only say one
  *      execution body was called twice.
@@ -19,6 +19,10 @@
  *      address finishes its turn. The cell carries its own "the first is still
  *      held" assertions, because without them a released-or-never-started first
  *      turn leaves every other line in the cell green.
+ *   B-rev  the same claim in the other direction: with the second address's
+ *      request parked, the origin finishes its turn. One direction is not the
+ *      claim — a Member that serializes turns could still let B follow A and
+ *      fail only this way round.
  *   control  a parked turn keeps its own `whenIdle` open. Its own cell, not a
  *      line inside B: as a guard inside B a broken hold answers first and leaves
  *      B's lines unexecuted — which reads exactly like a pass.
@@ -300,6 +304,62 @@ it('B: with the first address held inside the adapter, the second finishes its t
   w.adapter.release()
   await withDeadline(w.origin.agent.whenIdle(), 'the released origin turn never finished')
   expect(turnsOf(w.origin.agent), 'and the held turn completes once the gate opens').toBe(originTurnsBefore + 1)
+})
+
+// ── B-rev: the origin runs while the second address is held ──────────────────
+
+it('B-rev: with the second address held inside the adapter, the origin finishes its turn', async () => {
+  const w = await twoAddresses('reverse-concurrent')
+  const originSession = String(w.origin.agent.session.id)
+  const secondSession = String(w.beta.agent.session.id)
+  const originTurnsBefore = turnsOf(w.origin.agent)
+  const secondTurnsBefore = turnsOf(w.beta.agent)
+
+  // Park the second address inside the adapter: its turn must not be able to
+  // take a reply, which is the only way "the origin finished" can mean it did
+  // not wait for the other address.
+  w.adapter.held = secondSession
+  const secondRequestsBefore = requestsOf(w.adapter, secondSession)
+  w.beta.agent.followup(userTurn('a turn on the second address'))
+  await withDeadline(w.adapter.heldStarted.promise, 'the second-address turn never reached the adapter')
+
+  // The premise: the parked request really reached the adapter, and it is filed
+  // under the second address — not the origin. Read before the claim, so a
+  // broken hold is the line a red names.
+  expect(requestsOf(w.adapter, secondSession), 'the second-address request is really parked in the adapter')
+    .toBeGreaterThan(secondRequestsBefore)
+  expect(String(w.adapter.requestSessions[w.adapter.heldIndex!]),
+    'and the parked request is filed under the second address Session').toBe(secondSession)
+
+  const originRequestsBefore = requestsOf(w.adapter, originSession)
+  w.origin.agent.followup(userTurn('a turn on the origin address'))
+  const originIdle = await settlesWithin(w.origin.agent.whenIdle(), 5_000)
+
+  // The premise, read at the instant the wait settled, before the claim it
+  // guards. Only this file opens the gate and it has not, so these are logical
+  // facts, not a race; they come first so a broken hold reds on its own line.
+  expect(w.adapter.released, 'the held turn had not been answered').toBe(false)
+  expect(w.beta.agent.status, 'the held address was still running').toBe('running')
+  expect(requestsOf(w.adapter, secondSession), 'and no further request reached the held address')
+    .toBe(secondRequestsBefore + 1)
+  // The claim: the origin reached idle while the second address's turn was open.
+  expect(originIdle, 'the origin reached idle while the second address turn was still open').toBe(true)
+
+  // "Not serialized" is about work, not about a status flag: the origin must
+  // have completed a turn of its own while the second address held none.
+  expect(requestsOf(w.adapter, originSession), 'the origin really reached the adapter').toBeGreaterThan(originRequestsBefore)
+  expect(turnsOf(w.origin.agent), 'the origin completed one turn').toBe(originTurnsBefore + 1)
+  expect(answersOf(w.origin.agent).at(-1), 'and produced its own answer').toBe('noted')
+  expect(turnsOf(w.beta.agent), 'while the held address completed no turn').toBe(secondTurnsBefore)
+  // The control that the park really holds — this cell's own, because the file's
+  // control cell parks the origin and cannot speak for this direction.
+  expect(await settlesWithin(w.beta.agent.whenIdle(), 1_200),
+    'the parked second-address turn does not report idle').toBe(false)
+
+  // Release, so the held turn finishes instead of pinning disposal on a promise.
+  w.adapter.release()
+  await withDeadline(w.beta.agent.whenIdle(), 'the released second-address turn never finished')
+  expect(turnsOf(w.beta.agent), 'and the held turn completes once the gate opens').toBe(secondTurnsBefore + 1)
 })
 
 // ── Control: the park really holds ───────────────────────────────────────────
