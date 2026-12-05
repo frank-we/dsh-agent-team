@@ -43,6 +43,10 @@ const HELD_INPUT = 'OVERLAP_BETA_INPUT'
 const HELD_REPLY = 'acknowledged OVERLAP_BETA_REPLY'
 const CROSS_INPUT = 'OVERLAP_ORIGIN_INPUT'
 const CROSS_REPLY = 'acknowledged OVERLAP_ORIGIN_REPLY'
+const REVERSE_HELD_INPUT = 'OVERLAP_REVERSE_ORIGIN_INPUT'
+const REVERSE_HELD_REPLY = 'acknowledged OVERLAP_REVERSE_ORIGIN_REPLY'
+const REVERSE_CROSS_INPUT = 'OVERLAP_REVERSE_BETA_INPUT'
+const REVERSE_CROSS_REPLY = 'acknowledged OVERLAP_REVERSE_BETA_REPLY'
 
 async function prepareWorkspace(path: string, rule: string, entry: string, body: string): Promise<void> {
   await mkdir(join(path, '.git'), { recursive: true })
@@ -53,10 +57,23 @@ async function prepareWorkspace(path: string, rule: string, entry: string, body:
 class DeterministicAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
   heldSessionId: string | undefined
-  readonly heldStarted = Promise.withResolvers<void>()
-  readonly releaseHeld = Promise.withResolvers<void>()
+  heldStarted = Promise.withResolvers<void>()
+  releaseHeld = Promise.withResolvers<void>()
   released = false
   heldIndex: number | undefined
+
+  arm(sessionId: string): void {
+    this.heldStarted = Promise.withResolvers<void>()
+    this.releaseHeld = Promise.withResolvers<void>()
+    this.heldSessionId = sessionId
+    this.heldIndex = undefined
+    this.released = false
+  }
+
+  disarm(): void {
+    this.release()
+    this.heldSessionId = undefined
+  }
 
   release(): void {
     this.released = true
@@ -75,9 +92,11 @@ class DeterministicAdapter extends LlmAdapter {
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const asked = JSON.stringify(options.messages)
-    const body = asked.includes(HELD_INPUT) ? HELD_REPLY
-      : asked.includes(CROSS_INPUT) ? CROSS_REPLY
-        : asked.includes(A_INPUT) ? A_REPLY : asked.includes(B_INPUT) ? B_REPLY : 'acknowledged'
+    const body = asked.includes(REVERSE_HELD_INPUT) ? REVERSE_HELD_REPLY
+      : asked.includes(REVERSE_CROSS_INPUT) ? REVERSE_CROSS_REPLY
+        : asked.includes(HELD_INPUT) ? HELD_REPLY
+          : asked.includes(CROSS_INPUT) ? CROSS_REPLY
+            : asked.includes(A_INPUT) ? A_REPLY : asked.includes(B_INPUT) ? B_REPLY : 'acknowledged'
     // A held request is recorded here, not through the answering path: a reply-taking turn is not held.
     if (this.heldSessionId !== undefined && String(options.sessionId) === this.heldSessionId
       && options.purpose === undefined) {
@@ -500,8 +519,68 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   const betaOverlap = historyOf(betaAgent!)
   expect(betaOverlap, 'T the held answer landed on the Beta Session').toContain(HELD_REPLY)
   expect(betaOverlap, 'T and the origin input stayed off it').not.toContain(CROSS_INPUT)
-  console.log(`CONCURRENT_OVERLAP parked=${String(adapter.heldIndex)} parkedSession=${String(parked.sessionId)}`
+  console.log(`CONCURRENT_OVERLAP forward parked=${String(adapter.heldIndex)} parkedSession=${String(parked.sessionId)}`
     + ` betaSession=${String(betaSessionId)} originSession=${originSessionId}`
     + ` shutAtOriginSettle=${String(stillShut)} originSettled=${String(originSettled)} betaSettled=${String(betaSettled)}`
     + ` originTurns=${originTurnsAtPark}->${turnsOf(originAgent!)} betaTurns=${betaTurnsAtPark}->${turnsOf(betaAgent!)}`)
+
+  // Reverse phase: park the origin Session, then prove Beta completes before release.
+  const reverseOriginTurnsAtPark = turnsOf(originAgent!)
+  const reverseBetaTurnsAtPark = turnsOf(betaAgent!)
+  const reverseRequestBaseline = adapter.requests.length
+  adapter.arm(originSessionId)
+  await openAddressSession(page, ORIGIN_NAME, HANDLE)
+  await ask(page, REVERSE_HELD_INPUT)
+  await waitFor('the origin reverse-phase turn to reach the held seam', () => adapter.heldIndex !== undefined, 60_000)
+
+  const reverseHeldIndex = adapter.heldIndex!
+  const reverseHeld = adapter.requests[reverseHeldIndex]!
+  const reverseOriginRequests = adapter.requests.slice(reverseRequestBaseline)
+    .filter(request => String(request.sessionId) === originSessionId && request.purpose === undefined)
+  expect(adapter.released, 'R1 the reverse-phase origin gate is still closed').toBe(false)
+  expect(reverseHeldIndex, 'R1 the held index belongs to this reverse phase').toBeGreaterThanOrEqual(reverseRequestBaseline)
+  expect(reverseOriginRequests.length, 'R1 one origin ordinary request was registered in this phase').toBe(1)
+  expect(String(reverseHeld.sessionId), 'R1 the held request is filed under the origin Session').toBe(originSessionId)
+  expect(JSON.stringify(reverseHeld.messages), 'R1 the held request carries the reverse origin marker').toContain(REVERSE_HELD_INPUT)
+
+  const reverseBetaRequestBaseline = adapter.requests.length
+  await openAddressSession(page, BETA_NAME, HANDLE)
+  await ask(page, REVERSE_CROSS_INPUT)
+  await waitFor('the Beta reverse-phase turn to reach the adapter', () => adapter.requests.slice(reverseBetaRequestBaseline)
+    .some(request => String(request.sessionId) === String(betaSessionId) && request.purpose === undefined), 60_000)
+  const reverseBetaSettled = await settlesWithin(betaAgent!.whenIdle(), 30_000)
+  const reverseBetaRequests = adapter.requests.slice(reverseBetaRequestBaseline)
+    .filter(request => String(request.sessionId) === String(betaSessionId) && request.purpose === undefined)
+  expect(reverseBetaRequests.length, 'R2 one Beta ordinary request reached the adapter in this phase').toBe(1)
+  expect(JSON.stringify(reverseBetaRequests[0]!.messages), 'R2 the Beta request carries the reverse marker').toContain(REVERSE_CROSS_INPUT)
+  expect(reverseBetaSettled, 'R2 Beta settled while the origin gate was held').toBe(true)
+  expect(turnsOf(betaAgent!), 'R2 Beta completed one turn before origin release').toBe(reverseBetaTurnsAtPark + 1)
+  const reverseBetaHistory = historyOf(betaAgent!)
+  expect(reverseBetaHistory, 'R2 the reverse Beta answer landed on the Beta transcript').toContain(REVERSE_CROSS_REPLY)
+  expect(reverseBetaHistory, 'R2 the held origin input stayed off the Beta transcript').not.toContain(REVERSE_HELD_INPUT)
+
+  const reverseOriginIdleWhileBetaSettled = await settlesWithin(originAgent!.whenIdle(), 30_000)
+  const reverseOriginHistoryWhileHeld = historyOf(originAgent!)
+  expect(adapter.released, 'R3 origin gate remained closed through Beta settle').toBe(false)
+  expect(reverseOriginIdleWhileBetaSettled, 'R3 origin did not settle while Beta completed').toBe(false)
+  expect(turnsOf(originAgent!), 'R3 origin completed no turn while Beta settled').toBe(reverseOriginTurnsAtPark)
+  expect(reverseOriginHistoryWhileHeld, 'R3 origin answer is absent before release').not.toContain(REVERSE_HELD_REPLY)
+  console.log(`CONCURRENT_OVERLAP reverse-before-release heldIndex=${reverseHeldIndex}`
+    + ` originSession=${originSessionId} betaSession=${String(betaSessionId)}`
+    + ` originIdle=${String(reverseOriginIdleWhileBetaSettled)} betaSettled=${String(reverseBetaSettled)}`
+    + ` originTurns=${reverseOriginTurnsAtPark}->${turnsOf(originAgent!)} betaTurns=${reverseBetaTurnsAtPark}->${turnsOf(betaAgent!)}`)
+
+  adapter.release()
+  const reverseOriginSettledAfterRelease = await settlesWithin(originAgent!.whenIdle(), 30_000)
+  expect(reverseOriginSettledAfterRelease, 'R4 origin settled after release').toBe(true)
+  expect(turnsOf(originAgent!), 'R4 origin completed its held turn after release').toBe(reverseOriginTurnsAtPark + 1)
+  const reverseOriginHistory = historyOf(originAgent!)
+  expect(reverseOriginHistory, 'R4 the origin answer landed on the origin transcript').toContain(REVERSE_HELD_REPLY)
+  expect(reverseOriginHistory, 'R4 the Beta reverse marker stayed off origin').not.toContain(REVERSE_CROSS_INPUT)
+  const reverseBetaHistoryAfterRelease = historyOf(betaAgent!)
+  expect(reverseBetaHistoryAfterRelease, 'R4 the origin reverse marker stayed off Beta').not.toContain(REVERSE_HELD_INPUT)
+  console.log(`CONCURRENT_OVERLAP reverse-after-release heldIndex=${reverseHeldIndex}`
+    + ` originSettled=${String(reverseOriginSettledAfterRelease)}`
+    + ` originTurns=${reverseOriginTurnsAtPark}->${turnsOf(originAgent!)} betaTurns=${reverseBetaTurnsAtPark}->${turnsOf(betaAgent!)}`)
+  adapter.disarm()
 }, 300_000)
