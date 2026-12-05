@@ -513,7 +513,7 @@ const COMMENT_BUDGETS = {
   'packages/agent-team/src': 6200,
   'packages/client-agent-team/src': 2020,
   'packages/tool-agent-team/src': 280,
-  'scripts': 4470,
+  'scripts': 4478,
 }
 
 const EXCLUDED_DIRECTORY = 'vendor'
