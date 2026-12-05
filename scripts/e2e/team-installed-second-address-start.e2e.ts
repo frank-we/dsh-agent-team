@@ -13,8 +13,11 @@ import type { WebScaffold } from './__external-agent-team-support.ts'
 
 let scaffold: WebScaffold | undefined
 let browser: Browser | undefined
+let gated: DeterministicAdapter | undefined
 
 afterEach(async () => {
+  // A scenario that ended mid-hold must not leave the parked turn pinning disposal.
+  gated?.release(); gated = undefined
   await browser?.close(); browser = undefined
   await scaffold?.close(); scaffold = undefined
   await closeScenario()
@@ -36,6 +39,10 @@ const A_ENTRY = 'work-entry-a.md'
 const B_ENTRY = 'work-entry-b.md'
 const A_BODY = 'WORK_MATERIAL_A_128'
 const B_BODY = 'WORK_MATERIAL_B_128'
+const HELD_INPUT = 'OVERLAP_BETA_INPUT'
+const HELD_REPLY = 'acknowledged OVERLAP_BETA_REPLY'
+const CROSS_INPUT = 'OVERLAP_ORIGIN_INPUT'
+const CROSS_REPLY = 'acknowledged OVERLAP_ORIGIN_REPLY'
 
 async function prepareWorkspace(path: string, rule: string, entry: string, body: string): Promise<void> {
   await mkdir(join(path, '.git'), { recursive: true })
@@ -45,6 +52,16 @@ async function prepareWorkspace(path: string, rule: string, entry: string, body:
 
 class DeterministicAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
+  heldSessionId: string | undefined
+  readonly heldStarted = Promise.withResolvers<void>()
+  readonly releaseHeld = Promise.withResolvers<void>()
+  released = false
+  heldIndex: number | undefined
+
+  release(): void {
+    this.released = true
+    this.releaseHeld.resolve()
+  }
 
   override providerInfo(provider: string): LlmProviderInfo { return { id: provider, name: 'second address deterministic' } }
 
@@ -56,10 +73,29 @@ class DeterministicAdapter extends LlmAdapter {
     return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 128_000 } })
   }
 
-  override async *stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
-    this.requests.push(_options)
-    const asked = JSON.stringify(_options.messages)
-    const body = asked.includes(A_INPUT) ? A_REPLY : asked.includes(B_INPUT) ? B_REPLY : 'acknowledged'
+  override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const asked = JSON.stringify(options.messages)
+    const body = asked.includes(HELD_INPUT) ? HELD_REPLY
+      : asked.includes(CROSS_INPUT) ? CROSS_REPLY
+        : asked.includes(A_INPUT) ? A_REPLY : asked.includes(B_INPUT) ? B_REPLY : 'acknowledged'
+    // A held request is recorded here, not through the answering path: a reply-taking turn is not held.
+    if (this.heldSessionId !== undefined && String(options.sessionId) === this.heldSessionId
+      && options.purpose === undefined) {
+      this.heldIndex ??= this.requests.length
+      this.requests.push(options)
+      this.heldStarted.resolve()
+      // Disposal cancels the phase signal; a gate ignoring it pins the disposer.
+      const aborted = new Promise<'abort'>(resolve => {
+        const signal = options.signal
+        if (signal === undefined) return
+        if (signal.aborted) { resolve('abort'); return }
+        signal.addEventListener('abort', () => resolve('abort'), { once: true })
+      })
+      const outcome = await Promise.race([this.releaseHeld.promise.then(() => 'release' as const), aborted])
+      if (outcome === 'abort') return
+    } else {
+      this.requests.push(options)
+    }
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text: body }
     yield { type: 'block-end', index: 0, block: { type: 'text', text: body } }
@@ -126,7 +162,18 @@ function assertLoaded(agent: HostAgent, path: string, ownRule: string, otherRule
 
 interface HostAgent {
   readonly session: SessionLog
+  readonly status?: string
   whenIdle(): Promise<void>
+}
+
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  const expired = Promise.withResolvers<false>()
+  const handle = setTimeout(() => expired.resolve(false), ms)
+  try {
+    return await Promise.race([promise.then(() => true as const), expired.promise])
+  } finally {
+    clearTimeout(handle)
+  }
 }
 
 async function waitFor(what: string, holds: () => boolean, deadlineMs = 30_000): Promise<void> {
@@ -167,16 +214,12 @@ async function shows(page: Page, text: string, timeout = 30_000): Promise<void> 
 }
 
 /**
- * The green account for #299: the interface now offers an address-scoped start
- * for a row that never ran here, and clicking it boots that address. ① joins
- * through the interface, then asserts the pre-click premise — the address is
- * still not-started with no Binding — so "clicked and became active" cannot be
- * silently replaced by "join booted it". ② clicks the start entry by its
- * accessible name and reads both rows; ③ drives one turn on that address with
- * the origin counter as the control. The historical red (the join-only grid,
- * blob e163eb4c) stays untouched: it documents the gap, this file documents the
- * repair. If ② refuses with a visible diagnostic (a Binding but not active),
- * that is layer B surfacing for the first time and is reported, not fixed here.
+ * The green account for #299: the interface offers an address-scoped start for a
+ * row that never ran, and clicking it boots that address. ① asserts the pre-click
+ * premise — not-started, no Binding — so "clicked and became active" cannot be
+ * replaced by "join booted it". ② clicks the start entry by name; ③ drives one
+ * turn with the origin counter as the control. If ② refuses with a diagnostic
+ * (a Binding but not active), that is layer B surfacing — reported, not fixed here.
  */
 it('starts the second Workspace address from its own entry and runs a turn on it', async () => {
   await installLocalBundle()
@@ -186,6 +229,7 @@ it('starts the second Workspace address from its own entry and runs a turn on it
     extraOverlayPath: MODEL_OVERLAY,
   })
   const adapter = new DeterministicAdapter()
+  gated = adapter
   scaffold.ctx.llm.registerAdapter([PROVIDER], adapter)
   browser = await chromium.launch({ headless: true, executablePath: CHROME })
   const page: Page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
@@ -306,9 +350,7 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   expect(originAfter?.execution?.availability, '② the origin address is still live after the start').toBe('active')
   expect(originBindingAfter, '② and its Binding is field-for-field the one it held before').toEqual(originBinding)
 
-  // ③ is a second column: it enters only when ② is green, and its green adds
-  // "usable" without back-proving ②. Both addresses are read with the same
-  // counter function; the origin one is the control.
+  // ③ is a second column: it adds "usable" without back-proving ②; the origin counter is the control.
   const betaSessionId = betaStatus?.sessions?.find(session => String(session.workspaceId) === String(beta.id))?.sessionId
   const agents = (): HostAgent[] => scaffold!.ctx.agents.list() as unknown as HostAgent[]
   const turnsOf = (agent: HostAgent): number => agent.session.ownEvents().filter(event => event.type === 'assistant/message').length
@@ -322,6 +364,19 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   const asksAt = (sessionId: string, after: number): GenerateOptions[] => adapter.requests.slice(after)
     .filter(request => String(request.sessionId) === sessionId && request.purpose === undefined)
   const originSessionId = String(originBinding!.currentSessionId)
+
+  // P: the premise, read before any marked turn — one Member, two Workspaces, two Sessions, two Agents, two composers.
+  const memberOnes = [String(memberId), String(betaStatus?.member?.memberId), String(originAfter?.member?.memberId)]
+  expect(memberOnes[1], 'P both addresses belong to the one Member').toBe(memberOnes[0])
+  expect(memberOnes[2], 'P and the origin address is that same Member').toBe(memberOnes[0])
+  expect(String(beta.id), 'P the two addresses are different Workspaces').not.toBe(String(origin.id))
+  expect(String(betaBinding?.currentSessionId), 'P and they run different Sessions').not.toBe(originSessionId)
+  expect(betaAgent, 'P each address has its own Host Agent object').not.toBe(originAgent)
+  await openAddressSession(page, ORIGIN_NAME, HANDLE)
+  const originComposer = await page.locator('[data-composer-input][contenteditable="true"]').last().isEditable()
+  await openAddressSession(page, BETA_NAME, HANDLE)
+  const betaComposerEditable = await page.locator('[data-composer-input][contenteditable="true"]').last().isEditable()
+  expect(originComposer && betaComposerEditable, 'P both addresses offer an operable composer').toBe(true)
 
   await betaRow.hover()
   await page.getByRole('button', { name: `打开 ${HANDLE} 的会话`, exact: true }).click()
@@ -406,4 +461,47 @@ it('starts the second Workspace address from its own entry and runs a turn on it
     expect(history, `the ${own} transcript carries no ${other}`).not.toContain(other)
     expect(history, `the ${own} transcript carries no ${otherReply}`).not.toContain(otherReply)
   }
+
+  // T: the Beta turn is parked in the adapter; the origin turn must finish before that gate opens.
+  expect(adapter.heldIndex, 'T no earlier turn was parked').toBeUndefined()
+  adapter.heldSessionId = String(betaSessionId)
+  const betaTurnsAtPark = turnsOf(betaAgent!)
+  const originTurnsAtPark = turnsOf(originAgent!)
+  await openAddressSession(page, BETA_NAME, HANDLE)
+  await ask(page, HELD_INPUT)
+  await waitFor('the Beta turn to reach the held seam', () => adapter.heldIndex !== undefined, 60_000)
+  const parked = adapter.requests[adapter.heldIndex!]!
+  expect(String(parked.sessionId), 'T the parked request is filed under the Beta Session').toBe(String(betaSessionId))
+  expect(JSON.stringify(parked.messages), 'T and it carries the input typed on Beta').toContain(HELD_INPUT)
+  expect(adapter.released, 'T the gate had not opened').toBe(false)
+
+  await openAddressSession(page, ORIGIN_NAME, HANDLE)
+  const overlapBefore = adapter.requests.length
+  await ask(page, CROSS_INPUT)
+  await waitFor('the second input to reach the adapter while Beta is held',
+    () => adapter.requests.slice(overlapBefore).some(request => request.purpose === undefined), 60_000)
+  const crossRequest = adapter.requests.slice(overlapBefore).find(request => request.purpose === undefined)!
+  expect(String(crossRequest.sessionId), 'T the origin input is filed under the origin Session').toBe(originSessionId)
+  const originSettled = await settlesWithin(originAgent!.whenIdle(), 30_000)
+  const stillShut = adapter.released === false
+  expect(stillShut, 'T the gate was still shut when the origin turn settled').toBe(true)
+  expect(originSettled, 'T the origin reached idle while the Beta turn was held').toBe(true)
+  expect(turnsOf(originAgent!), 'T the origin completed a turn of its own').toBe(originTurnsAtPark + 1)
+  expect(turnsOf(betaAgent!), 'T while the held address completed none').toBe(betaTurnsAtPark)
+  const originOverlap = historyOf(originAgent!)
+  expect(originOverlap, 'T the origin answer landed on the origin Session').toContain(CROSS_REPLY)
+  expect(originOverlap, 'T and the held input stayed off it').not.toContain(HELD_INPUT)
+
+  adapter.release()
+  await openAddressSession(page, BETA_NAME, HANDLE)
+  const betaSettled = await settlesWithin(betaAgent!.whenIdle(), 30_000)
+  expect(betaSettled, 'T the released Beta turn finished').toBe(true)
+  expect(turnsOf(betaAgent!), 'T and completed a turn of its own').toBe(betaTurnsAtPark + 1)
+  const betaOverlap = historyOf(betaAgent!)
+  expect(betaOverlap, 'T the held answer landed on the Beta Session').toContain(HELD_REPLY)
+  expect(betaOverlap, 'T and the origin input stayed off it').not.toContain(CROSS_INPUT)
+  console.log(`CONCURRENT_OVERLAP parked=${String(adapter.heldIndex)} parkedSession=${String(parked.sessionId)}`
+    + ` betaSession=${String(betaSessionId)} originSession=${originSessionId}`
+    + ` shutAtOriginSettle=${String(stillShut)} originSettled=${String(originSettled)} betaSettled=${String(betaSettled)}`
+    + ` originTurns=${originTurnsAtPark}->${turnsOf(originAgent!)} betaTurns=${betaTurnsAtPark}->${turnsOf(betaAgent!)}`)
 }, 300_000)
