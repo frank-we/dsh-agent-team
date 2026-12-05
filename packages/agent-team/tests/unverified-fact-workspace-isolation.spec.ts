@@ -86,6 +86,7 @@ async function world(tag: string) {
 it('① A Task Context fact does not appear in B ordinary request', async () => {
   const w = await world('isolation')
   await w.recordFact()
+  expect(w.readFact().some(fact => fact.statement === MARKER), '① A Task Context ledger readback proves the source fact was written').toBe(true)
   const canonical = await w.canonicalRead()
   expect(canonical.kind, 'A canonical memory read confirms the pre-publish state').toBe('read')
   if (canonical.kind !== 'read') throw new Error('canonical pre-publish read unavailable')
