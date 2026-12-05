@@ -210,7 +210,7 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - 名册每行恒带 `capabilityState`（`applied` | `pending`），由运行时实际已应用的效果派生；没有活面的状态字面报 `pending`。该字段与 `availability`/`presence` 正交：后两者回答 Member 会不会跑，它回答存储配置此刻生效没有。
 - Task Context 不按 Workspace 分区。Task 的治理边界是它的 Project——谁 accountable、谁可接受、由哪些 Thread 派生；Workspace 界定的是**执行**：哪个 Member 在哪个地址、在哪一代 Session 下跑。
 - 所以 attempt、checkpoint、artifact、rejection 只用 `memberId` 记录作者；attempt 带 `memberId` 与 `inheritedPrefix`，从不带地址。
-- Task Context 的写入口只查调用方的 Workspace 存在，不查 Task 是否属于它——而 Thread 与 Claim 两个面是按名查归属的（归属经 Task → Project → Workspace 派生）。这是**面与面之间的不一致**，不是一条成文豁免：写入口该不该查归属，取决于 `workspaceId` 在「Member 可从第二个地址行动」之后代表什么，这个问题仍然开放。
+- 对新的 Task Context 写入，Host 会在 ledger 中解析该 Task，并经 Task → Project 推导其所属 Workspace；若请求提供的 `workspaceId` 不匹配，写入会在提交前被拒绝。相同请求的重放在此归属检查前处理，并返回原结果。此闸与调用 Member 是否参与该 Workspace 是两回事。
 - Skills 是 Member 私有的。preset 不带共享 skill-filesystem row。Host 在每个执行地址的 agent exact scope layer 上注册一个 filesystem provider，两个 root 仍由该 Member 的各地址共享。它是 traceable-service 接缝，与 tool restriction 同构。这个 provider 只扫两个 Team 自有 root，排除默认 roots。排前的是插件内置的只读 core skills（`packages/agent-team/core-skills/`，同名内置 skill 跨升级保持稳定）。排后的是 Member 可写的 `$DSH_HOME/agent-team/members/<memberId>/skills/`。
 
   Member catalog 从内置集起始，内置集里有 `member-skill-manager` meta skill。全部 skill 写作/安装/credentials 引导都在这个 meta skill 里面。persona 只陈述私有空间物理事实。安装就是往 Member 自己的目录写。目录形态为 `skills/<name>/SKILL.md` 加可选 references/scripts，或平铺 `.md`。有意不提供上传 Remote，发现由 filesystem watcher 驱动。
