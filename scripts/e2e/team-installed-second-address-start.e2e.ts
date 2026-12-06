@@ -47,6 +47,10 @@ const REVERSE_HELD_INPUT = 'OVERLAP_REVERSE_ORIGIN_INPUT'
 const REVERSE_HELD_REPLY = 'acknowledged OVERLAP_REVERSE_ORIGIN_REPLY'
 const REVERSE_CROSS_INPUT = 'OVERLAP_REVERSE_BETA_INPUT'
 const REVERSE_CROSS_REPLY = 'acknowledged OVERLAP_REVERSE_BETA_REPLY'
+const STORY12_B_FAIL_INPUT = 'STORY12_B_FAIL_INPUT'
+const STORY12_FAILURE_DETAIL = 'STORY12_B_REAL_ADAPTER_FAILURE'
+const STORY12_A_INPUT = 'STORY12_A_INPUT'
+const STORY12_A_REPLY = 'acknowledged STORY12_A_REPLY'
 
 async function prepareWorkspace(path: string, rule: string, entry: string, body: string): Promise<void> {
   await mkdir(join(path, '.git'), { recursive: true })
@@ -55,6 +59,7 @@ async function prepareWorkspace(path: string, rule: string, entry: string, body:
 }
 
 class DeterministicAdapter extends LlmAdapter {
+  failureInjected = false
   readonly requests: GenerateOptions[] = []
   heldSessionId: string | undefined
   heldStarted = Promise.withResolvers<void>()
@@ -92,11 +97,17 @@ class DeterministicAdapter extends LlmAdapter {
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const asked = JSON.stringify(options.messages)
-    const body = asked.includes(REVERSE_HELD_INPUT) ? REVERSE_HELD_REPLY
-      : asked.includes(REVERSE_CROSS_INPUT) ? REVERSE_CROSS_REPLY
-        : asked.includes(HELD_INPUT) ? HELD_REPLY
-          : asked.includes(CROSS_INPUT) ? CROSS_REPLY
-            : asked.includes(A_INPUT) ? A_REPLY : asked.includes(B_INPUT) ? B_REPLY : 'acknowledged'
+    const body = asked.includes(STORY12_A_INPUT) ? STORY12_A_REPLY
+      : asked.includes(REVERSE_HELD_INPUT) ? REVERSE_HELD_REPLY
+        : asked.includes(REVERSE_CROSS_INPUT) ? REVERSE_CROSS_REPLY
+          : asked.includes(HELD_INPUT) ? HELD_REPLY
+            : asked.includes(CROSS_INPUT) ? CROSS_REPLY
+              : asked.includes(A_INPUT) ? A_REPLY : asked.includes(B_INPUT) ? B_REPLY : 'acknowledged'
+    if (asked.includes(STORY12_B_FAIL_INPUT) && !this.failureInjected) {
+      this.failureInjected = true
+      this.requests.push(options)
+      throw new Error(STORY12_FAILURE_DETAIL)
+    }
     // A held request is recorded here, not through the answering path: a reply-taking turn is not held.
     if (this.heldSessionId !== undefined && String(options.sessionId) === this.heldSessionId
       && options.purpose === undefined) {
@@ -138,6 +149,7 @@ interface SessionEvent {
   readonly type: string
   readonly data?: {
     readonly source?: { readonly kind?: string }
+    readonly reason?: { readonly kind?: string; readonly error?: { readonly message?: string } }
     readonly content?: readonly { readonly type: string; readonly text?: string }[]
   }
 }
@@ -582,5 +594,90 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   console.log(`CONCURRENT_OVERLAP reverse-after-release heldIndex=${reverseHeldIndex}`
     + ` originSettled=${String(reverseOriginSettledAfterRelease)}`
     + ` originTurns=${reverseOriginTurnsAtPark}->${turnsOf(originAgent!)} betaTurns=${reverseBetaTurnsAtPark}->${turnsOf(betaAgent!)}`)
+  adapter.disarm()
+
+  // Story 12: a real ordinary B turn fails in the B Session, then A completes
+  // new work without replacing B's diagnostic, Binding, or failure transcript.
+  const story12BInput = `STORY12_B_FAIL_INPUT ${STORY12_FAILURE_DETAIL}`
+  const story12AInput = STORY12_A_INPUT
+  const story12BEventsBefore = betaAgent!.session.ownEvents().length
+  const story12ATurnsBefore = turnsOf(originAgent!)
+  const story12BBindingBefore = ledger.executionBindingOf(memberId, String(beta.id))
+  const story12ABindingBefore = ledger.executionBindingOf(memberId, String(origin.id))
+  expect(story12BBindingBefore?.currentSessionId, 'S12 B keeps its exact Session before failure').toBe(String(betaSessionId))
+  expect(story12ABindingBefore?.currentSessionId, 'S12 A keeps its exact Session before failure').toBe(originSessionId)
+  const story12Errors: { readonly agent: unknown; readonly message: string }[] = []
+  const offStory12Error = scaffold.ctx.on('agent/error', ({ agent, error }) => {
+    if (agent !== betaAgent) return
+    story12Errors.push({ agent, message: error instanceof Error ? error.message : String(error) })
+  })
+  const story12RequestBaseline = adapter.requests.length
+  try {
+    await openAddressSession(page, BETA_NAME, HANDLE)
+    await ask(page, story12BInput)
+    await waitFor('S12 B failure turn to end', () => betaAgent!.session.ownEvents().slice(story12BEventsBefore)
+      .some(event => event.type === 'turn/end'), 60_000)
+    await betaAgent!.whenIdle()
+    const story12BEvents = betaAgent!.session.ownEvents().slice(story12BEventsBefore)
+    const story12BRequests = asksAt(String(betaSessionId), story12RequestBaseline)
+    const story12BEnd = story12BEvents.findLast(event => event.type === 'turn/end')
+    expect(story12BRequests.length, 'S12 ① exactly one ordinary B request reached the adapter').toBe(1)
+    expect(String(story12BRequests[0]!.sessionId), 'S12 ① the failed request belongs to B Session').toBe(String(betaSessionId))
+    expect(JSON.stringify(story12BRequests[0]!.messages), 'S12 ① the failed request carries the B input').toContain(STORY12_B_FAIL_INPUT)
+    expect(story12Errors.some(error => error.message === STORY12_FAILURE_DETAIL), 'S12 ① the target B Agent emitted the real Adapter error').toBe(true)
+    expect(story12BEnd?.data?.reason?.kind, 'S12 ① B turn ended with an error reason').toBe('error')
+    expect(story12BEnd?.data?.reason?.error?.message, 'S12 ① B turn carries the Adapter failure detail').toBe(STORY12_FAILURE_DETAIL)
+    expect(story12BEvents.filter(event => event.type === 'assistant/message'), 'S12 ① B produced no successful answer').toHaveLength(0)
+    await shows(page, story12BInput)
+    await expect.poll(() => page.locator('[data-chat-flow-kind="turn-error"]').count(), { timeout: 20_000 }).toBeGreaterThan(0)
+    expect(await page.locator('[data-chat-flow-kind="turn-error"]').last().isVisible(), 'S12 ④ B failure is visible on the page').toBe(true)
+
+    const story12BFailureStatus = statusAt(beta.id)?.execution
+    expect(story12BFailureStatus?.presence, 'S12 ① B projects an error presence').toBe('error')
+    expect(story12BFailureStatus?.diagnostic?.detail, 'S12 ① B projects the real Adapter diagnostic').toBe(STORY12_FAILURE_DETAIL)
+    expect(story12BFailureStatus?.diagnostic?.class, 'S12 ① B diagnostic is runtime-scoped').toBe('runtime')
+
+    const story12ARequestBaseline = adapter.requests.length
+    await openAddressSession(page, ORIGIN_NAME, HANDLE)
+    await ask(page, story12AInput)
+    await waitFor('S12 A request to reach the adapter', () => asksAt(originSessionId, story12ARequestBaseline)
+      .some(request => JSON.stringify(request.messages).includes(STORY12_A_INPUT)), 60_000)
+    await originAgent!.whenIdle()
+    const story12ARequests = asksAt(originSessionId, story12ARequestBaseline)
+    const story12AHistory = historyOf(originAgent!)
+    expect(story12ARequests.length, 'S12 ② exactly one ordinary A request reached the adapter').toBe(1)
+    expect(JSON.stringify(story12ARequests[0]!.messages), 'S12 ② A request carries the A input').toContain(STORY12_A_INPUT)
+    expect(String(story12ARequests[0]!.sessionId), 'S12 ② A request belongs to A Session').toBe(originSessionId)
+    expect(turnsOf(originAgent!), 'S12 ② A completed one new Assistant turn').toBe(story12ATurnsBefore + 1)
+    expect(story12AHistory, 'S12 ② A answer landed on A transcript').toContain(STORY12_A_REPLY)
+    expect(story12AHistory, 'S12 ② A transcript excludes B failure marker').not.toContain(STORY12_B_FAIL_INPUT)
+    expect(story12AHistory, 'S12 ② A transcript excludes B failure detail').not.toContain(STORY12_FAILURE_DETAIL)
+
+    const story12BAfterAStatus = statusAt(beta.id)?.execution
+    const story12BBindingAfterA = ledger.executionBindingOf(memberId, String(beta.id))
+    const story12ABindingAfterA = ledger.executionBindingOf(memberId, String(origin.id))
+    expect(story12BAfterAStatus?.presence, 'S12 ③ A success does not clear B error presence').toBe('error')
+    expect(story12BAfterAStatus?.diagnostic?.detail, 'S12 ③ B diagnostic survives A success').toBe(STORY12_FAILURE_DETAIL)
+    expect(story12BBindingAfterA, 'S12 ③ B Binding survives A success').toEqual(story12BBindingBefore)
+    expect(story12ABindingAfterA, 'S12 ③ A Binding survives its own success').toEqual(story12ABindingBefore)
+
+    await shows(page, story12AInput)
+    await shows(page, STORY12_A_REPLY)
+    await openAddressSession(page, BETA_NAME, HANDLE)
+    await shows(page, story12BInput)
+    await expect.poll(() => page.locator('[data-chat-flow-kind="turn-error"]').count(), { timeout: 20_000 }).toBeGreaterThan(0)
+    expect(await page.locator('[data-chat-flow-kind="turn-error"]').last().isVisible(), 'S12 ④ B failure remains visible after returning to B').toBe(true)
+    expect(await page.getByText(STORY12_A_REPLY, { exact: true }).count(), 'S12 ④ B page does not borrow A answer').toBe(0)
+    expect(await page.getByText(story12AInput, { exact: true }).count(), 'S12 ④ B page does not borrow A input').toBe(0)
+    const story12BHistory = historyOf(betaAgent!)
+    expect(story12BHistory, 'S12 ③ B transcript keeps its failed input').toContain(STORY12_B_FAIL_INPUT)
+    expect(story12BHistory, 'S12 ③ B transcript keeps no successful answer for the failed turn').not.toContain(STORY12_A_REPLY)
+    console.log(`STORY12_ERROR_ISOLATION bRequest=${story12BRequests.length} bError=${String(story12Errors.some(error => error.message === STORY12_FAILURE_DETAIL))}`
+      + ` bEnd=${String(story12BEnd?.data?.reason?.kind)} bPresence=${String(story12BAfterAStatus?.presence)}`
+      + ` aRequest=${story12ARequests.length} aAnswer=${String(story12AHistory.includes(STORY12_A_REPLY))}`
+      + ` bDiagnostic=${JSON.stringify(story12BAfterAStatus?.diagnostic)} bSession=${String(betaSessionId)} aSession=${originSessionId}`)
+  } finally {
+    offStory12Error()
+  }
   adapter.disarm()
 }, 300_000)
