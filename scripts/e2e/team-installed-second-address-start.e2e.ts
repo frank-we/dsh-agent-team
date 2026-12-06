@@ -596,8 +596,7 @@ it('starts the second Workspace address from its own entry and runs a turn on it
     + ` originTurns=${reverseOriginTurnsAtPark}->${turnsOf(originAgent!)} betaTurns=${reverseBetaTurnsAtPark}->${turnsOf(betaAgent!)}`)
   adapter.disarm()
 
-  // Story 12: a real ordinary B turn fails in the B Session, then A completes
-  // new work without replacing B's diagnostic, Binding, or failure transcript.
+  // Story 12: a real ordinary B turn fails in B Session, then A completes new work while B's diagnostic, Binding, and failure transcript remain.
   const story12BInput = `STORY12_B_FAIL_INPUT ${STORY12_FAILURE_DETAIL}`
   const story12AInput = STORY12_A_INPUT
   const story12BEventsBefore = betaAgent!.session.ownEvents().length
