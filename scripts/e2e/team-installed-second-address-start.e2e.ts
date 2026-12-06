@@ -389,6 +389,9 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   const betaSessionId = betaStatus?.sessions?.find(session => String(session.workspaceId) === String(beta.id))?.sessionId
   const agents = (): HostAgent[] => scaffold!.ctx.agents.list() as unknown as HostAgent[]
   const turnsOf = (agent: HostAgent): number => agent.session.ownEvents().filter(event => event.type === 'assistant/message').length
+  const turnStartsOf = (agent: HostAgent): number => agent.session.ownEvents().filter(event => event.type === 'turn/start').length
+  const sessionControllers = (): number => [...scaffold!.ctx.loader.entries()]
+    .filter((entry: { id: string }) => entry.id.includes('session-controller')).length
   const betaAgent = agents().find(agent => String(agent.session.id) === String(betaSessionId))
   expect(betaAgent, '③ the live address has a Host Agent behind its Session').toBeDefined()
   const originAgent = agents().find(agent => String(agent.session.id) === String(originBinding!.currentSessionId))
@@ -691,6 +694,8 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   const archiveOriginBindingBefore = ledger.executionBindingOf(memberId, String(origin.id))
   const archiveBetaBindingBefore = ledger.executionBindingOf(memberId, String(beta.id))
   const archiveOwners = (team as unknown as { executionOwners: { entries(memberId: string): readonly ExecutionOwnerEntry[] } }).executionOwners
+  const archiveControllersBefore = sessionControllers()
+  const archiveTurnStartsBefore = [turnStartsOf(originAgent!), turnStartsOf(betaAgent!)]
   await openAddressSession(page, BETA_NAME, HANDLE)
   expect(await page.getByRole('button', { name: `打开 ${HANDLE} 的会话`, exact: true }).count(), 'S13 ① B has one open entry before archive').toBe(1)
   await openAddressSession(page, ORIGIN_NAME, HANDLE)
@@ -721,6 +726,8 @@ it('starts the second Workspace address from its own entry and runs a turn on it
   expect(archivedBetaStatus?.execution?.availability, 'S13 ③ B projects retired').toBe('retired')
   expect(archivedOriginStatus?.execution?.presence, 'S13 ③ A is unavailable').toBe('unavailable')
   expect(archivedBetaStatus?.execution?.presence, 'S13 ③ B is unavailable').toBe('unavailable')
+  expect(sessionControllers(), 'S13 ⑤ ordinary Session controller count is unchanged').toBe(archiveControllersBefore)
+  expect([turnStartsOf(originAgent!), turnStartsOf(betaAgent!)], 'S13 ⑤ A/B Agent turn starts are unchanged').toEqual(archiveTurnStartsBefore)
 
   const betaTrigger = page.getByRole('button', { name: `工作区，${ORIGIN_NAME}`, exact: true })
   await betaTrigger.click()
