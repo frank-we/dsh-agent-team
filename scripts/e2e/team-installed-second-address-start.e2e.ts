@@ -628,6 +628,7 @@ it('starts the second Workspace address from its own entry and runs a turn on it
     expect(story12BEnd?.data?.reason?.error?.message, 'S12 ① B turn carries the Adapter failure detail').toBe(STORY12_FAILURE_DETAIL)
     expect(story12BEvents.filter(event => event.type === 'assistant/message'), 'S12 ① B produced no successful answer').toHaveLength(0)
     await shows(page, story12BInput)
+    expect(await page.getByText(story12BInput, { exact: true }).count(), 'S12 ④ B failure input is rendered exactly once after failure').toBe(1)
     await expect.poll(() => page.locator('[data-chat-flow-kind="turn-error"]').count(), { timeout: 20_000 }).toBeGreaterThan(0)
     expect(await page.locator('[data-chat-flow-kind="turn-error"]').last().isVisible(), 'S12 ④ B failure is visible on the page').toBe(true)
 
@@ -662,8 +663,11 @@ it('starts the second Workspace address from its own entry and runs a turn on it
 
     await shows(page, story12AInput)
     await shows(page, STORY12_A_REPLY)
+    expect(await page.getByText(STORY12_A_REPLY, { exact: true }).count(), 'S12 ④ A answer is rendered exactly once on A').toBe(1)
+    expect(await page.getByText(story12BInput, { exact: true }).count(), 'S12 ④ A page does not show the B failure input').toBe(0)
     await openAddressSession(page, BETA_NAME, HANDLE)
     await shows(page, story12BInput)
+    expect(await page.getByText(story12BInput, { exact: true }).count(), 'S12 ④ B failure input is rendered exactly once').toBe(1)
     await expect.poll(() => page.locator('[data-chat-flow-kind="turn-error"]').count(), { timeout: 20_000 }).toBeGreaterThan(0)
     expect(await page.locator('[data-chat-flow-kind="turn-error"]').last().isVisible(), 'S12 ④ B failure remains visible after returning to B').toBe(true)
     expect(await page.getByText(STORY12_A_REPLY, { exact: true }).count(), 'S12 ④ B page does not borrow A answer').toBe(0)
