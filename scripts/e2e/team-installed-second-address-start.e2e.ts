@@ -140,9 +140,13 @@ interface LedgerFace {
 }
 
 interface MemberEntry {
-  readonly member: { readonly memberId: string; readonly handle: string }
+  readonly member: { readonly memberId: string; readonly handle: string; readonly state?: string }
   readonly sessions?: readonly { readonly workspaceId: string; readonly sessionId: string }[]
   readonly execution?: { readonly started?: boolean; readonly availability?: string; readonly presence?: string; readonly diagnostic?: unknown }
+}
+
+interface ExecutionOwnerEntry {
+  readonly key: { readonly memberId: string; readonly workspaceId: string }
 }
 
 interface SessionEvent {
@@ -683,4 +687,54 @@ it('starts the second Workspace address from its own entry and runs a turn on it
     offStory12Error()
   }
   adapter.disarm()
+
+  const archiveOriginBindingBefore = ledger.executionBindingOf(memberId, String(origin.id))
+  const archiveBetaBindingBefore = ledger.executionBindingOf(memberId, String(beta.id))
+  const archiveOwners = (team as unknown as { executionOwners: { entries(memberId: string): readonly ExecutionOwnerEntry[] } }).executionOwners
+  await openAddressSession(page, BETA_NAME, HANDLE)
+  expect(await page.getByRole('button', { name: `打开 ${HANDLE} 的会话`, exact: true }).count(), 'S13 ① B has one open entry before archive').toBe(1)
+  await openAddressSession(page, ORIGIN_NAME, HANDLE)
+  expect(await page.getByRole('button', { name: `打开 ${HANDLE} 的会话`, exact: true }).count(), 'S13 ① A has one open entry before archive').toBe(1)
+  const originRow = page.locator('[data-agent-row]').filter({ hasText: HANDLE }).first()
+  await originRow.hover()
+  await page.getByRole('button', { name: `${HANDLE} 的操作`, exact: true }).click()
+  await page.getByRole('menuitem', { name: '归档', exact: true }).click()
+  const archiveDialog = page.getByRole('dialog', { name: `归档 Agent：${HANDLE}`, exact: true })
+  await archiveDialog.waitFor()
+  const archiveDialogText = await archiveDialog.textContent()
+  expect(archiveDialogText, 'S13 ② dialog names the global archive action').toContain(`归档 Agent：${HANDLE}`)
+  expect(archiveDialogText, 'S13 ② dialog states global archival').toContain(`将把 ${HANDLE} 从所有列表收起`)
+  expect(archiveDialogText, 'S13 ② dialog names the other Workspace').toContain('同时从其他 1 个 Workspace 收起。')
+  await archiveDialog.getByRole('button', { name: '归档', exact: true }).click()
+  await expect.poll(() => page.getByRole('button', { name: `打开 ${HANDLE} 的会话`, exact: true }).count(), { timeout: 30_000 }).toBe(0)
+
+  const archivedOriginStatus = statusAt(origin.id)
+  const archivedBetaStatus = statusAt(beta.id)
+  const archivedOriginBinding = ledger.executionBindingOf(memberId, String(origin.id))
+  const archivedBetaBinding = ledger.executionBindingOf(memberId, String(beta.id))
+  expect(archivedOriginBinding, 'S13 ③ A Binding stays field-for-field equal after archive').toEqual(archiveOriginBindingBefore)
+  expect(archivedBetaBinding, 'S13 ③ B Binding stays field-for-field equal after archive').toEqual(archiveBetaBindingBefore)
+  expect(archiveOwners.entries(memberId), 'S13 ③ no execution owner remains at either address').toHaveLength(0)
+  expect(archivedOriginStatus?.member.state, 'S13 ③ A Member is archived').toBe('archived')
+  expect(archivedBetaStatus?.member.state, 'S13 ③ B Member is archived').toBe('archived')
+  expect(archivedOriginStatus?.execution?.availability, 'S13 ③ A projects retired').toBe('retired')
+  expect(archivedBetaStatus?.execution?.availability, 'S13 ③ B projects retired').toBe('retired')
+  expect(archivedOriginStatus?.execution?.presence, 'S13 ③ A is unavailable').toBe('unavailable')
+  expect(archivedBetaStatus?.execution?.presence, 'S13 ③ B is unavailable').toBe('unavailable')
+
+  const betaTrigger = page.getByRole('button', { name: `工作区，${ORIGIN_NAME}`, exact: true })
+  await betaTrigger.click()
+  await page.getByRole('menuitem', { name: BETA_NAME, exact: true }).click()
+  await page.getByRole('button', { name: `工作区，${BETA_NAME}`, exact: true }).waitFor({ timeout: 20_000 })
+  await expect.poll(() => page.getByRole('button', { name: `打开 ${HANDLE} 的会话`, exact: true }).count(), { timeout: 30_000 }).toBe(0)
+  expect(await page.locator('[data-agent-row]').filter({ hasText: HANDLE }).count(), 'S13 ④ B has no visible Member row after archive').toBe(0)
+  const originTriggerAfter = page.getByRole('button', { name: `工作区，${BETA_NAME}`, exact: true })
+  await originTriggerAfter.click()
+  await page.getByRole('menuitem', { name: ORIGIN_NAME, exact: true }).click()
+  await page.getByRole('button', { name: `工作区，${ORIGIN_NAME}`, exact: true }).waitFor({ timeout: 20_000 })
+  await expect.poll(() => page.getByRole('button', { name: `打开 ${HANDLE} 的会话`, exact: true }).count(), { timeout: 30_000 }).toBe(0)
+  expect(await page.locator('[data-agent-row]').filter({ hasText: HANDLE }).count(), 'S13 ④ A has no visible Member row after archive').toBe(0)
+  console.log(`STORY13_GLOBAL_ARCHIVE originBinding=${JSON.stringify(archivedOriginBinding)} betaBinding=${JSON.stringify(archivedBetaBinding)}`
+    + ` owners=${archiveOwners.entries(memberId).length} originAvailability=${String(archivedOriginStatus?.execution?.availability)}`
+    + ` betaAvailability=${String(archivedBetaStatus?.execution?.availability)} aOpen=0 bOpen=0`)
 }, 300_000)
