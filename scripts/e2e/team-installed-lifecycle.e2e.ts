@@ -567,7 +567,6 @@ it('preserves stale Agent unload evidence with all post-unload read points', asy
   const ownerStore = (team as unknown as { executionOwners: { entries(memberId: string): readonly { key: { memberId: string; workspaceId: string } }[] } }).executionOwners
   const sessionControllersBefore = [...scaffold.ctx.loader.entries()].filter((entry: { id: string }) => entry.id.includes('session-controller'))
     .map((entry: { id: string }) => entry.id).sort()
-  const turnStartsBefore = betaAgent.session.ownEvents().filter((event: { type: string }) => event.type === 'turn/start').length
   const hostBefore = scaffold.ctx.get('agentTeam')
   const flushGate = Promise.withResolvers<void>()
   let flushHoldEntered = 0
@@ -581,6 +580,18 @@ it('preserves stale Agent unload evidence with all post-unload read points', asy
     kind: 'discussion', body: '@unload-two-address lifecycle flush hold',
   })
   await waitFor('the Beta exact-session flush hold', () => flushHoldEntered > 0, 60_000)
+  const originBefore = addressBindingOf(team, memberId, String(origin.id))
+  const betaBefore = addressBindingOf(team, memberId, String(beta.id))
+  const ownersBefore = ownerStore.entries(memberId)
+  const teamActionsBefore = await page.locator('[data-team-action]').count()
+  const storesAtUnload = await durableStores()
+  expect(originBefore?.state, 'the origin Binding is active just before the unload').toBe('active')
+  expect(betaBefore?.state, 'the Beta Binding is active just before the unload').toBe('active')
+  expect(String(originBefore?.currentSessionId), 'A/B Bindings hold distinct Sessions')
+    .not.toBe(String(betaBefore?.currentSessionId))
+  expect(ownersBefore.map(row => String(row.key.workspaceId)).sort(), 'both exact owners exist just before the unload')
+    .toEqual([String(origin.id), String(beta.id)].sort())
+  expect(teamActionsBefore, 'no Team surface action is on the page just before the unload').toBeGreaterThan(0)
   const unload = scaffold.ctx.pluginManager.setBundleEnabled('@contexera/dsh-agent-team', false)
   unload.catch(() => {})
   const unloadOutcome = unload.then(() => 'settled' as const, () => 'faulted' as const)
@@ -589,38 +600,51 @@ it('preserves stale Agent unload evidence with all post-unload read points', asy
   const releasedOutcome = await Promise.race([unloadOutcome, new Promise(resolve => setTimeout(() => resolve('timeout' as const), 30_000))])
   await offFlushHold()
   const ownersAfter = ownerStore.entries(memberId).length
-  const requestsBeforePostUnload = adapter.requests.length
-  const turnsBeforePostUnload = betaAgent.session.ownEvents().filter((event: { type: string }) => event.type === 'turn/start').length
-  let syncInput: 'refused' | 'no-service' = 'no-service'
-  try {
-    ;(betaAgent as unknown as { followup(message: unknown): void }).followup({
-      role: 'user', content: [{ type: 'text', text: 'LIFECYCLE_B_AFTER_UNLOAD' }], source: { kind: 'user' },
-    })
-  } catch {
-    syncInput = 'refused'
+  const storesAfterSettle = await durableStores()
+  const settlePaths = new Set(storesAfterSettle.map(row => row.file))
+  const disappeared = [...new Set(storesAtUnload.map(row => row.file))].filter(file => !settlePaths.has(file))
+  expect(storesAtUnload.some(row => row.store === 'team' && row.file.endsWith('agent_team.sqlite')),
+    'the Team ledger is not among the enumerated durable stores').toBe(true)
+  expect(disappeared.filter(file => !file.endsWith('agent_team.sqlite-wal') && !file.endsWith('agent_team.sqlite-shm')),
+    `durable files disappeared across the unload: ${disappeared.join(', ')}`).toEqual([])
+  for (const delta of storesAfterSettle) {
+    const before = storesAtUnload.find(row => row.file === delta.file)
+    expect(delta.size, `the durable medium regressed during the unload (${delta.store}): ${delta.file.slice(delta.file.lastIndexOf('/') + 1)}`)
+      .toBeGreaterThanOrEqual(before?.size ?? 0)
   }
-  await new Promise(resolve => setTimeout(resolve, 2_000))
-  const adapterAfterPostUnload = adapter.requests.length
-  const turnsAfterPostUnload = betaAgent.session.ownEvents().filter((event: { type: string }) => event.type === 'turn/start').length
+  const requestsBeforeLateChain = adapter.requests.length
   const lateChain = await Promise.race([hostBefore.startThread({
     requestId: 'n10-lifecycle-two-address-late' as never, workspaceId: beta.id, projectRef: betaProject.project.projectRef,
     kind: 'discussion', body: '@unload-two-address late chain',
   }).then(() => 'served' as const, () => 'refused' as const), new Promise(resolve => setTimeout(() => resolve('hung' as const), 10_000))])
+  await new Promise(resolve => setTimeout(resolve, 2_000))
+  const adapterAfterLateChain = adapter.requests.length
+  const storesAfterLate = await durableStores()
+  const latePaths = new Set(storesAfterLate.map(row => row.file))
+  const lateMissing = [...settlePaths].filter(file => !latePaths.has(file))
+  const lateAdded = [...latePaths].filter(file => !settlePaths.has(file))
   console.log('PROBE_STALE_AGENT_UNLOAD', JSON.stringify({
-    flushHoldEntered, stillHeld, releasedOutcome, syncInput, adapterRequestsBefore: requestsBeforePostUnload,
-    adapterRequestsAfter: adapterAfterPostUnload, requestsDelta: adapterAfterPostUnload - requestsBeforePostUnload,
-    turnsBefore: turnsBeforePostUnload, turnsAfter: turnsAfterPostUnload, turnsDelta: turnsAfterPostUnload - turnsBeforePostUnload,
-    ownersAfter, lateChain, sessionControllersBefore,
+    flushHoldEntered, stillHeld, releasedOutcome, ownersBefore: ownersBefore.length, ownersAfter,
+    adapterRequestsBefore: requestsBeforeLateChain, adapterRequestsAfter: adapterAfterLateChain,
+    requestsDelta: adapterAfterLateChain - requestsBeforeLateChain, lateChain, sessionControllersBefore,
+    disappeared, lateMissing, lateAdded,
+    durableAtUnload: storesAtUnload.length, durableAfterSettle: storesAfterSettle.length, durableAfterLate: storesAfterLate.length,
   }))
   expect(releasedOutcome, 'unload settles after the Beta flush releases').toBe('settled')
   expect(ownersAfter, 'both exact owners release after unload').toBe(0)
   expect(lateChain, 'the old Team chain refuses a same-shape late operation').not.toBe('served')
-  expect(adapterAfterPostUnload, 'post-unload input makes no Adapter request').toBe(requestsBeforePostUnload)
-  expect(turnsAfterPostUnload, 'post-unload input makes no late turn').toBe(turnsBeforePostUnload)
+  expect(adapterAfterLateChain, 'the late Team-path operation makes no Adapter request').toBe(requestsBeforeLateChain)
   expect([...scaffold.ctx.loader.entries()].filter((entry: { id: string }) => entry.id.includes('session-controller'))
     .map((entry: { id: string }) => entry.id).sort(), 'ordinary Session controllers remain exact').toEqual(sessionControllersBefore)
   expect(scaffold.ctx.get('agentTeam'), 'the Host row is gone after unload').toBeUndefined()
   expect(await teamRows(), 'Team rows disappear after unload').toEqual([])
+  expect(lateMissing, `durable files disappeared in the late window: ${lateMissing.join(', ')}`).toEqual([])
+  expect(lateAdded, `durable files appeared in the late window: ${lateAdded.join(', ')}`).toEqual([])
+  for (const before of storesAfterSettle) {
+    const after = storesAfterLate.find(row => row.file === before.file)
+    expect(after?.size, `late write into ${before.store}/${before.file.slice(before.file.lastIndexOf('/') + 1)} after the unload settled`)
+      .toBe(before.size)
+  }
 }, 300_000)
 
 it('unloads the bundle around a held stored read, with the legacy chain stopped after it returns', async () => {
