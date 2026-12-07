@@ -118,6 +118,12 @@ import {
   type SessionModelSubmissionAdapter,
   type SessionModelSubmissionVerdict,
 } from './session-model-submission.ts'
+import { MemberConcurrencyAdmission, type MemberConcurrencyBudget, type MemberConcurrencyOutcome } from './member-concurrency-admission.ts'
+import {
+  installSessionPromptAdmissionAdapter,
+  type SessionPromptAdmissionAdapter,
+  type SessionPromptAdmissionVerdict,
+} from './session-prompt-admission.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import { planInboxDelivery, type InboxDeliveryPlan } from './inbox-delivery.ts'
 import { ExecutionNotifications, ordinaryNoticeSummary } from './execution-notifications.ts'
@@ -564,13 +570,10 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly routeWriters = new Set<Promise<unknown>>()
   /** Agent ids with a turn in flight; restarts must wait for the boundary. */
   private readonly runningAgents = new Set<SessionId>()
-  /**
-   * Protects the Session model-selection entry point. The seam is installed on
-   * the Context that loads this Host (the Group scope), so a Host reload keeps
-   * it while a full bundle unload unwinds it; this field is only this Host
-   * instance's participation, detached on dispose so a reload gap fails closed.
-   */
+  /** This Host instance's participation in the model-selection seam; a reload gap fails closed. */
   private sessionModelSubmission: SessionModelSubmissionAdapter | undefined
+  private sessionPromptAdmission: SessionPromptAdmissionAdapter | undefined
+  private readonly memberAdmission = new MemberConcurrencyAdmission()
   private readonly presetBaselines = new PresetBaselineFacts({
     ctx: this.ctx,
     requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
@@ -1179,6 +1182,7 @@ export default class AgentTeam extends TypertRemoteService {
       if (event.type !== 'turn/end') return
       for (const entry of this.executionOwners.entries()) {
         if (entry.handle.agent.session !== session) continue
+        this.memberAdmission.releaseTurn(entry.handle.agent)
         // A turn that ends without admitting its claimed Team notices is the
         // claimed-never-admitted window: the notices left the durable queue,
         // no `user/message` exists, and the facts stay owed and unread. The
@@ -1233,6 +1237,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.memberRuntime.disposeAll()
         this.diagnostics.clearAll()
         this.runningAgents.clear()
+        this.memberAdmission.dispose()
         await this.drainRouteWriters()
         this.claimedTeamNotices.clear()
         await domain.close()
@@ -1241,10 +1246,8 @@ export default class AgentTeam extends TypertRemoteService {
         faulted = true
         throw error
       } finally {
-        // The unload order ends here: the seam's accessor is removed only after
-        // this sequence drained and released, and a fault keeps it instead of
-        // exposing the original method while the Team is still unwinding.
         this.sessionModelSubmission?.settleHostDisposal(faulted ? 'faulted' : 'released')
+        this.sessionPromptAdmission?.settleHostDisposal(faulted ? 'faulted' : 'released')
       }
     }, 'agentTeam.dispose')
     this.domain = domain
@@ -1273,6 +1276,16 @@ export default class AgentTeam extends TypertRemoteService {
     })
     this.sessionModelSubmission.open()
     this.ctx.effect(() => () => this.sessionModelSubmission?.markDisposed(), 'agentTeam.sessionModelSubmission')
+    this.sessionPromptAdmission = installSessionPromptAdmissionAdapter(this.ctx, {
+      classifier: () => ({
+        classify: submission => this.classifyPromptSubmission(submission.sessionId),
+      }),
+      admission: () => this.memberAdmission,
+      budgetFor: target => this.concurrencyBudgetFor(target.memberId),
+      log: message => this.ctx.logger.warn(`agent-team: ${message}`),
+    })
+    this.sessionPromptAdmission.open()
+    this.ctx.effect(() => () => this.sessionPromptAdmission?.markDisposed(), 'agentTeam.sessionPromptAdmission')
     // A live Config edit in the constructor's window may have arrived before
     // the ledger existed; sync once here so @ matching starts from the stored
     // name.
@@ -1504,6 +1517,74 @@ export default class AgentTeam extends TypertRemoteService {
       return { kind: 'refused', reason: `the Session belongs to Member '${recorded.handle}' but no live Agent holds it` }
     }
     return { kind: 'ordinary' }
+  }
+
+  private classifyPromptSubmission(sessionId: SessionId): SessionPromptAdmissionVerdict {
+    const ledger = this.ledger
+    if (ledger === undefined) return { kind: 'refused', reason: 'the Team ledger is not open yet' }
+    for (const entry of this.executionOwners.entries()) {
+      if (entry.handle.agent.session.id !== sessionId) continue
+      const { memberId, workspaceId } = entry.key
+      const member = ledger.getMember(memberId)
+      if (member === undefined) return { kind: 'refused', reason: 'the live binding has no durable Member' }
+      if (member.state !== 'enabled') return { kind: 'refused', reason: `the Member is ${member.state}` }
+      if (!ledger.participatesIn(memberId, workspaceId)) {
+        return { kind: 'refused', reason: 'the live Session runs at a Workspace the Member no longer participates in' }
+      }
+      if (this.currentWorkspaceBindingFor(memberId, workspaceId, sessionId) === undefined) {
+        return { kind: 'refused', reason: 'the live Session is not its address\'s current execution' }
+      }
+      return { kind: 'team-member', memberId, key: entry.key, agent: entry.handle.agent }
+    }
+    const recorded = ledger.listMembers().find(member =>
+      ledger.storedSessionOf(member.memberId) === sessionId
+      || ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId === sessionId)
+    if (recorded !== undefined) {
+      return { kind: 'refused', reason: `the Session belongs to Member '${recorded.handle}' but no live Agent holds it` }
+    }
+    return { kind: 'ordinary' }
+  }
+
+  private concurrencyBudgetFor(memberId: AgentTeamMemberId): MemberConcurrencyBudget | undefined {
+    const ledger = this.ledger
+    if (ledger === undefined) return undefined
+    const desired = ledger.desiredProfileOf(memberId)
+    if (desired === undefined) return { kind: 'unlimited' }
+    const revision = ledger.profileRevisionOf(desired.revisionId)
+    if (revision === undefined) return undefined
+    const effective = resolveEffectiveProfile({
+      revision: { revisionId: revision.revisionId, config: revision.config },
+      policies: { host: {} },
+    })
+    if (effective.kind === 'rejected') return undefined
+    const policy = effective.config.concurrency.maxParallelAttempts
+    if (policy.kind === 'unset') return { kind: 'unlimited' }
+    return { kind: 'limited', maxParallelAttempts: policy.value }
+  }
+
+  private admitNewTurn(agent: Agent, start: () => void, site: string): MemberConcurrencyOutcome {
+    const key = this.executionOwners.forAgent(agent)?.key
+    if (key === undefined) {
+      const detail = 'no live execution address holds this Agent, so its Member budget cannot be charged'
+      this.ctx.logger.warn(`agent-team: ${site} did not start a new turn for session '${agent.id}': budget-unavailable — ${detail}; the committed fact stands and stays owed`)
+      return { kind: 'refused', reason: 'budget-unavailable', detail }
+    }
+    const outcome = this.memberAdmission.startNewTurn({
+      key,
+      agent,
+      budget: this.concurrencyBudgetFor(key.memberId),
+      start,
+    })
+    if (outcome.kind === 'refused') {
+      this.ctx.logger.warn(`agent-team: ${site} did not start a new turn for ${this.memberScope(key.memberId, agent.id)}: ${outcome.reason} — ${outcome.detail}; the committed fact stands, the failure belongs to this address, and no other address is asked to carry it`)
+    }
+    return outcome
+  }
+
+  private admitDelivery(agent: Agent, start: () => void, site: string): MemberConcurrencyOutcome {
+    return agent.status === 'running'
+      ? this.memberAdmission.startExistingTurn(start)
+      : this.admitNewTurn(agent, start, site)
   }
 
   /**
@@ -2381,6 +2462,7 @@ export default class AgentTeam extends TypertRemoteService {
   private async convergeMemberEffects(member: AgentTeamAgentMember): Promise<void> {
     if (member.state === 'enabled') return
     await this.disposeMemberSession(member.memberId, member)
+    this.memberAdmission.releaseMember(member.memberId)
     // Unreachable unless the ledger is corrupt; the exit still completes, leaving a trace.
     let sessionId: SessionId | undefined
     try {
@@ -2682,8 +2764,11 @@ export default class AgentTeam extends TypertRemoteService {
       source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_RECOVERY_NOTICE_SUMMARY,
         teamFacts: teamMessageSurface(text, [], []) },
     })
-    this.trackTeamWake(owner.agent, hint)
-    owner.agent.steer(hint)
+    const delivered = this.admitDelivery(owner.agent, () => {
+      this.trackTeamWake(owner.agent, hint)
+      owner.agent.steer(hint)
+    }, 'recovery continuation')
+    if (delivered.kind === 'refused') return false
     // An armed ordinary batch is presented by the per-lane rederivation this
     // reissue triggers: consume the batch, and leave the cooldown alone —
     // another's wake is not an ordinary automatic wake.
@@ -3846,7 +3931,8 @@ export default class AgentTeam extends TypertRemoteService {
     const engine = this.compactionEngineFor(agent)
     const plan = planAcceptanceContext({ usageTokens: this.measureContext(agent), canCompact: engine !== undefined })
     try {
-      agent.followup(createAcceptanceReminder(plan.action))
+      const reminder = createAcceptanceReminder(plan.action)
+      if (this.admitNewTurn(agent, () => agent.followup(reminder), 'acceptance reminder').kind === 'refused') return
     } catch (error) {
       this.ctx.logger.warn(`agent-team: could not deliver the acceptance reminder to ${this.memberScope(memberId, agent.id)}: ${failureDetail(error)}`)
       return
@@ -3943,9 +4029,14 @@ export default class AgentTeam extends TypertRemoteService {
     try {
       // An idle recipient gets one ordinary turn; a busy one is steered into
       // its current turn — the same wake split subagent continuations use.
-      if (recipientAgent.status === 'idle') recipientAgent.followup(message)
-      else recipientAgent.steer(message)
+      const delivery = recipientAgent.status === 'idle'
+        ? this.admitNewTurn(recipientAgent, () => recipientAgent.followup(message), 'DM relay')
+        : this.admitDelivery(recipientAgent, () => recipientAgent.steer(message), 'DM relay')
+      if (delivery.kind === 'refused') {
+        throw new AgentTeamDmDeliveryError(recipient.memberId, recipient.handle, `DM recorded but not delivered: the Member's concurrency budget refused a new turn at this address (${delivery.reason}); the DM stays in its durable history and this address is not replaced by another`)
+      }
     } catch (error) {
+      if (error instanceof AgentTeamDmDeliveryError) throw error
       throw new AgentTeamDmDeliveryError(recipient.memberId, recipient.handle, `DM recorded but not delivered: ${error instanceof Error ? error.message : String(error)}`)
     }
     return result.value
@@ -4108,7 +4199,7 @@ export default class AgentTeam extends TypertRemoteService {
       // before it, so a revocation that lands mid-replay stops the replay rather
       // than handing the rest to a scope that no longer owns it.
       if (leaseHeld !== undefined && !leaseHeld()) return redelivered
-      agent.followup(message)
+      if (this.admitNewTurn(agent, () => agent.followup(message), 'carried input replay').kind === 'refused') return redelivered
       redelivered += 1
     }
     if (redelivered > 0) this.ctx.logger.info(`agent-team: redelivered ${redelivered} carried input message(s) for member '${this.memberLabel(memberId)}' after the generation crash recovery`)
@@ -5223,7 +5314,8 @@ export default class AgentTeam extends TypertRemoteService {
         )
         if (state.pending !== null) this.contextManagement.recoverPendingTransition(key, created.agent, activationSessionId)
         // A restart between a checkpoint's durable result and its quiet follow-up delivery repairs exactly once.
-        this.contextManagement.repairContinuations(key, created.agent, state)
+        const repaired = created.agent
+        this.admitNewTurn(repaired, () => this.contextManagement.repairContinuations(key, repaired, state), 'activation continuation repair')
         // Carried input redelivery binds to the committed transition target (this Session), so a crash after the binding flipped still replays here.
         recoveryCarried = await this.replayCarriedInput(member.memberId, step, created.agent, generationStarted, activationHeld)
         // A fresh process starts with empty delivery bookkeeping; without the
@@ -5685,10 +5777,12 @@ export default class AgentTeam extends TypertRemoteService {
         const text = `Team participation changed: you have ${operation.kind === 'team/member-workspace-joined' ? 'joined' : 'left'} Workspace ${operation.data.workspaceId}${path === undefined ? ' (path unavailable)' : ` (${JSON.stringify(path)})`}.\nCurrent Workspace ids: ${ledger.workspacesOf(operation.data.memberId).join(', ')}. This replaces earlier participation information. Your Session and cwd have not moved.`
         const notice = createUserMessage({ content: [{ type: 'text', text }],
           source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: 'Team Workspace participation changed' } })
-        // Delivered from durable facts; a failed wake cannot roll back the
-        // committed participation — the next notice rederives it.
-        if (agent.status === 'idle' || agent.inbox.nextTurn.some(message => message.source.kind === 'user')) agent.followup(notice)
-        else agent.steer(notice)
+        // Delivered from durable facts; a refused wake cannot roll back the committed participation.
+        if (agent.status === 'idle' || agent.inbox.nextTurn.some(message => message.source.kind === 'user')) {
+          this.admitNewTurn(agent, () => agent.followup(notice), 'participation notice')
+        } else {
+          this.admitDelivery(agent, () => agent.steer(notice), 'participation notice')
+        }
       })
     }
     if (operation.kind === 'team/member-binding-recycled') {
@@ -6228,8 +6322,15 @@ export default class AgentTeam extends TypertRemoteService {
       // ordinary next-turn messages. The sequenced mode enqueues the
       // rederived Inbox as its own follow-up turn instead, so the delivery
       // order stays carried input → rederived Inbox.
-      if (sequenced) agent.followup(hint)
-      else agent.steer(hint)
+      const delivery = sequenced
+        ? this.admitNewTurn(agent, () => agent.followup(hint), 'Team Inbox notice')
+        : this.admitDelivery(agent, () => agent.steer(hint), 'Team Inbox notice')
+      if (delivery.kind === 'refused') {
+        this.pendingTeamWakes.delete(hint.id)
+        spent.fail({ detail: `${delivery.reason}: ${delivery.detail}`, lane, occurredAt: new Date().toISOString() })
+        this.ctx.logger.warn(`agent-team: Team Inbox notice delivery refused for ${scope} cause ${causeText} attempt ${attempt} lane '${lane}' (${facts}): ${delivery.reason} — ${delivery.detail}; the operation is committed and stands, and the durable unread facts stay owed for explicit recovery`)
+        return
+      }
     } catch (error) {
       // A failed delivery drops this lane's coverage through the ticket that
       // spent the attempt, and stops this address's automatic retry: the facts
@@ -6334,6 +6435,8 @@ export default class AgentTeam extends TypertRemoteService {
    * pre-turn cancellation of work the Member never refused.
    */
   private async disposeWithWakeGuard(handle: AgentHandle): Promise<void> {
+    const owned = this.executionOwners.forAgent(handle.agent)
+    if (owned !== undefined) this.memberAdmission.releaseKey(owned.key)
     this.expectPendingTeamWakes(handle.agent)
     await this.mountMemoryPlugin()
     if (this.memoryHost.runtime() !== undefined) {
