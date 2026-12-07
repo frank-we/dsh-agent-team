@@ -10,7 +10,7 @@
  * row's fiber restart. No fault is injected; the holds are real in-flight work.
  */
 import { afterEach, it, expect } from 'vitest'
-import { readdir, stat } from 'node:fs/promises'
+import { mkdir, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import type { Browser, Page } from 'playwright'
@@ -494,6 +494,158 @@ it('unloads the bundle around real in-flight work with a bounded settle and no l
     'the refresh re-declared Team surfaces').toBe(0)
   console.log('PROBE_UNLOAD_CLIENT_EXIT', JSON.stringify({ urlBeforeRefresh, rowsAfterRefresh: await teamRows() }))
 }, 240_000)
+
+
+
+it('preserves stale Agent unload evidence with all post-unload read points', async () => {
+  await installLocalBundle()
+  scaffold = await launchWebScaffold({ harnessHome: HOME, profile: { packages: [{ dir: STAGED_BUNDLE, enabled: true }] }, extraOverlayPath: MODEL_OVERLAY })
+  const adapter = new DeterministicAdapter()
+  scaffold.ctx.llm.registerAdapter([PROVIDER], adapter)
+  browser = await chromium.launch({ headless: true, executablePath: CHROME })
+  const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' })
+  await page.goto(scaffold.authenticatedUrl)
+  await connectFreshWorkspaceZh(page, scaffold.workspaceCwd, 'n10-lifecycle-two-address')
+  const origin = scaffold.ctx.workspaceRegistry.list()[0]!
+  await page.getByRole('button', { name: '团队', exact: true }).click()
+  const projectDialog = page.getByRole('dialog', { name: '新建项目' })
+  await page.getByRole('button', { name: '新建项目' }).click()
+  await projectDialog.getByLabel('名称').fill('n10 lifecycle two address')
+  await projectDialog.getByRole('button', { name: '创建项目' }).click()
+  const addDialog = page.getByRole('dialog', { name: '添加 Agent' })
+  await page.getByRole('button', { name: '添加 Agent' }).click()
+  await addDialog.getByLabel('名称').fill('unload-two-address')
+  await addDialog.getByRole('button', { name: '创建 Agent' }).click()
+  const team = scaffold.ctx.agentTeam
+  const memberStatus = (): { member: { memberId: string; handle: string } } | undefined => team.members({ workspaceId: origin.id })
+    .find((entry: { member: { handle: string } }) => entry.member.handle === 'unload-two-address') as never
+  await waitFor('the two-address Member roster', () => memberStatus() !== undefined)
+  const memberId = memberStatus()!.member.memberId
+  await waitFor('the origin Binding and Agent', () => {
+    const binding = addressBindingOf(team, memberId, String(origin.id))
+    return binding?.state === 'active' && scaffold!.ctx.agents.get(binding.currentSessionId as never) !== undefined
+  }, 60_000)
+  const originBinding = addressBindingOf(team, memberId, String(origin.id))!
+  const originAgent = scaffold.ctx.agents.get(originBinding.currentSessionId as never)!
+  const betaDir = join(scaffold.workspaceCwd, 'n10-lifecycle-two-address-beta')
+  await mkdir(betaDir, { recursive: true })
+  const beta = await scaffold.ctx.workspaceRegistry.create(betaDir, 'n10-lifecycle-two-address-beta')
+  await page.getByRole('button', { name: '工作区，n10-lifecycle-two-address', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'n10-lifecycle-two-address-beta', exact: true }).click()
+  await page.getByRole('button', { name: '工作区，n10-lifecycle-two-address-beta', exact: true }).waitFor({ timeout: 20_000 })
+  await page.getByRole('button', { name: '添加 Agent' }).click()
+  const betaAddDialog = page.getByRole('dialog', { name: '添加 Agent' })
+  await betaAddDialog.getByRole('button', { name: '从其他 Workspace 引入' }).click()
+  await betaAddDialog.getByRole('button', { name: '引入', exact: true }).click()
+  await waitFor('the Beta Member relation', () => team.members({ workspaceId: beta.id })
+    .some((entry: { member: { memberId: string } }) => entry.member.memberId === memberId), 30_000)
+  expect(addressBindingOf(team, memberId, String(beta.id)), 'Beta join has no Binding before its own start').toBeUndefined()
+  const betaProject = await team.createProject({
+    requestId: 'n10-lifecycle-two-address-project' as never, workspaceId: beta.id, name: 'n10 lifecycle beta', description: '',
+    memberIds: [memberId] as never,
+  })
+  const betaRow = page.locator('[data-agent-row]').filter({ hasText: 'unload-two-address' }).first()
+  await betaRow.waitFor({ timeout: 20_000 })
+  await betaRow.hover()
+  await page.getByRole('button', { name: 'unload-two-address 的操作' }).click()
+  await page.getByRole('menuitem', { name: '在此 Workspace 启动', exact: true }).click()
+  await waitFor('the Beta Binding', () => addressBindingOf(team, memberId, String(beta.id))?.state === 'active', 60_000)
+  const betaBinding = addressBindingOf(team, memberId, String(beta.id))!
+  const betaSessionId = String(betaBinding.currentSessionId)
+  await waitFor('the Beta Agent behind the exact Session', () => scaffold!.ctx.agents.get(betaSessionId as never) !== undefined, 60_000)
+  const betaAgent = scaffold.ctx.agents.get(betaSessionId as never)!
+  const betaRequestCount = adapter.requests.length
+  await page.getByRole('button', { name: '打开 unload-two-address 的会话', exact: true }).click()
+  await page.locator('[data-composer-input][contenteditable="true"]').last().waitFor({ timeout: 30_000 })
+  await page.locator('[data-composer-input][contenteditable="true"]').last().fill('LIFECYCLE_B_POSITIVE')
+  await page.locator('[data-composer-input][contenteditable="true"]').last().press('Enter')
+  await waitFor('the Beta ordinary positive request', () => adapter.requests.slice(betaRequestCount)
+    .some(request => String(request.sessionId) === betaSessionId && request.purpose === undefined), 60_000)
+  await betaAgent.whenIdle()
+  expect(adapter.requests.slice(betaRequestCount).filter(request => String(request.sessionId) === betaSessionId && request.purpose === undefined),
+    'the Beta positive control makes one exact-session request').toHaveLength(1)
+  const ownerStore = (team as unknown as { executionOwners: { entries(memberId: string): readonly { key: { memberId: string; workspaceId: string } }[] } }).executionOwners
+  const sessionControllersBefore = [...scaffold.ctx.loader.entries()].filter((entry: { id: string }) => entry.id.includes('session-controller'))
+    .map((entry: { id: string }) => entry.id).sort()
+  const hostBefore = scaffold.ctx.get('agentTeam')
+  const flushGate = Promise.withResolvers<void>()
+  let flushHoldEntered = 0
+  const offFlushHold = scaffold.ctx.on('session/flush', async (session: { id?: unknown }) => {
+    if (String(session?.id) !== betaSessionId) return
+    flushHoldEntered += 1
+    await flushGate.promise
+  })
+  await team.startThread({
+    requestId: 'n10-lifecycle-two-address-hold' as never, workspaceId: beta.id, projectRef: betaProject.project.projectRef,
+    kind: 'discussion', body: '@unload-two-address lifecycle flush hold',
+  })
+  await waitFor('the Beta exact-session flush hold', () => flushHoldEntered > 0, 60_000)
+  const originBefore = addressBindingOf(team, memberId, String(origin.id))
+  const betaBefore = addressBindingOf(team, memberId, String(beta.id))
+  const ownersBefore = ownerStore.entries(memberId)
+  const teamActionsBefore = await page.locator('[data-team-action]').count()
+  const storesAtUnload = await durableStores()
+  expect(originBefore?.state, 'the origin Binding is active just before the unload').toBe('active')
+  expect(betaBefore?.state, 'the Beta Binding is active just before the unload').toBe('active')
+  expect(String(originBefore?.currentSessionId), 'A/B Bindings hold distinct Sessions')
+    .not.toBe(String(betaBefore?.currentSessionId))
+  expect(ownersBefore.map(row => String(row.key.workspaceId)).sort(), 'both exact owners exist just before the unload')
+    .toEqual([String(origin.id), String(beta.id)].sort())
+  expect(teamActionsBefore, 'no Team surface action is on the page just before the unload').toBeGreaterThan(0)
+  const unload = scaffold.ctx.pluginManager.setBundleEnabled('@contexera/dsh-agent-team', false)
+  unload.catch(() => {})
+  const unloadOutcome = unload.then(() => 'settled' as const, () => 'faulted' as const)
+  const stillHeld = await Promise.race([unloadOutcome, new Promise(resolve => setTimeout(() => resolve('still-held' as const), 1_500))])
+  flushGate.resolve()
+  const releasedOutcome = await Promise.race([unloadOutcome, new Promise(resolve => setTimeout(() => resolve('timeout' as const), 30_000))])
+  await offFlushHold()
+  const ownersAfter = ownerStore.entries(memberId).length
+  const storesAfterSettle = await durableStores()
+  const settlePaths = new Set(storesAfterSettle.map(row => row.file))
+  const disappeared = [...new Set(storesAtUnload.map(row => row.file))].filter(file => !settlePaths.has(file))
+  expect(storesAtUnload.some(row => row.store === 'team' && row.file.endsWith('agent_team.sqlite')),
+    'the Team ledger is not among the enumerated durable stores').toBe(true)
+  expect(disappeared.filter(file => !file.endsWith('agent_team.sqlite-wal') && !file.endsWith('agent_team.sqlite-shm')),
+    `durable files disappeared across the unload: ${disappeared.join(', ')}`).toEqual([])
+  for (const delta of storesAfterSettle) {
+    const before = storesAtUnload.find(row => row.file === delta.file)
+    expect(delta.size, `the durable medium regressed during the unload (${delta.store}): ${delta.file.slice(delta.file.lastIndexOf('/') + 1)}`)
+      .toBeGreaterThanOrEqual(before?.size ?? 0)
+  }
+  const requestsBeforeLateChain = adapter.requests.length
+  const lateChain = await Promise.race([hostBefore.startThread({
+    requestId: 'n10-lifecycle-two-address-late' as never, workspaceId: beta.id, projectRef: betaProject.project.projectRef,
+    kind: 'discussion', body: '@unload-two-address late chain',
+  }).then(() => 'served' as const, () => 'refused' as const), new Promise(resolve => setTimeout(() => resolve('hung' as const), 10_000))])
+  await new Promise(resolve => setTimeout(resolve, 2_000))
+  const adapterAfterLateChain = adapter.requests.length
+  const storesAfterLate = await durableStores()
+  const latePaths = new Set(storesAfterLate.map(row => row.file))
+  const lateMissing = [...settlePaths].filter(file => !latePaths.has(file))
+  const lateAdded = [...latePaths].filter(file => !settlePaths.has(file))
+  console.log('PROBE_STALE_AGENT_UNLOAD', JSON.stringify({
+    flushHoldEntered, stillHeld, releasedOutcome, ownersBefore: ownersBefore.length, ownersAfter,
+    adapterRequestsBefore: requestsBeforeLateChain, adapterRequestsAfter: adapterAfterLateChain,
+    requestsDelta: adapterAfterLateChain - requestsBeforeLateChain, lateChain, sessionControllersBefore,
+    disappeared, lateMissing, lateAdded,
+    durableAtUnload: storesAtUnload.length, durableAfterSettle: storesAfterSettle.length, durableAfterLate: storesAfterLate.length,
+  }))
+  expect(releasedOutcome, 'unload settles after the Beta flush releases').toBe('settled')
+  expect(ownersAfter, 'both exact owners release after unload').toBe(0)
+  expect(lateChain, 'the old Team chain refuses a same-shape late operation').not.toBe('served')
+  expect(adapterAfterLateChain, 'the late Team-path operation makes no Adapter request').toBe(requestsBeforeLateChain)
+  expect([...scaffold.ctx.loader.entries()].filter((entry: { id: string }) => entry.id.includes('session-controller'))
+    .map((entry: { id: string }) => entry.id).sort(), 'ordinary Session controllers remain exact').toEqual(sessionControllersBefore)
+  expect(scaffold.ctx.get('agentTeam'), 'the Host row is gone after unload').toBeUndefined()
+  expect(await teamRows(), 'Team rows disappear after unload').toEqual([])
+  expect(lateMissing, `durable files disappeared in the late window: ${lateMissing.join(', ')}`).toEqual([])
+  expect(lateAdded, `durable files appeared in the late window: ${lateAdded.join(', ')}`).toEqual([])
+  for (const before of storesAfterSettle) {
+    const after = storesAfterLate.find(row => row.file === before.file)
+    expect(after?.size, `late write into ${before.store}/${before.file.slice(before.file.lastIndexOf('/') + 1)} after the unload settled`)
+      .toBe(before.size)
+  }
+}, 300_000)
 
 it('unloads the bundle around a held stored read, with the legacy chain stopped after it returns', async () => {
   await installLocalBundle()
