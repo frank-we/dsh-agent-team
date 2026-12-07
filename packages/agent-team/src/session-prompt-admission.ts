@@ -211,7 +211,11 @@ export class SessionPromptAdmissionAdapter {
       start,
     })
     if (outcome.kind === 'refused') this.refuseBudget(outcome, target, budget)
-    return started
+    if (outcome.kind !== 'started' || outcome.reservation === undefined) return started
+    // The real `prompt` is async and rejects after the slot was taken; a rejected
+    // admission hands it back, a fulfilled one keeps it for the turn lifecycle.
+    const reservation = outcome.reservation
+    return releaseWhenRejected(started, () => admission.release(reservation))
   }
 
   private assertAdmitting(): void {
@@ -263,6 +267,16 @@ function sessionIdOf(request: unknown): SessionId | undefined {
   if (request === null || typeof request !== 'object') return undefined
   const sessionId = (request as { sessionId?: unknown }).sessionId
   return typeof sessionId === 'string' ? sessionId as SessionId : undefined
+}
+
+/** Hand back a slot whose original admission rejected asynchronously; a fulfilled value keeps it. */
+function releaseWhenRejected(started: unknown, release: () => void): unknown {
+  if (started === null || (typeof started !== 'object' && typeof started !== 'function')) return started
+  if (typeof (started as { readonly then?: unknown }).then !== 'function') return started
+  return Promise.resolve(started).catch((error: unknown) => {
+    release()
+    throw error
+  })
 }
 
 function steersRunningTurn(request: unknown, status: 'idle' | 'running'): boolean {
