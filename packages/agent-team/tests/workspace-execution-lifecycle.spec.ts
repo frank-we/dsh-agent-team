@@ -6,7 +6,7 @@
  * slice. What these cells measure is the shape the Host now has: a per-address stop and return, with
  * the Member-level convergence left untouched.
  */
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { AgentHandle } from '@deepseek-ai/dsh-agent'
@@ -159,6 +159,137 @@ it('refuses an expectation the address no longer holds', async () => {
   expect(String(refusal), 'a stale generation is refused by name').toContain('than the one this request expects')
   expect(w.ledger.executionBindingOf(w.memberId, w.betaKey.workspaceId)!.state, 'and nothing was stopped').toBe('active')
   expect(w.owners.lookup(w.betaKey)?.handle, 'nor disposed').toBe(w.betaHandle)
+})
+
+const globalSuspendOperations = (w: World): readonly Record<string, unknown>[] => [...w.harness.storageDomain.get('agent_team')!.table('operations').entries()]
+  .map(([, operation]) => operation as Record<string, unknown>)
+
+const assertRealDualAddress = (w: World, label: string): void => {
+  const bindings = [w.originKey, w.betaKey].map(key => w.ledger.executionBindingOf(key.memberId, key.workspaceId))
+  expect({
+    ownerCount: w.owners.entries(w.memberId).length,
+    originOwner: w.owners.lookup(w.originKey)?.handle === w.originHandle,
+    betaOwner: w.owners.lookup(w.betaKey)?.handle === w.betaHandle,
+    originBinding: bindings[0]?.state,
+    betaBinding: bindings[1]?.state,
+    betaSession: bindings[1]?.currentSessionId,
+  }, `${label}: real A/B Binding and exact owner pre-state`).toEqual({
+    ownerCount: 2,
+    originOwner: true,
+    betaOwner: true,
+    originBinding: 'active',
+    betaBinding: 'active',
+    betaSession: BETA_SESSION,
+  })
+}
+
+it('records the global suspension receipt and durable Member state together', async () => {
+  const w = await world('global-suspend-receipt')
+  assertRealDualAddress(w, 'global-suspend-receipt')
+  const request = requestId('global-suspend-receipt-member-suspend')
+
+  const result = await w.team.suspendMember({ requestId: request, memberId: w.memberId })
+  const operation = globalSuspendOperations(w).find(candidate => candidate.operationId === result.receipt.operationId)
+  const data = operation?.data as Record<string, unknown> | undefined
+  const member = data?.member as Record<string, unknown> | undefined
+  const observed = {
+    receiptPresent: result.receipt.operationId !== undefined,
+    receiptMatchesOperation: operation?.operationId === result.receipt.operationId,
+    sequenceMatchesReceipt: operation?.sequence === result.receipt.sequence,
+    requestId: String(result.receipt.requestId),
+    operationKind: operation?.kind ?? 'missing',
+    operationMemberId: member?.memberId ?? 'missing',
+    committedMemberState: w.ledger.getMember(w.memberId)?.state ?? 'missing',
+  }
+
+  expect(observed, 'the receipt, durable operation and cold Member read agree').toEqual({
+    receiptPresent: true,
+    receiptMatchesOperation: true,
+    sequenceMatchesReceipt: true,
+    requestId: String(request),
+    operationKind: 'team/member-suspended',
+    operationMemberId: w.memberId,
+    committedMemberState: 'suspended',
+  })
+})
+
+it('disposes both real address owners and releases both exact Agents', async () => {
+  const w = await world('global-suspend-owners')
+  assertRealDualAddress(w, 'global-suspend-owners')
+  const disposeA = vi.spyOn(w.originHandle, 'dispose')
+  const disposeB = vi.spyOn(w.betaHandle, 'dispose')
+  const before = {
+    origin: w.owners.lookup(w.originKey)?.handle === w.originHandle,
+    beta: w.owners.lookup(w.betaKey)?.handle === w.betaHandle,
+    originForAgent: w.owners.forAgent(w.originHandle.agent) !== undefined,
+    betaForAgent: w.owners.forAgent(w.betaHandle.agent) !== undefined,
+    sessionsDistinct: w.originHandle.agent.session.id !== w.betaHandle.agent.session.id,
+  }
+  expect(before, 'both exact addresses hold distinct real Agent Sessions before the operation').toEqual({
+    origin: true, beta: true, originForAgent: true, betaForAgent: true, sessionsDistinct: true,
+  })
+
+  await w.team.suspendMember({ requestId: requestId('global-suspend-owners-member-suspend'), memberId: w.memberId })
+
+  const observed = {
+    entries: w.owners.entries(w.memberId).map(entry => `${entry.key.workspaceId}:${entry.handle.agent.session.id}`),
+    originLookup: w.owners.lookup(w.originKey)?.handle === w.originHandle,
+    betaLookup: w.owners.lookup(w.betaKey)?.handle === w.betaHandle,
+    originForAgent: w.owners.forAgent(w.originHandle.agent) !== undefined,
+    betaForAgent: w.owners.forAgent(w.betaHandle.agent) !== undefined,
+    originDisposed: disposeA.mock.calls.length,
+    betaDisposed: disposeB.mock.calls.length,
+    originRegistry: w.harness.ctx.agents.get(w.originHandle.agent.session.id) !== undefined,
+    betaRegistry: w.harness.ctx.agents.get(w.betaHandle.agent.session.id) !== undefined,
+  }
+  expect(observed, 'both exact owner entries and their captured Agents are gone after the operation').toEqual({
+    entries: [], originLookup: false, betaLookup: false,
+    originForAgent: false, betaForAgent: false,
+    originDisposed: 1, betaDisposed: 1, originRegistry: false, betaRegistry: false,
+  })
+})
+
+it('preserves every A/B Binding field through global suspension', async () => {
+  const w = await world('global-suspend-bindings')
+  assertRealDualAddress(w, 'global-suspend-bindings')
+  const before = [w.originKey, w.betaKey].map(key => w.ledger.executionBindingOf(key.memberId, key.workspaceId))
+  expect(before.map(binding => binding !== undefined), 'both real address Bindings are present before the operation').toEqual([true, true])
+
+  await w.team.suspendMember({ requestId: requestId('global-suspend-bindings-member-suspend'), memberId: w.memberId })
+
+  const after = [w.originKey, w.betaKey].map(key => w.ledger.executionBindingOf(key.memberId, key.workspaceId))
+  const flatten = (binding: NonNullable<(typeof after)[number]>) => ({
+    memberId: String(binding.memberId), workspaceId: String(binding.workspaceId),
+    currentSessionId: String(binding.currentSessionId), generation: binding.generation, state: binding.state,
+  })
+  const observed = after.map(binding => binding === undefined ? 'missing' : flatten(binding))
+  const expected = before.map(binding => binding === undefined ? 'missing' : flatten(binding))
+
+  expect(observed, 'both address records keep every identity and state field').toEqual(expected)
+})
+
+it('projects the globally suspended Member as unavailable in both real Workspaces', async () => {
+  const w = await world('global-suspend-projection')
+  assertRealDualAddress(w, 'global-suspend-projection')
+  const before = [w.originKey, w.betaKey].map(key => w.team.membersForClient({ workspaceId: key.workspaceId })
+    .find(entry => entry.member.memberId === w.memberId)?.execution)
+  expect(before.map(execution => execution?.availability), 'both address projections are active before the operation')
+    .toEqual(['active', 'active'])
+
+  await w.team.suspendMember({ requestId: requestId('global-suspend-projection-member-suspend'), memberId: w.memberId })
+
+  const observed = [w.originKey, w.betaKey].map(key => {
+    const execution = w.team.membersForClient({ workspaceId: key.workspaceId })
+      .find(entry => entry.member.memberId === w.memberId)?.execution
+    return {
+      availability: execution?.availability ?? 'missing',
+      presence: execution?.presence ?? 'missing',
+    }
+  })
+  expect(observed, 'each real Workspace reads suspended and unavailable').toEqual([
+    { availability: 'suspended', presence: 'unavailable' },
+    { availability: 'suspended', presence: 'unavailable' },
+  ])
 })
 
 it('leaves every address Binding untouched when the Member is globally withdrawn', async () => {
