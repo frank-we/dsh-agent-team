@@ -471,6 +471,11 @@ describe('the pending-notice race over a scripted inbox', () => {
     const second = await ctx.agentTeam.reply({ requestId: requestId('second'), workspaceId, threadRef: started.thread.threadRef,
       body: `@builder SECOND-FACT`, baseRevision: started.thread.revision })
     if (second.kind !== 'committed') throw new Error('second mention failed')
+    // #40: a claim only exists inside a running turn (Harness `preStep`), and that
+    // turn always lands `turn/end` — the real end the deferred lane waits for.
+    ctx.emit('session/event', seam.agent.session, { type: 'turn/end', seq: 1, time: 0,
+      data: { turn: 0, reason: { kind: 'completed' } } } as never)
+    await waitFor(() => seam.calls.length >= 2 ? true : undefined)
     expect(seam.calls).toHaveLength(2)
     expect(JSON.stringify(seam.calls[1])).toContain('FIRST-FACT')
     expect(JSON.stringify(seam.calls[1])).toContain('SECOND-FACT')

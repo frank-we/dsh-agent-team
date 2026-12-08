@@ -97,7 +97,7 @@ import {
   type RouteMigrationEngine,
 } from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
-import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, renderedBodyKey, bodyDigestOf, EMPTY_BODY_KEYS, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding, type VisibleTeamSurfaceEntry } from './surface-visibility.ts'
+import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, renderedBodyKey, bodyDigestOf, renderedBodyIdentitiesOf, EMPTY_BODY_KEYS, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding, type VisibleTeamSurfaceEntry } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
 import { OrdinaryScheduler, type OrdinaryReleaseVia } from './ordinary-schedule.ts'
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
@@ -401,6 +401,7 @@ type NotificationCause =
   // A failure-recovery reissue: the Member failed, now runs again, and its durable Inbox rederives as it enters recovery — so it re-arms the stopped retry and passes the stop gate. The operator recovery's continuation is bounded to one notice exactly like one, but never bypasses a stop the same recovery just proved, so a failed flush costs no new hint.
   | { readonly kind: 'running'; readonly recoveryReissue?: true; readonly operatorRecovery?: true }
   | { readonly kind: 'release'; readonly via: OrdinaryReleaseVia }
+  | { readonly kind: 'deferred'; readonly via: 'admission' | 'turn-end' }
 
 /**
  * The commit kinds that are the reader's own read of already-presented facts.
@@ -634,7 +635,9 @@ export default class AgentTeam extends TypertRemoteService {
    * admitted by a `user/message`. Cleared at every turn end; a turn that ends
    * without completing reports the claimed-never-admitted window once.
    */
-  private readonly claimedTeamNotices = new Map<SessionId, string[]>()
+  private readonly claimedTeamNotices = new Map<SessionId, Array<{ readonly id: string; readonly lane?: NotificationLane; readonly pairs: ReadonlySet<string> }>>()
+  /** One deferred lane per (execution address, lane) while its earlier same-lane notice is claimed in flight. */
+  private readonly deferredLaneDeliveries = new Map<string, { readonly sessionId: SessionId; readonly lane: NotificationLane; readonly noticeId: string }>()
   /**
    * Every recovery verification the Host has started, until it settles. The
    * set is the ownership registry the shutdown drain awaits: a newer
@@ -1135,7 +1138,11 @@ export default class AgentTeam extends TypertRemoteService {
       // settles it, a blocked turn reports the claimed-never-admitted window.
       if (this.isTeamWake(message)) {
         const claimed = this.claimedTeamNotices.get(agent.id) ?? []
-        claimed.push(message.id)
+        const lane = noticeBindingOf(message)?.lane
+        const carried = (message.source as { teamFacts?: Record<string, unknown> }).teamFacts
+        const pairs = new Set<string>((carried === undefined ? [] : renderedBodyIdentitiesOf(carried) ?? [])
+          .map(body => renderedBodyKey(body.messageRef, body.bodyDigest)))
+        claimed.push(lane === undefined ? { id: message.id, pairs } : { id: message.id, lane, pairs })
         this.claimedTeamNotices.set(agent.id, claimed)
       }
     })
@@ -1173,10 +1180,12 @@ export default class AgentTeam extends TypertRemoteService {
       if (event.type === 'user/message') {
         const claimed = this.claimedTeamNotices.get(session.id)
         const id = (event.data as { id?: unknown }).id
+        let admittedLane: NotificationLane | undefined
         if (claimed !== undefined && typeof id === 'string') {
-          const index = claimed.indexOf(id)
-          if (index >= 0) claimed.splice(index, 1)
+          const index = claimed.findIndex(entry => entry.id === id)
+          if (index >= 0) admittedLane = claimed.splice(index, 1)[0]?.lane
         }
+        if (admittedLane !== undefined) this.releaseDeferredLane(session.id, admittedLane, 'admission')
         return
       }
       if (event.type !== 'turn/end') return
@@ -1189,8 +1198,9 @@ export default class AgentTeam extends TypertRemoteService {
         // precise stage is named once per turn, never silently dropped.
         const claimed = this.claimedTeamNotices.get(session.id)
         this.claimedTeamNotices.delete(session.id)
+        this.releaseDeferredLane(session.id, undefined, 'turn-end')
         if (claimed !== undefined && claimed.length > 0 && event.data.reason.kind !== 'completed') {
-          this.ctx.logger.warn(`agent-team: ${claimed.length} claimed Team notice(s) (${claimed.join(', ')}) never reached request input: the turn ended '${event.data.reason.kind}' after the claim, so the notices are not admitted; the durable facts stay owed and unread, and the next rederivation presents them at most once per recovery`)
+          this.ctx.logger.warn(`agent-team: ${claimed.length} claimed Team notice(s) (${claimed.map(entry => entry.id).join(', ')}) never reached request input: the turn ended '${event.data.reason.kind}' after the claim, so the notices are not admitted; the durable facts stay owed and unread, and the next rederivation presents them at most once per recovery`)
         }
         if (event.data.reason.kind === 'completed') this.ordinaryScheduler.onCompletedTurn(entry.key)
         return
@@ -1240,6 +1250,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.memberAdmission.dispose()
         await this.drainRouteWriters()
         this.claimedTeamNotices.clear()
+        this.deferredLaneDeliveries.clear()
         await domain.close()
         await this.backend?.close()
       } catch (error) {
@@ -6022,6 +6033,9 @@ export default class AgentTeam extends TypertRemoteService {
     if (cause.kind === 'release') {
       return `ordinary release via ${cause.via}`
     }
+    if (cause.kind === 'deferred') {
+      return `deferred same-lane release via ${cause.via}`
+    }
     return 'running transition'
   }
 
@@ -6282,6 +6296,42 @@ export default class AgentTeam extends TypertRemoteService {
    * answered are no longer presented), and an ordinary delivery never touches a
    * pending timely one — the reader's summons keeps its place in the queue.
    */
+  private claimedSameLaneNotice(agent: Agent, lane: NotificationLane, pairs: ReadonlySet<string>): string | undefined {
+    if (pairs.size === 0) return undefined
+    return this.claimedTeamNotices.get(agent.id)
+      ?.find(entry => entry.lane === lane && [...entry.pairs].some(pair => pairs.has(pair)))?.id
+  }
+
+  private carriedPairs(key: WorkspaceExecutionKey, agent: Agent, material: LaneMaterial): ReadonlySet<string> {
+    const pairs = new Set<string>()
+    const surface = visibleTeamSurface(agent)
+    const presented = this.notifications.presentedBodies(key, agent)
+    for (const laneThread of material.threads) {
+      for (const fact of laneThread.facts) {
+        if (fact.fact.kind !== 'message') continue
+        const pair = renderedBodyKey(fact.fact.message.messageRef, bodyDigestOf(fact.fact.message.body))
+        if (presented.has(pair) || isFactOnSurface(surface, fact, laneThread.item.thread.threadRef)) continue
+        pairs.add(pair)
+      }
+    }
+    return pairs
+  }
+
+  private releaseDeferredLane(sessionId: SessionId, lane: NotificationLane | undefined, via: 'admission' | 'turn-end'): void {
+    let released = false
+    for (const [slot, deferred] of [...this.deferredLaneDeliveries]) {
+      if (deferred.sessionId !== sessionId || (lane !== undefined && deferred.lane !== lane)) continue
+      this.deferredLaneDeliveries.delete(slot)
+      released = true
+    }
+    if (!released) return
+    // Release fires inside the Session's own publish, so the replan waits for it.
+    const agent = [...this.executionOwners.entries()]
+      .find(entry => entry.handle.agent.session.id === sessionId)?.handle.agent
+    if (agent === undefined) return
+    queueMicrotask(() => { this.notifyMember(agent, { kind: 'deferred', via }) })
+  }
+
   private deliverLaneNotice(agent: Agent, member: AgentTeamAgentMember, cause: NotificationCause, lane: NotificationLane,
     material: LaneMaterial, plan: InboxDeliveryPlan, key: WorkspaceExecutionKey, sequenced = false): void {
     const owner = this.notificationOwnerFor(key, agent)
@@ -6289,6 +6339,12 @@ export default class AgentTeam extends TypertRemoteService {
     const scope = this.memberScope(member.memberId, agent.id)
     const causeText = this.notificationCauseText(cause)
     const facts = this.notificationIdentity(material.threads, material.main)
+    const inFlight = this.claimedSameLaneNotice(agent, lane, this.carriedPairs(key, agent, material))
+    if (inFlight !== undefined) {
+      this.deferredLaneDeliveries.set(`${key.memberId}\u0000${key.workspaceId}\u0000${lane}`,
+        { sessionId: agent.id, lane, noticeId: inFlight })
+      return
+    }
     const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
     if (lane === 'timely') {
       for (const message of pending) {

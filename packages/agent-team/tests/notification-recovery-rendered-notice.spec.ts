@@ -79,9 +79,10 @@ describe('#39 rendered-body identity on a real admitted notice', () => {
     adapter.enqueue(textResponse('Noted the Thread body.'))
     await waitFor(() => admitted(agent).length > 0 ? true : undefined)
     await waitForIdle(ctx, agent)
-    const first = admitted(agent).at(-1)!
-    expect(first.bodies.some(body => body.messageRef === threadMessageRef),
-      'the first notice did not bind the Thread body').toBe(true)
+    // #40 mutex: the Thread body rides exactly one notice — a later same-lane
+    // notice may be deferred, so the carrier is chosen by the pair, not by order.
+    const carriers = admitted(agent).filter(notice => notice.bodies.some(body => body.messageRef === threadMessageRef))
+    expect(carriers.length, 'exactly one notice binds the Thread body').toBe(1)
 
     // The ledger BEFORE the collapse: this is the authority that must not move.
     const ledgerBefore = JSON.stringify(ledger.notificationSnapshot(memberId, { workspaceId }))
