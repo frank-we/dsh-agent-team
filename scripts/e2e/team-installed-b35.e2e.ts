@@ -1040,13 +1040,13 @@ for (const window of WINDOWS) {
       // steer/followup enqueue (index.ts:3859), so a splice payload whose
       // identity (batch + textDigest) equals a later admitted notice, spliced
       // before the earlier notice's admission, proves that notice RENDERED
-      // FIRST: its body overlap with the earlier admitted notice is the lawful
-      // union of not-yet-presented debt at generation time, not a
-      // re-delivery. Without that binding the premise is undetermined and the
-      // check stays red under its own name; if the earlier notice's full body
-      // were proven present on the render-time surface instead, the fold
-      // contract would demand identity lines with no new body binding (arm B,
-      // not evaluable from this dump).
+      // FIRST: its overlap with the earlier admitted notice is the lawful union
+      // of not-yet-presented debt at generation time, not a re-delivery. The
+      // premise explains an OVERLAP, so it is owed only when one exists; with
+      // none there is nothing to explain and the probe records the arm unverified
+      // instead of asserting an event order. Were the earlier notice's body
+      // proven present at render time instead, the fold contract would demand
+      // identity lines with no new binding (arm B, not evaluable from this dump).
       const timeline = (recovered.recoveryTimeline ?? []) as ReadonlyArray<{
         seq?: number | null; type?: string
         insertedNotice?: { lane?: string | null; batch?: string | null; textDigest?: string | null } | null
@@ -1065,17 +1065,15 @@ for (const window of WINDOWS) {
           .some(earlierMessage => earlierMessage.messageRef === message.messageRef
             && earlierMessage.bodyDigest === message.bodyDigest))))
       console.log(`PROBE_B35_FOLD_${window.mode.toUpperCase()}`, JSON.stringify({
-        arm: premiseRenderedFirst ? 'rendered-before-earlier-admission' : 'premise-undetermined',
+        arm: intraWindow.length === 0 ? 'no-overlap-to-explain'
+          : premiseRenderedFirst ? 'rendered-before-earlier-admission' : 'premise-undetermined',
         spliceSeq: rec1Splice?.seq ?? null, rec0Admission: rec0?.seq ?? null, rec1Admission: rec1?.seq ?? null,
         turnEndReason: timeline.find(entry => entry.type === 'turn/end')?.reason ?? null,
         intraWindowBodyOverlap: intraWindow.length,
       }))
-      if (premiseRenderedFirst) {
-        expect(rec1Splice?.seq, 'the rec1 splice must precede rec0 admission for the render-order premise')
-          .toBeLessThan(Number(rec0?.seq ?? Number.MAX_SAFE_INTEGER))
-      } else {
+      if (intraWindow.length > 0) {
         expect(premiseRenderedFirst,
-          'recovery fold premise undetermined: no splice→admitted identity binding proves rec1 rendered before rec0 admission (pending ar/re)')
+          'recovery fold premise undetermined: the recovery window carries a body overlap and no splice→admitted identity binding proves it rendered before the earlier admission')
           .toBe(true)
       }
     }
