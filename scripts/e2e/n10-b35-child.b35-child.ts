@@ -81,12 +81,11 @@ const NOTIFICATION_TRUNCATION_MARKER = '[Message body truncated; use team_thread
 /** The shipped per-message notice body budget, in UTF-16 characters. */
 const NOTIFICATION_BODY_MAX_CHARACTERS = 8 * 1024
 /**
- * The three windows whose declared recovery outcome is the accurate safe stop
- * (dated 2026-11-12 replacement card §3): a static branch by window mode,
- * never selected from a measured result. Their producer barriers are
- * unchanged; only the recovery expectation is replaced.
+ * The two windows whose declared recovery outcome is the accurate safe stop,
+ * a static branch by mode. `append-unflushed` is NOT one (issue 166): its
+ * original medium proves zero effect, so its attempt closes as stopped.
  */
-const PAUSED_WINDOWS: ReadonlySet<string> = new Set(['append', 'append-cold', 'append-unflushed'])
+const PAUSED_WINDOWS: ReadonlySet<string> = new Set(['append', 'append-cold'])
 
 /**
  * Read the ledger's operation rows read-only and decode each operation raw.
@@ -967,8 +966,8 @@ async function main(): Promise<void> {
     stage('recovery-before-view')
     // (The I06 no-Agent refusal now fires before the composition gate above;
     // this block only runs with a live Member runtime.) The outcome is
-    // declared per window by PAUSED_WINDOWS (dated replacement card §3): the
-    // resumed windows wait for one fresh batch; the stopped windows wait for the accurate safe stop.
+    // declared per window by PAUSED_WINDOWS: the resumed windows wait for one
+    // fresh batch; the two stopped windows wait for the accurate safe stop.
     stage('recovery-before-fresh-fact')
     const before = noticeAdmissions()
     const adapterBefore = adapter.requests
@@ -1164,6 +1163,29 @@ async function main(): Promise<void> {
     report.admissionsBefore = before
     report.admissionsAfter = noticeAdmissions()
     report.freshBatches = noticeAdmissions() - before
+    if (mode === 'append-unflushed') {
+      const freshNotices = events().filter(event => event.type === 'user/message'
+        && JSON.stringify(event.data ?? {}).includes(TEAM_NOTICE_SUMMARY)).slice(before)
+      report.routeOperations = readLedgerOperations(world.ledger)
+      report.freshFact = {
+        threadRef: String((freshFact as { thread?: { threadRef?: unknown } }).thread?.threadRef ?? ''),
+        messageRef: String((freshFact as { message?: { messageRef?: unknown } }).message?.messageRef ?? ''),
+      }
+      report.freshNotices = freshNotices.map((notice, index) => {
+        const data = (notice.data ?? {}) as { source?: { teamFacts?: Record<string, unknown> } }
+        const teamFacts = data.source?.teamFacts ?? {}
+        const factRefs = Array.isArray(teamFacts.factRefs) ? (teamFacts.factRefs as ReadonlyArray<string>) : []
+
+        const bodies = Array.isArray(teamFacts.messages)
+          ? (teamFacts.messages as ReadonlyArray<{ messageRef?: string; bodyDigest?: string
+            start?: number; end?: number; total?: number }>).map(message => ({
+              messageRef: message.messageRef ?? '', bodyDigest: message.bodyDigest ?? '',
+              start: message.start ?? null, end: message.end ?? null, total: message.total ?? null }))
+          : []
+        return { index, seq: notice.seq ?? null, lane: teamFacts.lane ?? null, batch: teamFacts.batch ?? null,
+          factRefs, factRefCount: factRefs.length, bodies }
+      })
+    }
     // The recovery window's own activations, one binding each (re 5663: the
     // whole-Session admission count never substitutes for the per-window
     // bounded-hint rule). Debts that were never settled may lawfully come back
