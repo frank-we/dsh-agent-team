@@ -1,5 +1,5 @@
 /**
- * The B3.5 safe-stop oracle's ONE judge (R1–R6): the three stopped windows
+ * The B3.5 safe-stop oracle's ONE judge (R1–R6): the two stopped windows
  * declare `route-paused` statically and this module alone judges a report —
  * the parent adds no criterion, the child only collects. child/observer hand
  * over RAW ledger operations, decoded here ONCE; a pre-flattened substitute

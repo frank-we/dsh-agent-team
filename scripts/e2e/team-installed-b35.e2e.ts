@@ -23,9 +23,9 @@ import {
 // second judgment and re-derives no criterion.
 import { verifyTargetErrorEvidence, type TargetErrorReport, type TargetEvidenceInput, type TargetLiveIndex }
   from './__external-agent-team-n10-b35-error-capture.ts'
-// The safe-stop oracle's ONE judge (dated 2026-11-12 replacement card §3):
-// the three stopped windows' declared `route-paused` outcome is judged here
-// and nowhere else; the parent adds no second criterion.
+// The safe-stop oracle's ONE judge: the two stopped windows' declared
+// `route-paused` outcome is judged here and nowhere else; the parent adds no
+// second criterion.
 import { verifyRoutePausedOutcome } from './__external-agent-team-n10-b35-route-paused.ts'
 // N-4c (ar card message:90c078fd + corrections): the ONE suite-level release
 // latch — the parent's real afterEach and its per-test guard call this
@@ -439,11 +439,11 @@ interface WindowCase {
   /** Overrides the generic producer-admissions failure text when the window's honest count reads differently. */
   readonly expectProducerAdmissionsNote?: string
   /**
-   * The statically declared recovery outcome (dated 2026-11-12 replacement
-   * card §3): `resumed` for the four reachable windows, `route-paused` for
-   * the three safe-stop windows. Declared per window, never selected from a
-   * measured result; a report whose outcome differs fails even when the rest
-   * of its evidence would fit the other branch.
+   * The statically declared recovery outcome: `resumed` for the reachable
+   * windows, `route-paused` for the two safe-stop windows. Declared per
+   * window, never selected from a measured result; a report whose outcome
+   * differs fails even when the rest of its evidence would fit the other
+   * branch.
    */
   readonly expectOutcome: 'resumed' | 'route-paused'
   /** The window freezes the notice's own binding (omissions/factRefs) and crop state instead of a single target message. */
@@ -536,12 +536,11 @@ const WINDOWS: readonly WindowCase[] = [
     producerScript: text('never sent'), expectProducerAdmissions: 1,
     expectProducerAdmissionsNote: 'the intake user/message is live-only: the checkpoint flush failed on the disclosed read-only fault, admissions=1 live',
     expectProducerPhase: 'append-live-unpersisted',
-    expectOutcome: 'route-paused',
+    expectOutcome: 'resumed',
     expectRecoveryBefore: 0, expectFreshBatches: 2,
-    // Dated 2026-11-12 replacement card §3 (see the append window note): the
-    // write-refused window's safe stop preserves the prepared attempt while
-    // the original prefix keeps lacking the target body.
-    oracle: 'the write-refused window stops accurately: the prepared attempt survives without a settlement, the cold reconcile pauses it, and no new request or admission runs while the prefix still lacks the target body and the new fact stays committed and unread',
+    // Issue 166: the ORIGINAL medium proves zero effect, so the open attempt
+    // closes as `route-admission-stopped`.
+    oracle: 'the write-refused window stops as a zero-effect attempt: the prepared attempt closes as stopped without any request, the recovery resumes, and no duplicate of the settled debt is presented while the new fact yields its own batch',
     // The disclosed external fault (the session log turning read-only) makes
     // the request checkpoint's flush fail AFTER the pre-step flush persisted
     // the turn boundary: the readable original prefix stops before the intake.
@@ -892,11 +891,10 @@ for (const window of WINDOWS) {
     expect(recovered.sessions, 'the recovery used a different Session store').toBe(world.sessions)
     expect(recovered.ledger, 'the recovery used a different ledger').toBe(world.ledger)
     expect(recovered.agentTeamMounted, 'the Team Host did not mount on the recovery').toBe(true)
-    // Mode-specific oracle (ar 4341; dated 2026-11-12 replacement card §3):
-    // the outcome is the window's pre-declared one — `resumed` windows keep
-    // the settled-batch/no-duplicate counts, the three safe-stop windows are
-    // judged by the ONE shared route-paused verifier. Both counts are read
-    // from the original durable log.
+    // Mode-specific oracle (ar 4341): the outcome is the window's
+    // pre-declared one — `resumed` windows keep the settled-batch/no-duplicate
+    // counts, the two safe-stop windows are judged by the ONE shared
+    // route-paused verifier. Both counts are read from the original durable log.
     expect(recovered.outcome, `the recovery outcome for ${window.mode} is not the pre-declared one`)
       .toBe(window.expectOutcome)
     expect(recovered.admissionsBefore, `the original durable admissions for ${window.mode}`)
@@ -928,6 +926,75 @@ for (const window of WINDOWS) {
         : `the safe-stop report failed the shared route-paused verifier: ${verdict.reasons.join(' | ')}`).toBe(true)
     } else {
       expect(recovered.freshBatches, window.expectFreshBatchesNote ?? window.oracle).toBe(window.expectFreshBatches)
+    }
+    if (window.mode === 'append-unflushed') {
+      const recoveryOperations = (recovered.routeOperations ?? {}) as { ok?: unknown; rows?: unknown }
+      expect(recoveryOperations.ok, 'the recovery reported no readable ledger operations').toBe(true)
+      const rows = (recoveryOperations.rows ?? []) as ReadonlyArray<{
+        sequence?: number; kind?: string
+        data?: { attempt?: { attemptId?: unknown; sessionId?: unknown; memberId?: unknown } }
+      }>
+      const observerRows = ((observed.ledger as { operations?: { rows?: unknown } }).operations?.rows ?? []) as
+        ReadonlyArray<{ kind?: string; data?: { attempt?: { attemptId?: unknown } } }>
+      const kindOf = (row: { kind?: string }): string => String(row.kind ?? '')
+      const attemptOf = (row: { data?: { attempt?: { attemptId?: unknown } } }): string =>
+        String(row.data?.attempt?.attemptId ?? '')
+      const targetMessageId = String(targetIndex.id ?? '')
+      expect(targetMessageId, 'the producer froze no target message id').not.toBe('')
+      const preparedOriginal = observerRows.filter(row => kindOf(row) === 'team/route-admission-prepared'
+        && ((row.data as { pendingMessageIds?: unknown } | undefined)?.pendingMessageIds as readonly string[] | undefined ?? [])
+          .includes(targetMessageId))
+      expect(preparedOriginal.length, `the original medium prepared no attempt claiming the frozen target ${targetMessageId}`).toBe(1)
+      const stoppedAttempt = attemptOf(preparedOriginal[0]!)
+      const stoppedForTarget = rows.filter(row => kindOf(row) === 'team/route-admission-stopped'
+        && attemptOf(row) === stoppedAttempt)
+      expect(stoppedForTarget.length,
+        `the recovery wrote ${stoppedForTarget.length} stopped record(s) for the frozen target's own attempt ${stoppedAttempt}, expected exactly one`).toBe(1)
+      const contradictions = rows.filter(row => ['team/route-admission-paused',
+        'team/route-request-associated', 'team/route-migration-committed'].includes(kindOf(row))
+        && attemptOf(row) === stoppedAttempt)
+      expect(contradictions.map(kindOf),
+        `the stopped attempt also carries contradictory closing records: ${contradictions.map(kindOf).join(', ')}`).toEqual([])
+      const freshFactMessageRef = String((recovered.freshFact as { messageRef?: unknown } | undefined)?.messageRef ?? '')
+      expect(freshFactMessageRef, 'the recovery reported no fresh fact message identity').not.toBe('')
+      const freshNotices = (recovered.freshNotices ?? []) as ReadonlyArray<{
+        index?: number; seq?: number | null; factRefCount?: number; factRefs?: ReadonlyArray<string>
+      }>
+      expect(freshNotices.length, 'the recovery reported no per-notice identity chain').toBe(window.expectFreshBatches)
+      for (const notice of freshNotices) {
+        expect(notice.factRefCount, `notice ${String(notice.index)} rendered no admitted fact identity`).toBeGreaterThan(0)
+      }
+      const hasDebt = (notice: { factRefs?: ReadonlyArray<string> }): boolean =>
+        (notice.factRefs ?? []).includes(frozenDebtMessageRef)
+      const hasFact = (notice: { factRefs?: ReadonlyArray<string> }): boolean =>
+        (notice.factRefs ?? []).includes(freshFactMessageRef)
+      const debtOnly = freshNotices.filter(notice => hasDebt(notice) && !hasFact(notice))
+      const withDebt = freshNotices.filter(hasDebt)
+      const withFact = freshNotices.filter(hasFact)
+      console.log(`PROBE_B35_STOPPED_ORACLE_${window.mode.toUpperCase()}`, JSON.stringify({
+        targetMessageId, stoppedAttempt, stoppedForTarget: stoppedForTarget.length,
+        freshFactMessageRef, frozenDebtMessageRef,
+        notices: freshNotices.map(notice => ({ index: notice.index, seq: notice.seq,
+          refs: notice.factRefs, bodies: (notice as { bodies?: unknown }).bodies })),
+      }))
+      // ar ruling: factRef overlap is a lawful identity line; only a repeated
+      // rendered body is a duplicate, and a missing binding is unverified.
+      expect(withFact.length, `the new fact ${freshFactMessageRef} is rendered by ${withFact.length} of ${freshNotices.length} fresh notice(s), expected exactly one`).toBe(1)
+      expect(debtOnly.length, `no fresh notice binds the frozen original debt ${frozenDebtMessageRef} on its own`).toBe(1)
+      expect(withDebt.length, `no fresh notice binds the frozen original debt ${frozenDebtMessageRef} at all`).toBeGreaterThan(0)
+      type BodyBinding = { messageRef?: string; bodyDigest?: string }
+      const bodiesOf = (notice: unknown): ReadonlyArray<BodyBinding> =>
+        ((notice as { bodies?: ReadonlyArray<BodyBinding> }).bodies ?? [])
+      expect(freshNotices.every(notice => bodiesOf(notice).every(body => body.bodyDigest !== undefined && body.bodyDigest !== '')),
+        'a fresh notice carries a rendered body without its bodyDigest: the duplicate contract cannot be judged').toBe(true)
+      const debtAnchor = debtOnly[0]
+      expect(debtAnchor, 'no debt-only notice exists to anchor the original rendered body').toBeDefined()
+      const debtPairs = new Set(bodiesOf(debtAnchor).map(body => `${String(body.messageRef)}|${String(body.bodyDigest)}`))
+      expect(debtPairs.size, 'the debt notice recorded no rendered body pair').toBeGreaterThan(0)
+      const repeated = freshNotices.filter(notice => notice !== debtAnchor)
+        .flatMap(notice => bodiesOf(notice).filter(body => debtPairs.has(`${String(body.messageRef)}|${String(body.bodyDigest)}`)))
+      expect(repeated.map(body => `${String(body.messageRef)}|${String(body.bodyDigest)}`),
+        `a later fresh notice re-delivered a body the debt notice had already presented: ${repeated.map(body => String(body.messageRef)).join(', ')}`).toEqual([])
     }
     // Recovery-side identity chain (re 5682/5686): the count alone never
     // decides — each fresh batch is bound to its cause, and the
