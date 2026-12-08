@@ -209,11 +209,9 @@ describe('Agent Team shipping contract', () => {
     // Skills are per-Member (Host-mounted private-directory provider), so the
     // shared filesystem row is deliberately absent from the preset.
     expect(preset).not.toContain('@deepseek-ai/dsh-skill-filesystem')
-    // Members plan through the ledger, so the session-local todo tool is
-    // deliberately absent. The web bundle disables that row on the host plane,
-    // which makes this preset's list the whole surface: removing the row really
-    // removes the tool, and re-adding it should be a reviewed decision.
-    expect(preset).not.toContain('@deepseek-ai/dsh-tool-todo')
+    // `tool-todo` is a preset row now: the tool is part of the declared default
+    // set, so this preset's list is what grants it (no Host-published pool row).
+    expect(preset).toContain('@deepseek-ai/dsh-tool-todo')
     const bundleManifest = JSON.parse(manifestText) as {
       engines: { dsh?: string }
       peerDependencies: Record<string, string>

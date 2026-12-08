@@ -174,12 +174,15 @@
             - id: tool-skill
               name: '@deepseek-ai/dsh-tool-skill'
 
-            # No `tool-todo` row: Team Members plan through the ledger (Tasks,
-            # Claims, Thread updates) rather than a session-local todo list, so
-            # the tool is deliberately absent from this surface. The web bundle
-            # disables every model-facing tool row on the host plane, so this
-            # preset's plugin list is the whole surface — the absence is real,
-            # not shadowed by a host-plane default.
+            # `tool-todo` is a preset row, not a Host-published pool row: the tool
+            # is part of the declared default set, so a new Member may use it
+            # without choosing, and the catalog names exactly one identity for it
+            # (baseline{presetId, pluginEntryId}), never a second pool identity.
+            - id: tool-todo
+              name: '@deepseek-ai/dsh-tool-todo'
+              config:
+                allowParallelInProgress: false
+
             - id: member-context
               name: '@contexera/dsh-agent-team/member-context'
 

@@ -18,7 +18,7 @@ afterEach(async () => { for (const harness of boots.splice(0).reverse()) await h
 async function bootOwner(options: { readonly fork: boolean; readonly label: string }) {
   const adapter = new ScriptedAdapter()
   for (let index = 0; index < 6; index++) adapter.enqueue(textResponse('done'))
-  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite', { productionToolRows: true })
   boots.push(harness)
   const team = harness.ctx.agentTeam
   const owner = await installOwnerToolGateway(harness.ctx)
@@ -171,6 +171,13 @@ describe('Member tool execution owner', () => {
   it('ends the job when no legal execution owner remains, and a fresh schedule applies it', async () => {
     const { adapter, team, owner, memberId, ledger, agent, optionalTools, harness } = await bootOwner({ fork: false, label: 'owner-absent' })
     const requests = adapter.requests.length
+    // Clear first: a birth mints the declared defaults, so only a cleared selection
+    // makes the later save install a tool this Agent does not already carry.
+    const born = await owner.read(memberId)
+    expect((await owner.submit({ requestId: requestId('owner-absent-clear'), memberId,
+      expectedSelectionVersion: born.saved.version, intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
+    await vi.waitFor(async () => expect((await owner.read(memberId)).application.kind).toBe('applied'))
+    expect(agent.ctx.tools.get('todo_write', agent), 'the clear left this Agent without it').toBeUndefined()
     const read = await owner.read(memberId)
     const todo = selectable(read, 'todo_write')
     // The handle stays alive while the Binding moves to another Session: intent
@@ -191,7 +198,7 @@ describe('Member tool execution owner', () => {
       const after = await owner.read(memberId)
       expect(after.saved.grants.map(grant => grant.name)).toEqual(['todo_write'])
       expect(after.application.kind).not.toBe('applied')
-      expect(mountOf(optionalTools, agent), 'nothing of this Agent is mounted').toBeUndefined()
+      expect(agent.ctx.tools.get('todo_write', agent), 'the saved tool reached no scope of this Agent').toBeUndefined()
       expect(adapter.requests.length).toBe(requests)
       // A later legitimate schedule — the same Session that Binding names — applies it.
       await team.suspendMember({ requestId: requestId('owner-absent-suspend'), memberId })
@@ -340,13 +347,17 @@ describe('Member tool execution owner', () => {
     }
   })
 
-  it('keeps an unselected Member without the tool, its schema or its call', async () => {
+  it('keeps an unselected Member without a non-default tool, its schema or its call', async () => {
     const { owner, memberId, agent, team } = await bootOwner({ fork: true, label: 'owner-unselected' })
     const read = await owner.read(memberId)
-    expect(read.saved.grants).toEqual([])
-    expect(agent.ctx.tools.schemas(agent).some(schema => schema.name === 'todo_write')).toBe(false)
-    const call = await agent.ctx.tools.execute({ callId: ToolCallId('owner-unselected-call'), name: 'todo_write',
-      arguments: { todos: [] }, agent, signal: new AbortController().signal })
+    // Teeth: the row is in the catalog, so the absence below is a selection fact, not a missing row.
+    selectable(read, 'optional_probe')
+    const saved = read.saved.grants.map(grant => grant.name)
+    expect(saved, 'a birth mints the declared defaults').not.toEqual([])
+    expect(saved).not.toContain('optional_probe')
+    expect(agent.ctx.tools.schemas(agent).some(schema => schema.name === 'optional_probe')).toBe(false)
+    const call = await agent.ctx.tools.execute({ callId: ToolCallId('owner-unselected-call'), name: 'optional_probe',
+      arguments: {}, agent, signal: new AbortController().signal })
     expect(call.isError).toBe(true)
     // The fixed Team policy rows remain untouched by any of this.
     for (const name of ['working_directory']) expect(team['optionalToolConflicts'](memberId).has(name)).toBe(true)

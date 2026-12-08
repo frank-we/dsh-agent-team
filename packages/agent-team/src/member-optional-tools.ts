@@ -103,7 +103,17 @@ interface CatalogSnapshotRecord extends AgentTeamToolCatalogSnapshot {
   /** The producer facts this read accepted, in token order; restore answers from exactly these. */
   readonly baseline: readonly BaselineFact[]
 }
+function isDefaultFactOf(fact: CandidateFact, defaults: ReadonlySet<string> | undefined): boolean {
+  if (fact.blocked !== undefined || fact.identity.kind !== 'baseline') return false
+  return defaults === undefined || defaults.has(fact.name)
+}
+
 const addressOf = (key: WorkspaceExecutionKey): string => `${key.memberId}\u0000${key.workspaceId}`
+
+export const DECLARED_DEFAULT_TOOLS: readonly string[] = [
+  'read', 'write', 'edit', 'glob', 'grep',
+  'todo_write',
+]
 
 export interface MemberToolExecutionOwner {
   readonly key: WorkspaceExecutionKey
@@ -131,6 +141,7 @@ export interface MemberOptionalToolsDeps {
   readonly executionOwner: (key: WorkspaceExecutionKey) => MemberToolExecutionOwner | undefined
   readonly accepting: () => boolean
   readonly forbidden: (id: AgentTeamMemberId) => ReadonlySet<string>
+  readonly declaredDefaults?: (member: AgentTeamAgentMember) => ReadonlySet<string> | undefined
   readonly changed: (id: AgentTeamMemberId) => void
   /** The Host-owned source pool; `undefined` keeps the assembler on the global registry only. */
   readonly pool?: () => ToolSourcePool | undefined
@@ -437,9 +448,12 @@ export class MemberOptionalTools {
     // `options` read's name-keyed slots are not candidate keys and stay.
     for (const key of [...rows.keys()]) if (isCandidateKey(key) && !liveRefs.has(key)) rows.delete(key)
     // Restore answers with exactly the baseline facts this read could offer.
+    const declaredDefaults = this.deps.declaredDefaults?.(member)
     const baselineAccepted: BaselineFact[] = candidates
       .filter((fact): fact is CandidateFact & { blocked?: undefined } => fact.blocked === undefined)
-      .flatMap(fact => fact.baselineFact === undefined ? [] : [{ ...fact.baselineFact, token: fact.token, definition: fact.definition }])
+      .flatMap(fact => fact.baselineFact === undefined
+        || (declaredDefaults !== undefined && !declaredDefaults.has(fact.name))
+        ? [] : [{ ...fact.baselineFact, token: fact.token, definition: fact.definition }])
     const saved = member.toolSelection ?? { version: 0 as AgentTeamToolSelectionVersion, grants: [] }
     const linked = new Map<CandidateFact, AgentTeamToolGrantRef>()
     const unavailable: AgentTeamSavedUnavailableToolOption[] = []
@@ -480,7 +494,7 @@ export class MemberOptionalTools {
       const ref = linked.get(fact)
       options.push({ kind: 'selectable', name: fact.name, description: fact.definition.description, sourceIdentity: fact.identity,
         candidateRef: fact.candidateRef, token: fact.token,
-        baselineDefault: fact.identity.kind === 'baseline',
+        baselineDefault: isDefaultFactOf(fact, declaredDefaults),
         ...(ref === undefined ? {} : { savedGrantRef: ref }) })
     }
     options.push(...unavailable, ...legacy, ...corrupt)
@@ -518,11 +532,8 @@ export class MemberOptionalTools {
       tokens.set(fact.token, { grantRef: `tool-grant:${randomUUID()}` as AgentTeamToolGrantRef, name: fact.name,
         declarationDigest: fact.digest, sourceIdentity: fact.identity })
     }
-    const baselineTokens: AgentTeamToolSelectionToken[] = []
-    for (const fact of candidates) {
-      if (fact.blocked !== undefined || fact.identity.kind !== 'baseline') continue
-      baselineTokens.push(fact.token)
-    }
+    const baselineTokens: AgentTeamToolSelectionToken[] = candidates.flatMap(fact =>
+      isDefaultFactOf(fact, declaredDefaults) && fact.blocked === undefined ? [fact.token] : [])
     const record: CatalogSnapshotRecord = { memberId: member.memberId, revision, tokens, baselineTokens,
       contract: { catalogRevision: revision, saved, effective, application, options },
       minted: new Set([...tokens.keys(), ...baselineTokens]), baseline: baselineAccepted }
@@ -559,7 +570,9 @@ export class MemberOptionalTools {
       // snapshot's facts never answer — the exact object, its digest and the
       // producer's complete set must still hold right now, or nothing writes.
       const current = new Map(producer.map(grant => [grant.grantRef, grant]))
-      if (producer.length !== snapshot.baseline.length
+      const defaults = this.deps.declaredDefaults?.(prior)
+      const expected = producer.filter(grant => defaults === undefined || defaults.has(grant.name))
+      if (expected.length !== snapshot.baseline.length
         || snapshot.baseline.some(fact => {
           const now = current.get(fact.grantRef)
           return now === undefined || now.name !== fact.name || now.declarationDigest !== fact.declarationDigest

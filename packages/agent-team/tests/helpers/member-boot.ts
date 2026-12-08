@@ -36,6 +36,8 @@ import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import FsLocal from '@deepseek-ai/dsh-fs-local'
+import SubprocessLocal from '@deepseek-ai/dsh-subprocess-local'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../../src/index.ts'
@@ -240,6 +242,8 @@ export async function bootMemberHarness(
     readonly ordinaryDelivery?: { readonly windowMs: number; readonly cooldownMs: number }
     /** Host default route a `null` target inherits; the harness default stays `mock/mock`. */
     readonly hostDefaultSelection?: { readonly provider: string; readonly model: string }
+    /** Mirror `cordis.patch.yml`'s tool rows (fs/fs-search) so a catalog read sees the shipped shape; off by default. */
+    readonly productionToolRows?: boolean
   },
 ): Promise<MemberBootResult> {
   const root = reopen?.root ?? await mkdtemp(join(tmpdir(), 'dsh-agent-team-member-'))
@@ -264,6 +268,15 @@ export async function bootMemberHarness(
     { id: 'member-context', name: '@contexera/dsh-agent-team/member-context' },
     { id: 'member-time-context', name: '@contexera/dsh-agent-team/member-time-context' },
     { id: 'team-tools', name: '@contexera/dsh-agent-team/tools' },
+    ...(options?.productionToolRows === true ? [
+      { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs' },
+      { id: 'tool-fs-search', name: '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } },
+      { id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: false } },
+      // No production row mounts bare in this fixture (bash/pwsh need shell+shellEnv,
+      // jobs needs attachController, skill needs skills, web needs web, fs needs fs),
+      // so the non-declared row is this repository's own behavioural fixture.
+      { id: 'extra-tool', name: pathToFileURL(join(import.meta.dirname, 'optional-row-fixture.mjs')).href },
+    ] as PresetDefinition['plugins'] : []),
     { id: 'compaction', name: 'cordis:group', group: true, isolate: { compaction: true }, config: [
       { id: 'compaction-stub', name: pathToFileURL(compactionStub).href },
     ] },
@@ -278,6 +291,12 @@ export async function bootMemberHarness(
   ctx.loader.builtins.include = Include
   ctx.loader.builtins.group = Group
   provideWorkingDirectoryFixture(ctx)
+  // The production fs rows declare `fs`/`subprocess` as host services; the opt-in
+  // fixture mounts the same local providers the web bundle does.
+  if (options?.productionToolRows === true) {
+    await ctx.plugin(FsLocal, { cwd: root })
+    await ctx.plugin(SubprocessLocal)
+  }
   await ctx.plugin(LlmRuntime)
   ctx.llm.registerAdapter(['mock'], adapter)
   await ctx.plugin(SessionStore)

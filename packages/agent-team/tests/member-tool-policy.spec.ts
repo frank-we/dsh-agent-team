@@ -267,7 +267,7 @@ describe('Agent Team member tool policy', () => {
       return undefined
     })
     testCleanups.push(() => { install() })
-    const member = await addMember(ctx, workspaceId, 't17-late')
+    const member = await addMember(ctx, workspaceId, 't17-late', { tools: { allow: ['ordinary_tool', 'spare_tool'] } })
     const agent = liveAgent(ctx, member)
     const call = { signal: new AbortController().signal, agent, name: 'foreign_late', arguments: {} }
     expect((await ctx.tools.execute({ ...call, callId: ToolCallId('t17-direct') })).isError).toBe(true)
@@ -328,6 +328,7 @@ describe('Agent Team member tool policy', () => {
     const added = await ctx.agentTeam.addMember({
       requestId: requestId('t21-residue'), workspaceId, handle: 't21-residue', description: 'Policy member',
       presetId: 'team-member', projectRefs: [],
+      capabilities: { tools: { allow: ['ordinary_tool'] } },
     })
     armed = false
     // The diagnostic names the injected dependency failure, not the allow-list
@@ -437,7 +438,7 @@ describe('Agent Team member tool policy', () => {
       await ctx.plugin(OfficialTeamService)
       await ctx.plugin(OfficialTeamTools)
     }
-    const member = await addMember(ctx, workspaceId, 't20-official')
+    const member = await addMember(ctx, workspaceId, 't20-official', { tools: { allow: ['ordinary_tool', 'spare_tool'] } })
     const agent = liveAgent(ctx, member)
     if (timing === 'after') {
       await ctx.plugin(OfficialTeamService)
@@ -479,8 +480,8 @@ describe('Agent Team member tool policy', () => {
   it('restricts each Member to its own allow-list without affecting siblings', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId } = shared
-    // Baseline: an unrestricted Member sees the nine Team tools and both fixtures.
-    const base = await addMember(ctx, workspaceId, 't1-baseline')
+    // Baseline: a Member that asked for both fixtures sees the nine Team tools and both.
+    const base = await addMember(ctx, workspaceId, 't1-baseline', { tools: { allow: ['ordinary_tool', 'spare_tool'] } })
     const baseAgent = liveAgent(ctx, base)
     expect(toolNames(ctx, baseAgent)).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool', 'spare_tool'].sort())
 
@@ -538,7 +539,7 @@ describe('Agent Team member tool policy', () => {
   it('restores the saved selection in-process, then requires a current token after cold Host restart', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId, teamFiber } = shared
-    const other = await addMember(ctx, workspaceId, 'u-cold-other')
+    const other = await addMember(ctx, workspaceId, 'u-cold-other', { tools: { allow: ['ordinary_tool', 'spare_tool'] } })
     const narrow = await addMember(ctx, workspaceId, 'u-cold', { tools: { allow: ['ordinary_tool'] } })
 
     // A suspended Member has no live surface: the stored intent survives and

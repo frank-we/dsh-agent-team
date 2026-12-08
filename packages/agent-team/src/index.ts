@@ -108,6 +108,7 @@ import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, AgentTeamProfileRevisionUn
 import { ProjectLatestThreads } from './project-latest-threads.ts'
 import type { AgentTeamLedgerResult } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
+import { DECLARED_DEFAULT_TOOLS } from './member-optional-tools.ts'
 import { classifyRecoverableError, failureDetail, RecoveryCoordinator, type RecoveryFact } from './recovery.ts'
 import { StoredSessionReadError, StoredSessionReader, sessionFailureOf, type StoredSessionInspection } from './stored-session-reader.ts'
 import { agentTeamDomainSpec } from './spec.ts'
@@ -394,6 +395,13 @@ interface ChangeWaiter {
  * Why one Inbox wake ran: the committed operation (with its request id), the lifecycle step rederiving the same durable facts,
  * or the bounded ordinary release an armed batch earned. A retry after a failed wake is a new attempt over the same facts, never a new request.
  */
+const REQUIRED_TOOL_NAMES: ReadonlySet<string> = new Set<string>([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
+const TEAM_MEMBER_PRESET_ID = 'team-member'
+const declaredDefaultsFor = (member: AgentTeamAgentMember): ReadonlySet<string> | undefined =>
+  member.presetId === TEAM_MEMBER_PRESET_ID
+    ? new Set<string>([...REQUIRED_TOOL_NAMES, ...DECLARED_DEFAULT_TOOLS])
+    : undefined
+
 type NotificationCause =
   | { readonly kind: 'commit'; readonly receipt: AgentTeamOperationReceipt; readonly operationKind: AgentTeamOperation['kind'] }
   | { readonly kind: 'transition'; readonly requestId: AgentTeamRequestId; readonly previousSessionId: SessionId }
@@ -577,7 +585,7 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly memberAdmission = new MemberConcurrencyAdmission()
   private readonly presetBaselines = new PresetBaselineFacts({
     ctx: this.ctx,
-    requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
+    requiredNames: REQUIRED_TOOL_NAMES,
   })
   private readonly memberRuntime: MemberRuntime = new MemberRuntime({
     ctx: this.ctx,
@@ -602,6 +610,7 @@ export default class AgentTeam extends TypertRemoteService {
     executionOwner: key => this.optionalToolExecutionOwner(key),
     accepting: () => this.accepting,
     forbidden: memberId => this.optionalToolConflicts(memberId),
+    declaredDefaults: declaredDefaultsFor,
     pool: () => this.toolSourcePool,
     baseline: member => this.currentBaselineFacts(member),
     changed: memberId => {
@@ -1385,11 +1394,11 @@ export default class AgentTeam extends TypertRemoteService {
   private optionalToolConflicts(memberId: AgentTeamMemberId): ReadonlySet<string> {
     const member = this.ledger?.getMember(memberId)
     if (member?.toolSelection?.authority === 'unified') {
-      return new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
+      return REQUIRED_TOOL_NAMES
     }
     const key = member === undefined ? undefined : { memberId, workspaceId: member.workspaceId }
     const baseline = key === undefined
-      ? new Set<string>([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code'])
+      ? REQUIRED_TOOL_NAMES
       : this.memberRuntime.baselineNames(key)
     return new Set([...baseline, ...this.optionalForbidden.get(memberId) ?? []])
   }
@@ -1476,7 +1485,7 @@ export default class AgentTeam extends TypertRemoteService {
       capabilities: member.capabilities,
       savedSelection: member.toolSelection,
       baseline: () => facts.facts,
-      requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
+      requiredNames: REQUIRED_TOOL_NAMES,
       expectedPresetId: member.presetId,
       legacyProofs: this.optionalTools.proofTable(member.memberId),
       globalDefinition: name => this.ctx.tools.get(name),
@@ -2041,11 +2050,11 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Resolve the creation-time baseline for one Member about to be created: the
-   * preset scope's own rows are the real old baseline, so the per-row facts
-   * carry each row's own Loader entry id and digest — verified through the
-   * same derivation the runtime's tool policy mounts. Any row that cannot
-   * prove its stable identity refuses the whole resolution (zero creation).
+   * Resolve the creation-time baseline for one Member about to be created: the per-row
+   * facts carry each row's own Loader entry id and digest, verified by the same
+   * derivation the runtime mounts. A birth has no history, so the `team-member` preset
+   * is born into its declared defaults — never the adoption path, which keeps a saved
+   * selection. Any row that cannot prove its stable identity refuses (zero creation).
    */
   private async resolveCreationBaseline(member: AgentTeamAgentMember): Promise<{
     readonly resolution: AgentTeamBaselineResolution
@@ -2056,11 +2065,15 @@ export default class AgentTeam extends TypertRemoteService {
     if (facts.outcome === 'refused') {
       return { resolution: { outcome: 'refused', reason: facts.reason }, facts }
     }
+    const declared = declaredDefaultsFor(member)
     const resolved = resolveAdoption({
       capabilities: member.capabilities,
       savedSelection: undefined,
-      baseline: () => facts.facts,
-      requiredNames: new Set([...AGENT_TEAM_TOOL_NAMES, 'working_directory', 'run_code']),
+      baseline: () => {
+        if (member.capabilities?.tools?.allow !== undefined) return facts.facts
+        return declared === undefined ? facts.facts : facts.facts.filter(fact => declared.has(fact.name))
+      },
+      requiredNames: REQUIRED_TOOL_NAMES,
       expectedPresetId: member.presetId,
       globalDefinition: name => this.ctx.tools.get(name),
       observer: observerFor(),

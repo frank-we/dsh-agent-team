@@ -34,7 +34,7 @@ Member 可携带持久能力意图（`capabilities.tools.allow`、`capabilities.
 
 新增工具由 owner Peer 明确授予，独立于基线 capabilities 存储。已保存的可选工具按 Member 的实际执行 owner（工作的 Agent＋它运行的 active origin Binding）生效，不看 durable 的兼容 Session 字段；捕获的 owner 若换代或消失，任务结束而不是接管后继。Host 目录、窄版本提交、准确定义执行包装、重新确认与应用状态见 [Host authority](../../docs/architecture/host-authority.zh.md#member-capabilities-与-skills)。保存不唤醒 Member，不改变普通 Session 或原插件。
 
-pre-unified Member 默认限制为使用 preset 工具与 `working_directory`，未配置 `tools.allow` 时也生效；旧 allow-list 只缩减 adoption 前的 baseline。创建与启动 adoption 会把每个 exact、可管理的 preset row 写入 unified selection。此后只有 unified grants 能授权可撤的 preset／optional rows，九个 Team tools 与 `working_directory` 仍属固定 policy；清除 grant 会在同一 Session 的 turn boundary 移除真实 wrapper。旧账范围外的名字产生 warning。后来插件添加的工具会从请求中滤除，调用也会被拒绝；同名替换会使请求组装失败。其他插件的提示仍然可见，不会因此阻止对话。检查与限制见 [Tools and preset](../../docs/architecture/tools-and-preset.zh.md)。后续 lifecycle 操作在编辑之后排队。激活失败只使该 Member 不可用。
+pre-unified Member 默认限制为使用 preset 工具与 `working_directory`，未配置 `tools.allow` 时也生效；旧 allow-list 只缩减 adoption 前的 baseline。创建会把 `team-member` preset 的可管理 rows 写入 unified selection，但只保留该 preset 的 declared defaults——创建请求显式给出 `capabilities.tools.allow` 时仍以它为准。启动 adoption 写入每个 exact、可管理的 preset row，因为它要保住已保存的选择，不能重新默认。此后只有 unified grants 能授权可撤的 preset／optional rows，九个 Team tools 与 `working_directory` 仍属固定 policy；清除 grant 会在同一 Session 的 turn boundary 移除真实 wrapper。旧账范围外的名字产生 warning。后来插件添加的工具会从请求中滤除，调用也会被拒绝；同名替换会使请求组装失败。其他插件的提示仍然可见，不会因此阻止对话。检查与限制见 [Tools and preset](../../docs/architecture/tools-and-preset.zh.md)。后续 lifecycle 操作在编辑之后排队。激活失败只使该 Member 不可用。
 
 Skills 是 Member 私有的：preset 不带共享 skill-filesystem row，Host 为每个 Member 注册一个 provider，只扫插件内置的只读 core skills（`packages/agent-team/core-skills/`——`member-skill-manager` meta skill，全部 skill 写作/安装/credentials 引导都在它里面）加该 Member 可写的私有 `skills/` 目录（排除默认 roots）。安装就是往自己目录写——目录形态 `skills/<name>/SKILL.md` + 可选 references/scripts，或平铺 `.md`——有意不提供上传 Remote。persona 只陈述私有空间物理事实，meta skill 的 description 负责"涉及 skill 管理工作时先读我"。`skills.allow` 通过已挂载 provider 上同一 turn 边界换装的 live selection swap 过滤 catalog；自装后的发现由 filesystem watcher 驱动。
 
@@ -56,7 +56,7 @@ M1 支持单个 Host writer。Ledger 永久保留，不提供 snapshot 或 compa
 
 Bundle 使用 Host 已有的 singleton provider，不重复挂载 `agents`、默认模型选择、`tools`、`fs`、`sandboxPolicy`、Session store/persistence、或 Workspace registry 的替代实现。私有 SQLite DomainFacility 不替换 Host 的全局 storage service，因此开关 bundle 不会重建无关的 storage consumers。Host services 只挂载一次，再挂载本 Service 及 invariant companion。Team Web Client 是唯一的 Human 控制面。
 
-Host 在自身 ledger 就绪的同一时点发布一条自己的 approved source row——内置 `todo_write`——早于它接受 tool-catalog 读取。该 row 是插件 Loader 输入，不是授权：新 Member 仍需显式选择，从未选择的 Member 既拿不到 schema 也调不动。generation 由 pool 维护为 current，因此一次失败仍保留先前一代，之后的目录读取会重试。
+`team-member` preset 自带内置 `todo_write` 作为 preset row：它随 preset 的 declared defaults 一起到达，不再经由 Host 发布的 source row——新 Member 出生即持有它，撤销时在 turn boundary 移除 wrapper。对任何 Host 发布的 row，generation 由 pool 维护为 current，因此一次失败仍保留先前一代，之后的目录读取会重试。
 
 Team-enabled preset 在自身 Agent scope 注册九个工具，并用 `markAgentTeamPreset()` 标记 `team_message` definition。Preset row 应在执行时读取 `ctx.agentTeam`，不能声明静态 inject：Host 在自身激活期间恢复 Member 时就会挂载成员 preset，声明依赖 `agentTeam` 的 row 无法激活，会让每次启动恢复失败。Scoped tool 重名会在 unpublished setup 阶段失败，只使对应 Member unavailable。Host service provider 重复则仍是 composition error，应删除重复行，不做叠加。
 

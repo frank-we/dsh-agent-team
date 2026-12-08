@@ -4,13 +4,13 @@
 
 显式的 `team-member` preset 是唯一的 Team Member composition。它含一整套 coding capability rows：shell、filesystem/search、web search 与 fetch。还有 background jobs、skill 加载工具、compaction。skill 发现本身不是 preset row。每个 Member 的 provider 由 Host 注册在自己的 agent scope 上（见 Host authority）。另有 Team collaboration guidance/tools、Harness Workspace instruction discovery，和有界的 private-memory reference context。普通 Sessions 留在这个 isolated roster 之外。它们拿不到 Team prompt sections、tools 或 Member memory。
 
-pre-unified Member 初始只获准使用 preset 工具与 `working_directory`；旧 `capabilities.tools.allow` 只缩减这份基线。创建与启动 adoption 会从 exact retained preset scope、已观察 Loader entry 与 declaration digest 解析可管理 preset rows，并写入 unified selection。
+pre-unified Member 初始只获准使用 preset 工具与 `working_directory`；旧 `capabilities.tools.allow` 只缩减这份基线。创建会从 exact retained preset scope、已观察 Loader entry 与 declaration digest 解析可管理 preset rows 并写入 unified selection，只保留 `team-member` preset 的 declared defaults——创建请求显式给出 `capabilities.tools.allow` 时仍以它为准。启动 adoption 写入每个 exact、可管理的 preset row，因为它要保住已保存的选择，不能重新默认。
 
 提交后，只有 unified grants 能授权可撤的 preset／optional rows。选择变更或清空会在 turn boundary 收敛真实 wrapper 面。九个 Team 工具与 `working_directory` 仍属固定 policy，旧 allow-list 不再构成平行权威。新增全局工具须由 Human 单独明确授权。
 
-Host 另发布一条自己的 approved source row：内置 `todo_write`，由 Team 自有 source pool 按显式 Loader row 组装，而不是来自 preset。它是插件输入，不是授权。
+`team-member` preset 自带内置 `todo_write` 作为自己的 preset row，因此它随 preset 的 declared defaults 一起到达：新 Member 出生即持有它，撤销该 grant 时在 turn boundary 移除 wrapper。
 
-新 Member 仍须显式选择；从未选择的 Member 既拿不到 schema 也调不动。`packages/agent-team/src/tool-source-rows.ts` 的 `TEAM_TOOL_SOURCE_ROWS` 是唯一清单。发布是 Host 一次初始化尝试，每次 tool-catalog read 都等它：冷启动只 prepare 一次，失败以该次 read 自己的错误显现，pool 仍把先前 generation 保持为 current。
+`packages/agent-team/src/tool-source-rows.ts` 的 `TEAM_TOOL_SOURCE_ROWS` 列出 Host 发布的 source rows，是唯一清单；当前为空，因为 pool 不再组装任何自有 row。发布仍是 Host 一次初始化尝试，每次 tool-catalog read 都等它：冷启动只 prepare 一次，失败以该次 read 自己的错误显现，对清单里列出的 row，pool 仍把先前 generation 保持为 current。
 
 新增授权复用当前已注册的 Host 全局定义，不加载或配置插件。Team 在 Agent 自有作用域安装包装，保留原工具元数据与执行管线；进入原 body 紧前核 exact Agent、Session、有效 grant 与原定义。定义被替换后须重新确认；授予不改变普通 Session 或其他 Member。
 

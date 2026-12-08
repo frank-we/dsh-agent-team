@@ -29,7 +29,7 @@ const operationCount = (harness: MemberBootResult): number =>
 async function boot() {
   const adapter = new ScriptedAdapter()
   for (let index = 0; index < 6; index++) adapter.enqueue(textResponse('source response'))
-  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+  const harness = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite', { productionToolRows: true })
   harnesses.push(harness)
   return { harness, adapter }
 }
@@ -42,60 +42,40 @@ async function addMember(harness: MemberBootResult, handle: string) {
 }
 
 describe('official tool source wiring', () => {
-  it('publishes the approved rows from production startup, and a Member calls the tool only after an explicit selection', async () => {
+  it('publishes no approved rows from production startup, and todo arrives as a preset baseline default', async () => {
     const { harness, adapter } = await boot()
-    // Production startup publishes the approved rows on its own: no Human read
-    // has happened yet, and the pool already has a current generation.
+    // Production startup still publishes a generation of its own, but the row set
+    // is empty now: `todo_write` is a preset row, not a Host-approved source.
     await vi.waitFor(() => { expect(hostPool(harness).current()).toBeDefined() })
     const { memberId, agent } = await addMember(harness, 'official-source')
     const operations = operationCount(harness)
     const team = owner(harness.ctx)
     const read = await team.memberToolOptions({ memberId })
     const offered = read.options.find(option => option.kind === 'selectable' && option.name === 'todo_write')
-    if (offered?.kind !== 'selectable') throw new Error('production source caller did not publish todo')
-    // The offered row is the pool's own exact source, not a preset default.
-    expect(offered.sourceIdentity).toEqual({ kind: 'pool', rowId: 'official-tool-todo' })
-    expect(offered.baselineDefault).toBe(false)
-    expect(read.saved.grants.some(grant => grant.name === 'todo_write')).toBe(false)
-    // Publishing an approved source and reading the directory append no Team fact.
+    if (offered?.kind !== 'selectable') throw new Error('the preset baseline did not offer todo_write')
+    // Exactly one identity, and it is the preset's own: no pool twin survives.
+    expect(offered.sourceIdentity).toEqual({ kind: 'baseline', presetId: 'team-member', pluginEntryId: 'tool-todo' })
+    expect(offered.baselineDefault).toBe(true)
+    expect(read.options.filter(option => option.name === 'todo_write')).toHaveLength(1)
+    expect(read.options.some(option => (option as { sourceIdentity?: { kind?: string } }).sourceIdentity?.kind === 'pool')).toBe(false)
+    // Reading the directory appends no Team fact and wakes nobody.
     expect(operationCount(harness)).toBe(operations)
-    expect(harness.ctx.tools.schemas(agent).some(schema => schema.name === 'todo_write')).toBe(false)
-    expect((await agent.ctx.tools.execute({ callId: ToolCallId('todo-unselected'), name: 'todo_write',
-      arguments: { todos: [] }, agent, signal: new AbortController().signal })).isError).toBe(true)
+    expect(adapter.requests.length).toBe(0)
 
-    const requestsBefore = adapter.requests.length
-    const saved = await team.submitMemberToolSelection({ requestId: requestId('todo-select'), memberId,
-      expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })
-    expect(saved.kind).toBe('accepted')
-    await vi.waitFor(async () => {
-      expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied')
-    })
-    expect(adapter.requests.length).toBe(requestsBefore)
-    expect((await agent.ctx.tools.execute({ callId: ToolCallId('todo-selected'), name: 'todo_write',
-      arguments: { todos: [{ content: 'real caller step', status: 'pending' }] },
+    // A declared default needs no explicit selection: the Member already has it.
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('todo-default'), name: 'todo_write',
+      arguments: { todos: [{ content: 'declared default step', status: 'pending' }] },
       agent, signal: new AbortController().signal })).isError).toBe(false)
     expect(agent.session.ownEvents().some(event => event.type === 'todo/write')).toBe(true)
 
-    // The real adapter's next request carries the selected schema.
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'keep going' }], source: { kind: 'user' } }))
-    await agent.whenIdle()
-    expect(adapter.requests.at(-1)?.tools?.some(tool => tool.name === 'todo_write')).toBe(true)
-
-    // A second Member that never selected gains neither the schema nor the call.
-    const other = await addMember(harness, 'official-source-other')
-    expect(harness.ctx.tools.schemas(other.agent).some(schema => schema.name === 'todo_write')).toBe(false)
-    expect((await other.agent.ctx.tools.execute({ callId: ToolCallId('todo-unselected-other'), name: 'todo_write',
-      arguments: { todos: [] }, agent: other.agent, signal: new AbortController().signal })).isError).toBe(true)
-
-    // Clearing the selection revokes the call while the shared source stays current.
+    // Clearing every grant does not remove a declared default from the catalog.
     expect((await team.submitMemberToolSelection({ requestId: requestId('todo-clear'), memberId,
-      expectedSelectionVersion: version(2), intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
+      expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
     await vi.waitFor(async () => {
       expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied')
     })
-    expect((await agent.ctx.tools.execute({ callId: ToolCallId('todo-revoked'), name: 'todo_write',
-      arguments: { todos: [] }, agent, signal: new AbortController().signal })).isError).toBe(true)
-    expect(hostPool(harness).current()).toBeDefined()
+    expect((await team.memberToolOptions({ memberId })).options
+      .some(option => option.name === 'todo_write' && option.kind === 'selectable')).toBe(true)
   })
 
   it('lets two concurrent cold reads share one in-flight retry instead of preparing twice', async () => {
@@ -300,8 +280,9 @@ describe('official tool source wiring', () => {
       expect(saved.kind).toBe('accepted')
       const current = host.ledger.getMember(memberId).toolSelection!
       expect(current.version).toBe(2)
+      // Todo is a preset baseline now, so the saved grant carries that identity.
       expect((current.grants[0] as { sourceIdentity?: unknown }).sourceIdentity)
-        .toEqual({ kind: 'pool', rowId: 'official-tool-todo' })
+        .toEqual({ kind: 'baseline', presetId: 'team-member', pluginEntryId: 'tool-todo' })
       release.resolve()
       const answer = await pending
       expect(answer.saved.version).toBe(current.version)

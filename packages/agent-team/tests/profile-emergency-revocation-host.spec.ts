@@ -102,6 +102,9 @@ const unset = { kind: 'unset' } as const
 const profileConfig = (shell: AgentTeamProfilePermissionValue): AgentTeamAgentProfileConfigInput => ({
   persona: '',
   preset: 'team-member',
+  // The profile names the one extra tool this journey needs: a birth otherwise
+  // mints the declared defaults, which no longer include `bash` (AC09).
+  tools: ['bash'],
   model: { provider: 'mock', model: 'mock' },
   permissions: { shell, fileWrite: unset, network: unset },
   delegation: unset,
