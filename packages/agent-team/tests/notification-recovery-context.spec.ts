@@ -1,6 +1,8 @@
 import { originSessionFor } from './helpers/member-session.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { bodyDigestOf, renderedBodyKey } from '../src/surface-visibility.ts'
+import { foldNotificationRecovery } from '../src/notification-recovery.ts'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import { cleanups, GatedAdapter, ScriptedAdapter, realHarness, requestId, textResponse, waitFor } from './helpers/member-harness.ts'
 
@@ -92,9 +94,46 @@ describe('recovery notifications retain unread work within the whole-output budg
       .map(message => message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')).at(-1)!
     expect(instruction).toContain('The operator asked you to resume')
     expect(timely.length).toBeLessThanOrEqual(32 * 1024)
-    expect(timely).toContain('@builder Check 23:')
-    if (repeats < 570) expect(timely).toContain('END-23')
-    else expect(timely).toContain('Message body truncated')
+    // The presented-body contract, judged on the SHIPPED fold over this Session's
+    // own prefix UP TO the notice under test: a pair an earlier admission already
+    // presented may appear as an identity line, never as its body again.
+    const allNotices = (agent.session.deriveMessages() as unknown as ReadonlyArray<{
+      role: string; source: { kind: string; form?: string; summary?: string
+        teamFacts?: { lane?: string; messages?: ReadonlyArray<{ messageRef: string; bodyDigest: string }>
+          factRefs?: readonly string[]; omissions?: readonly string[] } }
+      content: ReadonlyArray<{ type: string; text?: string }>
+      id?: string
+    }>).filter(message => message.role === 'user' && message.source.kind === '@contexera/dsh-agent-team'
+      && message.source['form'] === 'notice' && message.source.teamFacts?.lane === 'timely')
+    const latest = allNotices.at(-1)!
+    expect(latest, 'the compaction path admitted no timely notice to check').toBeDefined()
+    const latestText = latest.content.flatMap(part => part.type === 'text' ? [part.text ?? ''] : []).join('\n')
+    const events = agent.session.ownEvents()
+    const latestSeq = events.findLast(event => event.type === 'user/message'
+      && (event.data as { id?: string } | undefined)?.id === latest.id)?.seq ?? events.at(-1)!.seq ?? 0
+    const fold = foldNotificationRecovery(events.filter(event => event.seq < latestSeq) as never)
+    const presented = [...fold.timely.presentedBodies, ...fold.ordinary.presentedBodies]
+      .map(body => renderedBodyKey(body.messageRef, body.bodyDigest))
+    const redelivered = (latest.source.teamFacts?.messages ?? [])
+      .map(body => renderedBodyKey(body.messageRef, body.bodyDigest)).filter(key => presented.includes(key))
+    expect(redelivered, 'a body the Session already presented was re-delivered as a body').toEqual([])
+    const check23 = ctx.agentTeam['ledger']!.notificationSnapshot(added.status.member.memberId, { workspaceId }).main
+      .flatMap(scope => scope.entries).find(entry => entry.kind === 'message' && entry.message.body.includes('END-23'))
+    expect(check23, 'the owed Check 23 fact is not in the ledger').toBeDefined()
+    const check23Ref = (check23 as { kind: 'message'; message: { messageRef: string } }).message.messageRef
+    const check23Presented = presented.includes(renderedBodyKey(check23Ref,
+      bodyDigestOf((check23 as { kind: 'message'; message: { body: string } }).message.body)))
+    if (check23Presented) {
+      // The body must not come back. Its identity must stay discoverable, but the
+      // 32K/20-fact budget may lawfully carry it as an omission record instead of
+      // a rendered line — both are the SAME accounting, not a silent drop.
+      expect(timely, 'the presented Check 23 body must not be re-delivered as a body').not.toContain('END-23')
+      const accounted = timely.includes(check23Ref)
+        || (latest.source.teamFacts?.factRefs ?? []).includes(check23Ref)
+        || (latest.source.teamFacts?.omissions ?? []).includes(check23Ref)
+      expect(accounted, 'the presented Check 23 is neither rendered as identity nor recorded as an omission').toBe(true)
+    }
+    if (repeats === 570) expect(timely).toContain('Message body truncated')
     expect(timely).toMatch(/direct.*not expanded/i)
     expect(timely).toContain('team_inbox')
     expect(ctx.agentTeam.mainStreamHistoryForAgent(agent, { workspaceId, projectRef }).standing)

@@ -129,6 +129,36 @@ function surfaceOf(value: unknown): TeamMessageSurface | undefined {
   return { ...(surface as TeamMessageSurface), activities: (activities ?? []) as readonly SurfaceActivityBinding[] }
 }
 
+/** One body a notice rendered; only the exact pair duplicates. */
+export interface RenderedBodyIdentity {
+  readonly messageRef: string
+  readonly bodyDigest: string
+}
+
+export const EMPTY_BODY_KEYS: ReadonlySet<string> = new Set<string>()
+
+export function renderedBodyKey(messageRef: string, bodyDigest: string): string {
+  return `${messageRef}\u0000${bodyDigest}`
+}
+
+export function bodyDigestOf(body: string): string {
+  return digest(body)
+}
+
+/** A notice's rendered bodies, or `undefined` when malformed. */
+export function renderedBodyIdentitiesOf(surface: Partial<TeamMessageSurface>): readonly RenderedBodyIdentity[] | undefined {
+  const messages: unknown = surface.messages
+  if (!Array.isArray(messages)) return undefined
+  const identities: RenderedBodyIdentity[] = []
+  for (const message of messages as ReadonlyArray<{ messageRef?: unknown; bodyDigest?: unknown }>) {
+    if (typeof message !== 'object' || message === null) return undefined
+    if (typeof message.messageRef !== 'string' || message.messageRef === '') return undefined
+    if (typeof message.bodyDigest !== 'string' || message.bodyDigest === '') return undefined
+    identities.push({ messageRef: message.messageRef, bodyDigest: message.bodyDigest })
+  }
+  return identities
+}
+
 /**
  * The delivery contract is all-or-nothing and strictly typed: a surface that
  * names a lane must name the whole binding, so a half-copied source can never

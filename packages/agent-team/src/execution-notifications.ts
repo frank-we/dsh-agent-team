@@ -20,7 +20,7 @@ import { deliveryBatchId, planTwoLaneInboxDelivery } from './notification-lanes.
 import type { LaneMaterial, NotificationLane, TwoLaneInboxDeliveryPlan } from './notification-lanes.ts'
 import { noticeBindingOf } from './notification-recovery.ts'
 import type { PersistedNotice, RecoveryFold } from './notification-recovery.ts'
-import { isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, visibleTeamSurface } from './surface-visibility.ts'
+import { EMPTY_BODY_KEYS, isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, renderedBodyKey, visibleTeamSurface } from './surface-visibility.ts'
 import type { NoticeSourceBinding, TeamMessageSurface, VisibleTeamSurfaceEntry } from './surface-visibility.ts'
 import { formatTeamTimestamp } from './time-format.ts'
 import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
@@ -272,8 +272,9 @@ interface NotificationRecord {
   /** The read epoch this record answers to, and the read its current read ticket issued. */
   epoch: number
   issued: OwnedNotificationRead | undefined
-  /** The trusted batches a startup staged for the first later plan to consume, once. */
   staged: { readonly batches: { readonly timely?: string; readonly ordinary?: string }; readonly sources: { readonly timely?: NoticeSourceBinding; readonly ordinary?: NoticeSourceBinding } } | undefined
+  /** Pairs this exact execution presented, written only by a trusted read. */
+  readonly presented: Map<NotificationLane, ReadonlySet<string>>
 }
 
 function addressOf(key: WorkspaceExecutionKey): string {
@@ -311,7 +312,7 @@ export class ExecutionNotifications {
     this.byAddress.set(address, {
       key: Object.freeze({ memberId: key.memberId, workspaceId: key.workspaceId }), agent,
       delivery: undefined, attempts: {}, units: new Map(), inFlight: new Map(), tokens: new Map(), spent: new Map(),
-      stop: undefined, epoch: 0, issued: undefined, staged: undefined,
+      stop: undefined, epoch: 0, issued: undefined, staged: undefined, presented: new Map(),
     })
   }
 
@@ -325,6 +326,15 @@ export class ExecutionNotifications {
       attempts: Object.freeze({ ...record.attempts }),
       stop: record.stop === undefined ? undefined : freezeStop(record.stop),
     })
+  }
+
+  presentedBodies(key: WorkspaceExecutionKey, actualAgent: Agent | undefined): ReadonlySet<string> {
+    if (actualAgent === undefined) return EMPTY_BODY_KEYS
+    const record = this.byAddress.get(addressOf(key))
+    if (record === undefined || record.agent !== actualAgent) return EMPTY_BODY_KEYS
+    const merged = new Set<string>()
+    for (const keys of record.presented.values()) for (const key of keys) merged.add(key)
+    return merged.size === 0 ? EMPTY_BODY_KEYS : merged
   }
 
   /**
@@ -466,13 +476,20 @@ export class ExecutionNotifications {
     if (record === undefined || record.issued !== read) return false
     if (read.key.memberId !== record.key.memberId || read.key.workspaceId !== record.key.workspaceId) return false
     if (read.agent !== record.agent || read.epoch !== record.epoch) return false
+    // Mode validity comes before any write: a read this record refuses must
+    // consume none of its evidence.
+    if (mode === 'startup' && read.batches.timely === undefined && read.batches.ordinary === undefined) return false
+    if (mode !== 'startup' && lanes === undefined) return false
+    for (const lane of ['timely', 'ordinary'] as const) {
+      const bodies = read.fold[lane].presentedBodies
+      if (bodies.length === 0) continue
+      record.presented.set(lane, new Set(bodies.map(body => renderedBodyKey(body.messageRef, body.bodyDigest))))
+    }
     if (mode === 'startup') {
-      if (read.batches.timely === undefined && read.batches.ordinary === undefined) return false
       record.staged = { batches: read.batches, sources: read.sources }
       return true
     }
-    if (lanes === undefined) return false
-    this.replaceStanding(record, read, lanes)
+    this.replaceStanding(record, read, lanes!)
     return true
   }
 
@@ -723,11 +740,7 @@ export class ExecutionNotifications {
     }
   }
 
-  /**
-   * Apply the staged startup read once, merging into the standing coverage:
-   * neither lane verifying records nothing at all, because an empty record
-   * would read as "this read answered nothing" and drop coverage that stands.
-   */
+  /** Apply the staged startup read once; a read that verifies no lane records nothing. */
   private consumeStaged(record: NotificationRecord, lanes: TwoLaneMaterial): InboxNoticeDelivery | undefined {
     const staged = record.staged
     if (staged === undefined) return undefined
@@ -745,12 +758,7 @@ export class ExecutionNotifications {
     return recovered
   }
 
-  /**
-   * Apply the operator recovery's OWN read, once, replacing standing coverage
-   * with what this round proved, judged against the CURRENT surface: a record
-   * or digest is never evidence about the context. Only a recovery whose read
-   * and flush both confirmed reaches here.
-   */
+  /** Apply the operator recovery's own read, once, against the CURRENT surface. */
   private replaceStanding(record: NotificationRecord, read: NotificationRecoveryRead, lanes: TwoLaneMaterial): void {
     const agent = record.agent
     const verdicts = this.verdicts(record, read.batches, read.sources, lanes)

@@ -30,12 +30,14 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { NotificationLane } from './notification-lanes.ts'
 import { isAgentTeamSource } from './context-source.ts'
 import { TEAM_INBOX_NOTICE_SUMMARY } from './context-projection.ts'
-import { noticeSourceOf, type NoticeSourceBinding, type TeamMessageSurface } from './surface-visibility.ts'
+import { noticeSourceOf, renderedBodyIdentitiesOf, type NoticeSourceBinding, type RenderedBodyIdentity, type TeamMessageSurface } from './surface-visibility.ts'
 
 /** One persisted Team notice with its immutable delivery contract, read from the durable log. */
 export interface PersistedNotice {
   readonly messageId: string
   readonly binding: NoticeSourceBinding
+  /** The pairs this notice rendered. */
+  readonly bodies: readonly RenderedBodyIdentity[]
 }
 
 /** One lane's rederived delivery bookkeeping for a fresh process. */
@@ -67,6 +69,8 @@ export interface LaneRecovery {
   readonly pending: readonly PersistedNotice[]
   /** Message ids claimed from the queue and never admitted — the lost-claim window. */
   readonly claimed: readonly string[]
+  /** Bodies an admitted notice on this lane presented; queue evidence never qualifies. */
+  readonly presentedBodies: readonly RenderedBodyIdentity[]
   /** The newest admitted notice's `user/message` time: the wake anchor the dead process would have kept. */
   readonly lastWakeMs: number | undefined
   /**
@@ -283,6 +287,7 @@ export function foldNotificationRecovery(events: readonly RecoveryLogEvent[]): R
       presented: newest !== undefined && newestPending === undefined,
       settled: !untrustedQueue && (newestPending !== undefined || (newestAdmitted !== undefined && ownTurnSettled)),
       admitted: admittedNotices,
+      presentedBodies: admittedNotices.flatMap(notice => notice.bodies),
       pending: pendingNotices,
       claimed: claimed[name],
       lastWakeMs: wakeAnchor.get(name)?.time,
@@ -332,7 +337,9 @@ function spliceShape(data: unknown, nextStepLength: number, nextTurnLength: numb
     if (typeof id !== 'string') return undefined
     if (queuedIds.has(id)) return undefined // an identity the durable queue already holds
     const binding = noticeBindingOf({ source } as Pick<UserMessage, 'source'>)
-    slots.push({ id, ...(binding === undefined ? {} : { notice: { messageId: id, binding } }) })
+    const teamFacts = (source as { teamFacts?: TeamMessageSurface } | undefined)?.teamFacts
+    const bodies = teamFacts === undefined ? [] : renderedBodyIdentitiesOf(teamFacts) ?? []
+    slots.push({ id, ...(binding === undefined ? {} : { notice: { messageId: id, binding, bodies } }) })
   }
   return { target, start, removedCount: removals, inserted: slots, canceled: outcome === 'canceled' }
 }

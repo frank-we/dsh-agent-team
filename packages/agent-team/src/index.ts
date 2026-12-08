@@ -97,7 +97,7 @@ import {
   type RouteMigrationEngine,
 } from './member-route-admission.ts'
 import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } from './context-source.ts'
-import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding, type VisibleTeamSurfaceEntry } from './surface-visibility.ts'
+import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface, noticeSourceOf, renderedBodyKey, bodyDigestOf, EMPTY_BODY_KEYS, NOTIFICATION_BODY_MAX_CHARACTERS, NOTIFICATION_TRUNCATION_MARKER, type RenderedTeamMessage, type NoticeLane, type NoticeSourceBinding, type VisibleTeamSurfaceEntry } from './surface-visibility.ts'
 import { splitInboxLanes, planTwoLaneInboxDelivery, deliveryBatchId, type LaneMaterial, type LaneThreadMaterial, type NotificationLane } from './notification-lanes.ts'
 import { OrdinaryScheduler, type OrdinaryReleaseVia } from './ordinary-schedule.ts'
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
@@ -6302,7 +6302,8 @@ export default class AgentTeam extends TypertRemoteService {
     }
     const existingLaneHint = pending.find(message => this.isInboxNotice(message) && this.pendingLaneOf(message) === lane)
     if (existingLaneHint !== undefined) this.removeExpectedTeamWake(agent, existingLaneHint)
-    const notice = this.notificationText(agent, material.threads, member.memberId, material.main, plan, '', lane)
+    const notice = this.notificationText(agent, material.threads, member.memberId, material.main, plan, '', lane,
+      this.notifications.presentedBodies(key, agent))
     const source: NoticeSourceBinding = { lane, batch: deliveryBatchId(plan.delivered), hintCutoff: notice.hintCutoff,
       factRefs: notice.factRefs, omissions: notice.omissions }
     const hint = createUserMessage({
@@ -6454,7 +6455,7 @@ export default class AgentTeam extends TypertRemoteService {
       && source.form === 'notice' && source.summary === TEAM_RECOVERY_NOTICE_SUMMARY
   }
 
-  private notificationText(agent: Agent, notifications: readonly LaneThreadMaterial[], readerId?: AgentTeamMemberId, main: ReturnType<AgentTeamLedger['mainNotificationFacts']> = [], deliveryPlan?: InboxDeliveryPlan, prefix = '', lane?: NotificationLane): { readonly text: string; readonly messages: readonly RenderedTeamMessage[]; readonly activities: readonly ActivityFact[]; readonly renderedThreads: ReadonlySet<AgentTeamThreadRef>; readonly undelivered: readonly AgentTeamThreadRef[]; readonly factRefs: readonly string[]; readonly omissions: readonly string[]; readonly hintCutoff: number } {
+  private notificationText(agent: Agent, notifications: readonly LaneThreadMaterial[], readerId?: AgentTeamMemberId, main: ReturnType<AgentTeamLedger['mainNotificationFacts']> = [], deliveryPlan?: InboxDeliveryPlan, prefix = '', lane?: NotificationLane, alreadyPresented: ReadonlySet<string> = EMPTY_BODY_KEYS): { readonly text: string; readonly messages: readonly RenderedTeamMessage[]; readonly activities: readonly ActivityFact[]; readonly renderedThreads: ReadonlySet<AgentTeamThreadRef>; readonly undelivered: readonly AgentTeamThreadRef[]; readonly factRefs: readonly string[]; readonly omissions: readonly string[]; readonly hintCutoff: number } {
     const maxCharacters = 32 * 1024
     // The recovery instruction shares this budget, and footers state what was
     // omitted; hold both back so a full notice still fits 32K of UTF-16.
@@ -6521,14 +6522,17 @@ export default class AgentTeam extends TypertRemoteService {
       for (const entry of facts) {
         const { fact, direct } = entry
         if (direct && fact.kind === 'message') {
+          // Surface or trusted fold: either way identity only, debt untouched.
           const onSurface = isFactOnSurface(surface, entry, item.thread.threadRef)
-          candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: fact.sequence, detail: true, direct: true,
+          const alreadyShown = alreadyPresented.has(renderedBodyKey(fact.message.messageRef, bodyDigestOf(fact.message.body)))
+          const collapsed = onSurface || alreadyShown
+          candidates.push({ scope, priority: collapsed ? 1 : 0, order: order++, sequence: fact.sequence, detail: true, direct: true,
             refs: [fact.message.messageRef],
             text: () => {
               const sender = fact.message.sender === AGENT_TEAM_HUMAN_MEMBER_ID
                 ? 'human' : this.requireLedger().getMember(fact.message.sender)?.handle ?? fact.message.sender
               const repliesTo = this.repliesToLine(fact.message, item.workspaceId)
-              if (onSurface) {
+              if (collapsed) {
                 return ['Direct Team mention — already in current context; still unread', `From: ${sender}`, `Project: ${item.projectRef}`,
                   ...(item.task === undefined ? [] : [`Task: ${item.task.taskRef}`]), `Thread: ${item.thread.threadRef}`,
                   `Message ref: ${fact.message.messageRef}`,
@@ -6540,7 +6544,7 @@ export default class AgentTeam extends TypertRemoteService {
                 ...(repliesTo === undefined ? [] : [repliesTo]),
                 `Message: ${this.boundedNotificationBody(fact.message.body)}`].join('\n')
             },
-            ...(onSurface || fact.message.body.length > NOTIFICATION_BODY_MAX_CHARACTERS ? {} : { message: {
+            ...(collapsed || fact.message.body.length > NOTIFICATION_BODY_MAX_CHARACTERS ? {} : { message: {
               threadRef: item.thread.threadRef, messageRef: fact.message.messageRef, body: fact.message.body } }) })
         } else if (fact.kind === 'activity') {
           const activity = activityFact(fact.activity)
@@ -6579,11 +6583,13 @@ export default class AgentTeam extends TypertRemoteService {
           `Read: team_thread read with workspace ${project.workspaceId} and projectRef ${project.projectRef}`].join('\n') }
       for (const entry of entries) {
         if (entry.kind === 'message' && entry.direct) {
-          const onSurface = isMainEntryOnSurface(surface, entry, project.projectRef)
-          candidates.push({ scope, priority: onSurface ? 1 : 0, order: order++, sequence: entry.sequence, detail: true, direct: true,
+          // The same two proofs as a Thread mention: the pair is address-neutral.
+          const alreadyShown = alreadyPresented.has(renderedBodyKey(entry.message.messageRef, bodyDigestOf(entry.message.body)))
+          const collapsed = isMainEntryOnSurface(surface, entry, project.projectRef) || alreadyShown
+          candidates.push({ scope, priority: collapsed ? 1 : 0, order: order++, sequence: entry.sequence, detail: true, direct: true,
             refs: [entry.message.messageRef],
-            text: () => this.mainNotificationDetail(entry, project, onSurface),
-            ...(onSurface || entry.message.body.length > NOTIFICATION_BODY_MAX_CHARACTERS ? {} : { message: {
+            text: () => this.mainNotificationDetail(entry, project, collapsed),
+            ...(collapsed || entry.message.body.length > NOTIFICATION_BODY_MAX_CHARACTERS ? {} : { message: {
               projectRef: project.projectRef, messageRef: entry.message.messageRef, body: entry.message.body } }) })
         } else if (entry.kind === 'activity' && entry.direct) {
           const onSurface = isMainEntryOnSurface(surface, entry, project.projectRef)
