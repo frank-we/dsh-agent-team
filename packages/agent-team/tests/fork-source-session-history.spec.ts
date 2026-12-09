@@ -65,6 +65,8 @@ async function bootHistoryWorld() {
     const bystanderMemberId = bystander.status.member.memberId as AgentTeamMemberId
     const crosser = await addMember('crosser', beta)
     const crosserMemberId = crosser.status.member.memberId as AgentTeamMemberId
+    const plain = await addMember('plain')
+    const plainMemberId = plain.status.member.memberId as AgentTeamMemberId
     const recycle = async (memberId: AgentTeamMemberId, memberWorkspaceId: WorkspaceId, name: string, target: SessionId) => {
       const binding = ledger.executionBindingOf(memberId, memberWorkspaceId)!
       const committed = await ledger.recycleExecutionBinding({ requestId: requestId(`history-recycle-${name}`), actor: host,
@@ -75,6 +77,7 @@ async function bootHistoryWorld() {
     const holderSession = SessionId(holder.sessions[0]!.sessionId)
     const bystanderSession = SessionId(bystander.sessions[0]!.sessionId)
     const crosserSession = SessionId(crosser.sessions[0]!.sessionId)
+    const plainSession = SessionId(plain.sessions[0]!.sessionId)
     const holderSecond = SessionId('session:history-holder-second')
     const holderThird = SessionId('session:history-holder-third')
     const bystanderSecond = SessionId('session:history-bystander-second')
@@ -83,8 +86,8 @@ async function bootHistoryWorld() {
     await recycle(holderMemberId, workspaceId, 'holder-second', holderThird)
     await recycle(bystanderMemberId, workspaceId, 'bystander', bystanderSecond)
     await recycle(crosserMemberId, beta, 'crosser', crosserSecond)
-    return { harness, ledger, holderMemberId, bystanderMemberId, crosserMemberId,
-      holderSession, holderSecond, holderThird, bystanderSession, bystanderSecond, crosserSession, crosserSecond }
+    return { harness, ledger, holderMemberId, bystanderMemberId, crosserMemberId, plainMemberId,
+      holderSession, holderSecond, holderThird, bystanderSession, bystanderSecond, crosserSession, crosserSecond, plainSession }
   } catch (error) {
     await harness.dispose()
     throw error
@@ -130,6 +133,8 @@ describe('the ledger names every Session a Member left through a recycle, and on
       expect(ledger.wasRecycledOriginSessionOf(crosserMemberId, crosserSession), 'the other-Workspace recycle is real for its own Member').toBe(true)
       expect(ledger.wasRecycledOriginSessionOf(holderMemberId, crosserSession), 'yet its retired Session is not attributed to the holder').toBe(false)
 
+      expect(ledger.wasRecycledOriginSessionOf(plainMemberId, plainSession), 'a Member that never recycled resolves no source, not even its own Session').toBe(false)
+
       expect(ledger.wasRecycledOriginSessionOf(holderMemberId, SessionId('session:history-never-bound')), 'an unknown Session is no source').toBe(false)
       expect(ledger.wasRecycledOriginSessionOf('member:history-unknown' as AgentTeamMemberId, holderSession), 'an unknown Member resolves nothing').toBe(false)
     } finally {
@@ -139,8 +144,8 @@ describe('the ledger names every Session a Member left through a recycle, and on
 
   it('answers the same on a cold rebuild of the same medium and writes nothing by answering', async () => {
     const world = await bootHistoryWorld()
-    const { harness, ledger, holderMemberId, bystanderMemberId, crosserMemberId,
-      holderSession, holderSecond, holderThird, bystanderSession, bystanderSecond, crosserSession, crosserSecond } = world
+    const { harness, ledger, holderMemberId, bystanderMemberId, crosserMemberId, plainMemberId,
+      holderSession, holderSecond, holderThird, bystanderSession, bystanderSecond, crosserSession, crosserSecond, plainSession } = world
     const sqlitePath = harness.ledgerSqlitePath!
     const liveCount = ledger.status().operationCount
     const hot = {
@@ -151,6 +156,7 @@ describe('the ledger names every Session a Member left through a recycle, and on
       bystanderSecond: ledger.wasRecycledOriginSessionOf(holderMemberId, bystanderSecond),
       crosser: ledger.wasRecycledOriginSessionOf(crosserMemberId, crosserSession),
       crosserOnHolder: ledger.wasRecycledOriginSessionOf(holderMemberId, crosserSession),
+      plain: ledger.wasRecycledOriginSessionOf(plainMemberId, plainSession),
     }
     // Byte-copy the durable medium (main file plus WAL sidecars) before the
     // helper deletes its root, then reopen the copy cold.
@@ -172,6 +178,7 @@ describe('the ledger names every Session a Member left through a recycle, and on
         bystanderSecond: cold.ledger.wasRecycledOriginSessionOf(holderMemberId, bystanderSecond),
         crosser: cold.ledger.wasRecycledOriginSessionOf(crosserMemberId, crosserSession),
         crosserOnHolder: cold.ledger.wasRecycledOriginSessionOf(holderMemberId, crosserSession),
+        plain: cold.ledger.wasRecycledOriginSessionOf(plainMemberId, plainSession),
       }
       expect(answers, 'every answer survives the reopen').toEqual(hot)
       expect(answers.holderFirst, 'the cold ledger still resolves the retired generations').toBe(true)
