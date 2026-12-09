@@ -42,7 +42,7 @@ async function addMember(harness: MemberBootResult, handle: string) {
 }
 
 describe('official tool source wiring', () => {
-  it('publishes no approved rows from production startup, and todo arrives as a preset baseline default', async () => {
+  it('publishes no approved rows from production startup, and todo is selectable without being a preset baseline default', async () => {
     const { harness, adapter } = await boot()
     // Production startup still publishes a generation of its own, but the row set
     // is empty now: `todo_write` is a preset row, not a Host-approved source.
@@ -62,15 +62,33 @@ describe('official tool source wiring', () => {
     expect(operationCount(harness)).toBe(operations)
     expect(adapter.requests.length).toBe(0)
 
-    // A declared default needs no explicit selection: the Member already has it.
-    expect((await agent.ctx.tools.execute({ callId: ToolCallId('todo-default'), name: 'todo_write',
-      arguments: { todos: [{ content: 'declared default step', status: 'pending' }] },
+    // Visible but not default: the catalog still offers exactly this preset row,
+    // while an unselected Member may not execute it.
+    expect(read.options.filter(option => option.name === 'todo_write')).toHaveLength(1)
+    expect(offered.kind).toBe('selectable')
+    expect(offered.baselineDefault).toBe(false)
+    expect(offered.sourceIdentity).toEqual({ kind: 'baseline', presetId: 'team-member', pluginEntryId: 'tool-todo' })
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('todo-unselected'), name: 'todo_write',
+      arguments: { todos: [{ content: 'unselected step', status: 'pending' }] },
+      agent, signal: new AbortController().signal })).isError).toBe(true)
+
+    // Selecting the offered token grants the same preset row: execution then succeeds.
+    expect((await team.submitMemberToolSelection({ requestId: requestId('todo-select'), memberId,
+      expectedSelectionVersion: read.saved.version,
+      intent: { kind: 'replace', selected: [{ kind: 'grant', token: offered.token }] } })).kind).toBe('accepted')
+    await vi.waitFor(async () => {
+      expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied')
+    })
+    expect((await agent.ctx.tools.execute({ callId: ToolCallId('todo-selected'), name: 'todo_write',
+      arguments: { todos: [{ content: 'selected step', status: 'pending' }] },
       agent, signal: new AbortController().signal })).isError).toBe(false)
     expect(agent.session.ownEvents().some(event => event.type === 'todo/write')).toBe(true)
 
-    // Clearing every grant does not remove a declared default from the catalog.
+    // Clearing every grant leaves the preset's own row in the catalog: todo_write stays
+    // selectable, and clearing no longer re-mints it as a default.
+    const afterSelect = await team.memberToolOptions({ memberId })
     expect((await team.submitMemberToolSelection({ requestId: requestId('todo-clear'), memberId,
-      expectedSelectionVersion: read.saved.version, intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
+      expectedSelectionVersion: afterSelect.saved.version, intent: { kind: 'replace', selected: [] } })).kind).toBe('accepted')
     await vi.waitFor(async () => {
       expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied')
     })
