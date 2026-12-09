@@ -2,7 +2,7 @@ import { storedMember } from '../src/types/entities.ts'
 /**
  * Catalog projector verification for M3b.2a: one read-only projection of the
  * C0 contract from real runtime and source facts. The selectable branches run
- * against a real pool generation and a real Loader row; the observer's absent,
+ * against a real preset row and a real Loader row; the observer's absent,
  * unobserved and entry-id-missing states are driven through the real observer
  * seam. Corrupt rows use an explicitly repair-shaped input only — the ledger's
  * strict decode never yields one, and this card owns no storage repair.
@@ -14,12 +14,11 @@ import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import ToolRuntime, { defineContentToolFixture } from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { defineContentToolFixture, defineTool } from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { bootMemberHarness, ScriptedAdapter, textResponse, requestId, type MemberBootResult } from './helpers/member-boot.ts'
 import { MemberOptionalTools } from '../src/member-optional-tools.ts'
 import { installToolSourceObservation, observerFor } from '../src/tool-source-observation.ts'
-import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
 import type {
   AgentTeamAgentMember,
   AgentTeamMemberToolOptionsContract,
@@ -44,8 +43,13 @@ afterEach(async () => {
 
 const version = (value: number): AgentTeamToolSelectionVersion => value as AgentTeamToolSelectionVersion
 const ref = (value: string): AgentTeamToolGrantRef => value as AgentTeamToolGrantRef
-const todoRow = (): ToolSourceRow => ({ id: 'official-tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: false } })
-const baseIdentity = (rowId: string) => ({ kind: 'pool' as const, rowId })
+/** The preset row the Host's producer resolves for `todo_write`; no registry object is needed. */
+const presetTodo = defineTool({ name: 'todo_write', description: 'The preset todo row', parameters: {},
+  output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+  execute: async () => 'done' })
+const baseIdentity = (entryId: string) => ({ kind: 'baseline' as const, presetId: 'team-member', pluginEntryId: entryId })
+const presetFact = () => ({ grantRef: ref('tool-grant:preset-todo'), name: 'todo_write', declarationDigest: digestOf(presetTodo),
+  sourceIdentity: baseIdentity('entry-preset-todo'), definition: presetTodo })
 
 /** The exact declaration digest the projector reads off a definition. */
 const digestOf = (definition: { name: string; description: string; parameters: unknown; output: { schema: unknown }; timeoutMs?: number }): string =>
@@ -75,9 +79,8 @@ async function writeRowFixture(name: string): Promise<string> {
 
 interface Booted {
   readonly harness: MemberBootResult
-  readonly pool: ToolSourcePool
   readonly member: AgentTeamAgentMember
-  /** Project one saved selection through a projector bound to the real pool and host context. */
+  /** Project one saved selection through a projector bound to the real preset row and host context. */
   readonly project: (saved?: AgentTeamSavedToolSelection, forbidden?: ReadonlySet<string>) => AgentTeamMemberToolOptionsContract
   readonly options: (saved?: AgentTeamSavedToolSelection, forbidden?: ReadonlySet<string>) => AgentTeamMemberToolOptionsResult
 }
@@ -90,11 +93,11 @@ async function boot(): Promise<Booted> {
   const added = await harness.ctx.agentTeam.addMember({ requestId: requestId('catalog-member'), workspaceId: harness.workspaceId,
     handle: 'catalog-member', description: '', presetId: 'team-member', projectRefs: [] })
   const member = harness.ctx.agentTeam.members().find(status => status.member.memberId === added.status.member.memberId)!.member
-  const pool = (harness.ctx.agentTeam as unknown as { toolSourcePool: ToolSourcePool }).toolSourcePool
   const build = () => new MemberOptionalTools({ ctx: harness.ctx, member: () => undefined, agent: () => undefined, executionOwner: () => undefined,
-    accepting: () => false, forbidden: () => new Set(), changed: () => {}, pool: () => pool })
+    accepting: () => false, forbidden: () => new Set(), changed: () => {}, baseline: () => [presetFact()],
+    declaredDefaults: () => new Set(['bash']) })
   const saved = (value: AgentTeamSavedToolSelection | undefined) => value === undefined ? member : { ...member, toolSelection: value }
-  return { harness, pool, member,
+  return { harness, member,
     project: (value, forbidden = new Set(['working_directory'])) => build().catalog(saved(value), forbidden),
     options: (value, forbidden = new Set(['working_directory'])) => build().options(saved(value)!, forbidden) }
 }
@@ -132,16 +135,15 @@ const rootMember = storedMember({ memberId: 'member:catalog-root' as never,
   privateMemoryPath: '/test/catalog-root', state: 'enabled' as const }, 'session:catalog-root' as never) satisfies AgentTeamAgentMember
 
 describe('Member tool catalog projector', () => {
-  it('carries tokens on a current pool candidate and an observer-proven global row only', async () => {
-    const { harness, pool, project } = await boot()
-    await pool.publish(await pool.prepare([todoRow()]))
+  it('carries tokens on a current preset row and an observer-proven global row only', async () => {
+    const { project } = await boot()
     const contract = project()
-    const poolRow = selectable(contract, 'todo_write')
-    expect(poolRow.sourceIdentity).toEqual({ kind: 'pool', rowId: 'official-tool-todo' })
-    expect(poolRow.candidateRef).toMatch(/^pool-tool:/)
-    expect(poolRow.token).toBeTruthy()
-    expect(poolRow.baselineDefault).toBe(false)
-    expect(poolRow.savedGrantRef).toBeUndefined()
+    const presetRow = selectable(contract, 'todo_write')
+    expect(presetRow.sourceIdentity).toEqual({ kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-preset-todo' })
+    expect(presetRow.candidateRef).toMatch(/^baseline-tool:/)
+    expect(presetRow.token).toBeTruthy()
+    expect(presetRow.baselineDefault).toBe(false)
+    expect(presetRow.savedGrantRef).toBeUndefined()
     expect(project().catalogRevision).not.toBe(contract.catalogRevision)
     // The observer-proven global branch over a real Loader row; the full Host
     // harness bundles its own observation instance, so it runs on a bare root.
@@ -181,12 +183,10 @@ describe('Member tool catalog projector', () => {
   })
 
   it('links a saved grant only on exact name, identity and digest, and keeps the legacy line separate', async () => {
-    const { pool, project } = await boot()
-    await pool.publish(await pool.prepare([todoRow()]))
-    const definition = pool.current()!.definitions.get('todo_write')!
-    const digest = digestOf(definition)
+    const { project } = await boot()
+    const digest = digestOf(presetTodo)
     const exact: AgentTeamUnifiedToolGrant = { grantRef: ref('tool-grant:exact'), name: 'todo_write', declarationDigest: digest,
-      sourceIdentity: baseIdentity('official-tool-todo') }
+      sourceIdentity: baseIdentity('entry-preset-todo') }
     const unified = (grants: readonly AgentTeamUnifiedToolGrant[], legacyGrants: AgentTeamSavedToolSelection['grants'] = []) =>
       ({ authority: 'unified' as const, version: version(1), grants, legacyGrants }) as AgentTeamSavedToolSelection
     const exactRow = selectable(project(unified([exact])), 'todo_write')
@@ -199,7 +199,7 @@ describe('Member tool catalog projector', () => {
     expect(selectable(project(unified([elsewhere])), 'todo_write').savedGrantRef).toBeUndefined()
     const drifted = { ...exact, grantRef: ref('tool-grant:drifted'), declarationDigest: 'f'.repeat(64) }
     expect(project(unified([drifted])).options.find(option => option.kind === 'saved-unavailable'))
-      .toMatchObject({ kind: 'saved-unavailable', reason: 'confirmation-required', sourceIdentity: baseIdentity('official-tool-todo') })
+      .toMatchObject({ kind: 'saved-unavailable', reason: 'confirmation-required', sourceIdentity: baseIdentity('entry-preset-todo') })
     // Adopted pre-unified intent is its own zero-token row, even beside the live name.
     const adopted = { grantRef: ref('tool-grant:adopted'), name: 'todo_write', declarationDigest: 'a'.repeat(64) }
     const mixed = project(unified([exact], [adopted]))
@@ -212,32 +212,14 @@ describe('Member tool catalog projector', () => {
     expect(legacy.options.find(option => option.kind === 'legacy')).toMatchObject({ kind: 'legacy', grantRef: 'tool-grant:adopted' })
   })
 
-  it('projects a proven duplicate as an incompatible row and its saved grant as source-incompatible', async () => {
-    const { pool, project } = await boot()
-    await pool.publish(await pool.prepare([todoRow()]))
-    const forbidden = new Set(['todo_write', 'working_directory'])
-    const contract = project(undefined, forbidden)
-    const duplicate = contract.options.find(option => option.kind === 'incompatible')
-    expect(duplicate).toMatchObject({ name: 'todo_write', observedSource: { kind: 'pool', rowId: 'official-tool-todo' },
-      reason: { code: 'duplicate-name' } })
-    expect((duplicate as { reason: { detail: string } }).reason.detail.length).toBeGreaterThan(0)
-    expect(contract.options.some(option => option.kind === 'selectable' && option.name === 'todo_write')).toBe(false)
-    const saved = { authority: 'unified' as const, version: version(1), legacyGrants: [], grants: [{ grantRef: ref('tool-grant:duplicate'),
-      name: 'todo_write', declarationDigest: digestOf(pool.current()!.definitions.get('todo_write')!),
-      sourceIdentity: baseIdentity('official-tool-todo') }] } as AgentTeamSavedToolSelection
-    expect(project(saved, forbidden).options.find(option => option.kind === 'saved-unavailable'))
-      .toMatchObject({ kind: 'saved-unavailable', reason: 'source-incompatible' })
-  })
-
   it('keeps the top-level saved, effective and application facts separate from row availability', async () => {
-    const { member, pool, project } = await boot()
-    await pool.publish(await pool.prepare([todoRow()]))
+    const { member, project } = await boot()
     const saved = { authority: 'unified' as const, version: version(3), legacyGrants: [], grants: [{ grantRef: ref('tool-grant:unproven'),
-      name: 'todo_write', declarationDigest: 'c'.repeat(64), sourceIdentity: baseIdentity('official-tool-todo') }] } as AgentTeamSavedToolSelection
+      name: 'todo_write', declarationDigest: 'c'.repeat(64), sourceIdentity: baseIdentity('entry-preset-todo') }] } as AgentTeamSavedToolSelection
     const contract = project(saved)
     expect(contract.saved).toEqual(saved)
     expect(contract.effective).toEqual({ kind: 'no-live-session' })
-    // The grant's digest matches nothing the pool serves, so the row waits for
+    // The grant's digest matches nothing the preset serves, so the row waits for
     // confirmation while unrelated rows stay selectable; both facts stand alone.
     expect(contract.application).toEqual({ kind: 'confirmation-required' })
     expect(contract.options.some(option => option.kind === 'saved-unavailable')).toBe(true)

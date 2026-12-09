@@ -57,11 +57,9 @@ import type { AgentTeamLedgerCall } from './ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import { resolveAdoption, type AgentTeamAdoptionResolution } from './tool-adoption-resolver.ts'
 import { PresetBaselineFacts, type AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
-import { ToolSourcePool } from './tool-source-pool.ts'
 import { WorkspaceExecutionOwners, type WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import { ExecutionDiagnostics, type ExecutionDiagnosticSlots } from './execution-diagnostics.ts'
 import { projectWorkspaceExecution } from './workspace-execution-status.ts'
-import { TEAM_TOOL_SOURCE_ROWS } from './tool-source-rows.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
 import { HostMemoryDelegation, createHostMemoryQualification } from './memory-host/delegation.ts'
 import TeamMemoryPlugin from './memory/plugin/index.ts'
@@ -600,9 +598,6 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly memberSelectionReceipts = new Map<AgentTeamMemberId, { readonly requestId: string; readonly operationId: string }>()
   private readonly optionalForbidden = new Map<AgentTeamMemberId, ReadonlySet<string>>()
   private readonly toolSelectionWrites = new Set<Promise<AgentTeamSubmitMemberToolSelectionResult>>()
-  /** The Host-owned source pool: hidden generation preparation behind the Member assembler's exact grants. */
-  private readonly toolSourcePool = new ToolSourcePool({ ctx: this.ctx, changed: () => this.invalidateToolCatalog() })
-  private toolSourceInitialization: Promise<void> | undefined
   private readonly optionalTools: MemberOptionalTools = new MemberOptionalTools({
     ctx: this.ctx,
     member: memberId => this.ledger?.getMember(memberId),
@@ -611,7 +606,6 @@ export default class AgentTeam extends TypertRemoteService {
     accepting: () => this.accepting,
     forbidden: memberId => this.optionalToolConflicts(memberId),
     declaredDefaults: declaredDefaultsFor,
-    pool: () => this.toolSourcePool,
     baseline: member => this.currentBaselineFacts(member),
     baselineAtScope: (member, scope) => this.baselineFactsAt(member, scope),
     changed: memberId => {
@@ -1249,8 +1243,6 @@ export default class AgentTeam extends TypertRemoteService {
         await Promise.all(owned.map(entry => this.disposeWithWakeGuard(entry.handle)))
         for (const entry of owned) this.executionOwners.removeExact(entry.key, entry.handle)
         await this.optionalTools.dispose()
-        await this.toolSourceInitialization?.catch(() => {})
-        await this.toolSourcePool.dispose()
         this.optionalForbidden.clear()
         this.executionModels.disposeAll()
         this.notifications.disposeAll()
@@ -1325,9 +1317,6 @@ export default class AgentTeam extends TypertRemoteService {
     // one deterministic request id per Member settles this boot's attempt (a
     // replay answers its stored record and appends nothing).
     await this.adoptPreUnifiedMembers(ledger)
-    await this.ensureToolSources().catch(error => {
-      this.ctx.logger.warn(`agent-team: the approved tool sources did not publish: ${error instanceof Error ? error.message : String(error)}`)
-    })
     for (const member of ledger.listMembers()) {
       if (member.state === 'enabled') {
         // A swap that committed but never finished leaves no live handle to reveal it: startup derives the outstanding effects from the ledger and the registry's archive set.
@@ -3040,7 +3029,6 @@ export default class AgentTeam extends TypertRemoteService {
     this.requireAccepting()
     const latest = this.requireLedger().getMember(request.memberId)
     if (latest === undefined || latest.state === 'inactive' || latest.state === 'archived') throw new Error('Member is not editable')
-    await this.ensureToolSources()
     this.requireAccepting()
     const current = this.requireLedger().getMember(request.memberId)
     if (current === undefined || current.state === 'inactive' || current.state === 'archived') throw new Error('Member is not editable')
@@ -6876,26 +6864,6 @@ export default class AgentTeam extends TypertRemoteService {
     const ref = scope.kind === 'workspace' || scope.kind === 'presence' ? scope.workspaceId : scope.kind === 'project' ? scope.projectRef : scope.threadRef
     if (typeof ref !== 'string' || ref.length === 0) throw new Error(`change scope of kind '${scope.kind}' requires a non-empty ref`)
     return scope
-  }
-
-  private ensureToolSources(): Promise<void> {
-    const inFlight = this.toolSourceInitialization
-    if (inFlight !== undefined) return inFlight
-    const run = this.publishApprovedToolSources()
-    this.toolSourceInitialization = run
-    run.catch(() => { if (this.toolSourceInitialization === run) this.toolSourceInitialization = undefined })
-    return run
-  }
-
-  private async publishApprovedToolSources(): Promise<void> {
-    const prepared = await this.toolSourcePool.prepare(TEAM_TOOL_SOURCE_ROWS)
-    try {
-      this.requireAccepting()
-      await this.toolSourcePool.publish(prepared)
-    } catch (error) {
-      await this.toolSourcePool.discardDraft()
-      throw error
-    }
   }
 
   private invalidateToolCatalog(): void {

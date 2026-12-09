@@ -1,7 +1,7 @@
 /**
  * #70 Host side: two candidates under one tool name are two rows, not one
  * refused row. Every case here drives the real observation seam over real
- * Loader rows and a real pool generation — nothing is stubbed into the catalog
+ * Loader rows — nothing is stubbed into the catalog
  * itself — because the decision under test is "which current source facts exist
  * and what may the directory do with them", not the shape of a hand-built list.
  *
@@ -24,7 +24,6 @@ import ToolRuntime, { defineContentToolFixture, defineTool } from '@deepseek-ai/
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { MemberOptionalTools } from '../src/member-optional-tools.ts'
 import { installToolSourceObservation } from '../src/tool-source-observation.ts'
-import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
 import type {
   AgentTeamAgentMember,
   AgentTeamBaselineToolGrant,
@@ -42,9 +41,6 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await root.fiber.dispose()
   for (const file of files.splice(0)) await rm(file, { force: true })
 })
-
-const todoRow = (): ToolSourceRow =>
-  ({ id: 'official-tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: false } })
 
 /** The exact declaration digest the projector mints a grant with. */
 const digestOf = (definition: { name: string; description: string; parameters: unknown; output: { schema: unknown }; timeoutMs?: number }): string =>
@@ -80,7 +76,6 @@ async function writeRowFixture(entryId: string, name: string, description: strin
 
 interface Root {
   readonly ctx: Context
-  readonly pool: ToolSourcePool
 }
 
 /** A real Cordis root with the Loader, the tools service and this module graph's own observation seam. */
@@ -92,19 +87,15 @@ async function bootRoot(): Promise<Root> {
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(ToolRuntime)
   installToolSourceObservation(ctx)
-  // A pool reads `loader` through its owning fiber's own inject.
-  const owner = await ctx.plugin({ name: 'same-name-pool-owner', inject: ['loader', 'tools'], apply() {} })
-  return { ctx, pool: new ToolSourcePool({ ctx: owner.ctx }) }
+  return { ctx }
 }
 
 /** One projector over the real root; `baseline` stands in for the Host's preset producer. */
 const projector = (ctx: Context, options: {
-  readonly pool?: ToolSourcePool
   readonly baseline?: () => readonly (AgentTeamBaselineToolGrant & { readonly definition: ReturnType<typeof defineTool> })[]
 } = {}): MemberOptionalTools => new MemberOptionalTools({ ctx, member: () => undefined, agent: () => undefined,
   executionOwner: () => undefined,
   accepting: () => false, forbidden: () => new Set(), changed: () => {},
-  ...(options.pool === undefined ? {} : { pool: () => options.pool }),
   ...(options.baseline === undefined ? {} : { baseline: options.baseline }) })
 
 const rowsNamed = (contract: AgentTeamMemberToolOptionsContract, name: string) =>
@@ -113,11 +104,20 @@ const rowsNamed = (contract: AgentTeamMemberToolOptionsContract, name: string) =
 const selectableRows = (contract: AgentTeamMemberToolOptionsContract, name: string): AgentTeamSelectableToolOption[] =>
   rowsNamed(contract, name).filter((option): option is AgentTeamSelectableToolOption => option.kind === 'selectable')
 
+/** The preset row production really resolves for `todo_write`: a `baseline` source fact. */
+const presetTodo = defineTool({ name: 'todo_write', description: 'The preset todo row that also serves todo_write',
+  parameters: {}, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+  execute: async () => 'preset' })
+const presetRows = (): readonly (AgentTeamBaselineToolGrant & { readonly definition: typeof presetTodo })[] => [
+  { grantRef: 'tool-grant:preset-todo' as AgentTeamToolGrantRef, name: 'todo_write', declarationDigest: digestOf(presetTodo),
+    sourceIdentity: { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-preset-todo' }, definition: presetTodo },
+]
+
 /**
  * The same-name pair production can really make: one observer-proven global
- * registration plus one current pool candidate, both serving `todo_write`. Their
- * `sourceIdentity` differs (global vs pool) and so does their description, so
- * this is the *distinguishable* class.
+ * registration plus one preset `baseline` fact the Host's producer resolves,
+ * both serving `todo_write`. Their `sourceIdentity` differs (global vs baseline)
+ * and so does their description, so this is the *distinguishable* class.
  */
 async function bootDistinguishable(): Promise<Root & { rowUrl: string }> {
   const root = await bootRoot()
@@ -125,18 +125,18 @@ async function bootDistinguishable(): Promise<Root & { rowUrl: string }> {
     'A global registration that also serves todo_write', 'global-todo')
   await root.ctx.loader.create({ id: 'same-name-global-todo', name: rowUrl } as never)
   await root.ctx.loader.await()
-  await root.pool.publish(await root.pool.prepare([todoRow()]))
   return { ...root, rowUrl }
 }
 
 describe('#70 same-name tool definitions', () => {
   it('offers two distinguishable same-name candidates as two selectable rows with their own refs and tokens', async () => {
-    const { ctx, pool } = await bootDistinguishable()
-    const contract = projector(ctx, { pool }).catalog(member('two-rows'), new Set(['working_directory']))
+    const { ctx } = await bootDistinguishable()
+    const contract = projector(ctx, { baseline: presetRows }).catalog(member('two-rows'), new Set(['working_directory']))
     const rows = selectableRows(contract, 'todo_write')
     expect(rows).toHaveLength(2)
     expect(rows.map(row => row.sourceIdentity)).toEqual(expect.arrayContaining([
-      { kind: 'global', pluginEntryId: 'same-name-global-todo' }, { kind: 'pool', rowId: 'official-tool-todo' }]))
+      { kind: 'global', pluginEntryId: 'same-name-global-todo' },
+      { kind: 'baseline', presetId: 'team-member', pluginEntryId: 'entry-preset-todo' }]))
     // Each row is its own authorizable object: no shared ref, no shared token.
     expect(new Set(rows.map(row => row.candidateRef)).size).toBe(2)
     expect(new Set(rows.map(row => row.token)).size).toBe(2)
@@ -145,8 +145,8 @@ describe('#70 same-name tool definitions', () => {
   })
 
   it('keeps each same-name row\'s candidateRef and token across reads of the same registration', async () => {
-    const { ctx, pool } = await bootDistinguishable()
-    const tools = projector(ctx, { pool })
+    const { ctx } = await bootDistinguishable()
+    const tools = projector(ctx, { baseline: presetRows })
     const first = selectableRows(tools.catalog(member('stable'), new Set(['working_directory'])), 'todo_write')
     const second = selectableRows(tools.catalog(member('stable'), new Set(['working_directory'])), 'todo_write')
     expect(first).toHaveLength(2)
@@ -164,11 +164,11 @@ describe('#70 same-name tool definitions', () => {
   })
 
   it('replaces a row\'s candidateRef when its registration is reloaded, and rejects the old ref\'s token', async () => {
-    const { ctx, pool } = await bootDistinguishable()
-    const tools = projector(ctx, { pool })
+    const { ctx } = await bootDistinguishable()
+    const tools = projector(ctx, { baseline: presetRows })
     const before = selectableRows(tools.catalog(member('reload'), new Set(['working_directory'])), 'todo_write')
     const globalRow = before.find(row => row.sourceIdentity.kind === 'global')!
-    const poolRow = before.find(row => row.sourceIdentity.kind === 'pool')!
+    const otherRow = before.find(row => row.sourceIdentity.kind === 'baseline')!
     // Reloading under the same Loader entry id is a *new registration*: the
     // object changes, so the ref must change with it (§3.5).
     await ctx.loader.remove('same-name-global-todo')
@@ -181,7 +181,7 @@ describe('#70 same-name tool definitions', () => {
     const reloaded = after.find(row => row.sourceIdentity.kind === 'global')!
     expect(reloaded.candidateRef).not.toBe(globalRow.candidateRef)
     // The untouched source keeps its ref: the change is per registration, not per read.
-    expect(after.find(row => row.sourceIdentity.kind === 'pool')?.candidateRef).toBe(poolRow.candidateRef)
+    expect(after.find(row => row.sourceIdentity.kind === 'baseline')?.candidateRef).toBe(otherRow.candidateRef)
     // The old ref no longer names anything the directory offers …
     expect(after.every(row => row.candidateRef !== globalRow.candidateRef)).toBe(true)
     // … and spending its token answers "expired", never a grant.
@@ -222,29 +222,17 @@ describe('#70 same-name tool definitions', () => {
     expect(rows.some(row => row.kind === 'incompatible' && /duplicates a name this Member already carries/.test(row.reason.detail))).toBe(false)
   })
 
-  it('keeps a name this Member already carries on the untouched duplicate-name branch', async () => {
-    const { ctx, pool } = await bootDistinguishable()
-    const contract = projector(ctx, { pool }).catalog(member('taken'), new Set(['todo_write', 'working_directory']))
-    // Branch A: the required row already speaks for the name, so the directory
-    // adds no second authorizable row and keeps its original sentence.
-    expect(selectableRows(contract, 'todo_write')).toHaveLength(0)
-    const refused = rowsNamed(contract, 'todo_write').filter(option => option.kind === 'incompatible')
-    expect(refused).toHaveLength(1)
-    expect(refused[0]).toMatchObject({ kind: 'incompatible', reason: { code: 'duplicate-name' } })
-    expect(contract.options.find(option => option.kind === 'required' && option.name === 'todo_write')).toBeDefined()
-  })
-
   it('resolves the earlier-writer row\'s identity when that row is the one chosen', async () => {
     // 判据 2 must assert choosing *each* row once: picking only the later writer
-    // (the pool row) stays green even under the old name-bucketed proof table,
+    // (the later writer) stays green even under the old name-bucketed proof table,
     // because that overwrite happens to favour it. This case picks the earlier
-    // writer (the global row), where the collapsed bucket loses the very proof
-    // its token was minted against.
-    const { ctx, pool } = await bootDistinguishable()
-    const tools = projector(ctx, { pool })
+    // writer, where the collapsed bucket loses the very proof its token was
+    // minted against.
+    const { ctx } = await bootDistinguishable()
+    const tools = projector(ctx, { baseline: presetRows })
     const rows = selectableRows(tools.catalog(member('chosen-global'), new Set(['working_directory'])), 'todo_write')
-    const chosen = rows.find(row => row.sourceIdentity.kind === 'global')!
-    const other = rows.find(row => row.sourceIdentity.kind === 'pool')!
+    const chosen = rows.find(row => row.sourceIdentity.kind === 'baseline')!
+    const other = rows.find(row => row.sourceIdentity.kind === 'global')!
     const resolution = tools.resolveSubmission(Symbol('chosen-global'), member('chosen-global'),
       { intent: { kind: 'replace', selected: [{ kind: 'grant', token: chosen.token }] } })
     expect(resolution.kind).toBe('resolved')
@@ -255,11 +243,11 @@ describe('#70 same-name tool definitions', () => {
   })
 
   it('resolves only the chosen row\'s identity when one of two same-name rows is granted', async () => {
-    const { ctx, pool } = await bootDistinguishable()
-    const tools = projector(ctx, { pool })
+    const { ctx } = await bootDistinguishable()
+    const tools = projector(ctx, { baseline: presetRows })
     const rows = selectableRows(tools.catalog(member('chosen'), new Set(['working_directory'])), 'todo_write')
-    const chosen = rows.find(row => row.sourceIdentity.kind === 'pool')!
-    const other = rows.find(row => row.sourceIdentity.kind === 'global')!
+    const chosen = rows.find(row => row.sourceIdentity.kind === 'global')!
+    const other = rows.find(row => row.sourceIdentity.kind === 'baseline')!
     const resolution = tools.resolveSubmission(Symbol('chosen'), member('chosen'),
       { intent: { kind: 'replace', selected: [{ kind: 'grant', token: chosen.token }] } })
     expect(resolution.kind).toBe('resolved')

@@ -10,7 +10,7 @@ pre-unified Member 初始只获准使用 preset 工具与 `working_directory`；
 
 `team-member` preset 自带内置 `todo_write` 作为自己的 preset row，因此它随 preset 的 declared defaults 一起到达：新 Member 出生即持有它，撤销该 grant 时在 turn boundary 移除 wrapper。
 
-`packages/agent-team/src/tool-source-rows.ts` 的 `TEAM_TOOL_SOURCE_ROWS` 列出 Host 发布的 source rows，是唯一清单；当前为空，因为 pool 不再组装任何自有 row。发布仍是 Host 一次初始化尝试，每次 tool-catalog read 都等它：冷启动只 prepare 一次，失败以该次 read 自己的错误显现，对清单里列出的 row，pool 仍把先前 generation 保持为 current。
+工具来源收敛为 Host 全局层与 `team-member` preset 行。Team 自建的 Host 发布来源池（pool）已退役，因此不再有 prepare/publish 代际需要等待，也没有池自有的 row。工具目录变化仍来自既有 `invalidateToolCatalog()` 触发——已提交的采纳与替换，以及真实的全局定义增／删／替换——不新增事件机制。
 
 新增授权复用当前已注册的 Host 全局定义，不加载或配置插件。Team 在 Agent 自有作用域安装包装，保留原工具元数据与执行管线；进入原 body 紧前核 exact Agent、Session、有效 grant 与原定义。定义被替换后须重新确认；授予不改变普通 Session 或其他 Member。
 

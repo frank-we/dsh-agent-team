@@ -7,10 +7,8 @@ import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { AgentTeamToolChoiceResolution } from './ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
 import type { AgentTeamLegacyGrantProof } from './tool-adoption-resolver.ts'
-import { ToolSourceRetirementError } from './tool-source-pool.ts'
 import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import type { AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
-import type { AgentTeamToolSourceGenerationId, PoolToolCandidate, PoolToolLease, ToolSourcePool } from './tool-source-pool.ts'
 import type {
   AgentTeamAgentMember,
   AgentTeamBaselineToolGrant,
@@ -46,9 +44,6 @@ interface DefinitionSnapshot {
 interface SourceProof extends DefinitionSnapshot {
   readonly memberId: AgentTeamMemberId
   readonly token: AgentTeamToolSelectionToken
-  /** Pool generation: currentness is the published generation, not the registry. */
-  readonly generationId?: AgentTeamToolSourceGenerationId
-  readonly candidate?: PoolToolCandidate
   /** Baseline fact: object lives at the preset lease scope, so the producer decides currentness. */
   readonly baselineFact?: AgentTeamBaselineToolGrant
   readonly baselineScope?: ScopeKey
@@ -123,7 +118,6 @@ interface Mount {
   readonly owner: MemberToolExecutionOwner
   scope: Scope
   readonly bindings: ReadonlyMap<string, Binding>
-  leases: Map<string, PoolToolLease>
   readonly version: AgentTeamToolSelectionVersion
   readonly flights: Set<Promise<unknown>>
   active: boolean
@@ -145,8 +139,6 @@ export interface MemberOptionalToolsDeps {
   readonly forbidden: (id: AgentTeamMemberId) => ReadonlySet<string>
   readonly declaredDefaults?: (member: AgentTeamAgentMember) => ReadonlySet<string> | undefined
   readonly changed: (id: AgentTeamMemberId) => void
-  /** The Host-owned source pool; `undefined` keeps the assembler on the global registry only. */
-  readonly pool?: () => ToolSourcePool | undefined
   readonly baseline?: BaselineSourceProducer
   readonly baselineAtScope?: (member: AgentTeamAgentMember, scope: ScopeKey) => ReturnType<BaselineSourceProducer>
 }
@@ -183,7 +175,7 @@ function snapshot(definition: ToolDefinition): DefinitionSnapshot {
 
 /** Whether a proof-table key names one candidate source object (not the legacy name-keyed surface). */
 function isCandidateKey(key: string): boolean {
-  return key.startsWith('baseline-tool:') || key.startsWith('global-tool:') || key.startsWith('pool-tool:')
+  return key.startsWith('baseline-tool:') || key.startsWith('global-tool:')
 }
 
 /** The proof-table key of one baseline fact: its durable grant names exactly one source object. */
@@ -250,15 +242,9 @@ export class MemberOptionalTools {
       if (now.digest !== proof.digest) { proof.valid = false; return false }
       return true
     }
-    // A pool proof must still be the current generation's exact object; a
-    // retired generation invalidates every proof minted from it immediately.
-    let current: ToolDefinition | undefined
-    if (proof.generationId === undefined) current = this.deps.ctx.tools.get(proof.definition.name)
-    else if (proof.candidate !== undefined) current = proof.candidate.current() ? proof.candidate.definition : undefined
-    else {
-      const generation = this.deps.pool?.()?.current()
-      current = generation?.generationId === proof.generationId ? generation.definitions.get(proof.definition.name) : undefined
-    }
+    // The global registry is the only identity source for `global` rows: a proof
+    // must still be the registry's exact current object.
+    const current = this.deps.ctx.tools.get(proof.definition.name)
     if (current !== proof.definition) { proof.valid = false; return false }
     const now = snapshot(current)
     if (now.digest !== proof.digest || !now.callbacks.every((value, index) => value === proof.callbacks[index])) {
@@ -294,18 +280,6 @@ export class MemberOptionalTools {
     })
     // Pool tools join the same directory; a name collision leaves the global
     // tool as the only offered object, and baseline-conflicting names stay unoffered.
-    for (const candidate of this.deps.pool?.()?.candidates() ?? []) {
-      const name = candidate.definition.name
-      if (options.some(option => option.name === name) || forbidden.has(name)) continue
-      let proof = rows.get(name)
-      if (proof === undefined || !this.sourceCurrent(proof) || proof.candidate !== candidate) {
-        proof = { ...snapshot(candidate.definition), memberId: member.memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true,
-          generationId: candidate.generationId, candidate }
-        rows.set(name, proof)
-      }
-      options.push({ name, description: candidate.definition.description, source: 'unknown', verification: 'unverified',
-        availability: { kind: 'available', token: proof.token } })
-    }
     const saved = member.toolSelection ?? { version: 0 as AgentTeamToolSelectionVersion, grants: [] }
     for (const grant of saved.grants) if (!options.some(option => option.name === grant.name)) {
       options.push({ name: grant.name, description: '', source: 'unknown', verification: 'unverified',
@@ -340,7 +314,7 @@ export class MemberOptionalTools {
 
   /**
    * Project the next-contract catalog from real runtime and source facts. Only a
-   * current pool candidate, or a global registration the observer saw with an
+   * global registration the observer saw with an
    * exact object and a Loader entry id, may carry a token.
    *
    * Two facts sharing one name are *not* one unusable row: a carried name is
@@ -367,7 +341,7 @@ export class MemberOptionalTools {
     const liveRefs = new Map<string, HeldCandidateRef>()
     // The Host's baseline producer is the only identity source for `baseline`
     // rows: its absence is a stated gap, never a minted identity or a guessed
-    // default. Baseline facts join the candidate set like pool/global rows so
+    // default. Baseline facts join the candidate set like global rows so
     // the saved-grant link and the restore set share one exactness rule.
     const baselineFacts = (scopedBaseline ?? this.deps.baseline)?.(member)
     for (const grant of baselineFacts ?? []) {
@@ -384,7 +358,7 @@ export class MemberOptionalTools {
       const baselineScope = this.grants.get(grant.grantRef)?.baselineScope ?? scope
       const key = baselineCandidateKey(grant.grantRef)
       const candidateRef = this.stableCandidateRef(heldRefs, liveRefs, key, definition, 'baseline-tool')
-      const proof = { ...this.reuseOrMint(rows, member.memberId, definition, undefined, key),
+      const proof = { ...this.reuseOrMint(rows, member.memberId, definition, key),
         baselineFact: grant, ...(baselineScope === undefined ? {} : { baselineScope }) }
       proof.valid = true
       rows.set(key, proof)
@@ -398,29 +372,9 @@ export class MemberOptionalTools {
       if (record === undefined || record.scope !== undefined || record.entryId === undefined) continue
       const key = globalCandidateKey(record.entryId, schema.name)
       const candidateRef = this.stableCandidateRef(heldRefs, liveRefs, key, definition, 'global-tool')
-      const proof = this.reuseOrMint(rows, member.memberId, definition, undefined, key)
+      const proof = this.reuseOrMint(rows, member.memberId, definition, key)
       proven.push({ name: schema.name, definition, digest: proof.digest,
         identity: { kind: 'global', pluginEntryId: record.entryId }, candidateRef, proof })
-    }
-    for (const candidate of this.deps.pool?.()?.candidates() ?? []) {
-      const name = candidate.definition.name
-      // A retired generation's candidate is not a source fact any more.
-      if (!candidate.current()) continue
-      const key = `pool-tool:${candidate.candidateRef}`
-      // The pool's own ref: a generation admits one row per name, so it is per-row
-      // unique and it still changes when the generation swaps (§3.5).
-      const candidateRef = this.stableCandidateRef(heldRefs, liveRefs, key, candidate.definition, 'pool-tool',
-        () => candidate.candidateRef)
-      const takenName = forbidden.has(name)
-      // Branch A mints nothing: the `required` row already speaks for this name.
-      if (takenName) {
-        proven.push({ name, definition: candidate.definition, digest: snapshot(candidate.definition).digest,
-          identity: candidate.sourceIdentity, candidateRef })
-        continue
-      }
-      const proof = this.reuseOrMint(rows, member.memberId, candidate.definition, candidate, key)
-      proven.push({ name, definition: candidate.definition, digest: proof.digest, identity: candidate.sourceIdentity,
-        candidateRef, proof })
     }
     // Branch A answers `duplicate-name` on its own; the rest split by what the user can tell apart.
     const conflicts = new Set<ProvenCandidate>()
@@ -637,12 +591,10 @@ export class MemberOptionalTools {
   }
 
   /** Reuse the proof for the exact same source, else mint. Keyed by candidate identity, never name (§3.4). */
-  private reuseOrMint(rows: Map<string, SourceProof>, memberId: AgentTeamMemberId, definition: ToolDefinition,
-    candidate: PoolToolCandidate | undefined, key: string): SourceProof {
+  private reuseOrMint(rows: Map<string, SourceProof>, memberId: AgentTeamMemberId, definition: ToolDefinition, key: string): SourceProof {
     const existing = rows.get(key)
-    if (existing !== undefined && existing.candidate === candidate && this.sourceCurrent(existing)) return existing
-    const proof: SourceProof = { ...snapshot(definition), memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true,
-      ...(candidate === undefined ? {} : { generationId: candidate.generationId, candidate }) }
+    if (existing !== undefined && this.sourceCurrent(existing)) return existing
+    const proof: SourceProof = { ...snapshot(definition), memberId, token: randomUUID() as AgentTeamToolSelectionToken, valid: true }
     rows.set(key, proof)
     return proof
   }
@@ -763,9 +715,7 @@ export class MemberOptionalTools {
         try { await this.converge(next) }
         catch (error) {
           this.failures.delete(address)
-          this.failures.set(address, { key: next.key, detail: error instanceof ToolSourceRetirementError
-            ? `${error.code}: ${error.detail}`
-            : error instanceof Error ? error.message : String(error) })
+          this.failures.set(address, { key: next.key, detail: error instanceof Error ? error.message : String(error) })
           this.reportChanged(next.key.memberId)
         }
       }
@@ -825,18 +775,6 @@ export class MemberOptionalTools {
     if (scopes?.size === 0) this.ownedScopes.delete(address)
   }
 
-  private retain(proof: SourceProof): PoolToolLease | undefined {
-    if (proof.generationId === undefined) return undefined
-    const candidate = proof.candidate
-    if (candidate === undefined) throw new Error(`Pool tool '${proof.definition.name}' has no retaining candidate`)
-    return candidate.retain()
-  }
-
-  private async releaseLeases(leases: Map<string, PoolToolLease>): Promise<void> {
-    for (const lease of [...leases.values()]) await lease[Symbol.asyncDispose]()
-    leases.clear()
-  }
-
   private async install(owner: MemberToolExecutionOwner, member: AgentTeamAgentMember): Promise<void> {
     const key = owner.key
     const memberId = key.memberId
@@ -853,35 +791,20 @@ export class MemberOptionalTools {
     }
     if (previous?.active && previous.agent === agent && previous.version === version && previous.owner.current()
       && isDeepStrictEqual([...previous.bindings.values()].map(value => value.grant), prepared.map(value => value.grant))) return
-    const leases = new Map<string, PoolToolLease>()
-    try {
-      for (const { grant, proof } of prepared) {
-        const lease = this.retain(proof)
-        if (lease !== undefined) leases.set(grant.name, lease)
-      }
-    } catch (error) {
-      await this.releaseLeases(leases)
-      throw error
-    }
     if (previous !== undefined) {
       previous.active = false
       try {
         await Promise.allSettled([...previous.flights])
         await this.disposeOwnedScope(address, previous.scope)
-        await this.releaseLeases(previous.leases)
       } catch (error) {
-        await this.releaseLeases(leases)
         this.unknown.add(address)
         throw error
       }
     }
-    if (this.stop.signal.aborted || !owner.current()) {
-      await this.releaseLeases(leases)
-      return
-    }
+    if (this.stop.signal.aborted || !owner.current()) return
     const scope = this.createOwnedScope(key, agent)
     const bindings = new Map<string, Binding>()
-    const candidate: Mount = { key, agent, owner, scope, bindings, leases, version, flights: new Set(), active: false }
+    const candidate: Mount = { key, agent, owner, scope, bindings, version, flights: new Set(), active: false }
     try {
       for (const { grant, proof } of prepared) {
         const original = proof.definition
@@ -915,19 +838,7 @@ export class MemberOptionalTools {
       candidate.active = false
       try {
         await this.disposeOwnedScope(address, scope)
-        await this.releaseLeases(leases)
         if (previous !== undefined && !this.stop.signal.aborted && previous.owner.current()) {
-          const restored = new Map<string, PoolToolLease>()
-          try {
-            for (const binding of previous.bindings.values()) {
-              const lease = this.retain(binding.proof)
-              if (lease !== undefined) restored.set(binding.grant.name, lease)
-            }
-          } catch (unretainable) {
-            await this.releaseLeases(restored)
-            throw unretainable
-          }
-          previous.leases = restored
           previous.scope = this.createOwnedScope(key, agent)
           for (const binding of previous.bindings.values()) previous.scope.ctx.tools.register(binding.wrapper)
           previous.active = true
@@ -974,8 +885,6 @@ export class MemberOptionalTools {
       await Promise.allSettled([...mount.flights])
     }
     for (const scope of [...this.ownedScopes.get(address) ?? []]) await this.disposeOwnedScope(address, scope)
-    // Leases go after the wrappers: the last release may drop a retired generation.
-    if (mount !== undefined) await this.releaseLeases(mount.leases)
     this.mounts.delete(address)
     this.unknown.delete(address)
     this.failures.delete(address)
