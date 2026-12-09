@@ -119,8 +119,8 @@ async function coldLedger(sqlitePath: string): Promise<{ ledger: AgentTeamLedger
 describe('the ledger names every Session a Member left through a recycle, and only those', () => {
   it('resolves both retired generations of a Member and isolates every other Member and Workspace', async () => {
     const world = await bootHistoryWorld()
-    const { harness, ledger, holderMemberId, bystanderMemberId, crosserMemberId,
-      holderSession, holderSecond, holderThird, bystanderSession, bystanderSecond, crosserSession, crosserSecond } = world
+    const { harness, ledger, holderMemberId, bystanderMemberId, crosserMemberId, plainMemberId,
+      holderSession, holderSecond, holderThird, bystanderSession, bystanderSecond, crosserSession, crosserSecond, plainSession } = world
     try {
       expect(ledger.wasRecycledOriginSessionOf(holderMemberId, holderSession), 'the first retired generation is a source').toBe(true)
       expect(ledger.wasRecycledOriginSessionOf(holderMemberId, holderSecond), 'the second retired generation is a source too').toBe(true)
