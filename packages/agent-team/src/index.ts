@@ -108,7 +108,7 @@ import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, AgentTeamProfileRevisionUn
 import { ProjectLatestThreads } from './project-latest-threads.ts'
 import type { AgentTeamLedgerResult } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
-import { DECLARED_DEFAULT_TOOLS } from './member-optional-tools.ts'
+import { DECLARED_DEFAULT_TOOLS } from './default-tool-manifest.ts'
 import { classifyRecoverableError, failureDetail, RecoveryCoordinator, type RecoveryFact } from './recovery.ts'
 import { StoredSessionReadError, StoredSessionReader, sessionFailureOf, type StoredSessionInspection } from './stored-session-reader.ts'
 import { agentTeamDomainSpec } from './spec.ts'

@@ -111,11 +111,6 @@ function isDefaultFactOf(fact: CandidateFact, defaults: ReadonlySet<string> | un
 
 const addressOf = (key: WorkspaceExecutionKey): string => `${key.memberId}\u0000${key.workspaceId}`
 
-export const DECLARED_DEFAULT_TOOLS: readonly string[] = [
-  'read', 'write', 'edit', 'glob', 'grep',
-  'todo_write',
-]
-
 export interface MemberToolExecutionOwner {
   readonly key: WorkspaceExecutionKey
   readonly agent: Agent

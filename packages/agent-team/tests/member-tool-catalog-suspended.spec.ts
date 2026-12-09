@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DECLARED_DEFAULT_TOOLS } from '../src/member-optional-tools.ts'
+import { DECLARED_DEFAULT_TOOLS } from '../src/default-tool-manifest.ts'
 import type { AgentTeamMemberId, AgentTeamRequestId, AgentTeamToolSelectionToken } from '../src/types.ts'
 import { bootMemberHarness, EmptyAdapter, type MemberBootResult } from './helpers/member-boot.ts'
 import { installOwnerToolGateway, type OwnerToolGateway } from './helpers/owner-tool-gateway.ts'

@@ -55,7 +55,7 @@ describe('official tool source wiring', () => {
     if (offered?.kind !== 'selectable') throw new Error('the preset baseline did not offer todo_write')
     // Exactly one identity, and it is the preset's own: no pool twin survives.
     expect(offered.sourceIdentity).toEqual({ kind: 'baseline', presetId: 'team-member', pluginEntryId: 'tool-todo' })
-    expect(offered.baselineDefault).toBe(true)
+    expect(offered.baselineDefault).toBe(false)
     expect(read.options.filter(option => option.name === 'todo_write')).toHaveLength(1)
     expect(read.options.some(option => (option as { sourceIdentity?: { kind?: string } }).sourceIdentity?.kind === 'pool')).toBe(false)
     // Reading the directory appends no Team fact and wakes nobody.
