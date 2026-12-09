@@ -8,7 +8,7 @@ pre-unified Member 初始只获准使用 preset 工具与 `working_directory`；
 
 提交后，只有 unified grants 能授权可撤的 preset／optional rows。选择变更或清空会在 turn boundary 收敛真实 wrapper 面。九个 Team 工具与 `working_directory` 仍属固定 policy，旧 allow-list 不再构成平行权威。新增全局工具须由 Human 单独明确授权。
 
-`team-member` preset 自带内置 `todo_write` 作为自己的 preset row，因此它随 preset 的 declared defaults 一起到达：新 Member 出生即持有它，撤销该 grant 时在 turn boundary 移除 wrapper。
+`team-member` preset 自带内置 `todo_write` 作为自己的 preset row，因此它始终可见、可选；它不在 preset 的 declared defaults 之内：新 Member 在选中该工具之前不持有它，撤销该 grant 时在 turn boundary 移除 wrapper。
 
 工具来源收敛为 Host 全局层与 `team-member` preset 行。Team 自建的 Host 发布来源池（pool）已退役，因此不再有 prepare/publish 代际需要等待，也没有池自有的 row。工具目录变化仍来自既有 `invalidateToolCatalog()` 触发——已提交的采纳与替换，以及真实的全局定义增／删／替换——不新增事件机制。
 

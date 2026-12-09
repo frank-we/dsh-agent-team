@@ -175,8 +175,8 @@
               name: '@deepseek-ai/dsh-tool-skill'
 
             # `tool-todo` is a preset row, not a Host-published pool row: the tool
-            # is part of the declared default set, so a new Member may use it
-            # without choosing, and the catalog names exactly one identity for it
+            # is not part of the declared default set; a new Member calls it only
+            # after selecting it, and the catalog names exactly one identity for it
             # (baseline{presetId, pluginEntryId}), never a second pool identity.
             - id: tool-todo
               name: '@deepseek-ai/dsh-tool-todo'

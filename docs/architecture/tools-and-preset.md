@@ -8,7 +8,7 @@ A pre-unified Member starts restricted to its preset tools plus `working_directo
 
 After that commit, only unified grants authorize revocable preset and optional rows. Changing or clearing the selection converges the actual wrapper surface at a turn boundary. The nine Team tools and `working_directory` remain fixed policy, and the legacy allow-list is no longer a parallel authority. Optional global tools require a separate explicit Human grant.
 
-The `team-member` preset carries the built-in `todo_write` as its own preset row, so it arrives with the preset's declared defaults: a new Member is born holding it, and revoking that grant removes the wrapper at the turn boundary.
+The `team-member` preset carries the built-in `todo_write` as its own preset row, so it stays visible and selectable at all times; it is not part of the preset's declared defaults: a new Member does not hold it until it selects the tool, and revoking that grant removes the wrapper at the turn boundary.
 
 Tool sources are now the Host-global layer plus the `team-member` preset rows. The Team-owned Host-published source pool has been retired, so there is no prepare/publish generation to await and no pool row of its own. Tool-catalog changes still come from the existing `invalidateToolCatalog()` triggers — committed adoption and replace, and a real global definition add/remove/replacement — with no additional event mechanism.
 

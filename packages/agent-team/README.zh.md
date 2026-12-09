@@ -56,7 +56,7 @@ M1 支持单个 Host writer。Ledger 永久保留，不提供 snapshot 或 compa
 
 Bundle 使用 Host 已有的 singleton provider，不重复挂载 `agents`、默认模型选择、`tools`、`fs`、`sandboxPolicy`、Session store/persistence、或 Workspace registry 的替代实现。私有 SQLite DomainFacility 不替换 Host 的全局 storage service，因此开关 bundle 不会重建无关的 storage consumers。Host services 只挂载一次，再挂载本 Service 及 invariant companion。Team Web Client 是唯一的 Human 控制面。
 
-`team-member` preset 自带内置 `todo_write` 作为 preset row：它随 preset 的 declared defaults 一起到达，不再经由 Host 发布的 source row——新 Member 出生即持有它，撤销时在 turn boundary 移除 wrapper。对任何 Host 发布的 row，generation 由 pool 维护为 current，因此一次失败仍保留先前一代，之后的目录读取会重试。
+`team-member` preset 自带内置 `todo_write` 作为 preset row：它始终可见、可选，不再经由 Host 发布的 source row——它不在 preset 的 declared defaults 之内，新 Member 在选中该工具之前不持有它，撤销时在 turn boundary 移除 wrapper。对任何 Host 发布的 row，generation 由 pool 维护为 current，因此一次失败仍保留先前一代，之后的目录读取会重试。
 
 Team-enabled preset 在自身 Agent scope 注册九个工具，并用 `markAgentTeamPreset()` 标记 `team_message` definition。Preset row 应在执行时读取 `ctx.agentTeam`，不能声明静态 inject：Host 在自身激活期间恢复 Member 时就会挂载成员 preset，声明依赖 `agentTeam` 的 row 无法激活，会让每次启动恢复失败。Scoped tool 重名会在 unpublished setup 阶段失败，只使对应 Member unavailable。Host service provider 重复则仍是 composition error，应删除重复行，不做叠加。
 
