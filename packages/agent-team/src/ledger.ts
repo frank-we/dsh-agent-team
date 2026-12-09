@@ -2978,6 +2978,23 @@ export class AgentTeamLedger {
     return this.state.executionBindings.get(bindingKey(memberId, workspaceId))
   }
 
+  /**
+   * Whether one Session was retired from this Member's origin Binding by a
+   * recorded recycle. Reads the operation history rather than the latest
+   * transition alone: every generation this Member left through a recycle
+   * stays a source of its own, because a retired Session outlives the
+   * transition that replaced it.
+   */
+  wasRecycledOriginSessionOf(memberId: AgentTeamMemberId, sessionId: SessionId): boolean {
+    const origin = this.state.members.get(memberId)?.workspaceId
+    if (origin === undefined) return false
+    return this.state.ordered.some(operation =>
+      operation.kind === 'team/member-binding-recycled'
+      && operation.data.binding.memberId === memberId
+      && operation.data.binding.workspaceId === origin
+      && operation.data.previousSessionId === sessionId)
+  }
+
   recycleExecutionBinding(request: AgentTeamAuthorizedRecycleExecutionBindingRequest): Promise<AgentTeamLedgerResult<AgentTeamBindingTransitionResult>> {
     return this.enqueue(async () => {
       const existing = this.state.byRequest.get(request.requestId)

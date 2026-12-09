@@ -1891,7 +1891,8 @@ export default class AgentTeam extends TypertRemoteService {
     const taskRef = request.attempt!.taskRef
     const source = ledger.listMembers().find(member =>
       ledger.storedSessionOf(member.memberId) === fork.sourceSessionId
-      || ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId === fork.sourceSessionId)
+      || ledger.executionBindingOf(member.memberId, member.workspaceId)?.currentSessionId === fork.sourceSessionId
+      || ledger.wasRecycledOriginSessionOf(member.memberId, fork.sourceSessionId))
     if (source === undefined) return
     if (ledger.taskContext(taskRef)?.attempts.some(entry => entry.memberId === source.memberId) !== true) return
     throw new Error(`Member creation cannot fork Session '${fork.sourceSessionId}' of Member '${source.memberId}': that Member already holds an Attempt on Task '${taskRef}'`)
