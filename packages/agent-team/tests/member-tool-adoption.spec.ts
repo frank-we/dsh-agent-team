@@ -7,6 +7,8 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { AgentTeamLedger, AgentTeamToolCapabilityWriteRefusedError, agentTeamHumanActor } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { bootMemberHarness, EmptyAdapter, type MemberBootResult } from './helpers/member-boot.ts'
+import { originSessionFor } from './helpers/member-session.ts'
 import type { StoredAgentTeamMember,
   AgentTeamAgentMember,
   AgentTeamBaselineResolution,
@@ -89,7 +91,111 @@ describe('unified tool selection authority', () => {
     expect(saved.legacyGrants[0]!.sourceIdentity).toBeUndefined()
     ledger.validate()
   })
+})
 
+describe('a real boot adopts a pre-unified Member of the team-member preset (story 38)', () => {
+  const ADOPTION_KIND = 'team/member-tool-adopted'
+  // The fixture's team-member preset carries no non-required baseline row by
+  // default: `productionToolRows` is what puts the manageable preset rows
+  // (tool-fs / tool-fs-search / tool-todo / extra-tool) into the preset scope,
+  // so only those rows can enter the adopted grants at all.
+  const bootSqlite = (reopen?: { readonly root: string }): Promise<MemberBootResult> =>
+    bootMemberHarness(new EmptyAdapter(), 'jsonl', reopen === undefined ? undefined : { root: reopen.root }, false, 'sqlite',
+      { productionToolRows: true })
+
+  const ledgerOf = (harness: MemberBootResult): AgentTeamLedger =>
+    (harness.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+
+  const adoptionCountOf = (harness: MemberBootResult): number =>
+    [...(harness.storageDomain.get('agent_team')!.table('operations').entries() as Iterable<[unknown, { kind: string }]>)]
+      .filter(([, operation]) => operation.kind === ADOPTION_KIND).length
+
+  /** Tear the Host down while keeping the durable tree, so the next boot reopens the same root. */
+  const teardownKeepTree = async (harness: MemberBootResult): Promise<void> => {
+    await harness.ctx.fiber.dispose().catch(() => {})
+    await harness.storageDomain.closeAll()
+  }
+
+  /** Seed one enabled, pre-unified Member through the plugin's own ledger; no `allow`, so adoption takes the full baseline set. */
+  const seedPreUnifiedMember = async (harness: MemberBootResult): Promise<AgentTeamAgentMember> => {
+    const ledger = ledgerOf(harness)
+    const member: StoredAgentTeamMember = storedMember({
+      memberId: 'member:pre-unified' as AgentTeamMemberId,
+      workspaceId: WorkspaceId('workspace:member-test'),
+      handle: 'pre-unified', description: 'A Member from before the unified authority', presetId: 'team-member',
+      privateMemoryPath: '/test/pre-unified-member', state: 'enabled',
+      model: { provider: 'mock', model: 'unchanged-model' },
+    }, SessionId('pre-unified-session'))
+    const added = await ledger.addMember({ requestId: requestId('pre-unified-add'), actor: human, member,
+      sessionId: member.sessionId, workspaceId: member.workspaceId, handle: member.handle,
+      description: member.description, presetId: member.presetId, projectRefs: [] })
+    if (!added.committed) throw new Error('fixture: seeding the pre-unified Member did not commit')
+    if (ledger.getMember(member.memberId)?.toolSelection !== undefined) {
+      throw new Error('fixture: the seeded Member is not pre-unified (toolSelection is set)')
+    }
+    return member
+  }
+
+  /** The boot's own error reading: the Member's Agent must actually have mounted after the adoption. */
+  const mountedAgentOf = (harness: MemberBootResult, member: AgentTeamAgentMember) => {
+    const status = harness.ctx.agentTeam.members().find(entry => entry.member.memberId === member.memberId)
+    if (status === undefined) throw new Error('the boot did not list the seeded Member at all')
+    return harness.ctx.agents.get(originSessionFor(harness.ctx.agentTeam, status.member))
+  }
+
+  it('S38-1a: one real boot adopts a seeded pre-unified team-member Member into the unified authority once', { timeout: 180_000 }, async () => {
+    const first = await bootSqlite()
+    const member = await seedPreUnifiedMember(first)
+    expect(adoptionCountOf(first), 'the empty-ledger boot adopts nothing').toBe(0)
+    const root = first.root
+    await teardownKeepTree(first)
+
+    const second = await bootSqlite({ root })
+    cleanups.push(() => second.dispose())
+    // The unified authority governs this Member now (red here under the knife: the adoption never ran).
+    const selection = ledgerOf(second).getMember(member.memberId)?.toolSelection
+    expect(selection?.authority, 'the pre-unified Member was adopted into the unified authority').toBe('unified')
+    if (selection?.authority !== 'unified') throw new Error('member was not adopted')
+    expect(selection.version, 'the adopted selection is version 1').toBe(1)
+    expect(selection.grants.length, 'the adoption carried baseline grants').toBeGreaterThan(0)
+    // A grant must name a tool that really exists in the preset scope it claims (not a fixture-coupled name list).
+    const lease = await second.ctx.agentPresets.acquireScope('team-member')
+    const scopeNames = new Set(second.ctx.tools.schemas(lease.key).map(({ name }) => name))
+    await lease[Symbol.asyncDispose]()
+    expect(selection.grants.every(grant => grant.sourceIdentity.kind === 'baseline'), 'every grant is identity-proven from the baseline').toBe(true)
+    expect(selection.grants.every(grant => grant.sourceIdentity.kind === 'baseline' && grant.sourceIdentity.presetId === 'team-member'),
+      'every baseline grant names this preset').toBe(true)
+    expect(selection.grants.every(grant => scopeNames.has(grant.name)), 'every adopted grant names a real preset-scope tool').toBe(true)
+    // The counting reading for this boot: exactly one adoption operation was appended (0 -> 1).
+    expect(adoptionCountOf(second), 'this boot appended exactly one adoption operation').toBe(1)
+    expect(ledgerOf(second).toolSelectionOf(member.memberId).saved.length, 'the adopted grants are bindable').toBeGreaterThan(0)
+    // The boot's own error reading: activation mounted the Member's Agent, so the adoption did not hide a failed boot.
+    expect(mountedAgentOf(second, member), 'the Member activated behind the adopted authority').toBeDefined()
+  })
+
+  it('S38-2: a second reopen boot of the same root appends zero adoption operations and keeps the adopted selection', { timeout: 240_000 }, async () => {
+    const first = await bootSqlite()
+    const member = await seedPreUnifiedMember(first)
+    const root = first.root
+    await teardownKeepTree(first)
+
+    const second = await bootSqlite({ root })
+    // The idempotence reading only means something once this boot really did adopt (+1).
+    expect(adoptionCountOf(second), 'the second instance did adopt once').toBe(1)
+    const firstSelection = ledgerOf(second).toolSelectionOf(member.memberId)
+    const firstSequence = ledgerOf(second).status().sequence
+    await teardownKeepTree(second)
+
+    const third = await bootSqlite({ root })
+    cleanups.push(() => third.dispose())
+    expect(adoptionCountOf(third), 'the third instance appended zero adoption operations').toBe(1)
+    expect(ledgerOf(third).toolSelectionOf(member.memberId), 'the adopted selection is unchanged across the reopen').toEqual(firstSelection)
+    // Stronger corroboration, not the criterion: the reopen appended nothing at all (the cross-boot absolute sequence).
+    expect(ledgerOf(third).status().sequence, 'the reopen appended no operation of any kind').toBe(firstSequence)
+  })
+})
+
+describe('unified tool selection authority (ledger-level algorithm)', () => {
   it('refuses an unresolved baseline and leaves the old allow and optional paths serving', async () => {
     const { ledger, member } = await boot()
     const refused = await ledger.adoptMemberToolSelection({
