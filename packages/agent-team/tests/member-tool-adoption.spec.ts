@@ -181,6 +181,9 @@ describe('a real boot adopts a pre-unified Member of the team-member preset (sto
 
     const second = await bootSqlite({ root })
     // The idempotence reading only means something once this boot really did adopt (+1).
+    // The first boot ran on an empty ledger — the seed lands through its own plugin AFTER that boot,
+    // and the seeding guard proves the Member was still pre-unified at that moment. If the fixture
+    // ever grows a "preset member before boot" entry point, add `adoptionCountOf(first) === 0` here.
     expect(adoptionCountOf(second), 'the second instance did adopt once').toBe(1)
     const firstSelection = ledgerOf(second).toolSelectionOf(member.memberId)
     const firstSequence = ledgerOf(second).status().sequence
