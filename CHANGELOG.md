@@ -36,6 +36,7 @@ All notable changes to this project are documented in this file. The format foll
 
 **Fixed**
 
+- Creating a Member from a Session that a Binding recycle retired is now refused by name when the source Member already holds an Attempt on the Task: the fork gate resolves a fork source through the recorded recycle history in addition to the stored snapshot and the current Binding, so a Member cannot cast an executor from its own retired generation. A retired Session stays legally forkable onto a Task its Member holds no Attempt on, and no new Member, Attempt, operation or record kind is introduced.
 - The Team Client now declares `@deepseek-ai/dsh-client-ui-chat` as a peer dependency for its public keyed Chat-node and user-content slot integration.
 - A Member Session request rejected by the Team's preflight tool guard remains visible as the original user input in Chat beside the existing turn-error row; the guard still refuses the unavailable tool, and ordinary Sessions are unchanged.
 
