@@ -613,6 +613,7 @@ export default class AgentTeam extends TypertRemoteService {
     declaredDefaults: declaredDefaultsFor,
     pool: () => this.toolSourcePool,
     baseline: member => this.currentBaselineFacts(member),
+    baselineAtScope: (member, scope) => this.baselineFactsAt(member, scope),
     changed: memberId => {
       const member = this.ledger?.getMember(memberId)
       if (member !== undefined) this.emitMemberPresenceChanged(member)
@@ -1409,7 +1410,12 @@ export default class AgentTeam extends TypertRemoteService {
     if (scope === undefined) return undefined
     const presetScope = scopeParentOf(scope)
     if (presetScope === undefined) return undefined
-    const baseline = this.presetBaselines.atScope(member, presetScope)
+    return this.baselineFactsAt(member, presetScope)
+  }
+
+  /** Baseline facts at a scope the caller already holds: the preset lease outlives the Member's Agent. */
+  private baselineFactsAt(member: AgentTeamAgentMember, scope: ScopeKey) {
+    const baseline = this.presetBaselines.atScope(member, scope)
     return baseline.outcome === 'complete' ? baseline.facts : undefined
   }
 
@@ -3023,7 +3029,6 @@ export default class AgentTeam extends TypertRemoteService {
       this.desiredWire((await this.requireLedger().setMemberDesiredProfile({ ...request, actor: agentTeamHumanActor() })).value))
   }
 
-  /** Read optional global tools and the Member's saved and applied selection. */
   /** Read one Member's unified tool catalog: one frozen contract read from real source facts. */
   @Remote('memberToolOptions')
   async memberToolOptions(request: AgentTeamMemberToolOptionsRequest): Promise<AgentTeamMemberToolOptionsContract> {
@@ -3041,7 +3046,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (current === undefined || current.state === 'inactive' || current.state === 'archived') throw new Error('Member is not editable')
     const forbidden = this.optionalToolConflicts(member.memberId)
     this.optionalForbidden.set(member.memberId, forbidden)
-    return this.optionalTools.catalog(current, forbidden)
+    return this.optionalTools.catalog(current, forbidden, subject => this.baselineFactsAt(subject, lease.key), lease.key)
   }
 
   /** Save only optional-tool intent; application never wakes the Member. */

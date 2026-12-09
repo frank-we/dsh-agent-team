@@ -657,16 +657,15 @@ describe('Agent Team member tool policy', () => {
     await vi.waitFor(async () => expect((await ownerTools.read(member.memberId)).application.kind).toBe('applied'))
     expect(toolNames(ctx, agent)).toContain('spare_tool')
 
-    // A suspended Member keeps the durable intent, loses the effect, and —
-    // like any teardown — outlives the proofs that attested the surface.
+    // A suspended Member keeps the durable intent and loses only the effect:
+    // the read's own lease scope still attests the saved baseline sources, so
+    // nothing needs re-confirming (confirmation-required means process-local
+    // tokens are lost — cold restart — not that no session is live).
     await ctx.agentTeam.suspendMember({ requestId: requestId('u-running-suspend'), memberId: member.memberId })
     const stopped = await ownerTools.read(member.memberId)
     expect(stopped.saved.version).toBe(2)
-    // Execution-order coupling: this assertion assumes §1C's cold restart has
-    // run (it invalidates uuid-minted proofs). Standalone, the proofs survive
-    // and the same read is 'pending'; isolating the fixture is a separate card.
     expect(stopped.effective).toEqual({ kind: 'no-live-session' })
-    expect(stopped.application).toEqual({ kind: 'confirmation-required' })
+    expect(stopped.application).toEqual({ kind: 'pending' })
   })
 
   it('keeps Team tools hidden from ordinary sessions outside the preset', async () => {

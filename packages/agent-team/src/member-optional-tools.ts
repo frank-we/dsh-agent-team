@@ -102,6 +102,7 @@ interface CatalogSnapshotRecord extends AgentTeamToolCatalogSnapshot {
   readonly minted: ReadonlySet<AgentTeamToolSelectionToken>
   /** The producer facts this read accepted, in token order; restore answers from exactly these. */
   readonly baseline: readonly BaselineFact[]
+  readonly baselineScope?: ScopeKey
 }
 function isDefaultFactOf(fact: CandidateFact, defaults: ReadonlySet<string> | undefined): boolean {
   if (fact.blocked !== undefined || fact.identity.kind !== 'baseline') return false
@@ -133,6 +134,12 @@ interface Mount {
   active: boolean
 }
 
+/** Baseline resolution: exact object + stable entry id per fact. `undefined` is a stated gap. */
+type BaselineSourceProducer = (member: AgentTeamAgentMember) => readonly (AgentTeamBaselineToolGrant & {
+  /** The exact current definition the producer resolved; preset-row tools are not globally visible. */
+  readonly definition: ToolDefinition
+})[] | undefined
+
 /** Host-owned runtime dependencies; durable intent remains in the ledger. */
 export interface MemberOptionalToolsDeps {
   readonly ctx: Context
@@ -145,11 +152,8 @@ export interface MemberOptionalToolsDeps {
   readonly changed: (id: AgentTeamMemberId) => void
   /** The Host-owned source pool; `undefined` keeps the assembler on the global registry only. */
   readonly pool?: () => ToolSourcePool | undefined
-  /** Baseline resolution: exact object + stable entry id per fact. `undefined` is a stated gap. */
-  readonly baseline?: (member: AgentTeamAgentMember) => readonly (AgentTeamBaselineToolGrant & {
-    /** The exact current definition the producer resolved; preset-row tools are not globally visible. */
-    readonly definition: ToolDefinition
-  })[] | undefined
+  readonly baseline?: BaselineSourceProducer
+  readonly baselineAtScope?: (member: AgentTeamAgentMember, scope: ScopeKey) => ReturnType<BaselineSourceProducer>
 }
 
 /** One complete frozen read: the revision a submission returns plus the exact credentials it may spend. */
@@ -352,7 +356,8 @@ export class MemberOptionalTools {
    * by name a later source overwrites an earlier one, so the first row's token
    * would resolve to the *other* row's definition.
    */
-  catalog(member: AgentTeamAgentMember, forbidden: ReadonlySet<string>): AgentTeamMemberToolOptionsContract {
+  catalog(member: AgentTeamAgentMember, forbidden: ReadonlySet<string>,
+    scopedBaseline?: BaselineSourceProducer, scope?: ScopeKey): AgentTeamMemberToolOptionsContract {
     this.recheckSources()
     const rows = this.selections.get(member.memberId) ?? new Map<string, SourceProof>()
     this.selections.set(member.memberId, rows)
@@ -369,7 +374,7 @@ export class MemberOptionalTools {
     // rows: its absence is a stated gap, never a minted identity or a guessed
     // default. Baseline facts join the candidate set like pool/global rows so
     // the saved-grant link and the restore set share one exactness rule.
-    const baselineFacts = this.deps.baseline?.(member)
+    const baselineFacts = (scopedBaseline ?? this.deps.baseline)?.(member)
     for (const grant of baselineFacts ?? []) {
       const name = grant.name
       // The producer cites the exact object it resolved; the registry's global
@@ -381,7 +386,7 @@ export class MemberOptionalTools {
       // The `required` row above already speaks for a name this Member must carry.
       if (forbidden.has(name)) continue
       // Not registry-current: sourceCurrent re-asks the producer.
-      const baselineScope = this.grants.get(grant.grantRef)?.baselineScope
+      const baselineScope = this.grants.get(grant.grantRef)?.baselineScope ?? scope
       const key = baselineCandidateKey(grant.grantRef)
       const candidateRef = this.stableCandidateRef(heldRefs, liveRefs, key, definition, 'baseline-tool')
       const proof = { ...this.reuseOrMint(rows, member.memberId, definition, undefined, key),
@@ -536,7 +541,8 @@ export class MemberOptionalTools {
       isDefaultFactOf(fact, declaredDefaults) && fact.blocked === undefined ? [fact.token] : [])
     const record: CatalogSnapshotRecord = { memberId: member.memberId, revision, tokens, baselineTokens,
       contract: { catalogRevision: revision, saved, effective, application, options },
-      minted: new Set([...tokens.keys(), ...baselineTokens]), baseline: baselineAccepted }
+      minted: new Set([...tokens.keys(), ...baselineTokens]), baseline: baselineAccepted,
+      ...(scope === undefined ? {} : { baselineScope: scope }) }
     this.snapshots.set(revision, record)
     return record.contract
   }
@@ -558,7 +564,9 @@ export class MemberOptionalTools {
       })
     if (snapshot === undefined || snapshot.memberId !== prior.memberId) return rejection('invalid-request')
     if (submission.intent.kind === 'restore-baseline-defaults') {
-      const producer = this.deps.baseline?.(prior)
+      const producer = snapshot.baselineScope === undefined
+        ? this.deps.baseline?.(prior)
+        : this.deps.baselineAtScope?.(prior, snapshot.baselineScope)
       if (producer === undefined) return rejection('invalid-request')
       const tokens = submission.intent.baselineTokens
       const unique = new Set(tokens)
