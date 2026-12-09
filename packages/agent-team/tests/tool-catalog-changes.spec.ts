@@ -11,7 +11,6 @@ import { pathToFileURL } from 'node:url'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../src/index.ts'
 import { AgentTeamLedger, agentTeamHumanActor } from '../src/ledger.ts'
-import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
 import type { StoredAgentTeamMember, AgentTeamAgentMember, AgentTeamMemberId, AgentTeamToolSelectionVersion } from '../src/types.ts'
 import { storedMember } from '../src/types/entities.ts'
 import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
@@ -67,27 +66,24 @@ async function staysPendingAcrossMacrotask(promise: Promise<unknown>, ms = 15): 
   return !settled
 }
 
-const row = (): ToolSourceRow => ({ id: 'epoch-row',
-  name: pathToFileURL(new URL('./helpers/optional-row-fixture.mjs', import.meta.url).pathname).href })
-
 describe('tool catalog change epoch', () => {
   it('isolates its epoch from projection waiters and coalesces to the latest value', async () => {
     const ctx = await harness()
     const team = ctx.agentTeam
-    const pool = (team as unknown as { toolSourcePool: ToolSourcePool }).toolSourcePool
     const catalogBaseline = await changeBaseline(team, { kind: 'tool-catalog' })
     const projectionBaseline = await changeBaseline(team)
-    // The Host publishes its approved source rows once during initialization,
-    // so the first catalog epoch a reader observes is 1, not 0.
-    expect(catalogBaseline.version).toBe(1)
+    // No source rows publish during initialization any more: the first catalog
+    // epoch a reader observes is 0, and only a real global definition moves it.
+    expect(catalogBaseline.version).toBe(0)
     const catalog = nextChange(team, { kind: 'tool-catalog' })
     const scopeLess = nextChange(team)
     const workspace = nextChange(team, { kind: 'workspace', workspaceId: alpha })
     const presence = nextChange(team, { kind: 'presence', workspaceId: alpha })
     const project = nextChange(team, { kind: 'project', projectRef: 'project:catalog-unrelated' as never })
     const thread = nextChange(team, { kind: 'thread', threadRef: 'thread:catalog-unrelated' as never })
-    await pool.publish(await pool.prepare([row()]))
-    expect((await catalog).version).toBe(2)
+    const offFirst = ctx.tools.register(defineContentToolFixture({ name: 'epoch_first', description: 'epoch first', parameters: {},
+      execute: async () => [{ type: 'text', text: 'first' }] }))
+    expect((await catalog).version).toBe(1)
     expect((await changeBaseline(team)).version).toBe(projectionBaseline.version)
     expect(await staysPendingAcrossMacrotask(scopeLess)).toBe(true)
     expect(await staysPendingAcrossMacrotask(workspace)).toBe(true)
@@ -98,11 +94,17 @@ describe('tool catalog change epoch', () => {
     const controller = new AbortController()
     const iterator = team.changes({ scope: { kind: 'tool-catalog' } }, controller.signal)[Symbol.asyncIterator]()
     await iterator.next()
-    await pool.publish(await pool.prepare([row()]))
-    await pool.publish(await pool.prepare([row()]))
-    expect(await iterator.next()).toMatchObject({ done: false, value: { version: 4 } })
+    const offSecond = ctx.tools.register(defineContentToolFixture({ name: 'epoch_second', description: 'epoch second', parameters: {},
+      execute: async () => [{ type: 'text', text: 'second' }] }))
+    const offThird = ctx.tools.register(defineContentToolFixture({ name: 'epoch_third', description: 'epoch third', parameters: {},
+      execute: async () => [{ type: 'text', text: 'third' }] }))
+    // Two real changes without a read in between coalesce to the latest value.
+    expect(await iterator.next()).toMatchObject({ done: false, value: { version: 3 } })
     controller.abort()
     await iterator.return?.()
+    offFirst()
+    offSecond()
+    offThird()
   })
 
   it('advances for committed adoption and replace, but not replay, unchanged, conflict, or rejection', async () => {
@@ -170,35 +172,26 @@ describe('tool catalog change epoch', () => {
     await expect(changeBaseline(ctx.agentTeam, { kind: 'tool-catalog', options: [] } as never)).rejects.toThrow(/accepts no ref or payload/)
   })
 
-  it('advances only after publish or a real global definition add/remove/replacement', async () => {
+  it('advances only for a real global definition add/remove/replacement', async () => {
     const ctx = await harness()
     const team = ctx.agentTeam
-    const pool = (team as unknown as { toolSourcePool: ToolSourcePool }).toolSourcePool
     const baseline = await changeBaseline(team, { kind: 'tool-catalog' })
-    const prepared = await pool.prepare([row()])
+    // A baseline read of the same scope appends nothing and moves no epoch.
     expect((await changeBaseline(team, { kind: 'tool-catalog' })).version).toBe(baseline.version)
-    await pool.discardDraft()
-    expect((await changeBaseline(team, { kind: 'tool-catalog' })).version).toBe(baseline.version)
-    const published = nextChange(team, { kind: 'tool-catalog' })
-    await pool.publish(await pool.prepare([row()]))
-    expect((await published).version).toBe(baseline.version + 1)
-    const poolRemoved = nextChange(team, { kind: 'tool-catalog' })
-    await pool.dispose()
-    expect((await poolRemoved).version).toBe(baseline.version + 2)
 
     const first = defineContentToolFixture({ name: 'epoch_global', description: 'epoch', parameters: {},
       execute: async () => [{ type: 'text', text: 'ok' }] })
     const added = nextChange(team, { kind: 'tool-catalog' })
     const offFirst = ctx.tools.register(first)
-    expect((await added).version).toBe(baseline.version + 3)
+    expect((await added).version).toBe(baseline.version + 1)
     const removed = nextChange(team, { kind: 'tool-catalog' })
     offFirst()
-    expect((await removed).version).toBe(baseline.version + 4)
+    expect((await removed).version).toBe(baseline.version + 2)
     const replacement = defineContentToolFixture({ name: 'epoch_global', description: 'replacement', parameters: {},
       execute: async () => [{ type: 'text', text: 'replacement' }] })
     const replaced = nextChange(team, { kind: 'tool-catalog' })
     const offReplacement = ctx.tools.register(replacement)
-    expect((await replaced).version).toBe(baseline.version + 5)
+    expect((await replaced).version).toBe(baseline.version + 3)
     offReplacement()
   })
 })

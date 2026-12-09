@@ -43,7 +43,6 @@ function catalogRow(editor: ReturnType<Page['getByRole']>, kind: string, name: s
 
 const SHOTS = '__TEAM_ROOT__/artifacts/browser/tool-selection'
 /** The official todo row exactly as a Host-approved source row names it. */
-const POOL_ROW = { id: 'official-tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: false } }
 
 /** The Host's own read surface speaking as the owning Human: the execute
  * observation reads the same catalog contract the dialog's save re-reads.
@@ -110,12 +109,8 @@ it('saves a clean current authority on the 390×844 dialog with an enabled save 
   await page.getByRole('button', { name: '打开侧边栏' }).click()
   await page.getByText('parity-clean', { exact: true }).waitFor({ timeout: 20_000 })
 
-  // Generation 1 publishes before the dialog opens and this file never
-  // publishes again: the read the clean Member's dialog makes carries only
-  // current, authorizable objects — no retired generation, no held draft.
-  const pool = (scaffold.ctx.agentTeam as unknown as { toolSourcePool: { prepare: (rows: readonly unknown[]) => Promise<unknown>; publish: (prepared: unknown) => Promise<void> } }).toolSourcePool
-  await pool.publish(await pool.prepare([POOL_ROW]))
-
+  // The read the clean Member's dialog makes carries only current,
+  // authorizable objects — the preset's own row, no retired source, no draft.
   // The expanded narrow column drives the dialog through the real narrow layout.
   const editor = await openEditor()
   const region = toolRegion(editor)

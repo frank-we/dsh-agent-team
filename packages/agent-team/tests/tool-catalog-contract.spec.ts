@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import Loader from '@deepseek-ai/cordis-plugin-loader'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import { defineTool } from '@deepseek-ai/dsh-tools'
-import * as ToolTodo from '@deepseek-ai/dsh-tool-todo'
-import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import AgentTeam from '../src/index.ts'
-import { ToolSourcePool, type ToolSourceRow } from '../src/tool-source-pool.ts'
 import type {
   AgentTeamLegacyToolGrant,
   AgentTeamLegacyToolSelection,
@@ -32,7 +25,6 @@ import type {
   AgentTeamUnifiedToolSelection,
 } from '../src/types.ts'
 import type { AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
-import type { PoolToolCandidate, PoolToolLease } from '../src/tool-source-pool.ts'
 
 const candidateRef = (value: string): AgentTeamToolCandidateRef => value as AgentTeamToolCandidateRef
 const catalogRevision = (value: string): AgentTeamToolCatalogRevision => value as AgentTeamToolCatalogRevision
@@ -72,29 +64,6 @@ const legacySelection: AgentTeamLegacyToolSelection = {
   version: selectionVersion(1),
   grants: [{ grantRef: grantRef('tool-grant:old'), name: 'old_probe', declarationDigest: 'e'.repeat(64), sourceEvidence: { pluginName: 'legacy' } }],
 }
-
-/** A definition exactly as a shipped tool declares it; the candidate fixture consumes the real shape. */
-const todoDefinition: ToolDefinition = defineTool({
-  name: 'todo_write', description: 'A contract fixture definition', parameters: {},
-  output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-  execute: async () => 'done',
-})
-
-const lease: PoolToolLease = {
-  definition: todoDefinition,
-  current: () => true,
-  [Symbol.asyncDispose]: async () => {},
-}
-
-const candidate: PoolToolCandidate = {
-  candidateRef: candidateRef('candidate:todo'),
-  generationId: 'generation:1' as PoolToolCandidate['generationId'],
-  sourceIdentity: { kind: 'pool', rowId: 'official-tool-todo' },
-  definition: todoDefinition,
-  current: () => true,
-  retain: () => lease,
-}
-void candidate
 
 const optionFixture: AgentTeamToolCatalogOption[] = [
   { kind: 'required', name: 'bash', description: 'Always carried', sourceIdentity: baselineIdentity, sourceEvidence: knownEvidence },
@@ -180,27 +149,6 @@ function resolvedGlobalGrant(resolution: AgentTeamGlobalToolIdentityResolution):
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
 
-/** The real Loader composition with an owning fiber, but without a `loader` inject declaration. */
-async function bootWithoutLoaderInject(): Promise<ToolSourcePool> {
-  const ctx = new Context()
-  contexts.push(ctx)
-  ctx.baseUrl = import.meta.url
-  await ctx.plugin(Loader)
-  ctx.loader.internal = {
-    version: 'v2',
-    async import(specifier: string) {
-      if (specifier !== '@deepseek-ai/dsh-tool-todo') throw new Error(`unexpected Loader import: ${specifier}`)
-      return ToolTodo
-    },
-  } as unknown as NonNullable<typeof ctx.loader.internal>
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  const owner = await ctx.plugin({ name: 'tool-catalog-owner-unverified', inject: ['tools'], apply() {} })
-  return new ToolSourcePool({ ctx: owner.ctx })
-}
-
-const todoRow = (): ToolSourceRow => ({ id: 'official-tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: false } })
-
 describe('C0 tool catalog contract', () => {
   it('freezes the durable double-collection selection and the assembler binding input', () => {
     expect(unified.authority).toBe('unified')
@@ -262,13 +210,6 @@ describe('C0 tool catalog contract', () => {
     expect(AgentTeam.inject).toContain('tools')
   })
 
-  it('refuses to compose when the owning fiber does not declare the loader inject', async () => {
-    const pool = await bootWithoutLoaderInject()
-    const error = await pool.prepare([todoRow()]).then(() => undefined, (reason: unknown) => reason)
-    expect(error).toBeInstanceOf(Error)
-    expect((error as Error).message).toContain('loader')
-    expect((error as Error).message).toContain('without inject')
-  })
 })
 
 // Compile-only negative fixtures: each `@ts-expect-error` marks a shape the contract forbids.

@@ -10,7 +10,7 @@ After that commit, only unified grants authorize revocable preset and optional r
 
 The `team-member` preset carries the built-in `todo_write` as its own preset row, so it arrives with the preset's declared defaults: a new Member is born holding it, and revoking that grant removes the wrapper at the turn boundary.
 
-`TEAM_TOOL_SOURCE_ROWS` in `packages/agent-team/src/tool-source-rows.ts` names the Host-published source rows and is the only list; it currently holds none, because the pool composes no row of its own. Publication stays one Host initialization attempt awaited by every tool-catalog read: a cold start prepares once, a failure surfaces as that read's error, and the pool keeps any earlier generation current for whichever rows the list names.
+Tool sources are now the Host-global layer plus the `team-member` preset rows. The Team-owned Host-published source pool has been retired, so there is no prepare/publish generation to await and no pool row of its own. Tool-catalog changes still come from the existing `invalidateToolCatalog()` triggers — committed adoption and replace, and a real global definition add/remove/replacement — with no additional event mechanism.
 
 Optional grants reuse currently registered Host-global definitions without loading or configuring plugins. Team installs Agent-owned wrappers that retain the original tool metadata and execution pipeline. A wrapper checks the exact Agent, Session, live grant and original definition immediately before calling its body; a replaced definition needs new confirmation. Ordinary Sessions and other Members are unchanged by a grant.
 
