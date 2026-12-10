@@ -148,6 +148,9 @@ it('edits one Member personal persona and leaves the shared template and the oth
     await page.getByRole('menuitem', { name: '编辑 Agent' }).click()
     await editor.waitFor({ timeout: 20_000 })
     await editor.locator('[data-member-personal-profile]').waitFor({ timeout: 20_000 })
+    // The personal read starts when this dialog mounts; wait for its answer instead of sampling the loading word.
+    await expect.poll(async () => (await editor.locator('[data-member-personal-profile]').textContent())?.includes('读取中…') ?? true,
+      { timeout: 20_000 }).toBe(false)
   }
   await openEditor('personal-a')
   const area = editor.locator('[data-member-personal-profile]')
@@ -216,10 +219,6 @@ it('edits one Member personal persona and leaves the shared template and the oth
   await page.getByRole('button', { name: '打开侧边栏' }).click()
   await openEditor('personal-a')
   const narrowArea = editor.locator('[data-member-personal-profile]')
-  // The personal read starts when this dialog mounts, so the narrow pass waits for it instead of sampling the word
-  // that happens to be on screen first ('读取中…').
-  await expect.poll(async () => (await narrowArea.textContent())?.includes('PERSONAL_BROWSER_NEW') ?? false,
-    { timeout: 20_000 }).toBe(true)
   const narrowText = await narrowArea.textContent()
   expect(narrowText).toContain('PERSONAL_BROWSER_NEW')
   expect(narrowText).toContain(String(sharedV1))
