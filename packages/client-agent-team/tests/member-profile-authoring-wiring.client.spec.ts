@@ -13,6 +13,7 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
 import { apply, inject } from '../src/client/index.ts'
+import { en, zh } from '../src/client/locales.ts'
 
 afterEach(cleanup)
 
@@ -102,33 +103,30 @@ async function bench() {
   return { ctx, slots, fiber }
 }
 
-describe('the Profile authoring surface is wired into the assembled client', () => {
-  it('registers its own settings page beside the Team settings page', async () => {
+describe('the Team settings page carries the Profile surface inside it', () => {
+  it('registers one Team entry and no Profile page of its own', async () => {
     const { slots, fiber } = await bench()
-    // Existence, not a count: a third settings page arriving later must not turn this cell red for a reason that
-    // has nothing to do with the Profile surface.
     const ids = slots.entries('settings.section').map(entry => String(entry.options.id))
-    expect(ids).toContain('team-settings')
-    expect(ids).toContain('team-profiles')
+    // The Profile surface is a tab inside the Team page; a second registration would be a second navigation row.
+    expect(ids.filter(id => id === 'team-settings')).toHaveLength(1)
+    expect(ids).not.toContain('team-profiles')
     await fiber.dispose()
   })
 
-  it('orders the Profile page after the Team page, so the nav does not depend on registration order', async () => {
+  it('keeps the Team entry at order 5, so General and Models keep their places around it', async () => {
     const { slots, fiber } = await bench()
     const byId = new Map(slots.entries('settings.section').map(entry => [String(entry.options.id), entry]))
     expect(byId.get('team-settings')!.options.order).toBe(5)
-    expect(byId.get('team-profiles')!.options.order).toBe(6)
     await fiber.dispose()
   })
 
-  it('labels the Profile page with its own word, never an existing control name', async () => {
+  it('labels the entry with the Team word the navigation icon is painted onto', async () => {
     const { slots, fiber } = await bench()
-    const entry = slots.entries('settings.section').find(candidate => String(candidate.options.id) === 'team-profiles')!
+    const entry = slots.entries('settings.section').find(candidate => String(candidate.options.id) === 'team-settings')!
     const label = String((entry.options.label as () => string)())
-    // A label equal to an existing control's accessible name makes every query on that name ambiguous.
-    expect(label).not.toBe('团队')
-    expect(label).not.toBe('设置')
-    expect(label.length).toBeGreaterThan(0)
+    // `settings-nav-icon.ts` finds its row by this exact text; a renamed label silently retires the icon. The bench's
+    // locale decides which half of the pair renders, so both halves are the accepted answer and nothing else is.
+    expect([zh.teamSettingsNav, en.teamSettingsNav]).toContain(label)
     await fiber.dispose()
   })
 })

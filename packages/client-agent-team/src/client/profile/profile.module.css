@@ -172,3 +172,12 @@
   cursor: default;
   opacity: 0.6;
 }
+.hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsh-color-text-secondary);
+}
+.overviewVersion {
+  color: var(--dsh-color-text-secondary);
+  margin-left: 4px;
+}

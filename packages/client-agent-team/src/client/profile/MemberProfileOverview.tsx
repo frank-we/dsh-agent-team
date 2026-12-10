@@ -12,9 +12,11 @@ import { applicationKey, axisKey, overviewSummary } from '../profile-surface.ts'
 import type { OverviewRead } from './profile-authoring-service.ts'
 import css from './profile.module.css'
 
-export function MemberProfileOverview({ overview, workspaceNameOf, t }: {
+export function MemberProfileOverview({ overview, workspaceNameOf, versionOf, t }: {
   readonly overview: OverviewRead
   readonly workspaceNameOf?: (workspaceId: string) => string | undefined
+  /** The revision a record names, as the version the loaded revision list gives it; absent while that list is unread. */
+  readonly versionOf?: (revisionId: string) => number | undefined
   readonly t: TeamConversationProps['t']
 }) {
   if (overview.kind === 'idle') return null
@@ -37,7 +39,9 @@ export function MemberProfileOverview({ overview, workspaceNameOf, t }: {
             : <>
               <span className={css.overviewRecord} data-profile-record={record.application.kind}>
                 <span>{t(applicationKey(record.application))}</span>
-                {`: ${record.application.revisionId}`}
+                {versionOf?.(record.application.revisionId) === undefined
+                  ? null
+                  : <span className={css.overviewVersion}>{` · ${t('profileOverviewVersion', { version: versionOf(record.application.revisionId) ?? 0 })}`}</span>}
               </span>
               <ul className={css.overviewFields}>
                 {record.axes.length === 0

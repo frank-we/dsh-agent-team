@@ -304,7 +304,8 @@ describe('the overview reports every participating address, not only this one', 
     const row = (id: string) => overview()?.querySelector(`[data-profile-workspace="${id}"]`)
     await waitFor(() => expect(overview()).toBeTruthy())
     await waitFor(() => expect(overview()!.textContent).toContain('目标已保存，但部分工作区未应用'))
-    expect(row(String(workspaceId))?.textContent).toContain(String(a.application.revisionId))
+    // A row names its revision by version, never by the raw revision id the Host stores.
+    expect(overview()!.textContent).not.toContain('profile-revision:')
     expect(row(String(workspaceId))?.textContent).toContain('本工作区实际在用')
     expect(row(String(otherWorkspaceId))?.textContent).toContain('应用失败的版本')
     expect(row(String(otherWorkspaceId))?.textContent).toContain('工具')
@@ -313,7 +314,7 @@ describe('the overview reports every participating address, not only this one', 
     // Fresh mount for each legal B answer: the same remote shape, one changed row.
     const cases = [
       { actual: { ...b, fields: [], application: { kind: 'pending', revisionId: desired.revisionId, reason: 'no-live-execution' } }, word: '还没回报', partial: false },
-      { actual: { ...a, key: b.key, application: { kind: 'applied', revisionId: 'rev-old' as never } }, word: 'rev-old', partial: true },
+      { actual: { ...a, key: b.key, application: { kind: 'applied', revisionId: 'rev-old' as never } }, word: '本工作区实际在用', partial: true },
     ] as const
     for (const entry of cases) {
       const next = new ProfileAuthoringService(

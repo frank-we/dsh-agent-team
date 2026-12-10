@@ -9,6 +9,7 @@ import type {
   AgentTeamProfileRevisionId,
 } from '@contexera/dsh-agent-team/types'
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
+import { ProfileModelFields } from './ProfileModelFields.tsx'
 import type { TeamNavigationSource } from '../slots.ts'
 import { recoveryOf, desiredRecoveryOf, draftOf, type ProfileDraft, type ProfileDraftBase } from './profile-authoring.ts'
 import { submissionOf } from './profile-actual-view.ts'
@@ -24,6 +25,10 @@ import css from './profile.module.css'
  */
 export interface ProfileAuthoringInjected {
   readonly service: ProfileAuthoringService
+  /** The Host-scoped model catalog the member editor also reads; the Profile form picks from the same rows. */
+  readonly loadModels: import('../slots.ts').TeamSidebarProps['loadModels']
+  /** The Workspace's own title, so the member list can say which Workspace it lists; absent until the roster reads. */
+  readonly workspaceNameOf: (workspaceId: string) => string | undefined
   /** The Team's own navigation: the Workspace it shows is the only address whose applied state this page describes. */
   readonly navigation: TeamNavigationSource
 }
@@ -45,7 +50,7 @@ function addressOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId | undef
   return workspaceId === undefined ? undefined : { memberId, workspaceId }
 }
 
-export function ProfileAuthoringSection({ service, navigation, t }: ProfileAuthoringProps) {
+export function ProfileAuthoringSection({ service, navigation, loadModels, workspaceNameOf, t }: ProfileAuthoringProps) {
   const snapshot = useSnapshot(service)
   // The selector returns the id itself: a snapshot object rebuilt per call would make every render a new value.
   const readWorkspace = (): WorkspaceId | undefined => navigation.getSnapshot().workspaceId
@@ -61,6 +66,7 @@ export function ProfileAuthoringSection({ service, navigation, t }: ProfileAutho
   }, [service, workspaceId])
   useEffect(() => {
     const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
+  const noFence = snapshot.member.kind === 'ready' && snapshot.member.desired.version === undefined
     if (address === undefined) return
     void service.loadMember(address)
   }, [service, memberId, workspaceId])
@@ -88,6 +94,7 @@ export function ProfileAuthoringSection({ service, navigation, t }: ProfileAutho
   const selectionRecovery = selection === undefined ? undefined : desiredRecoveryOf(selection)
   const saved = outcome === undefined ? undefined : submissionOf(outcome)
   const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
+  const noFence = snapshot.member.kind === 'ready' && snapshot.member.desired.version === undefined
 
   return <section className={css.section} aria-label={t('profileAuthoringTitle')}>
     <h2 className={css.heading}>{t('profileAuthoringTitle')}</h2>
@@ -120,29 +127,21 @@ export function ProfileAuthoringSection({ service, navigation, t }: ProfileAutho
       <label className={css.field}>{t('profileAuthoringPersona')}
         <Input value={draft.persona} onChange={event => { setDraft({ ...draft, persona: event.target.value }) }} />
       </label>
+      <small className={css.hint}>{t('profileHelpPersona')}</small>
       <label className={css.field}>{t('profileAuthoringPreset')}
         <Input value={draft.preset} onChange={event => { setDraft({ ...draft, preset: event.target.value }) }} />
       </label>
-      <label className={css.field}>{t('profileAuthoringModelProvider')}
-        <Input
-          value={draft.model.kind === 'pinned' ? draft.model.provider : ''}
-          onChange={event => {
-            const provider = event.target.value
-            setDraft({
-              ...draft,
-              model: provider === '' ? { kind: 'inherit-host-default' } : { kind: 'pinned', provider, model: draft.model.kind === 'pinned' ? draft.model.model : '' },
-            })
-          }}
-        />
-      </label>
-      {draft.model.kind === 'pinned' && <label className={css.field}>{t('profileAuthoringModelName')}
-        <Input value={draft.model.model} onChange={event => {
-          setDraft({ ...draft, model: { kind: 'pinned', provider: draft.model.kind === 'pinned' ? draft.model.provider : '', model: event.target.value } })
-        }} />
-      </label>}
+      <small className={css.hint}>{t('profileHelpPreset')}</small>
+      <ProfileModelFields
+        model={draft.model}
+        onChange={model => { setDraft({ ...draft, model }) }}
+        loadModels={loadModels}
+        disabled={submission.kind === 'submitting'}
+        t={t}
+      />
       <p className={css.notice}>{draft.model.kind === 'inherit-host-default' ? t('profileAuthoringModelInherit') : ''}</p>
       <div className={css.actions}>
-        <Button type="submit" disabled={submission.kind === 'submitting'}>
+        <Button type="submit" disabled={submission.kind === 'submitting' || (draft.model.kind === 'pinned' && draft.model.model === '')}>
           {submission.kind === 'submitting' ? t('profileAuthoringSaving') : t('profileAuthoringSave')}
         </Button>
         <Button onClick={() => { setBase(undefined); setDraft(undefined) }}>{t('profileAuthoringCancel')}</Button>
@@ -160,7 +159,7 @@ export function ProfileAuthoringSection({ service, navigation, t }: ProfileAutho
             <span>{`v${revision.version}`}</span>
             <span className={css.rowMeta}>{revision.name}</span>
             <Button
-              disabled={address === undefined || submission.kind === 'submitting'}
+              disabled={address === undefined || submission.kind === 'submitting' || noFence}
               onClick={() => {
                 if (address === undefined) return
                 void service.selectDesired(address, revision.revisionId as AgentTeamProfileRevisionId)
@@ -168,12 +167,25 @@ export function ProfileAuthoringSection({ service, navigation, t }: ProfileAutho
             >{t('profileAuthoringSelect')}</Button>
           </li>)}
         </ul>}
-      {selection !== undefined && <p className={css.notice}>{selection.kind === 'accepted' || selection.kind === 'unchanged' ? t('profileAuthoringSelected') : ''}</p>}
+      {noFence && <p className={css.notice}>{t('profileSelectNoFence')}</p>}
+      {selection !== undefined && (selection.kind === 'accepted' || selection.kind === 'unchanged') && <p className={css.notice} data-selected-version={selection.desired.version}>
+        {t('profileAuthoringSelected')}
+        {' '}
+        {selection.desired.version === undefined
+          ? null
+          : t('profileSelectedAtVersion', { version: selection.desired.version })}
+      </p>}
       {selectionRecovery !== undefined && <p className={css.failure}>{t(selectionRecovery)}</p>}
     </div>}
 
     <div className={css.group}>
       <h3 className={css.groupHeading}>{t('profileAuthoringMembers')}</h3>
+      <p className={css.notice}>{t('profileAuthoringMembersPurpose')}</p>
+      <p className={css.notice} data-profile-workspace-name={workspaceId}>
+        {workspaceId === undefined
+          ? t('profileAuthoringWorkspaceUnknown')
+          : t('profileAuthoringWorkspace', { name: workspaceNameOf(String(workspaceId)) ?? t('profileWorkspaceNameUnknown') })}
+      </p>
       {snapshot.members.kind === 'ready' && (snapshot.members.members.length === 0
         ? <p className={css.notice}>{t('profileAuthoringEmptyMembers')}</p>
         : <ul className={css.list}>

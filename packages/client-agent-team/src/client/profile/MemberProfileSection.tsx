@@ -18,6 +18,11 @@ import type {
 import { ProfileCreateDialog } from '../ProfileCreateDialog.tsx'
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import { MemberProfileOverview } from './MemberProfileOverview.tsx'
+
+function versionOfRevision(revisions: readonly AgentTeamProfileRevision[]): (revisionId: string) => number | undefined {
+  const byId = new Map(revisions.map(revision => [String(revision.revisionId), revision.version]))
+  return revisionId => byId.get(revisionId)
+}
 import type { TeamConversationProps } from '../slots.ts'
 import { submissionOf } from './profile-actual-view.ts'
 import { desiredRecoveryOf } from './profile-authoring.ts'
@@ -182,7 +187,12 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
         {...(saved === undefined ? {} : { submission: saved })}
         t={t}
       />
-      <MemberProfileOverview overview={snapshot.overview} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
+      <MemberProfileOverview
+        overview={snapshot.overview}
+        {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })}
+        {...(revisions.kind === 'ready' ? { versionOf: versionOfRevision(revisions.revisions) } : {})}
+        t={t}
+      />
     </>}
 
     <h3 className={css.groupHeading}>{t('profilePersonalTitle')}</h3>

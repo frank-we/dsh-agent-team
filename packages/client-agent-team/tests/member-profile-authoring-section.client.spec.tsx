@@ -24,7 +24,11 @@ import {
   type ProfileAuthoringRemote,
 } from '../src/client/profile/profile-authoring-service.ts'
 
-const t = ((key: keyof typeof zh) => zh[key]) as ProfileAuthoringProps['t']
+// The locale reader substitutes `{name}` placeholders; a bench that read the raw template would assert on `{version}`.
+const t = ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
+  const raw = String(zh[key])
+  return vars === undefined ? raw : raw.replace(/\{(\w+)\}/g, (_match, name: string) => String(vars[name] ?? ''))
+}) as ProfileAuthoringProps['t']
 function ok<T>(value: T): RemoteResult<T> { return { ok: true, value } }
 const workspaceId = 'ws-a' as WorkspaceId
 
@@ -94,8 +98,11 @@ const navigation = {
   subscribe: () => () => {},
 }
 
+const loadModels = async () => ok({ groups: [{ id: 'provider-a', name: '供应商 A', models: [{ id: 'model-a', name: '模型 A' }] }] })
+const workspaceNameOf = () => 'Alpha'
+
 const mount = (service: ProfileAuthoringService) =>
-  render(<ProfileAuthoringSection {...({ service, navigation, t } as unknown as ProfileAuthoringProps)} />)
+  render(<ProfileAuthoringSection {...({ service, navigation, loadModels, workspaceNameOf, t } as unknown as ProfileAuthoringProps)} />)
 
 describe('the surface renders Host answers', () => {
   it('lists the profiles the read returned', async () => {
@@ -127,7 +134,9 @@ describe('the surface renders Host answers', () => {
     fireEvent.click(view.getByRole('button', { name: '@worker' }))
     await waitFor(() => { expect(view.getAllByRole('button', { name: zh.profileAuthoringSelect }).length).toBeGreaterThan(0) })
     fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringSelect })[0]!)
-    await waitFor(() => { expect(view.getByText(zh.profileAuthoringSelected)).toBeTruthy() })
+    // The accepted answer names the version it wrote and says it is not in effect yet; the click itself proves nothing.
+    await waitFor(() => { expect(view.container.textContent).toContain(zh.profileAuthoringSelected) })
+    await waitFor(() => { expect(view.container.textContent).toContain('已更新为 v4') })
   })
 })
 

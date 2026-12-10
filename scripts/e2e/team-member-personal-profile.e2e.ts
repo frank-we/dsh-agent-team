@@ -39,7 +39,8 @@ it('edits one Member personal persona and leaves the shared template and the oth
   const openProfileSettings = async (): Promise<Locator> => {
     await openSettings(page)
     const settings = page.getByRole('dialog').first()
-    await settings.getByRole('button', { name: 'Profile', exact: true }).click()
+    await settings.getByRole('button', { name: '团队', exact: true }).click()
+    await settings.getByRole('tab', { name: 'Profile', exact: true }).click()
     const authoring = settings.locator('section[aria-label="Profile"]')
     await authoring.waitFor({ timeout: 20_000 })
     return authoring

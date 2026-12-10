@@ -66,7 +66,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { TeamSettingsSection } from './TeamSettingsSection.tsx'
+import { TeamSettingsPage } from './TeamSettingsPage.tsx'
 import { TeamConfigController, teamConfigScope } from './team-config.ts'
 import { TeamHumanIdentity } from './human-identity.ts'
 import { TeamEnvironmentCheck } from './environment-check.ts'
@@ -82,7 +82,6 @@ import { TeamWorkspaceBrowser } from './TeamWorkspaceBrowser.tsx'
 import { en, zh, type TeamKey } from './locales.ts'
 import { installSettingsNavIcon } from './settings-nav-icon.ts'
 import { mintRequestId } from './requests.ts'
-import { ProfileAuthoringSection } from './profile/ProfileAuthoringSection.tsx'
 import { ProfileAuthoringService } from './profile/profile-authoring-service.ts'
 import { registerFailedMemberInput } from './failed-input.tsx'
 
@@ -531,8 +530,9 @@ function applyUi(ctx: ClientContext): void {
     }
   }, 'agent-team: mode marker')
 
-  // Ordered between General (0) and Models (10). The Team Remote returns the Host's own rejection reason;
-  // the shared identity re-reads afterwards.
+  // Ordered between General (0) and Models (10). One row, two panels: the Profile surface is this page's second tab, so
+  // the row's id, order and label stay as they were — the Team icon is painted onto the row whose text equals that label.
+  const profiles = profileAuthoringService(ctx)
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'team-settings',
@@ -571,20 +571,15 @@ function applyUi(ctx: ClientContext): void {
         await humanIdentity.refresh()
         return undefined
       },
+      // The Profile tab reads the Address the navigation shows; the model picker reads the member editor's catalog.
+      service: profiles,
+      navigation,
+      loadModels: () => ctx.remote.session.modelCatalog(),
+      // The member list names its Workspace from the same root service the rest of the client reads.
+      workspaceNameOf: (workspaceId: string) => ctx.workspaces.list.getSnapshot().items
+        .find(item => String(item.workspaceId) === workspaceId)?.title,
     }),
-  }, TeamSettingsSection as never))
-
-  // The Profile authoring surface is its own settings page: a profile is Team-wide, while a Member's applied state is
-  // per Workspace, so the page reads the Address the Team navigation currently shows and drops answers for any other.
-  const profiles = profileAuthoringService(ctx)
-  ctx.slots.inject('settings.section', () => ctx.slots.register({
-    name: 'settings.section',
-    id: 'team-profiles',
-    order: 6,
-    label: () => ctx.locale.bind(NS)('profileAuthoringTitle'),
-    locale: NS,
-    inject: () => ({ service: profiles, navigation }),
-  }, ProfileAuthoringSection as never))
+  }, TeamSettingsPage as never))
 }
 
 export async function apply(ctx: ClientContext): Promise<void> {

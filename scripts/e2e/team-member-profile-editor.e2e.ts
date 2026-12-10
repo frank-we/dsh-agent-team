@@ -209,14 +209,22 @@ it('creates two Members from one shared Profile revision and each answers with t
 
   await openSettings(page)
   const settings = page.getByRole('dialog')
-  await settings.getByRole('button', { name: 'Profile', exact: true }).click()
+  await settings.getByRole('button', { name: '团队', exact: true }).click()
+  await settings.getByRole('tab', { name: 'Profile', exact: true }).click()
   const authoring = settings.locator('section[aria-label="Profile"]')
   await authoring.waitFor({ timeout: 20_000 })
   await authoring.getByRole('button', { name: '新建 Profile' }).click()
   await authoring.getByLabel('名称', { exact: true }).fill('journey-template')
   await authoring.getByLabel('预设（Preset）').fill('team-member')
-  await authoring.getByLabel('模型提供方（留空则沿用默认）').fill(JOURNEY_PROVIDER)
-  await authoring.getByLabel('模型名称').fill(JOURNEY_MODEL)
+  const catalog = await ctx.typertGateway.invoke({
+    peer: ctx.connection.browserPeer, namespace: 'session', method: 'modelCatalog', args: {},
+  }) as { groups: readonly { id: string; name: string; models: readonly { id: string; name: string }[] }[] }
+  const journeyGroup = catalog.groups.find(group => group.id === JOURNEY_PROVIDER)!
+  const journeyEntry = journeyGroup.models.find(entry => entry.id === JOURNEY_MODEL)!
+  await authoring.getByLabel('模型提供方（留空则沿用默认）').click()
+  await page.getByRole('menuitem', { name: journeyGroup.name, exact: true }).click()
+  await authoring.getByLabel('模型名称').click()
+  await page.getByRole('menuitem', { name: journeyEntry.name, exact: true }).click()
   await authoring.getByRole('button', { name: '保存为新版本' }).click()
   await expect.poll(async () => (await authoring.textContent())?.includes('journey-template') ?? false, { timeout: 20_000 }).toBe(true)
   const authored = await ctx.typertGateway.invoke({
@@ -545,7 +553,8 @@ it('creates two Members from one shared Profile revision and each answers with t
   const openProfileSettings = async (): Promise<void> => {
     await backToTeam()
     await openSettings(page)
-    await settings.getByRole('button', { name: 'Profile', exact: true }).click()
+    await settings.getByRole('button', { name: '团队', exact: true }).click()
+    await settings.getByRole('tab', { name: 'Profile', exact: true }).click()
     await authoring.waitFor({ timeout: 20_000 })
   }
   const closeProfileSettings = async (): Promise<void> => {
@@ -563,9 +572,11 @@ it('creates two Members from one shared Profile revision and each answers with t
   await settleLayout(page)
   await expect.poll(async () => await persona.inputValue()).toBe(editedPersona)
   await persona.fill('')
+  const afterEntry = journeyGroup.models.find(entry => entry.id === afterModel)!
   const modelName = authoring.getByLabel('模型名称')
-  await modelName.fill(afterModel)
-  await expect.poll(async () => await modelName.inputValue()).toBe(afterModel)
+  await modelName.click()
+  await page.getByRole('menuitem', { name: afterEntry.name, exact: true }).click()
+  await expect.poll(async () => await modelName.textContent()).toContain(afterEntry.name)
   await authoring.getByRole('button', { name: '保存为新版本', exact: true }).click()
   await expect.poll(() => profileRowFor(3).count()).toBe(1)
   expect(await profileRowFor(3).textContent()).toContain('journey-template')
@@ -812,6 +823,8 @@ it('creates two Members from one shared Profile revision and each answers with t
       for (const word of row.contains) expect(text, `${at}: row ${row.workspaceId} says "${word}"`).toContain(word)
       texts.push(text)
     }
+    // A row names its revision by version, and only when the loaded revision list maps it; the raw id never renders.
+    expect(await overview.textContent(), `${at}: the overview never shows a raw revision id`).not.toContain('profile-revision:')
     const partial = await overview.getByText('目标已保存，但部分工作区未应用', { exact: true }).count()
     expect(partial, `${at}: the partial sentence appears exactly when a row misses the target`)
       .toBe(expected.partial ? 1 : 0)
@@ -827,7 +840,7 @@ it('creates two Members from one shared Profile revision and each answers with t
     const wideSeen = await assertSurface(wide.region, actual)
     const wideOverview = await readOverview(`${label}/wide-131`, wide.region, {
       rows: [
-        { workspaceId: String(workspaceId), contains: [`本工作区实际在用: ${v3.revisionId}`] },
+        { workspaceId: String(workspaceId), contains: ['本工作区实际在用'] },
         { workspaceId: String(beta.id), contains: ['还没回报'] },
       ],
       partial: false,
@@ -873,7 +886,7 @@ it('creates two Members from one shared Profile revision and each answers with t
     const narrowSeen = await assertSurface(narrow.region, actual)
     const narrowOverview = await readOverview(`${label}/narrow-131`, narrow.region, {
       rows: [
-        { workspaceId: String(workspaceId), contains: [`本工作区实际在用: ${v3.revisionId}`] },
+        { workspaceId: String(workspaceId), contains: ['本工作区实际在用'] },
         { workspaceId: String(beta.id), contains: ['还没回报'] },
       ],
       partial: false,
@@ -1149,8 +1162,8 @@ it('creates two Members from one shared Profile revision and each answers with t
     // Both addresses are participants of this one Member: the first applied the template, the second failed its own.
     const overviewRows134 = {
       rows: [
-        { workspaceId: String(workspaceId), contains: [`本工作区实际在用: ${r4.revisionId}`] },
-        { workspaceId: String(beta.id), contains: [`应用失败的版本: ${r4.revisionId}`, '工具'] },
+        { workspaceId: String(workspaceId), contains: ['本工作区实际在用'] },
+        { workspaceId: String(beta.id), contains: ['应用失败的版本', '工具'] },
       ],
       partial: true,
     } as const

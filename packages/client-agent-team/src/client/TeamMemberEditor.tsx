@@ -34,11 +34,11 @@ interface ModelCatalogCache {
 
 const modelCatalogCaches = new WeakMap<TeamSidebarProps['loadModels'], ModelCatalogCache>()
 
-function peekCatalogGroups(loadModels: TeamSidebarProps['loadModels']): readonly TeamModelProviderGroup[] | undefined {
+export function peekCatalogGroups(loadModels: TeamSidebarProps['loadModels']): readonly TeamModelProviderGroup[] | undefined {
   return modelCatalogCaches.get(loadModels)?.value?.groups
 }
 
-function sharedCatalog(loadModels: TeamSidebarProps['loadModels']): Promise<RemoteResult<TeamModelCatalog>> {
+export function sharedCatalog(loadModels: TeamSidebarProps['loadModels']): Promise<RemoteResult<TeamModelCatalog>> {
   const cached = modelCatalogCaches.get(loadModels)
   if (cached?.inflight !== undefined) return cached.inflight
   const next = loadModels()
