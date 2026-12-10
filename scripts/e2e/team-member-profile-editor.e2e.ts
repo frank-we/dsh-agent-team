@@ -249,7 +249,7 @@ it('creates two Members from one shared Profile revision and each answers with t
   await expect.poll(async () => await authoredRow.textContent()).toContain('v2')
   for (const version of ['v1', 'v2']) {
     const historyRow = authoring.getByRole('listitem')
-      .filter({ has: page.getByRole('button', { name: '选为 desired', exact: true }) })
+      .filter({ has: page.getByRole('button', { name: '设为目标版本', exact: true }) })
       .filter({ hasText: 'journey-template' })
       .filter({ has: page.getByText(version, { exact: true }) })
     await expect.poll(() => historyRow.count()).toBe(1)
@@ -606,18 +606,18 @@ it('creates two Members from one shared Profile revision and each answers with t
   const chooseA = authoring.getByRole('button', { name: 'profile-a', exact: true })
   await chooseA.click()
   await expect.poll(async () => await chooseA.getAttribute('aria-pressed')).toBe('true')
-  await expect.poll(async () => (await authoring.textContent())?.includes(`已选（desired）: ${beforeA.desired.revisionId}`) ?? false)
+  await expect.poll(async () => (await authoring.textContent())?.includes(`目标版本: ${beforeA.desired.revisionId}`) ?? false)
     .toBe(true)
   const historyV3 = authoring.getByRole('listitem')
     .filter({ hasText: 'journey-template' })
     .filter({ has: page.getByText('v3', { exact: true }) })
-    .filter({ has: page.getByRole('button', { name: '选为 desired', exact: true }) })
+    .filter({ has: page.getByRole('button', { name: '设为目标版本', exact: true }) })
   await expect.poll(() => historyV3.count()).toBe(1)
-  const selectV3 = historyV3.getByRole('button', { name: '选为 desired', exact: true })
+  const selectV3 = historyV3.getByRole('button', { name: '设为目标版本', exact: true })
   await expect.poll(async () => await selectV3.isEnabled()).toBe(true)
   await selectV3.click()
-  await expect.poll(async () => (await authoring.textContent())?.includes('已按 Host 的答复更新所选版本') ?? false).toBe(true)
-  await expect.poll(async () => (await authoring.textContent())?.includes(`已选（desired）: ${v3.revisionId}`) ?? false).toBe(true)
+  await expect.poll(async () => (await authoring.textContent())?.includes('已按 Host 的答复更新目标版本') ?? false).toBe(true)
+  await expect.poll(async () => (await authoring.textContent())?.includes(`目标版本: ${v3.revisionId}`) ?? false).toBe(true)
   expect(await readDesired(addressA.memberId))
     .toMatchObject({ revisionId: v3.revisionId, version: (beforeAVersion ?? 0) + 1 })
   expect(await readDesired(addressB.memberId)).toStrictEqual(beforeB.desired)
@@ -757,10 +757,10 @@ it('creates two Members from one shared Profile revision and each answers with t
     const states = await axes.evaluateAll(rows => rows.map(element => element.getAttribute('data-axis')))
     expect(states).toStrictEqual(actual.fields.length === 0 ? ['unreported'] : actual.fields.map(field => field.state))
     if (actual.fields.length === 0) {
-      expect(await surface.getByText('本地址尚未上报', { exact: true }).isVisible()).toBe(true)
+      expect(await surface.getByText('这个工作区还没回报', { exact: true }).isVisible()).toBe(true)
       expect(await surface.locator('[data-axis="applied"]').count()).toBe(0)
-      expect(await surface.getByText('本现场已应用目标版本', { exact: true }).count()).toBe(0)
-      expect(await surface.getByText('目标已保存，但本现场未完全应用', { exact: true }).count()).toBe(0)
+      expect(await surface.getByText('本工作区已应用目标版本', { exact: true }).count()).toBe(0)
+      expect(await surface.getByText('目标已保存，但本工作区未完全应用', { exact: true }).count()).toBe(0)
     } else {
       const modelIndex = actual.fields.findIndex(field => field.field === 'model')
       expect(modelIndex).toBeGreaterThanOrEqual(0)
@@ -812,7 +812,7 @@ it('creates two Members from one shared Profile revision and each answers with t
       for (const word of row.contains) expect(text, `${at}: row ${row.workspaceId} says "${word}"`).toContain(word)
       texts.push(text)
     }
-    const partial = await overview.getByText('目标已保存，但部分现场未应用', { exact: true }).count()
+    const partial = await overview.getByText('目标已保存，但部分工作区未应用', { exact: true }).count()
     expect(partial, `${at}: the partial sentence appears exactly when a row misses the target`)
       .toBe(expected.partial ? 1 : 0)
     expect(await overview.getByText('全局已应用', { exact: false }).count(),
@@ -827,8 +827,8 @@ it('creates two Members from one shared Profile revision and each answers with t
     const wideSeen = await assertSurface(wide.region, actual)
     const wideOverview = await readOverview(`${label}/wide-131`, wide.region, {
       rows: [
-        { workspaceId: String(workspaceId), contains: [`实际已应用版本: ${v3.revisionId}`] },
-        { workspaceId: String(beta.id), contains: ['尚未上报'] },
+        { workspaceId: String(workspaceId), contains: [`本工作区实际在用: ${v3.revisionId}`] },
+        { workspaceId: String(beta.id), contains: ['还没回报'] },
       ],
       partial: false,
     })
@@ -873,8 +873,8 @@ it('creates two Members from one shared Profile revision and each answers with t
     const narrowSeen = await assertSurface(narrow.region, actual)
     const narrowOverview = await readOverview(`${label}/narrow-131`, narrow.region, {
       rows: [
-        { workspaceId: String(workspaceId), contains: [`实际已应用版本: ${v3.revisionId}`] },
-        { workspaceId: String(beta.id), contains: ['尚未上报'] },
+        { workspaceId: String(workspaceId), contains: [`本工作区实际在用: ${v3.revisionId}`] },
+        { workspaceId: String(beta.id), contains: ['还没回报'] },
       ],
       partial: false,
     })
@@ -1001,9 +1001,9 @@ it('creates two Members from one shared Profile revision and each answers with t
     await templateRow.getByRole('button', { name: '编辑', exact: true }).click()
     const r4Row = templateRow.locator('ul').first().getByRole('listitem')
       .filter({ has: page.getByText('v4', { exact: true }) })
-      .filter({ has: page.getByRole('button', { name: '选为 desired', exact: true }) })
+      .filter({ has: page.getByRole('button', { name: '设为目标版本', exact: true }) })
     await expect.poll(() => r4Row.count()).toBe(1)
-    const selectR4 = r4Row.getByRole('button', { name: '选为 desired', exact: true })
+    const selectR4 = r4Row.getByRole('button', { name: '设为目标版本', exact: true })
     await expect.poll(async () => await selectR4.isEnabled()).toBe(true)
     const desiredBeforeR4 = await readDesired(memberId)
     await selectR4.click()
@@ -1115,8 +1115,8 @@ it('creates two Members from one shared Profile revision and each answers with t
       at: string, surface: Locator, application: AgentTeamProfileActual['application'],
     ): Promise<Record<string, unknown>> => {
       const applicationLine = await surface.locator('[data-profile-application]').textContent().catch(() => null)
-      const appliedSentence = await surface.getByText('本现场已应用目标版本', { exact: true }).count()
-      const incompleteSentence = await surface.getByText('目标已保存，但本现场未完全应用', { exact: true }).count()
+      const appliedSentence = await surface.getByText('本工作区已应用目标版本', { exact: true }).count()
+      const incompleteSentence = await surface.getByText('目标已保存，但本工作区未完全应用', { exact: true }).count()
       const fieldNames = await surface.locator('li > span:not([data-axis])').allTextContents()
       const states = await surface.locator('li > span[data-axis]').allTextContents()
       expect(await surface.locator('[data-profile-application]').count(), `${at}: one application record line`).toBe(1)
@@ -1124,12 +1124,12 @@ it('creates two Members from one shared Profile revision and each answers with t
         expect(appliedSentence, `${at}: the record is this target, so it says applied here`).toBe(1)
         expect(incompleteSentence, `${at}: and the same record is not also called incomplete`).toBe(0)
         expect(applicationLine, `${at}: the version line names the applied record, not the desired row`)
-          .toBe(`实际已应用版本: ${application.revisionId}`)
+          .toBe(`本工作区实际在用: ${application.revisionId}`)
       } else {
         expect(appliedSentence, `${at}: a failed record never says the target was applied`).toBe(0)
         expect(incompleteSentence, `${at}: a failed record says saved but not fully applied here`).toBe(1)
         expect(applicationLine, `${at}: the version line names the failed record`)
-          .toBe(`应用失败版本: ${application.revisionId}`)
+          .toBe(`应用失败的版本: ${application.revisionId}`)
         expect(await surface.locator('[data-axis="unreported"]').count(), `${at}: a failed address did report its fields`).toBe(0)
         expect(fieldNames, `${at}: the failed axis names its field`).toContain('工具')
         expect(states, `${at}: the failed axis keeps its own state word`).toContain('应用失败')
@@ -1140,17 +1140,17 @@ it('creates two Members from one shared Profile revision and each answers with t
     const pageTextOf = (text: string): Record<string, unknown> => ({
       length: text.length,
       sentences: {
-        applied: text.includes('本现场已应用目标版本'),
-        incomplete: text.includes('目标已保存，但本现场未完全应用'),
-        unreported: text.includes('本地址尚未上报'),
-        partial: text.includes('目标已保存，但部分现场未应用'),
+        applied: text.includes('本工作区已应用目标版本'),
+        incomplete: text.includes('目标已保存，但本工作区未完全应用'),
+        unreported: text.includes('这个工作区还没回报'),
+        partial: text.includes('目标已保存，但部分工作区未应用'),
       },
     })
     // Both addresses are participants of this one Member: the first applied the template, the second failed its own.
     const overviewRows134 = {
       rows: [
-        { workspaceId: String(workspaceId), contains: [`实际已应用版本: ${r4.revisionId}`] },
-        { workspaceId: String(beta.id), contains: [`应用失败版本: ${r4.revisionId}`, '工具'] },
+        { workspaceId: String(workspaceId), contains: [`本工作区实际在用: ${r4.revisionId}`] },
+        { workspaceId: String(beta.id), contains: [`应用失败的版本: ${r4.revisionId}`, '工具'] },
       ],
       partial: true,
     } as const
