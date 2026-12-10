@@ -18,13 +18,18 @@ import type {
   AgentTeamRequestId,
 } from '@contexera/dsh-agent-team/types'
 import { zh } from '../src/client/locales.ts'
+import { MemberProfileOverview } from '../src/client/profile/MemberProfileOverview.tsx'
 import { MemberProfileSection } from '../src/client/profile/MemberProfileSection.tsx'
 import {
   ProfileAuthoringService,
   type ProfileAuthoringRemote,
 } from '../src/client/profile/profile-authoring-service.ts'
 
-const t = ((key: keyof typeof zh) => zh[key]) as Parameters<typeof MemberProfileSection>[0]['t']
+// Placeholders are substituted the way the locale reader does; a raw template would assert on `{version}`.
+const t = ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
+  const raw = String(zh[key])
+  return vars === undefined ? raw : raw.replace(/\{(\w+)\}/g, (_match, name: string) => String(vars[name] ?? ''))
+}) as Parameters<typeof MemberProfileSection>[0]['t']
 const ok = <T,>(value: T): RemoteResult<T> => ({ ok: true, value })
 const workspaceId = 'ws-a' as WorkspaceId
 const otherWorkspaceId = 'ws-b' as WorkspaceId
@@ -362,5 +367,27 @@ describe('the overview reports every participating address, not only this one', 
     await waitFor(() => expect(row(String(otherWorkspaceId))?.textContent).toContain('这个工作区没有回答（读取失败）'))
     expect(row(String(workspaceId))?.textContent).toContain('本工作区实际在用')
     expect(row(String(workspaceId))?.textContent).not.toContain('应用失败的版本')
+  })
+})
+
+describe('a record names its revision by version when the revision list maps it', () => {
+  it('writes the version and never the raw id, and leaves an unmapped record unversioned', async () => {
+    const overview = {
+      kind: 'ready',
+      address: { memberId: 'm-a' as never, workspaceId },
+      targetRevisionId: 'rev-4' as never,
+      targetSource: 'durable',
+      records: [
+        { key: { memberId: 'm-a' as never, workspaceId }, kind: 'ready', application: { kind: 'applied', revisionId: 'rev-4' as never }, axes: [] },
+        { key: { memberId: 'm-a' as never, workspaceId: otherWorkspaceId }, kind: 'ready', application: { kind: 'applied', revisionId: 'rev-unknown' as never }, axes: [] },
+      ],
+    } as never
+    const mapped = render(<MemberProfileOverview overview={overview} versionOf={id => (id === 'rev-4' ? 4 : undefined)} t={t} />)
+    const rows = mapped.container.querySelectorAll('[data-profile-workspace]')
+    expect(rows[0]?.textContent).toContain('版本 v4')
+    expect(rows[1]?.textContent).toContain('本工作区实际在用')
+    expect(rows[1]?.textContent).not.toContain('版本 v')
+    expect(mapped.container.textContent).not.toContain('profile-revision:')
+    mapped.unmount()
   })
 })
