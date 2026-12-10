@@ -2760,6 +2760,10 @@ export class AgentTeamLedger {
     const task = this.state.tasks.get(taskRef)
     if (task === undefined) throw new Error(`Task '${taskRef}' is not in this ledger`)
     if (this.state.projects.get(task.projectRef)?.workspaceId !== workspaceId) throw new Error(`Task '${taskRef}' does not belong to Workspace '${workspaceId}'`)
+    // Terminal Context is an append-only archive: the resolution this Task already
+    // reached is final, so every Context write through this shared precondition stops
+    // here — before any payload guard can mistake a refusal for a fresh record.
+    if (task.resolution !== 'open') throw new Error(`Task '${taskRef}' is ${task.resolution}; its Context is read-only after resolution`)
     return task
   }
 
