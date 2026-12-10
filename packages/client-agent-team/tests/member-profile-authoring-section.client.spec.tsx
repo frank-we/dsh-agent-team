@@ -131,7 +131,7 @@ describe('the surface renders Host answers', () => {
     await waitFor(() => { expect(view.getByRole('button', { name: '@worker' })).toBeTruthy() })
     fireEvent.click(view.getByRole('button', { name: '@worker' }))
     await waitFor(() => {
-      expect(view.container.textContent).toContain(`${zh.profileAuthoringDesired}: v${desired.version}`)
+      expect(view.container.textContent).toContain(`${zh.profileAuthoringDesired}: ${t('profileOverviewVersion', { version: desired.version })}`)
     })
     const text = view.container.textContent ?? ''
     expect(text).not.toContain('profile-revision:')

@@ -198,7 +198,9 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
         </ul>)}
       {snapshot.member.kind === 'ready' && <div className={css.group}>
         <p className={css.notice}>
-          {`${t('profileAuthoringDesired')}: ${snapshot.member.desired.version === undefined ? t('profileDesiredNoNumber') : `v${snapshot.member.desired.version}`}`}
+          {`${t('profileAuthoringDesired')}: ${snapshot.member.desired.version === undefined
+            ? t('profileDesiredNoNumber')
+            : t('profileOverviewVersion', { version: snapshot.member.desired.version })}`}
         </p>
         {snapshot.member.desired.version === undefined && <p className={css.notice}>{t('profileAuthoringNoVersion')}</p>}
         <ProfileSurfacePanel
