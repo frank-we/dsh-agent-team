@@ -33,7 +33,7 @@ export function MemberProfileOverview({ overview, workspaceNameOf, versionOf, t 
       {partial !== undefined && <p className={css.notice}>{t(partial)}</p>}
       <ul className={css.overviewRows}>
         {overview.records.map(record => <li key={record.key.workspaceId} className={css.overviewRow} data-profile-workspace={record.key.workspaceId} title={record.key.workspaceId}>
-          <span className={css.overviewAddress}>{workspaceNameOf?.(record.key.workspaceId) ?? t('profileWorkspaceNameUnknown')}</span>
+          <span className={css.overviewAddress}>{workspaceNameOf?.(record.key.workspaceId)}</span>
           {record.kind === 'read-failure'
             ? <span className={css.overviewFailure}>{t('profileOverviewReadFailed')}</span>
             : <>

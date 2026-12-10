@@ -370,6 +370,27 @@ describe('the overview reports every participating address, not only this one', 
   })
 })
 
+describe('a row names its address only when the name is known', () => {
+  it('prints no name rather than claiming one it does not have', () => {
+    const overview = {
+      kind: 'ready',
+      address: { memberId: 'm-a' as never, workspaceId },
+      targetRevisionId: 'rev-4' as never,
+      targetSource: 'durable',
+      records: [{ key: { memberId: 'm-a' as never, workspaceId }, kind: 'ready', application: { kind: 'applied', revisionId: 'rev-4' as never }, axes: [] }],
+    } as never
+    const unknown = render(<MemberProfileOverview overview={overview} t={t} />)
+    const unknownRow = unknown.container.querySelector('[data-profile-workspace]')!
+    // The row and its record stay on screen; only the name it cannot read is absent.
+    expect(unknownRow.textContent).toContain('本工作区实际在用')
+    expect(unknownRow.textContent).not.toContain(zh.profileWorkspaceNameUnknown)
+    unknown.unmount()
+    const named = render(<MemberProfileOverview overview={overview} workspaceNameOf={() => 'Alpha'} t={t} />)
+    expect(named.container.querySelector('[data-profile-workspace]')!.textContent).toContain('Alpha')
+    named.unmount()
+  })
+})
+
 describe('a record names its revision by version when the revision list maps it', () => {
   it('writes the version and never the raw id, and leaves an unmapped record unversioned', async () => {
     const overview = {
