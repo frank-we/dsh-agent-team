@@ -101,8 +101,16 @@ const navigation = {
 const loadModels = async () => ok({ groups: [{ id: 'provider-a', name: '供应商 A', models: [{ id: 'model-a', name: '模型 A' }] }] })
 const workspaceNameOf = () => 'Alpha'
 
-const mount = (service: ProfileAuthoringService) =>
-  render(<ProfileAuthoringSection {...({ service, navigation, loadModels, workspaceNameOf, t } as unknown as ProfileAuthoringProps)} />)
+const mount = (
+  service: ProfileAuthoringService,
+  overrides: Partial<Pick<ProfileAuthoringProps, 'navigation' | 'workspaceNameOf'>> = {},
+) =>
+  render(<ProfileAuthoringSection {...({ service, navigation, loadModels, workspaceNameOf, t, ...overrides } as unknown as ProfileAuthoringProps)} />)
+
+const navigationOf = (snapshot: TeamNavigationSnapshot) => ({
+  getSnapshot: (): TeamNavigationSnapshot => snapshot,
+  subscribe: () => () => {},
+})
 
 describe('the surface renders Host answers', () => {
   it('lists the profiles the read returned', async () => {
@@ -212,5 +220,37 @@ describe('the page calls the Host with the fence the read reported', () => {
     const request = calls.find(call => call.name === 'setMemberDesiredProfile')!.request as { expectedDesiredVersion: number; revisionId: string }
     expect(request.expectedDesiredVersion).toBe(4)
     expect(request.revisionId).toBe('rev-4')
+  })
+})
+
+describe('the Workspace row names the address the page has, or prints nothing', () => {
+  it('names the Workspace the page is addressed to', () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service, { navigation: navigationOf({ mode: 'team', workspaceId }) })
+    expect(view.getByText(t('profileAuthoringWorkspace', { name: 'Alpha' }))).toBeTruthy()
+    expect(view.container.querySelector('[data-profile-workspace-name]')?.getAttribute('data-profile-workspace-name')).toBe('ws-a')
+  })
+
+  it('prints no row when the Workspace title is not known, rather than claiming a name', () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service, { navigation: navigationOf({ mode: 'team', workspaceId }), workspaceNameOf: () => undefined })
+    // The row is the only place either "unknown" sentence could come from; the group itself is still on screen.
+    const text = view.container.textContent ?? ''
+    expect(view.getByText(zh.profileAuthoringMembersPurpose)).toBeTruthy()
+    // Both "unknown" sentences are absent: neither the row's own word nor the workspace-name fallback.
+    expect(text).not.toContain(zh.profileAuthoringWorkspaceUnknown)
+    expect(text).not.toContain(zh.profileWorkspaceNameUnknown)
+    expect(view.container.querySelector('[data-profile-workspace-name]')).toBeNull()
+  })
+
+  it('prints no row when the Team navigation has selected no Workspace', () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service, { navigation: navigationOf({ mode: 'team' }) })
+    const text = view.container.textContent ?? ''
+    expect(view.getByText(zh.profileAuthoringMembersPurpose)).toBeTruthy()
+    expect(text).not.toContain(zh.profileAuthoringWorkspaceUnknown)
+    expect(text).not.toContain(zh.profileWorkspaceNameUnknown)
+    // No label without a name: the row's prefix is the whole sentence minus the name it would claim.
+    expect(text).not.toContain('当前工作区：')
   })
 })

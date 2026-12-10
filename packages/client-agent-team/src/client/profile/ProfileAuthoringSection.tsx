@@ -94,6 +94,8 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   const selectionRecovery = selection === undefined ? undefined : desiredRecoveryOf(selection)
   const saved = outcome === undefined ? undefined : submissionOf(outcome)
   const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
+  // Without a selected Workspace this page has no address to name, and "name unknown" would claim one (#192).
+  const workspaceName = workspaceId === undefined ? undefined : workspaceNameOf(String(workspaceId))
   const noFence = snapshot.member.kind === 'ready' && snapshot.member.desired.version === undefined
 
   return <section className={css.section} aria-label={t('profileAuthoringTitle')}>
@@ -181,11 +183,9 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
     <div className={css.group}>
       <h3 className={css.groupHeading}>{t('profileAuthoringMembers')}</h3>
       <p className={css.notice}>{t('profileAuthoringMembersPurpose')}</p>
-      <p className={css.notice} data-profile-workspace-name={workspaceId}>
-        {workspaceId === undefined
-          ? t('profileAuthoringWorkspaceUnknown')
-          : t('profileAuthoringWorkspace', { name: workspaceNameOf(String(workspaceId)) ?? t('profileWorkspaceNameUnknown') })}
-      </p>
+      {workspaceName === undefined ? null : <p className={css.notice} data-profile-workspace-name={workspaceId}>
+        {t('profileAuthoringWorkspace', { name: workspaceName })}
+      </p>}
       {snapshot.members.kind === 'ready' && (snapshot.members.members.length === 0
         ? <p className={css.notice}>{t('profileAuthoringEmptyMembers')}</p>
         : <ul className={css.list}>
