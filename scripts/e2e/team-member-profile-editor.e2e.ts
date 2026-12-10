@@ -219,8 +219,10 @@ it('creates two Members from one shared Profile revision and each answers with t
   const catalog = await ctx.typertGateway.invoke({
     peer: ctx.connection.browserPeer, namespace: 'session', method: 'modelCatalog', args: {},
   }) as { groups: readonly { id: string; name: string; models: readonly { id: string; name: string }[] }[] }
-  const journeyGroup = catalog.groups.find(group => group.id === JOURNEY_PROVIDER)!
-  const journeyEntry = journeyGroup.models.find(entry => entry.id === JOURNEY_MODEL)!
+  const journeyGroup = catalog.groups.find(group => group.id === JOURNEY_PROVIDER)
+  if (journeyGroup === undefined) throw new Error(`the model catalog no longer lists ${JOURNEY_PROVIDER}`)
+  const journeyEntry = journeyGroup.models.find(entry => entry.id === JOURNEY_MODEL)
+  if (journeyEntry === undefined) throw new Error(`the ${JOURNEY_PROVIDER} provider no longer lists ${JOURNEY_MODEL}`)
   await authoring.getByLabel('模型提供方（留空则沿用默认）').click()
   await page.getByRole('menuitem', { name: journeyGroup.name, exact: true }).click()
   await authoring.getByLabel('模型名称').click()
@@ -821,6 +823,9 @@ it('creates two Members from one shared Profile revision and each answers with t
     for (const row of expected.rows) {
       const text = (await overview.locator(`[data-profile-workspace="${row.workspaceId}"]`).textContent()) ?? ''
       for (const word of row.contains) expect(text, `${at}: row ${row.workspaceId} says "${word}"`).toContain(word)
+      // This dialog never loaded a revision list, so no record can be mapped to a version: a number here would be
+      // guessed rather than read, and the id itself must never appear either.
+      expect(text, `${at}: row ${row.workspaceId} names no version while the list is unread`).not.toMatch(/版本 v\d/)
       texts.push(text)
     }
     // A row names its revision by version, and only when the loaded revision list maps it; the raw id never renders.
@@ -1012,6 +1017,13 @@ it('creates two Members from one shared Profile revision and each answers with t
       .filter({ has: page.getByText('v4', { exact: true }) })
     await expect.poll(() => templateRow.count()).toBe(1)
     await templateRow.getByRole('button', { name: '编辑', exact: true }).click()
+    // Expanding that row is what loads the revision list, so this dialog can name each record by version: a wrong
+    // number or a bare id reds here. The reads that open without that list assert the opposite (no number at all).
+    for (const at of [String(workspaceId), String(beta.id)]) {
+      const row = selectView.region.locator(`[data-profile-overview] [data-profile-workspace="${at}"]`)
+      await expect.poll(async () => (await row.textContent()) ?? '', { timeout: 20_000 })
+        .toContain(`· 版本 v${v3.version}`)
+    }
     const r4Row = templateRow.locator('ul').first().getByRole('listitem')
       .filter({ has: page.getByText('v4', { exact: true }) })
       .filter({ has: page.getByRole('button', { name: '设为目标版本', exact: true }) })
