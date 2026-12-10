@@ -3,21 +3,18 @@ import type {
   AgentTeamProject,
   AgentTeamProjectRef,
   AgentTeamClientMemberStatus,
-  AgentTeamCreateProjectRequest,
   AgentTeamMemberId,
   AgentTeamView,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlusOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
-import { TeamPresenceDot } from './TeamPresenceDot.tsx'
 import type { TeamCreationPending } from './TeamAgentsPanel.tsx'
-import { memberExecutionView } from './memberExecution.ts'
-import { MultiMenuField } from './multi-menu-field.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
 import { moveSidebarItem, useSidebarOrder } from './sidebar-order.ts'
 import { useSidebarSectionOpen, setSidebarSectionOpen } from './sidebar-sections.ts'
 import { mintRequestId } from './requests.ts'
+import { TeamProjectCreateDialog } from './TeamProjectCreateDialog.tsx'
 import { TeamProjectOwners } from './TeamProjectOwners.tsx'
 import { TeamRowMenu } from './TeamRowMenu.tsx'
 import { TeamSidebarSection } from './TeamSidebarSection.tsx'
@@ -49,11 +46,6 @@ export function TeamProjectsPanel(props: TeamProjectsPanelProps) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
   const [formOpen, setFormOpen] = useState(false)
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [selected, setSelected] = useState<ReadonlySet<AgentTeamMemberId>>(new Set())
-  const [mutating, setMutating] = useState(false)
-  const [pendingCreate, setPendingCreate] = useState<AgentTeamCreateProjectRequest>()
   const previousCreatingKey = useRef(creatingAgents.map(request => request.requestId).join(','))
   const triggerRef = useRef<HTMLButtonElement>(null)
   const projectRefs = useMemo(() => view?.projects.map(project => project.projectRef) ?? [], [view])
@@ -88,14 +80,7 @@ export function TeamProjectsPanel(props: TeamProjectsPanelProps) {
       loadedRef.current = true
     }
     if (memberResult.ok) {
-      const visibleMembers = memberResult.value.filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived')
-      setMembers(visibleMembers)
-      // Selectability is the reading address's projection, the same one the option's dot draws: another address's
-      // failure would otherwise grey a usable Member out and silently drop it from the chosen set.
-      const selectable = new Set(visibleMembers
-        .filter(status => memberExecutionView(status, workspaceId).presence !== 'unavailable')
-        .map(status => status.member.memberId))
-      setSelected(current => new Set([...current].filter(memberId => selectable.has(memberId))))
+      setMembers(memberResult.value.filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived'))
     }
     if (!projectResult.ok) setError(projectResult.error.message)
     else if (!memberResult.ok) setError(memberResult.error.message)
@@ -145,85 +130,23 @@ export function TeamProjectsPanel(props: TeamProjectsPanelProps) {
     return byProject
   }, [view])
 
-  const closeForm = () => {
-    if (mutating) return
+  const closeForm = (): void => {
     setFormOpen(false)
     queueMicrotask(() => { triggerRef.current?.focus() })
   }
 
-  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (mutating || name.trim() === '') return
-    const payload = { workspaceId, name: name.trim(), description: description.trim(), memberIds: [...selected] }
-    const samePending = pendingCreate !== undefined && pendingCreate.workspaceId === payload.workspaceId
-      && pendingCreate.name === payload.name && pendingCreate.description === payload.description
-      && JSON.stringify(pendingCreate.memberIds) === JSON.stringify(payload.memberIds)
-    const request: AgentTeamCreateProjectRequest = samePending ? pendingCreate : {
-      requestId: mintRequestId(), ...payload,
-    }
-    setPendingCreate(request)
-    setMutating(true)
-    setError(undefined)
-    try {
-      const result = await createProject(request)
-      if (result.ok) {
-        setPendingCreate(undefined)
-        setName('')
-        setDescription('')
-        setSelected(new Set())
-        setFormOpen(false)
-        await refresh()
-        queueMicrotask(() => { triggerRef.current?.focus() })
-      } else {
-        setError(result.error.message)
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setMutating(false)
-    }
-  }
-
   return (
     <div className={css.panel}>
-      <Modal
+      <TeamProjectCreateDialog
         open={formOpen}
         onClose={closeForm}
-        title={t('addProject')}
-        closeLabel={t('close')}
-        contentClassName={createCss.dialogContent!}
-        footer={<><Button variant="outline" disabled={mutating} onClick={closeForm}>{t('cancel')}</Button><Button type="submit" form="team-project-create-form" variant="primary" disabled={mutating || name.trim() === ''}>{mutating ? t('creatingProject') : t('createProject')}</Button></>}
-      >
-        <form id="team-project-create-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
-          <label className={createCss.field}><span>{t('projectName')}</span><Input className={createCss.input!} value={name} disabled={mutating} autoFocus onChange={event => { setName(event.target.value); setPendingCreate(undefined) }} /></label>
-          <label className={createCss.field}><span>{t('projectDescription')}{t('optionalSuffix')}</span><Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} disabled={mutating} onChange={event => { setDescription(event.target.value); setPendingCreate(undefined) }} /></label>
-          <MultiMenuField label={t('initialMembers')} disabled={mutating}
-            options={[
-              ...creatingAgents.map(request => ({ id: request.requestId, label: request.handle, disabled: true, hint: t('memberCreatingReason') })),
-              ...members.map(status => {
-                const view = memberExecutionView(status, workspaceId)
-                return {
-                  id: status.member.memberId,
-                  label: status.member.handle,
-                  ...(view.presence === 'unavailable' ? { disabled: true, hint: t('memberUnavailableReason') } : {}),
-                  icon: <TeamPresenceDot status={view} t={t} />,
-                }
-              }),
-            ]}
-            selected={[...selected]}
-            onToggle={id => {
-              setSelected(current => {
-                const next = new Set(current)
-                if (next.has(id)) next.delete(id); else next.add(id)
-                return next
-              })
-              setPendingCreate(undefined)
-            }}
-            triggerEmptyLabel={t('membersPickerEmpty')}
-            formatCount={count => t('membersPickerCount', { count })} />
-          {error !== undefined && <p className={createCss.error} role="alert">{error}</p>}
-        </form>
-      </Modal>
+        workspaceId={workspaceId}
+        members={members}
+        creatingAgents={creatingAgents}
+        createProject={createProject}
+        onCreated={refresh}
+        t={t}
+      />
       <TeamSidebarSection
         title={t('projects')}
         help={{ label: t('projectHelpLabel'), body: t('projectHelp') }}

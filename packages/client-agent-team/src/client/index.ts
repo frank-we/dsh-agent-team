@@ -48,6 +48,7 @@ import type {
   AgentTeamTransferTaskRequest,
   AgentTeamUpdateProjectRequest,
   AgentTeamUpdateMemberRequest,
+  AgentTeamView,
   AgentTeamViewRequest,
   AgentTeamProjectLatestThreadsRequest,
   AgentTeamProjectLatestThreadsStateRequest,
@@ -198,6 +199,14 @@ function membersQuery(request: AgentTeamMembersRequest): TeamQueryIdentity<Remot
   }
 }
 
+/** The Projects list one sidebar and the first screen share: one key, so a wake costs one view read instead of two. */
+function projectListQuery(request: AgentTeamViewRequest): TeamQueryIdentity<RemoteResult<AgentTeamView>> {
+  return {
+    key: teamQueryKey<RemoteResult<AgentTeamView>>(`projects:${request.workspaceId}`),
+    rule: { kinds: ['workspace'], workspaceId: request.workspaceId },
+  }
+}
+
 /** Inbox data moves with any shared-projection commit (a mention can land in any Thread), so the scope-less stream is its home; presence wakes never reach it. */
 function inboxQuery(request: AgentTeamInboxRequest): TeamQueryIdentity<RemoteResult<AgentTeamInbox>> {
   return {
@@ -238,7 +247,9 @@ function teamSharedRemotes(
   humanIdentity: TeamHumanIdentity,
 ): Record<string, unknown> {
   return {
-    loadProjects: (request: AgentTeamViewRequest) => ctx.remote.agentTeam.view(request),
+    loadProjects: (request: AgentTeamViewRequest) => request.projectRef === undefined && request.threadRef === undefined
+      ? queries.read(projectListQuery(request), () => ctx.remote.agentTeam.view(request))
+      : ctx.remote.agentTeam.view(request),
     loadInbox: (request: AgentTeamInboxRequest) => queries.read(inboxQuery(request), () => ctx.remote.agentTeam.inbox(request)),
     loadTaskBoard: (request: AgentTeamTaskBoardRequest) => ctx.remote.agentTeam.taskBoard(request),
     subscribeReads: (listener: () => void) => reads.subscribe(listener),
@@ -246,6 +257,7 @@ function teamSharedRemotes(
     drafts,
     humanIdentity,
     loadMembers: (request: AgentTeamMembersRequest) => queries.read(membersQuery(request), () => ctx.remote.agentTeam.members(request)),
+    createProject: (request: AgentTeamCreateProjectRequest) => ctx.remote.agentTeam.createProject(request),
     updateProject: (request: AgentTeamUpdateProjectRequest) => ctx.remote.agentTeam.updateProject(request),
     archiveProject: (request: AgentTeamArchiveProjectRequest) => ctx.remote.agentTeam.archiveProject(request),
     addProjectOwner: (request: AgentTeamProjectOwnerRequest) => ctx.remote.agentTeam.addProjectOwner(request),
@@ -332,7 +344,6 @@ function teamSeatInject(
       memberProfiles: profileAuthoringService(ctx),
       addMember: (request: AgentTeamAddMemberRequest) => ctx.remote.agentTeam.addMember(request),
       addMemberFromProfile: (request: AgentTeamAddMemberFromProfileRequest) => ctx.remote.agentTeam.addMemberFromProfile(request),
-      createProject: (request: AgentTeamCreateProjectRequest) => ctx.remote.agentTeam.createProject(request),
     } : {}),
   }
 }

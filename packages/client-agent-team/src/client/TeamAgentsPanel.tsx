@@ -486,6 +486,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
               />)}
           </>}
           <ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating || source === 'profile'} t={t} />
+          <p className={createCss.notice}>{t('agentToolsAfterCreate')}</p>
           {routeVerdict?.kind === 'unavailable' && source === 'manual' && (
             <p className={createCss.error} role="status">
               {t(model === undefined ? 'modelDefaultUnavailable' : 'modelRouteUnavailable', { detail: routeVerdict.detail })}

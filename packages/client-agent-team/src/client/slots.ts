@@ -190,6 +190,8 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   /** The Human's own identity: the display name and avatar every seat that names or draws them reads. */
   humanIdentity: TeamHumanIdentitySource
   loadProjects: (request: AgentTeamViewRequest) => Promise<RemoteResult<AgentTeamView>>
+  /** The Human's create-project write, shared by the sidebar's button and the first screen's entry. */
+  createProject: (request: AgentTeamCreateProjectRequest) => Promise<RemoteResult<AgentTeamCreateProjectResult>>
   readThread: (request: AgentTeamThreadReadRequest) => Promise<RemoteResult<AgentTeamThreadReadResult>>
   loadThreadHistory: (request: AgentTeamThreadHistoryRequest) => Promise<RemoteResult<AgentTeamThreadHistory>>
   subscribeChanges: SubscribeTeamChanges

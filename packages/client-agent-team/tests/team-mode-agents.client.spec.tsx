@@ -117,8 +117,9 @@ describe('Team agent surfaces', () => {
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))
     await waitFor(() => expect(document.documentElement.dataset.agentTeamMode).toBe('team'))
     expect(mainViewSessionId(b)).toBe('ordinary-session')
-    expect(await b.view.findByRole('heading', { name: '项目' })).toBeTruthy()
-    expect(b.view.getAllByText('Alpha')).toHaveLength(2)
+    expect(await b.view.findByRole('heading', { name: '团队' })).toBeTruthy()
+    // The Workspace name now stands on the first screen's own band as a sentence.
+    expect(b.view.getByText('当前工作区：Alpha')).toBeTruthy()
     // The mode shadows the browser seat only: the shipped Settings row keeps the
     // footer in both modes, and the Team's own exit rides the browser seat.
     expect(b.view.getByText('设置')).toBeTruthy()
@@ -142,7 +143,7 @@ describe('Team agent surfaces', () => {
   it('loads Workspace Agents and creates a durable Member without optimistic rows', async () => {
     const b = await runtimeWithTeam({ initialProjects: true })
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))
-    expect(await b.view.findByText('从左侧选择一个项目开始协作')).toBeTruthy()
+    expect(await b.view.findByRole('button', { name: /新建团队项目/ })).toBeTruthy()
 
     expect(await b.view.findByText('builder')).toBeTruthy()
     expect(b.view.getByRole('img', { name: '可用' })).toBeTruthy()

@@ -1,13 +1,14 @@
 import { useSyncExternalStore } from 'react'
 import type { TeamConversationProps } from './slots.ts'
 import { useHumanIdentity } from './human-identity.ts'
+import { TeamHomePage } from './TeamHomePage.tsx'
 import { TeamProjectPage } from './TeamProjectPage.tsx'
 import { TeamInboxPage } from './TeamInboxPage.tsx'
 import { TeamTaskBoardPage } from './TeamTaskBoardPage.tsx'
 import { TeamThreadPage } from './TeamThreadPage.tsx'
 import css from './conversation.module.css'
 
-export function TeamConversation({ t, useWorkspaces, navigation, drafts, humanIdentity, putAttachment, getAttachment, loadProjects, loadTaskBoard, readThread, loadThreadHistory, threadObservations, subscribeChanges, loadMembers, loadInbox, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeAttention, transferTask, changeTask, promoteThread, selectThread, selectDiscussion, closeDiscussion, selectProject, selectWorkspace, backToWorkspace, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, projectLatestThreads, projectLatestThreadsState }: TeamConversationProps) {
+export function TeamConversation({ t, useWorkspaces, navigation, drafts, humanIdentity, putAttachment, getAttachment, loadProjects, createProject, loadTaskBoard, readThread, loadThreadHistory, threadObservations, subscribeChanges, loadMembers, loadInbox, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeAttention, transferTask, changeTask, promoteThread, selectThread, selectDiscussion, closeDiscussion, selectProject, selectWorkspace, backToWorkspace, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, projectLatestThreads, projectLatestThreadsState }: TeamConversationProps) {
   const navigationState = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot, navigation.getSnapshot)
   const identity = useHumanIdentity(humanIdentity)
   const humanName = identity.name ?? t('human')
@@ -26,14 +27,27 @@ export function TeamConversation({ t, useWorkspaces, navigation, drafts, humanId
     // discussion it was handed, so the feed behind it keeps its scroll.
     return <TeamProjectPage key={navigationState.projectRef} humanName={humanName} resolveMessageRefs={resolveMessageRefs} {...(identity.avatarUrl === undefined ? {} : { humanAvatarUrl: identity.avatarUrl })} workspaceId={current.workspaceId} projectRef={navigationState.projectRef} drafts={drafts} putAttachment={putAttachment} getAttachment={getAttachment} loadProjects={loadProjects} loadTaskBoard={loadTaskBoard} subscribeChanges={subscribeChanges} loadMembers={loadMembers} loadInbox={loadInbox} postMainMessage={postMainMessage} startThread={startThread} readMainStream={readMainStream} mainStreamHistory={mainStreamHistory} readThread={readThread} loadThreadHistory={loadThreadHistory} threadObservations={threadObservations} reply={reply} changeAttention={changeAttention} promoteThread={promoteThread} selectThread={selectThread} selectDiscussion={selectDiscussion} closeDiscussion={closeDiscussion} selectProject={selectProject} {...(navigationState.discussionRef === undefined ? {} : { discussionRef: navigationState.discussionRef })} {...(navigationState.discussionAnchor === undefined ? {} : { discussionAnchor: navigationState.discussionAnchor })} resolveTaskRefs={resolveTaskRefs} resolveThreadRefs={resolveThreadRefs} openMemberSession={openMemberSession} projectLatestThreads={projectLatestThreads} projectLatestThreadsState={projectLatestThreadsState} t={t} />
   }
-  const welcome = current === undefined
-    ? { eyebrow: t('teamMode'), title: t('team'), body: t('empty') }
-    : { eyebrow: current.title, title: t('projects'), body: t('selectProjectHint') }
-  return <main className={css.welcomeSurface} data-team-conversation>
-    <div className={css.welcome}>
-      <span className={css.welcomeEyebrow}>{welcome.eyebrow}</span>
-      <h1>{welcome.title}</h1>
-      <p>{welcome.body}</p>
-    </div>
-  </main>
+  if (current === undefined) {
+    return <main className={css.welcomeSurface} data-team-conversation>
+      <div className={css.welcome}>
+        <span className={css.welcomeEyebrow}>{t('teamMode')}</span>
+        <h1>{t('team')}</h1>
+        <p>{t('empty')}</p>
+      </div>
+    </main>
+  }
+  // The first screen is the Team's home face: three entries, both queue counts, and nothing from the editors.
+  return <TeamHomePage
+    key={current.workspaceId}
+    workspaceId={current.workspaceId}
+    workspaceTitle={current.title}
+    loadProjects={loadProjects}
+    loadTaskBoard={loadTaskBoard}
+    loadMembers={loadMembers}
+    createProject={createProject}
+    subscribeChanges={subscribeChanges}
+    selectProject={selectProject}
+    selectThread={selectThread}
+    t={t}
+  />
 }
