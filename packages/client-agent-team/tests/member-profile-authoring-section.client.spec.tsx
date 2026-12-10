@@ -125,6 +125,20 @@ describe('the surface renders Host answers', () => {
     expect(view.getByText(zh.profileActualApplied)).toBeTruthy()
   })
 
+  it('names the desired version, never the revision id or the source enum', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByRole('button', { name: '@worker' })).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: '@worker' }))
+    await waitFor(() => {
+      expect(view.container.textContent).toContain(`${zh.profileAuthoringDesired}: v${desired.version}`)
+    })
+    const text = view.container.textContent ?? ''
+    expect(text).not.toContain('profile-revision:')
+    expect(text).not.toContain('durable')
+    expect(text).not.toContain('legacy-synthesis')
+  })
+
   it('reports the selection the Host answered with, not the click', async () => {
     const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)

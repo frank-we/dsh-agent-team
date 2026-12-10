@@ -12,7 +12,7 @@ import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import { ProfileModelFields } from './ProfileModelFields.tsx'
 import type { TeamNavigationSource } from '../slots.ts'
 import { recoveryOf, desiredRecoveryOf, draftOf, type ProfileDraft, type ProfileDraftBase } from './profile-authoring.ts'
-import { submissionOf } from './profile-actual-view.ts'
+import { submissionOf, versionOfRevision } from './profile-actual-view.ts'
 import type { MemberAddress, ProfileAuthoringService, ProfileAuthoringSnapshot } from './profile-authoring-service.ts'
 import css from './profile.module.css'
 
@@ -198,13 +198,14 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
         </ul>)}
       {snapshot.member.kind === 'ready' && <div className={css.group}>
         <p className={css.notice}>
-          {`${t('profileAuthoringDesired')}: ${snapshot.member.desired.revisionId} (${snapshot.member.desired.source})`}
+          {`${t('profileAuthoringDesired')}: ${snapshot.member.desired.version === undefined ? t('profileDesiredNoNumber') : `v${snapshot.member.desired.version}`}`}
         </p>
         {snapshot.member.desired.version === undefined && <p className={css.notice}>{t('profileAuthoringNoVersion')}</p>}
         <ProfileSurfacePanel
           workspaceId={String(snapshot.member.address.workspaceId)}
           desired={snapshot.member.desired}
           actual={snapshot.member.actual}
+          {...(snapshot.revisions.kind === 'ready' ? { versionOf: versionOfRevision(snapshot.revisions.revisions) } : {})}
           t={t}
         />
       </div>}

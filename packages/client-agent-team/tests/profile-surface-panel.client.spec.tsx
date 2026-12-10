@@ -7,7 +7,10 @@ import type { TeamConversationProps } from '../src/client/slots.ts'
 import { ProfileSurfacePanel } from '../src/client/ProfileSurfacePanel.tsx'
 import type { ProfileSubmissionState, ProfileTargetState } from '../src/client/profile-surface.ts'
 
-const t = ((key: keyof typeof zh) => zh[key]) as TeamConversationProps['t']
+const t = ((key: keyof typeof zh, vars?: Record<string, string | number>) => {
+  const raw = String(zh[key])
+  return vars === undefined ? raw : raw.replace(/\{(\w+)\}/g, (_match, name: string) => String(vars[name] ?? ''))
+}) as TeamConversationProps['t']
 
 afterEach(cleanup)
 
@@ -27,11 +30,13 @@ const renderPanel = (props: {
   desired?: ProfileTargetState
   actual?: AgentTeamProfileActual
   submission?: ProfileSubmissionState
+  versionOf?: (revisionId: string) => number | undefined
 }) => render(<ProfileSurfacePanel
   workspaceId={props.workspaceId ?? 'ws-a'}
   desired={props.desired ?? target}
   actual={props.actual ?? actualOf()}
   submission={props.submission}
+  {...(props.versionOf === undefined ? {} : { versionOf: props.versionOf })}
   t={t}
 />)
 
@@ -73,13 +78,25 @@ describe('profile surface panel', () => {
   it('states the applied record it was given, and the target sentence only when that record is the target', () => {
     const applied = renderPanel({})
     expect(applied.getByText(zh.profileTargetApplied)).toBeTruthy()
-    expect(applied.container.querySelector('[data-profile-application]')?.textContent).toBe(`${zh.profileActualApplied}: rev-4`)
+    // No revision list was handed in, so the line states the record and prints no id and no number.
+    const appliedLine = applied.container.querySelector('[data-profile-application]')?.textContent ?? ''
+    expect(appliedLine).toBe(zh.profileActualApplied)
+    expect(appliedLine).not.toContain('rev-4')
     cleanup()
     const older = renderPanel({ actual: actualOf({ application: { kind: 'applied', revisionId: 'rev-old' as never } }) })
     expect(older.getByText(zh.profileActualApplied)).toBeTruthy()
     expect(older.queryByText(zh.profileTargetApplied)).toBeNull()
     expect(older.queryByText(zh.profileTargetIncomplete)).toBeNull()
-    expect(older.container.querySelector('[data-profile-application]')?.textContent).toContain('rev-old')
+    expect(older.container.querySelector('[data-profile-application]')?.textContent).toBe(zh.profileActualApplied)
+  })
+
+  it('names the record by its version only when the loaded list maps the revision it reports', () => {
+    const mapped = renderPanel({ versionOf: revisionId => (revisionId === 'rev-4' ? 3 : undefined) })
+    expect(mapped.container.querySelector('[data-profile-application]')?.textContent)
+      .toBe(`${zh.profileActualApplied} · ${zh.profileOverviewVersion.replace('{version}', '3')}`)
+    cleanup()
+    const unmapped = renderPanel({ versionOf: () => undefined })
+    expect(unmapped.container.querySelector('[data-profile-application]')?.textContent).toBe(zh.profileActualApplied)
   })
 
   it('never reads a failed or pending record as the target being applied', () => {

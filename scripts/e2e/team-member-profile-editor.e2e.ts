@@ -619,7 +619,7 @@ it('creates two Members from one shared Profile revision and each answers with t
   const chooseA = authoring.getByRole('button', { name: 'profile-a', exact: true })
   await chooseA.click()
   await expect.poll(async () => await chooseA.getAttribute('aria-pressed')).toBe('true')
-  await expect.poll(async () => (await authoring.textContent())?.includes(`目标版本: ${beforeA.desired.revisionId}`) ?? false)
+  await expect.poll(async () => (await authoring.textContent())?.includes(`目标版本: v${beforeAVersion ?? 0}`) ?? false)
     .toBe(true)
   const historyV3 = authoring.getByRole('listitem')
     .filter({ hasText: 'journey-template' })
@@ -630,7 +630,7 @@ it('creates two Members from one shared Profile revision and each answers with t
   await expect.poll(async () => await selectV3.isEnabled()).toBe(true)
   await selectV3.click()
   await expect.poll(async () => (await authoring.textContent())?.includes('已按 Host 的答复更新目标版本') ?? false).toBe(true)
-  await expect.poll(async () => (await authoring.textContent())?.includes(`目标版本: ${v3.revisionId}`) ?? false).toBe(true)
+  await expect.poll(async () => (await authoring.textContent())?.includes(`目标版本: v${(beforeAVersion ?? 0) + 1}`) ?? false).toBe(true)
   expect(await readDesired(addressA.memberId))
     .toMatchObject({ revisionId: v3.revisionId, version: (beforeAVersion ?? 0) + 1 })
   expect(await readDesired(addressB.memberId)).toStrictEqual(beforeB.desired)
@@ -853,6 +853,9 @@ it('creates two Members from one shared Profile revision and each answers with t
     await wideSeen.surface.scrollIntoViewIfNeeded()
     const wideGeometry = await wide.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
     expect(wideGeometry.scroll).toBeLessThanOrEqual(wideGeometry.client + 1)
+    const wideRecordLine = await wide.region.locator('[data-profile-application]').textContent() ?? ''
+    expect(wideRecordLine, `${label}/wide-131: the record line never shows a raw revision id`).not.toContain('profile-revision:')
+    expect(wideRecordLine, `${label}/wide-131: the record line names no version while the list is unread`).not.toMatch(/版本 v\d/)
     await wide.region.screenshot({ path: join(UI05_SHOTS, `profile-state-131-${label}-1440.png`) })
     const wideReading = { desired: await wide.desiredRow.getAttribute('data-desired-revision'),
       address: await wideSeen.surface.getAttribute('data-address'), states: wideSeen.states, geometry: wideGeometry,
@@ -899,6 +902,9 @@ it('creates two Members from one shared Profile revision and each answers with t
     await narrowSeen.surface.scrollIntoViewIfNeeded()
     const narrowGeometry = await narrow.region.evaluate(element => ({ scroll: element.scrollWidth, client: element.clientWidth }))
     expect(narrowGeometry.scroll).toBeLessThanOrEqual(narrowGeometry.client + 1)
+    const narrowRecordLine = await narrow.region.locator('[data-profile-application]').textContent() ?? ''
+    expect(narrowRecordLine, `${label}/narrow-131: the record line never shows a raw revision id`).not.toContain('profile-revision:')
+    expect(narrowRecordLine, `${label}/narrow-131: the record line names no version while the list is unread`).not.toMatch(/版本 v\d/)
     await narrow.region.screenshot({ path: join(UI05_SHOTS, `profile-state-131-${label}-390.png`) })
     const narrowReading = { desired: await narrow.desiredRow.getAttribute('data-desired-revision'),
       address: await narrowSeen.surface.getAttribute('data-address'), states: narrowSeen.states, geometry: narrowGeometry,
@@ -1145,16 +1151,19 @@ it('creates two Members from one shared Profile revision and each answers with t
       const fieldNames = await surface.locator('li > span:not([data-axis])').allTextContents()
       const states = await surface.locator('li > span[data-axis]').allTextContents()
       expect(await surface.locator('[data-profile-application]').count(), `${at}: one application record line`).toBe(1)
+      // This panel opened without a revision list, so the record line states the record: no id, and no number.
+      expect(applicationLine, `${at}: the record line never shows a raw revision id`).not.toContain('profile-revision:')
+      expect(applicationLine, `${at}: the record line names no version while the list is unread`).not.toMatch(/版本 v\d/)
       if (application.kind === 'applied') {
         expect(appliedSentence, `${at}: the record is this target, so it says applied here`).toBe(1)
         expect(incompleteSentence, `${at}: and the same record is not also called incomplete`).toBe(0)
-        expect(applicationLine, `${at}: the version line names the applied record, not the desired row`)
-          .toBe(`本工作区实际在用: ${application.revisionId}`)
+        expect(applicationLine, `${at}: the record line names the applied record, not the desired row`)
+          .toBe('本工作区实际在用')
       } else {
         expect(appliedSentence, `${at}: a failed record never says the target was applied`).toBe(0)
         expect(incompleteSentence, `${at}: a failed record says saved but not fully applied here`).toBe(1)
-        expect(applicationLine, `${at}: the version line names the failed record`)
-          .toBe(`应用失败的版本: ${application.revisionId}`)
+        expect(applicationLine, `${at}: the record line names the failed record`)
+          .toBe('应用失败的版本')
         expect(await surface.locator('[data-axis="unreported"]').count(), `${at}: a failed address did report its fields`).toBe(0)
         expect(fieldNames, `${at}: the failed axis names its field`).toContain('工具')
         expect(states, `${at}: the failed axis keeps its own state word`).toContain('应用失败')
@@ -1241,6 +1250,22 @@ it('creates two Members from one shared Profile revision and each answers with t
     }
     await readPage134(beta.title, 'b', actualB4)
     await readPage134(sourceName, 'a', actualA4)
+
+    // ⒝: the record line with a revision list loaded — applied and failed branches each once. Read last on purpose:
+    // loading that list is a page-lifetime fact, so every read above had to happen first to keep its unloaded half.
+    for (const [name, record] of [[beta.title, actualB4.application], [sourceName, actualA4.application]] as const) {
+      await switchWorkspace(name)
+      await page.setViewportSize({ width: 1440, height: 960 })
+      await settleLayout(page)
+      const wide = await openEditor(r4.revisionId)
+      await wide.region.getByRole('button', { name: '编辑', exact: true }).first().click()
+      const version = String(record.revisionId) === String(r4.revisionId) ? r4.version : v3.version
+      const expected = `${record.kind === 'applied' ? '本工作区实际在用' : '应用失败的版本'} · 版本 v${version}`
+      await expect.poll(async () => (await wide.region.locator('[data-profile-application]').textContent()) ?? '',
+        { timeout: 20_000 }).toBe(expected)
+      await page.keyboard.press('Escape')
+      await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
+    }
 
     const dispatched: string[] = []
     const offDispatch = ctx.on('tools/execute', async (exec, next) => {

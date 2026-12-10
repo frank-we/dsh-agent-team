@@ -10,6 +10,7 @@ import type {
   AgentTeamProfileApplicationState,
   AgentTeamProfileFieldActual,
   AgentTeamProfileFieldName,
+  AgentTeamProfileRevision,
 } from '@contexera/dsh-agent-team/types'
 import type {
   ProfileApplicationState,
@@ -49,6 +50,14 @@ const FIELD_KEYS: Record<AgentTeamProfileFieldName, ProfileSurfaceKey> = {
 /** Every field the Host reported, in its own order, named by the copy key its label reads. */
 export function axesOf(actual: AgentTeamProfileActual): readonly ProfileAxis[] {
   return actual.fields.map(field => ({ label: FIELD_KEYS[field.field], state: axisOf(field) }))
+}
+
+/** A loaded revision's number by id; a surface without that list prints no version rather than guessing one. */
+export function versionOfRevision(
+  revisions: readonly AgentTeamProfileRevision[],
+): (revisionId: string) => number | undefined {
+  const byId = new Map(revisions.map(revision => [String(revision.revisionId), revision.version]))
+  return revisionId => byId.get(revisionId)
 }
 
 /**

@@ -21,11 +21,12 @@ import css from './profile-surface.module.css'
  * on this screen. The sentence above the axes reads the application record, not a sum of field states: fields that
  * happen to be applied say nothing about whether this address reached the target the Human selected.
  */
-export function ProfileSurfacePanel({ workspaceId, desired, actual, submission, t }: {
+export function ProfileSurfacePanel({ workspaceId, desired, actual, submission, versionOf, t }: {
   readonly workspaceId: string
   readonly desired: ProfileTargetState
   readonly actual: AgentTeamProfileActual
   readonly submission?: ProfileSubmissionState | undefined
+  readonly versionOf?: (revisionId: string) => number | undefined
   readonly t: TeamConversationProps['t']
 }) {
   const address = addressKey(workspaceId, String(actual.key.workspaceId))
@@ -44,7 +45,9 @@ export function ProfileSurfacePanel({ workspaceId, desired, actual, submission, 
     {summary !== undefined && <p className={summary === 'profileTargetApplied' ? css.applied : css.incomplete}>{t(summary)}</p>}
     <p className={css.application} data-profile-application={application.kind}>
       <span className={css.applicationLabel}>{t(applicationKey(application))}</span>
-      {`: ${application.revisionId}`}
+      {versionOf?.(String(application.revisionId)) === undefined
+        ? null
+        : ` · ${t('profileOverviewVersion', { version: versionOf(String(application.revisionId)) ?? 0 })}`}
     </p>
     <ul className={css.axes}>
       {axes.length === 0

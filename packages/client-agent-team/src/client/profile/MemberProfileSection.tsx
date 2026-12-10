@@ -18,13 +18,8 @@ import type {
 import { ProfileCreateDialog } from '../ProfileCreateDialog.tsx'
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import { MemberProfileOverview } from './MemberProfileOverview.tsx'
-
-function versionOfRevision(revisions: readonly AgentTeamProfileRevision[]): (revisionId: string) => number | undefined {
-  const byId = new Map(revisions.map(revision => [String(revision.revisionId), revision.version]))
-  return revisionId => byId.get(revisionId)
-}
 import type { TeamConversationProps } from '../slots.ts'
-import { submissionOf } from './profile-actual-view.ts'
+import { submissionOf, versionOfRevision } from './profile-actual-view.ts'
 import { desiredRecoveryOf } from './profile-authoring.ts'
 import type { MemberAddress, MemberPersonalRead, ProfileAuthoringService } from './profile-authoring-service.ts'
 import css from './profile.module.css'
@@ -127,13 +122,10 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
       }
     }
     return <>
-      <p className={css.notice} data-personal-revision={read.revision.revisionId}>{`${t('profilePersonalRevision')}: ${read.revision.revisionId} (v${read.revision.version})`}</p>
-      <p className={css.notice}>{`${t('profilePersonalSource')}: `}
-        {memberLocal !== undefined
-          ? <span>{memberLocal.sourceRevisionId}</span>
-          : <span>{t('profilePersonalUnknownSource')}</span>}
-      </p>
-      {origin.kind === 'adopted-legacy' && <p className={css.notice}>{`${t('profilePersonalLegacySource')}: `}<span>{origin.legacyRevisionId}</span></p>}
+      <p className={css.notice} data-personal-revision={read.revision.revisionId}>{`${t('profilePersonalRevision')}: ${t('profileOverviewVersion', { version: read.revision.version })}`}</p>
+      <p className={css.notice}>{`${t('profilePersonalSource')}: `}<span>{t('profilePersonalUnknownSource')}</span></p>
+      {origin.kind === 'adopted-legacy' && <p className={css.notice}>{`${t('profilePersonalLegacySource')}: `}
+        <span>{t('profilePersonalUnknownSource')}</span></p>}
       <p className={css.notice}>{`${t('profilePersonalHeadVersion')}: `}<span data-personal-head-version="">{String(headVersion)}</span></p>
       {difference.length === 0
         ? <p className={css.notice}>{t('profilePersonalNoDiff')}</p>
@@ -185,6 +177,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
         desired={member.desired}
         actual={member.actual}
         {...(saved === undefined ? {} : { submission: saved })}
+        {...(revisions.kind === 'ready' ? { versionOf: versionOfRevision(revisions.revisions) } : {})}
         t={t}
       />
       <MemberProfileOverview

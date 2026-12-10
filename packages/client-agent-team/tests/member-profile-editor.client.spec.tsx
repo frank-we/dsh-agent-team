@@ -223,8 +223,8 @@ describe('the application record is stated for this address, not borrowed from t
     await waitFor(() => { expect(applicationLine()).toBeTruthy() })
     // The desired row keeps naming the target; the application line names the record the Host reported.
     expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-new')
-    expect(lineText()).toContain('本工作区实际在用')
-    expect(lineText()).toContain('rev-old')
+    expect(lineText()).toBe('本工作区实际在用')
+    expect(lineText()).not.toContain('rev-old')
     expect(lineText()).not.toContain('rev-new')
     expect(view.queryByText('本工作区已应用目标版本')).toBeNull()
     expect(view.queryByText('目标已保存，但本工作区未完全应用')).toBeNull()
