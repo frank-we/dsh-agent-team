@@ -216,6 +216,10 @@ it('edits one Member personal persona and leaves the shared template and the oth
   await page.getByRole('button', { name: '打开侧边栏' }).click()
   await openEditor('personal-a')
   const narrowArea = editor.locator('[data-member-personal-profile]')
+  // The personal read starts when this dialog mounts, so the narrow pass waits for it instead of sampling the word
+  // that happens to be on screen first ('读取中…').
+  await expect.poll(async () => (await narrowArea.textContent())?.includes('PERSONAL_BROWSER_NEW') ?? false,
+    { timeout: 20_000 }).toBe(true)
   const narrowText = await narrowArea.textContent()
   expect(narrowText).toContain('PERSONAL_BROWSER_NEW')
   expect(narrowText).toContain(String(sharedV1))
