@@ -37,6 +37,7 @@ export function ProfileSurfacePanel({ workspaceId, desired, actual, submission, 
   }
 
   const application = applicationOf(actual)
+  const version = versionOf?.(String(application.revisionId))
   const axes = axesOf(actual)
   const summary = applicationSummary(desired, application, axes.length)
 
@@ -45,9 +46,7 @@ export function ProfileSurfacePanel({ workspaceId, desired, actual, submission, 
     {summary !== undefined && <p className={summary === 'profileTargetApplied' ? css.applied : css.incomplete}>{t(summary)}</p>}
     <p className={css.application} data-profile-application={application.kind}>
       <span className={css.applicationLabel}>{t(applicationKey(application))}</span>
-      {versionOf?.(String(application.revisionId)) === undefined
-        ? null
-        : ` · ${t('profileOverviewVersion', { version: versionOf(String(application.revisionId)) ?? 0 })}`}
+      {version === undefined ? null : ` · ${t('profileOverviewVersion', { version })}`}
     </p>
     <ul className={css.axes}>
       {axes.length === 0

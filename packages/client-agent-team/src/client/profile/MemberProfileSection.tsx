@@ -123,9 +123,11 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
     }
     return <>
       <p className={css.notice} data-personal-revision={read.revision.revisionId}>{`${t('profilePersonalRevision')}: ${t('profileOverviewVersion', { version: read.revision.version })}`}</p>
-      <p className={css.notice}>{`${t('profilePersonalSource')}: `}<span>{t('profilePersonalUnknownSource')}</span></p>
-      {origin.kind === 'adopted-legacy' && <p className={css.notice}>{`${t('profilePersonalLegacySource')}: `}
-        <span>{t('profilePersonalUnknownSource')}</span></p>}
+      {origin.kind === 'adopted-legacy'
+        ? <p className={css.notice}>{t('profilePersonalLegacyNote')}</p>
+        : memberLocal !== undefined
+          ? <p className={css.notice}>{t('profileDesiredLegacySource')}</p>
+          : <p className={css.notice}>{`${t('profilePersonalSource')}: `}<span>{t('profilePersonalUnknownSource')}</span></p>}
       <p className={css.notice}>{`${t('profilePersonalHeadVersion')}: `}<span data-personal-head-version="">{String(headVersion)}</span></p>
       {difference.length === 0
         ? <p className={css.notice}>{t('profilePersonalNoDiff')}</p>

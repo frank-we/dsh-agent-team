@@ -322,7 +322,7 @@ const personalAreaOf = (view: ReturnType<typeof mount146>) => {
 
 const openPersonalEditor = async (view: ReturnType<typeof mount146>) => {
   const area = personalAreaOf(view)
-  await waitFor(() => { expect(area.getByText(zh.profilePersonalUnknownSource, { exact: true })).toBeTruthy() })
+  await waitFor(() => { expect(area.getByText(zh.profileDesiredLegacySource, { exact: true })).toBeTruthy() })
   fireEvent.click(area.getByRole('button', { name: '编辑个人人设' }))
   return area
 }
@@ -360,7 +360,7 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     desiredNow = { source: 'durable', revisionId: newOwnRevision146.revisionId, version: 4 }
     held.resolve(ok({ kind: 'accepted', profile: newOwnHead146, revision: newOwnRevision146, receipt: realReceipt146 }))
     await waitFor(() => { expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-2') })
-    expect(area.getByText(zh.profilePersonalUnknownSource, { exact: true })).toBeTruthy()
+    expect(area.getByText(zh.profileDesiredLegacySource, { exact: true })).toBeTruthy()
     expect(area.getByText('PERSONAL_NEW', { exact: true })).toBeTruthy()
     expect(area.getByText('人设', { exact: true })).toBeTruthy()
     expect(actualRecordTextOf(view)).toBe('本工作区实际在用')
@@ -383,7 +383,7 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     await waitFor(() => { expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(1) })
     expect(area.getByLabelText('个人人设', { exact: true })).toBeTruthy()
     expect((area.getByLabelText('个人人设', { exact: true }) as HTMLTextAreaElement).value).toBe('PERSONAL_NEW')
-    expect(area.getByText(zh.profilePersonalUnknownSource, { exact: true })).toBeTruthy()
+    expect(area.getByText(zh.profileDesiredLegacySource, { exact: true })).toBeTruthy()
     expect(area.getByText('PERSONAL_OLD', { exact: true })).toBeTruthy()
     expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-1')
   })
@@ -520,9 +520,9 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     const service = new ProfileAuthoringService(remote146(calls, { origin: legacyOrigin }), () => 'req-146' as AgentTeamRequestId)
     const view = mount146(service)
     const area = personalAreaOf(view)
-    // The legacy origin keeps its own line, but the id it used to print is gone with the rest of them.
-    await waitFor(() => { expect(area.getByText(zh.profilePersonalLegacySource, { exact: false })).toBeTruthy() })
-    expect(area.getAllByText(zh.profilePersonalUnknownSource, { exact: true }).length).toBeGreaterThanOrEqual(1)
+    // The legacy origin keeps its own line, in words, and the id it used to print is gone.
+    await waitFor(() => { expect(area.getAllByText(zh.profilePersonalLegacyNote, { exact: true }).length).toBeGreaterThanOrEqual(1) })
+    expect(area.queryByText(zh.profilePersonalUnknownSource, { exact: true })).toBeNull()
     expect(view.container.textContent ?? '').not.toContain('profile-revision:')
     expect(area.queryByRole('button', { name: '编辑个人人设' })).toBeNull()
   })

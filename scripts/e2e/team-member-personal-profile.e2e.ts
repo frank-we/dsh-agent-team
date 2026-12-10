@@ -154,8 +154,10 @@ it('edits one Member personal persona and leaves the shared template and the oth
   }
   await openEditor('personal-a')
   const area = editor.locator('[data-member-personal-profile]')
-  // The area no longer prints the source revision's id: the human phrase is what a ready read shows.
-  await expect.poll(async () => (await area.textContent())?.includes('来源未知') ?? false, { timeout: 20_000 }).toBe(true)
+  // The area names the source in words, and never by the revision id it used to print.
+  await expect.poll(async () => (await area.textContent())?.includes('来源：这个成员原来的个人配置') ?? false,
+    { timeout: 20_000 }).toBe(true)
+  expect(await area.textContent()).not.toContain('profile-revision:')
   // An empty member-local diff is shown as such, never as the template's persona.
   expect(await area.textContent()).toContain('这个个人 revision 没有差异')
 
@@ -183,7 +185,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
   expect(desiredA.revisionId).toBe(afterHead.revisionId)
 
   await expect.poll(async () => (await area.textContent())?.includes('PERSONAL_BROWSER_NEW') ?? false, { timeout: 20_000 }).toBe(true)
-  expect(await area.textContent()).toContain('来源未知')
+  expect(await area.textContent()).toContain('来源：这个成员原来的个人配置')
   expect(await area.textContent()).toContain('人设')
   expect(await sharedNow()).toStrictEqual(sharedBefore)
   expect(await desiredOf(memberB)).toStrictEqual(desiredB)
@@ -193,7 +195,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
   await openEditor('personal-a')
   const reopened = await editor.locator('[data-member-personal-profile]').textContent()
   expect(reopened).toContain('PERSONAL_BROWSER_NEW')
-  expect(reopened).toContain('来源未知')
+  expect(reopened).toContain('来源：这个成员原来的个人配置')
 
   await editor.getByRole('button', { name: '关闭', exact: true }).click()
   await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
@@ -222,7 +224,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
   const narrowArea = editor.locator('[data-member-personal-profile]')
   const narrowText = await narrowArea.textContent()
   expect(narrowText).toContain('PERSONAL_BROWSER_NEW')
-  expect(narrowText).toContain('来源未知')
+  expect(narrowText).toContain('来源：这个成员原来的个人配置')
   const narrowOverflow = await overflow()
   expect(narrowOverflow.scroll <= narrowOverflow.client).toBe(true)
   await settleLayout(page)
