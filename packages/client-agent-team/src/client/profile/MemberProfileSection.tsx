@@ -15,6 +15,7 @@ import type {
   AgentTeamProfileRevision,
   AgentTeamProfileRevisionId,
 } from '@contexera/dsh-agent-team/types'
+import { ProfileCreateDialog } from '../ProfileCreateDialog.tsx'
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import { MemberProfileOverview } from './MemberProfileOverview.tsx'
 import type { TeamConversationProps } from '../slots.ts'
@@ -27,10 +28,11 @@ export interface MemberProfileSectionProps {
   readonly service: ProfileAuthoringService
   readonly memberId: AgentTeamMemberId
   readonly workspaceId: WorkspaceId
+  readonly workspaceNameOf?: (workspaceId: string) => string | undefined
   readonly t: TeamConversationProps['t']
 }
 
-export function MemberProfileSection({ service, memberId, workspaceId, t }: MemberProfileSectionProps) {
+export function MemberProfileSection({ service, memberId, workspaceId, workspaceNameOf, t }: MemberProfileSectionProps) {
   const snapshot = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
   /** Which profile's revision history is expanded; the rows themselves always come from the Host read. */
   const [openProfileId, setOpenProfileId] = useState<string>()
@@ -40,6 +42,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, t }: Memb
   const [draft, setDraft] = useState('')
   const [base, setBase] = useState<{ readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }>()
   const [conflictVersion, setConflictVersion] = useState<number>()
+  const [createOpen, setCreateOpen] = useState(false)
 
   useEffect(() => { void service.loadProfiles() }, [service])
   useEffect(() => {
@@ -157,14 +160,20 @@ export function MemberProfileSection({ service, memberId, workspaceId, t }: Memb
     </>
   }
 
+  const legacy = member.kind === 'ready' && member.desired.source === 'legacy-synthesis'
   return <section className={css.section} aria-label={t('profileAuthoringTitle')} data-team-profile-authoring="" data-member-profile={memberId}>
     <h3 className={css.groupHeading}>{t('profileAuthoringDesired')}</h3>
     {member.kind === 'loading' && <p className={css.notice}>{t('profileAuthoringLoading')}</p>}
     {member.kind === 'failed' && <p className={css.failure}>{t('profileAuthoringReadFailed')}: {member.detail}</p>}
     {member.kind === 'ready' && <>
-      <p className={css.notice} data-desired-revision={member.desired.revisionId}>
-        {`${t('profileAuthoringDesired')}: ${member.desired.revisionId} (${member.desired.source})`}
-      </p>
+      {member.desired.source === 'legacy-synthesis'
+        ? <>
+          <p className={css.notice} data-desired-revision={member.desired.revisionId}>{t('profileDesiredLegacy')}</p>
+          <p className={css.notice}>{t('profileDesiredLegacySource')}</p>
+        </>
+        : <p className={css.notice} data-desired-revision={member.desired.revisionId}>
+          {`${t('profileAuthoringDesired')}: ${member.desired.version === undefined ? t('profileDesiredNoNumber') : `v${member.desired.version}`}`}
+        </p>}
       {member.desired.version === undefined && <p className={css.notice}>{t('profileAuthoringNoVersion')}</p>}
       <ProfileSurfacePanel
         workspaceId={String(member.address.workspaceId)}
@@ -173,26 +182,39 @@ export function MemberProfileSection({ service, memberId, workspaceId, t }: Memb
         {...(saved === undefined ? {} : { submission: saved })}
         t={t}
       />
-      <MemberProfileOverview overview={snapshot.overview} t={t} />
+      <MemberProfileOverview overview={snapshot.overview} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
     </>}
 
     <h3 className={css.groupHeading}>{t('profilePersonalTitle')}</h3>
     <div className={css.group} data-member-personal-profile="">
       {(personal.kind === 'idle' || personal.kind === 'loading') && <p className={css.notice}>{t('profileAuthoringLoading')}</p>}
-      {personal.kind === 'failed' && <>
-        <p className={css.failure}>{t('profileAuthoringReadFailed')}: {personal.detail}</p>
-        <div className={css.actions}>
-          <button type="button" className={css.personalButton} onClick={() => { void service.loadMemberPersonal(address) }}>{t('profilePersonalReread')}</button>
-        </div>
-      </>}
+      {personal.kind === 'failed' && (legacy
+        ? <>
+          <p className={css.notice}>{t('profilePersonalLegacyTitle')}</p>
+          <p className={css.notice}>{t('profilePersonalLegacyNext')}</p>
+          <div className={css.actions}>
+            <Button variant="outline" onClick={() => { setCreateOpen(true) }}>{t('profileGoCreate')}</Button>
+          </div>
+        </>
+        : <>
+          <p className={css.failure}>{t('profilePersonalMissing', { detail: personal.detail })}</p>
+          <p className={css.notice}>{t('profilePersonalMissingHarmless')}</p>
+          <p className={css.notice}>{t('profilePersonalMissingRetry')}</p>
+          <div className={css.actions}>
+            <button type="button" className={css.personalButton} onClick={() => { void service.loadMemberPersonal(address) }}>{t('profilePersonalReread')}</button>
+          </div>
+        </>)}
       {personal.kind === 'ready' && personalArea(personal)}
     </div>
 
-    <h3 className={css.groupHeading}>{t('profileAuthoringRevisions')}</h3>
+    <h3 className={css.groupHeading}>{t('profileMemberRevisionsTitle')}</h3>
     {snapshot.profiles.kind === 'loading' && <p className={css.notice}>{t('profileAuthoringLoading')}</p>}
     {snapshot.profiles.kind === 'failed' && <p className={css.failure}>{t('profileAuthoringReadFailed')}: {snapshot.profiles.detail}</p>}
     {snapshot.profiles.kind === 'ready' && (snapshot.profiles.profiles.length === 0
-      ? <p className={css.notice}>{t('profileAuthoringEmptyProfiles')}</p>
+      ? <div className={css.notice}>
+        <p>{t('profileMemberEmptyProfiles')}</p>
+        <Button variant="outline" onClick={() => { setCreateOpen(true) }}>{t('profileGoCreate')}</Button>
+      </div>
       : <ul className={css.list}>
         {snapshot.profiles.profiles.map(profile => <li key={profile.profileId} className={css.row}>
           <span>{profile.name}</span>
@@ -222,5 +244,12 @@ export function MemberProfileSection({ service, memberId, workspaceId, t }: Memb
       {selection.kind === 'accepted' || selection.kind === 'unchanged' ? t('profileAuthoringSelected') : ''}
     </p>}
     {selectionRecovery !== undefined && <p className={css.failure}>{t(selectionRecovery)}</p>}
+    <ProfileCreateDialog
+      open={createOpen}
+      onClose={() => { setCreateOpen(false) }}
+      service={service}
+      onCreated={async () => { await service.loadProfiles() }}
+      t={t}
+    />
   </section>
 }

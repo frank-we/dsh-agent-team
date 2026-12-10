@@ -130,7 +130,9 @@ describe('the section reads this address and no other', () => {
     // The row is keyed by the revision the Host reported, and it names the source the same answer carried.
     const line = view.container.querySelector('[data-desired-revision]')
     expect(line?.getAttribute('data-desired-revision')).toBe('rev-4')
-    expect(line?.textContent).toContain('durable')
+    // The row names the version the answer carried; the source term is not user copy anymore.
+    expect(line?.textContent).toContain('v4')
+    expect(line?.textContent).not.toContain('durable')
     expect(view.getByRole('heading', { name: zh.profileAuthoringDesired })).toBeTruthy()
   })
 
@@ -215,17 +217,17 @@ describe('the application record is stated for this address, not borrowed from t
     const lineText = () => applicationLine()?.textContent ?? ''
     await waitFor(() => { expect(applicationLine()).toBeTruthy() })
     // The desired row keeps naming the target; the application line names the record the Host reported.
-    expect(view.container.querySelector('[data-desired-revision]')?.textContent).toContain('rev-new')
-    expect(lineText()).toContain('实际已应用版本')
+    expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-new')
+    expect(lineText()).toContain('本工作区实际在用')
     expect(lineText()).toContain('rev-old')
     expect(lineText()).not.toContain('rev-new')
-    expect(view.queryByText('本现场已应用目标版本')).toBeNull()
-    expect(view.queryByText('目标已保存，但本现场未完全应用')).toBeNull()
+    expect(view.queryByText('本工作区已应用目标版本')).toBeNull()
+    expect(view.queryByText('目标已保存，但本工作区未完全应用')).toBeNull()
     // Same legal fixture: the Host applied the current target even though one field stays unconfigured. The
     // application record, not the axis list, is what the success sentence reads.
     answer = { ...answer, application: { kind: 'applied', revisionId: 'rev-new' as never } }
     await service.loadMember({ memberId, workspaceId })
-    await waitFor(() => { expect(view.getByText('本现场已应用目标版本')).toBeTruthy() })
+    await waitFor(() => { expect(view.getByText('本工作区已应用目标版本')).toBeTruthy() })
     // Same address failed on one field: no success sentence, and the failed field is named next to its state.
     answer = {
       ...answer,
@@ -233,11 +235,11 @@ describe('the application record is stated for this address, not borrowed from t
       fields: [{ field: 'tools', state: 'failed' }],
     }
     await service.loadMember({ memberId, workspaceId })
-    await waitFor(() => { expect(view.getByText('目标已保存，但本现场未完全应用')).toBeTruthy() })
-    expect(lineText()).toContain('应用失败版本')
-    expect(lineText()).not.toContain('实际已应用版本')
+    await waitFor(() => { expect(view.getByText('目标已保存，但本工作区未完全应用')).toBeTruthy() })
+    expect(lineText()).toContain('应用失败的版本')
+    expect(lineText()).not.toContain('本工作区实际在用')
     expect(view.getByText('应用失败').closest('li')?.textContent).toContain('工具')
-    expect(view.queryByText('本现场已应用目标版本')).toBeNull()
+    expect(view.queryByText('本工作区已应用目标版本')).toBeNull()
     // A pending application with field records is incomplete too, under its own version label.
     answer = {
       ...answer,
@@ -245,13 +247,13 @@ describe('the application record is stated for this address, not borrowed from t
       fields: [{ field: 'tools', state: 'pending' }],
     }
     await service.loadMember({ memberId, workspaceId })
-    await waitFor(() => { expect(lineText()).toContain('待应用版本') })
-    expect(view.getByText('目标已保存，但本现场未完全应用')).toBeTruthy()
+    await waitFor(() => { expect(lineText()).toContain('已保存的版本') })
+    expect(view.getByText('目标已保存，但本工作区未完全应用')).toBeTruthy()
     // Pending with no field records at all has nothing to report: unreported, not failed.
     answer = { ...answer, fields: [] }
     await service.loadMember({ memberId, workspaceId })
-    await waitFor(() => { expect(view.getByText('本地址尚未上报')).toBeTruthy() })
-    expect(view.queryByText('目标已保存，但本现场未完全应用')).toBeNull()
+    await waitFor(() => { expect(view.getByText('这个工作区还没回报')).toBeTruthy() })
+    expect(view.queryByText('目标已保存，但本工作区未完全应用')).toBeNull()
     // A foreign answer keys no application line and no axis: the other-address line is all this address shows.
     answer = { ...answer, key: { memberId, workspaceId: otherWorkspaceId } }
     await service.loadMember({ memberId, workspaceId })
@@ -275,8 +277,8 @@ describe('the application record is stated for this address, not borrowed from t
       () => 'req-1' as AgentTeamRequestId,
     )
     const view = mount(service)
-    await waitFor(() => { expect(view.getByText('本现场未完全应用')).toBeTruthy() })
-    expect(view.queryByText('目标已保存，但本现场未完全应用')).toBeNull()
+    await waitFor(() => { expect(view.getByText('本工作区未完全应用')).toBeTruthy() })
+    expect(view.queryByText('目标已保存，但本工作区未完全应用')).toBeNull()
   })
 })
 
@@ -301,16 +303,16 @@ describe('the overview reports every participating address, not only this one', 
     const overview = () => view.container.querySelector('[data-profile-overview]')
     const row = (id: string) => overview()?.querySelector(`[data-profile-workspace="${id}"]`)
     await waitFor(() => expect(overview()).toBeTruthy())
-    await waitFor(() => expect(overview()!.textContent).toContain('目标已保存，但部分现场未应用'))
+    await waitFor(() => expect(overview()!.textContent).toContain('目标已保存，但部分工作区未应用'))
     expect(row(String(workspaceId))?.textContent).toContain(String(a.application.revisionId))
-    expect(row(String(workspaceId))?.textContent).toContain('实际已应用版本')
-    expect(row(String(otherWorkspaceId))?.textContent).toContain('应用失败版本')
+    expect(row(String(workspaceId))?.textContent).toContain('本工作区实际在用')
+    expect(row(String(otherWorkspaceId))?.textContent).toContain('应用失败的版本')
     expect(row(String(otherWorkspaceId))?.textContent).toContain('工具')
     expect(view.queryByText('全局已应用')).toBeNull()
     view.unmount()
     // Fresh mount for each legal B answer: the same remote shape, one changed row.
     const cases = [
-      { actual: { ...b, fields: [], application: { kind: 'pending', revisionId: desired.revisionId, reason: 'no-live-execution' } }, word: '尚未上报', partial: false },
+      { actual: { ...b, fields: [], application: { kind: 'pending', revisionId: desired.revisionId, reason: 'no-live-execution' } }, word: '还没回报', partial: false },
       { actual: { ...a, key: b.key, application: { kind: 'applied', revisionId: 'rev-old' as never } }, word: 'rev-old', partial: true },
     ] as const
     for (const entry of cases) {
@@ -321,7 +323,7 @@ describe('the overview reports every participating address, not only this one', 
       const seen = mount(next)
       await waitFor(() => expect(seen.container.querySelector(`[data-profile-workspace="${String(otherWorkspaceId)}"]`)?.textContent).toContain(entry.word))
       const text = seen.container.querySelector('[data-profile-overview]')!.textContent!
-      expect(text.includes('目标已保存，但部分现场未应用')).toBe(entry.partial)
+      expect(text.includes('目标已保存，但部分工作区未应用')).toBe(entry.partial)
       if (!entry.partial) expect(seen.container.querySelector(`[data-profile-workspace="${String(otherWorkspaceId)}"]`)?.textContent).not.toContain('应用失败')
       seen.unmount()
     }
@@ -331,16 +333,16 @@ describe('the overview reports every participating address, not only this one', 
       () => 'req-fail' as AgentTeamRequestId,
     )
     const failedView = mount(failing)
-    await waitFor(() => expect(failedView.container.querySelector(`[data-profile-workspace="${String(otherWorkspaceId)}"]`)?.textContent).toContain('未知（读取失败）'))
-    expect(failedView.container.querySelector(`[data-profile-workspace="${String(workspaceId)}"]`)?.textContent).toContain('实际已应用版本')
-    expect(failedView.container.querySelector('[data-profile-overview]')!.textContent).not.toContain('目标已保存，但部分现场未应用')
+    await waitFor(() => expect(failedView.container.querySelector(`[data-profile-workspace="${String(otherWorkspaceId)}"]`)?.textContent).toContain('这个工作区没有回答（读取失败）'))
+    expect(failedView.container.querySelector(`[data-profile-workspace="${String(workspaceId)}"]`)?.textContent).toContain('本工作区实际在用')
+    expect(failedView.container.querySelector('[data-profile-overview]')!.textContent).not.toContain('目标已保存，但部分工作区未应用')
     failedView.unmount()
     const legacy = new ProfileAuthoringService(
       { ...r, memberDesiredProfile: async () => ok({ source: 'legacy-synthesis', revisionId: desired.revisionId }) },
       () => 'req-legacy' as AgentTeamRequestId,
     )
     const legacyView = mount(legacy)
-    await waitFor(() => expect(legacyView.container.querySelector('[data-profile-overview]')?.textContent).toContain('部分现场未应用'))
+    await waitFor(() => expect(legacyView.container.querySelector('[data-profile-overview]')?.textContent).toContain('部分工作区未应用'))
     expect(legacyView.container.querySelector('[data-profile-overview]')!.textContent).not.toContain('目标已保存')
     legacyView.unmount()
   })
@@ -356,8 +358,8 @@ describe('the overview reports every participating address, not only this one', 
     const service = new ProfileAuthoringService(r, () => 'req-key' as AgentTeamRequestId)
     const view = mount(service)
     const row = (id: string) => view.container.querySelector(`[data-profile-workspace="${id}"]`)
-    await waitFor(() => expect(row(String(otherWorkspaceId))?.textContent).toContain('未知（读取失败）'))
-    expect(row(String(workspaceId))?.textContent).toContain('实际已应用版本')
-    expect(row(String(workspaceId))?.textContent).not.toContain('应用失败版本')
+    await waitFor(() => expect(row(String(otherWorkspaceId))?.textContent).toContain('这个工作区没有回答（读取失败）'))
+    expect(row(String(workspaceId))?.textContent).toContain('本工作区实际在用')
+    expect(row(String(workspaceId))?.textContent).not.toContain('应用失败的版本')
   })
 })

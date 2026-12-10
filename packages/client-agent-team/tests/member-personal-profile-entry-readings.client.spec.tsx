@@ -191,7 +191,7 @@ const mount = (service: ProfileAuthoringService) =>
   render(<MemberProfileSection service={service} memberId={memberId} workspaceId={workspaceId} t={t} />)
 
 const expandPersonalRow = async (view: ReturnType<typeof mount>) => {
-  await waitFor(() => { expect(view.container.querySelector('[data-desired-revision]')?.textContent).toContain('rev-personal-1') })
+  await waitFor(() => { expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-1') })
   const personalRow = view.getByText('审阅者·个人').closest('li')!
   fireEvent.click(within(personalRow).getByRole('button', { name: zh.profileAuthoringEdit }))
   await waitFor(() => { expect(within(personalRow).getAllByRole('button', { name: zh.profileAuthoringSelect })).toHaveLength(1) })
@@ -352,14 +352,14 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
       persona: 'PERSONAL_NEW',
     })
     expect(calls.filter(call => call.name === 'submitAgentProfile')).toHaveLength(0)
-    expect(view.container.querySelector('[data-desired-revision]')?.textContent).toContain('rev-personal-1')
+    expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-1')
     const heldMember = service.getSnapshot().member
     expect(heldMember.kind).toBe('ready')
     if (heldMember.kind !== 'ready') throw new Error('held save lost the original Member read')
     expect(heldMember.actual).toEqual(oldActual146)
     desiredNow = { source: 'durable', revisionId: newOwnRevision146.revisionId, version: 4 }
     held.resolve(ok({ kind: 'accepted', profile: newOwnHead146, revision: newOwnRevision146, receipt: realReceipt146 }))
-    await waitFor(() => { expect(view.container.querySelector('[data-desired-revision]')?.textContent).toContain('rev-personal-2') })
+    await waitFor(() => { expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-2') })
     expect(area.getByText('rev-shared-1', { exact: true })).toBeTruthy()
     expect(area.getByText('PERSONAL_NEW', { exact: true })).toBeTruthy()
     expect(area.getByText('人设', { exact: true })).toBeTruthy()
@@ -383,7 +383,7 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     expect((area.getByLabelText('个人人设', { exact: true }) as HTMLTextAreaElement).value).toBe('PERSONAL_NEW')
     expect(area.getByText('rev-shared-1', { exact: true })).toBeTruthy()
     expect(area.getByText('PERSONAL_OLD', { exact: true })).toBeTruthy()
-    expect(view.container.querySelector('[data-desired-revision]')?.textContent).toContain('rev-personal-1')
+    expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-1')
   })
 
   it('传输失败保持草稿与原事实', async () => {
@@ -397,7 +397,7 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     fireEvent.click(area.getByRole('button', { name: '保存个人配置' }))
     await waitFor(() => { expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(1) })
     expect((area.getByLabelText('个人人设', { exact: true }) as HTMLTextAreaElement).value).toBe('PERSONAL_NEW')
-    expect(view.container.querySelector('[data-desired-revision]')?.textContent).toContain('rev-personal-1')
+    expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-1')
   })
 
   it('冲突保留草稿并显示Host报的个人headVersion', async () => {

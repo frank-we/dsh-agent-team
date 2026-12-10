@@ -156,8 +156,10 @@ describe('creating a Member from one shared Profile revision', () => {
     b.seedAgentProfiles([personalProfile])
     await pick(b, '初始配置', '使用 Profile revision')
     // A personal Profile is not a template: the list is empty rather than offering something creation cannot use.
-    const empty = await b.view.findByText('还没有可用的共享 Profile revision')
+    const empty = await b.view.findByText(/还没有共享 Profile/)
     expect(empty.textContent).not.toContain('读取失败')
+    // The empty list is a next step, not a dead end: the row offers the in-place create dialog.
+    expect(b.view.getByRole('button', { name: '去建 Profile' })).toBeTruthy()
     expect(b.view.queryByRole('button', { name: '重新读取' })).toBeNull()
 
     b.failAgentProfiles('socket closed')

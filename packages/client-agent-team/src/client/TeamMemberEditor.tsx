@@ -207,13 +207,14 @@ type TargetProjection =
   | { readonly kind: 'ready'; readonly value: AgentTeamMemberModelTargetResult }
   | { readonly kind: 'failed'; readonly message: string }
 
-export function AgentEditorDialog({ status, workspaceId, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, loadModels, onCommitted, onClose, t }: {
+export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, loadModels, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly workspaceId: WorkspaceId
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly memberModelTarget: TeamSidebarProps['memberModelTarget']
   readonly submitMemberModelTarget: TeamSidebarProps['submitMemberModelTarget']
   readonly memberProfiles: TeamSidebarProps['memberProfiles']
+  readonly workspaceNameOf?: (workspaceId: string) => string | undefined
   readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
   readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
   readonly managementGrants: TeamSidebarProps['managementGrants']
@@ -431,7 +432,7 @@ export function AgentEditorDialog({ status, workspaceId, updateMember, memberMod
             retry={management.retry} t={t} />
           <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
           {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
-          <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} t={t} />
+          <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
         </div>
       </form>
     </Modal>

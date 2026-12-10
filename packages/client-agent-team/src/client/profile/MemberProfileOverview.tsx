@@ -12,20 +12,17 @@ import { applicationKey, axisKey, overviewSummary } from '../profile-surface.ts'
 import type { OverviewRead } from './profile-authoring-service.ts'
 import css from './profile.module.css'
 
-export function MemberProfileOverview({ overview, t }: {
+export function MemberProfileOverview({ overview, workspaceNameOf, t }: {
   readonly overview: OverviewRead
+  readonly workspaceNameOf?: (workspaceId: string) => string | undefined
   readonly t: TeamConversationProps['t']
 }) {
   if (overview.kind === 'idle') return null
   const partial = overview.kind === 'ready'
     ? overviewSummary({ revisionId: String(overview.targetRevisionId), source: overview.targetSource }, overview.records)
     : undefined
-  const target = overview.targetRevisionId === undefined ? undefined : String(overview.targetRevisionId)
   return <section className={css.overview} data-profile-overview="" aria-label={t('profileOverviewTitle')}>
     <h3 className={css.groupHeading}>{t('profileOverviewTitle')}</h3>
-    {target !== undefined && <p className={css.notice} data-profile-overview-target={target}>
-      {`${t('profileAuthoringDesired')}: ${target}`}
-    </p>}
     {overview.kind === 'loading' && <p className={css.notice}>{t('profileOverviewLoading')}</p>}
     {overview.kind === 'failed' && <p className={css.failure}>
       {t('profileOverviewIncompleteRead')}{overview.detail === undefined || overview.detail === '' ? '' : `: ${overview.detail}`}
@@ -33,8 +30,8 @@ export function MemberProfileOverview({ overview, t }: {
     {overview.kind === 'ready' && <>
       {partial !== undefined && <p className={css.notice}>{t(partial)}</p>}
       <ul className={css.overviewRows}>
-        {overview.records.map(record => <li key={record.key.workspaceId} className={css.overviewRow} data-profile-workspace={record.key.workspaceId}>
-          <span className={css.overviewAddress}>{record.key.workspaceId}</span>
+        {overview.records.map(record => <li key={record.key.workspaceId} className={css.overviewRow} data-profile-workspace={record.key.workspaceId} title={record.key.workspaceId}>
+          <span className={css.overviewAddress}>{workspaceNameOf?.(record.key.workspaceId) ?? t('profileWorkspaceNameUnknown')}</span>
           {record.kind === 'read-failure'
             ? <span className={css.overviewFailure}>{t('profileOverviewReadFailed')}</span>
             : <>
