@@ -263,4 +263,24 @@ describe('the members group names the address the page has, or says how to get o
     expect(text).not.toContain('当前工作区：')
     expect(view.container.querySelector('[data-profile-workspace-name]')).toBeNull()
   })
+
+describe('the preset field says it has to be typed by hand', () => {
+  it('keeps both sentences on screen and offers no list it cannot fill', () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
+    // The deployment exposes no installed-preset list, so the field is a text box: both halves of the honest
+    // sentence stand beside it, and the pointer half is a conditional ("when Settings has that page").
+    const preset = view.getByLabelText(zh.profileAuthoringPreset)
+    expect(preset.tagName).toBe('INPUT')
+    const manual = view.container.querySelector('[data-preset-entry-manual]')
+    expect(manual).not.toBeNull()
+    expect(manual!.textContent).toContain(zh.presetEntryManual)
+    expect(manual!.textContent).toContain(zh.presetEntryManualWhere)
+    // No dropdown this field cannot populate, and the old half that promised one is gone.
+    expect(view.queryAllByRole('menuitem')).toEqual([])
+    expect(view.container.textContent).not.toContain('离线填写')
+    expect(zh.profileHelpPreset).not.toContain('Agent 预设')
+  })
+})
 })

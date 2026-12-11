@@ -133,6 +133,7 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
         <Input value={draft.preset} onChange={event => { setDraft({ ...draft, preset: event.target.value }) }} />
       </label>
       <small className={css.hint}>{t('profileHelpPreset')}</small>
+      <p className={css.notice} data-preset-entry-manual>{`${t('presetEntryManual')} ${t('presetEntryManualWhere')}`}</p>
       <ProfileModelFields
         model={draft.model}
         onChange={model => { setDraft({ ...draft, model }) }}
