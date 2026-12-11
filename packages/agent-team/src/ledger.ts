@@ -658,12 +658,17 @@ interface Projection {
   readonly controlFacts: Map<string, AgentTeamControlFact>
   /** Control receipts bucketed per Member and Thread, kept sorted by sequence for stable ordering. */
   readonly controlFactsByMember: Map<AgentTeamMemberId, Map<AgentTeamThreadRef, AgentTeamControlFact[]>>
-  /** Per-Member monotonic version of the durable model target; 0 means no target has been accepted yet. */
-  /** The model the Human chose when the Member was created from a Profile revision; the projection prefers it. */
+  /** The model the Human chose when the Member was created from a Profile revision; the projection prefers it only while no explicit target exists. */
   readonly profileModelOverrides: Map<AgentTeamMemberId, AgentTeamAgentProfileModel>
+  /** Per-Member monotonic version of the durable model target; 0 means no target has been accepted yet. */
   readonly modelTargetVersions: Map<AgentTeamMemberId, number>
   /** Receipt ref of the operation that produced each Member's current model target; absent before the first acceptance. */
   readonly modelTargetReceipts: Map<AgentTeamMemberId, AgentTeamReceiptRef>
+  /**
+   * Members whose model the Human set explicitly in the editor. Replay rebuilds it from the one accepting fold, so it is
+   * projection state rather than a cache: a later Profile revision choice must not overwrite the Human's own selection.
+   */
+  readonly explicitModelTargets: Set<AgentTeamMemberId>
   readonly managementGrants: Map<AgentTeamManagementGrantRef, AgentTeamManagementGrant>
   /**
    * Route admission attempts folded from the ledger's own operations, keyed by
@@ -758,7 +763,7 @@ function emptyProjection(): Projection {
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
     mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
     controlFacts: new Map(), controlFactsByMember: new Map(),
-    profileModelOverrides: new Map(), modelTargetVersions: new Map(), modelTargetReceipts: new Map(), managementGrants: new Map(), routeAttempts: new Map(),
+    profileModelOverrides: new Map(), modelTargetVersions: new Map(), modelTargetReceipts: new Map(), explicitModelTargets: new Set(), managementGrants: new Map(), routeAttempts: new Map(),
     agentProfiles: new Map(), agentProfileRevisions: new Map(), desiredProfiles: new Map() }
 }
 
@@ -1683,9 +1688,11 @@ export class AgentTeamLedger {
 
   private desiredProfileProjection(member: AgentTeamAgentMember, revision: AgentTeamProfileRevision, operationId: AgentTeamOperationId): AgentTeamMemberDesiredProfileProjection {
     const config = revision.config
-    const chosen = this.state.profileModelOverrides.get(member.memberId) ?? config.model
-    const pinned = chosen.kind === 'inherit-host-default' ? undefined : chosen
-    const model: AgentTeamMemberModelIntent = pinned === undefined ? null : Object.freeze({
+    // Three tiers, highest first: the model the Human set in the editor, the choice made at creation, then this revision.
+    const explicit = this.state.explicitModelTargets.has(member.memberId)
+    const chosen = explicit ? undefined : (this.state.profileModelOverrides.get(member.memberId) ?? config.model)
+    const pinned = chosen !== undefined && chosen.kind !== 'inherit-host-default' ? chosen : undefined
+    const model: AgentTeamMemberModelIntent = explicit ? modelTargetOf(member) : pinned === undefined ? null : Object.freeze({
       provider: pinned.provider,
       model: pinned.model,
       ...(pinned.reasoningEffort === undefined ? {} : { reasoningEffort: pinned.reasoningEffort as ReasoningEffortId }),
@@ -6841,6 +6848,7 @@ export class AgentTeamLedger {
     }
     if (operation.kind === 'team/member-model-target-submitted') {
       target.members.set(operation.data.member.memberId, projectMember(operation.data.member))
+      target.explicitModelTargets.add(operation.data.member.memberId)
       target.modelTargetVersions.set(operation.data.member.memberId, operation.data.targetVersion)
       target.modelTargetReceipts.set(operation.data.member.memberId, operation.data.receipt)
       return
@@ -6962,6 +6970,7 @@ export class AgentTeamLedger {
       for (const owners of target.owners.values()) owners.delete(operation.data.member.memberId)
       target.modelTargetVersions.delete(operation.data.member.memberId)
       target.modelTargetReceipts.delete(operation.data.member.memberId)
+      target.explicitModelTargets.delete(operation.data.member.memberId)
       this.dropMainAttention(target, operation.data.member.memberId)
       this.applyReleaseSnapshot(target, operation, operation.data, operation.occurredAt)
       return

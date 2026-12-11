@@ -468,3 +468,89 @@ it('S2c: choosing another revision later keeps the model the Human chose', async
   const after = w.ledger.listMembers().find(member => member.memberId === memberId)!
   expect(after.model, 'the chosen model survives a later revision selection').toStrictEqual({ provider: 'mock', model: 'chosen-by-human' })
 })
+
+
+it('S2d: an explicit model target outranks the creation override across a later revision choice', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(undefined, undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const chosen = { kind: 'pinned', provider: 'mock', model: 'chosen-at-creation' } as const
+  const created = await w.add({ ...w.request('explicit', authored.revision.revisionId), model: chosen })
+  if (created.kind !== 'accepted') throw new Error('creation refused')
+  const memberId = created.value.status.member.memberId
+
+  // The Human then edits the Member's model in the editor: an accepted target, version 1.
+  const target = await w.invoke<{ kind: string }>('submitMemberModelTarget', {
+    requestId: requestId('target'), memberId,
+    model: { provider: 'mock', model: 'edited-later' }, expectedTargetVersion: 0,
+  })
+  expect(target.kind, 'the explicit target was accepted').toBe('accepted')
+  expect(w.ledger.listMembers().find(member => member.memberId === memberId)!.model)
+    .toStrictEqual({ provider: 'mock', model: 'edited-later' })
+
+  // Choosing another Profile revision re-runs the projection; the explicit target must survive it.
+  const second = await w.template({ ...templateConfig(undefined, undefined), persona: 'another version' })
+  if (second.kind !== 'accepted') throw new Error('second revision was not created')
+  const desiredNow = w.ledger.desiredProfileOf(memberId)!
+  const moved = await w.invoke<{ kind: string }>('setMemberDesiredProfile', {
+    requestId: requestId('move-explicit'), memberId, revisionId: second.revision.revisionId, expectedDesiredVersion: desiredNow.version,
+  })
+  expect(moved.kind, 'the selection was accepted').toBe('accepted')
+  expect(w.ledger.listMembers().find(member => member.memberId === memberId)!.model,
+    'the model the Human set in the editor still wins').toStrictEqual({ provider: 'mock', model: 'edited-later' })
+})
+
+it('S2e: without an explicit target, a later revision choice keeps the creation override', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(undefined, undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const chosen = { kind: 'pinned', provider: 'mock', model: 'chosen-at-creation' } as const
+  const created = await w.add({ ...w.request('override-kept', authored.revision.revisionId), model: chosen })
+  if (created.kind !== 'accepted') throw new Error('creation refused')
+  const memberId = created.value.status.member.memberId
+  const second = await w.template({ ...templateConfig(undefined, undefined), persona: 'another version' })
+  if (second.kind !== 'accepted') throw new Error('second revision was not created')
+  const desiredNow = w.ledger.desiredProfileOf(memberId)!
+  const moved = await w.invoke<{ kind: string }>('setMemberDesiredProfile', {
+    requestId: requestId('move-override'), memberId, revisionId: second.revision.revisionId, expectedDesiredVersion: desiredNow.version,
+  })
+  expect(moved.kind, 'the selection was accepted').toBe('accepted')
+  expect(w.ledger.listMembers().find(member => member.memberId === memberId)!.model,
+    'the creation override still outranks the revision').toStrictEqual({ provider: 'mock', model: 'chosen-at-creation' })
+})
+
+it('S2f: a cold replay rebuilds the explicit target, so a third revision choice still keeps it', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(undefined, undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const chosen = { kind: 'pinned', provider: 'mock', model: 'chosen-at-creation' } as const
+  const created = await w.add({ ...w.request('restart', authored.revision.revisionId), model: chosen })
+  if (created.kind !== 'accepted') throw new Error('creation refused')
+  const memberId = created.value.status.member.memberId
+  const target = await w.invoke<{ kind: string }>('submitMemberModelTarget', {
+    requestId: requestId('restart-target'), memberId,
+    model: { provider: 'mock', model: 'edited-later' }, expectedTargetVersion: 0,
+  })
+  expect(target.kind, 'the explicit target was accepted').toBe('accepted')
+  const second = await w.template({ ...templateConfig(undefined, undefined), persona: 'second version' })
+  if (second.kind !== 'accepted') throw new Error('second revision was not created')
+  const moved = await w.invoke<{ kind: string }>('setMemberDesiredProfile', {
+    requestId: requestId('restart-move'), memberId, revisionId: second.revision.revisionId,
+    expectedDesiredVersion: w.ledger.desiredProfileOf(memberId)!.version,
+  })
+  expect(moved.kind, 'the selection was accepted').toBe('accepted')
+
+  const third = await w.template({ ...templateConfig(undefined, undefined), persona: 'a third version' })
+  if (third.kind !== 'accepted') throw new Error('third revision was not created')
+  const table = w.harness.storageDomain.get('agent_team')!.table('operations')
+  const cold = new AgentTeamLedger(table as never)
+  expect(cold.listMembers().find(member => member.memberId === memberId)!.model,
+    'the cold replay reads the model the Human set').toStrictEqual({ provider: 'mock', model: 'edited-later' })
+  const coldMoved = await cold.setMemberDesiredProfile({
+    requestId: requestId('cold-third'), actor: agentTeamHumanActor(), memberId,
+    revisionId: third.revision.revisionId as never, expectedDesiredVersion: cold.desiredProfileOf(memberId)!.version,
+  })
+  expect(coldMoved.value.kind, 'the cold ledger accepts the third selection').toBe('accepted')
+  expect(cold.listMembers().find(member => member.memberId === memberId)!.model,
+    'and the rebuilt explicit target still outranks the revision').toStrictEqual({ provider: 'mock', model: 'edited-later' })
+})
