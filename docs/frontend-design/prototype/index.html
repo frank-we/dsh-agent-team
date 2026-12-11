@@ -29,6 +29,10 @@
   <br><b>v2.1 口径</b>：01／04／05／06 已按合流实现（186／188／190）校正；03 的「新建任务」「派给…（选人）」「催」仍是提案（要开工先开卡）。</p>
   <p class="note" style="font-size:12px;color:var(--ink-3)"><b>归属与版本</b>：这套页面自 2026-12-11 起住在 <code>docs/frontend-design/prototype/</code> 并由 git 记录（此前在 <code>.scratch/</code> 里没有历史，每次改动都覆盖上一版）。它是<b>带日期的设计快照</b>——描述「当时想让人看到什么」，不是当前行为的权威；实现以 <code>packages/</code> 源码与测试为准。改版式或文案请开卡改这里并提交，别在会话里口头覆盖。</p>
 
+  <div class="anno" style="margin:14px 0;font-size:12.5px;color:var(--ink-2)">
+    <b>每页每个块都标状态</b>：<span class="badge-state same">照现有</span> 不改、照产品现在的做；<span class="badge-state new">新增</span> 产品里还没有；<span class="badge-state change">改现有</span> 会推翻现有行为，必须开卡并由 Human 验收。机器可读的那份在 <a href="status.json">status.json</a>——开发者按它决定「保留还是按新的做」，不按画面猜。
+  </div>
+
   <h2>页面清单</h2>
   <div class="grid">
     <div class="item"><h3><a href="01-first-screen.html">01 团队首屏</a></h3><p>三张入口卡（新建团队项目／我的任务／验收队列）＋原地展开列表＋最近的项目；空态与读取失败各一句。已随 186 落到界面。</p><div class="states-mini"><span>空态</span><span>有数据</span><span>失败</span></div></div>

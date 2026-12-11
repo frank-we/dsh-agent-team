@@ -13,6 +13,10 @@
   <p>点看板任一任务卡进入。中间永远是这条任务的群聊（现有会话，含输入区）；右侧是<b>任务状态</b>：目标、协调、尝试、候选。<b>复核不另开区</b>：点候选上的【复核】＝引用它，接下来发的消息就是对它的复核。桌面 1440 × 880。</p>
 </div>
 
+<div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
+  <b>本页三种标记</b>：<span class="badge-state same">照现有</span> 用产品现在的组件与行为，不另行设计；<span class="badge-state new">新增</span> 产品里还没有；<span class="badge-state change">改现有</span> 会推翻现在行为，须开卡并由 Human 验收。
+</div>
+
 <div class="states-head">
   <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态</label>
   <input type="radio" name="st" id="st-data"><label for="st-data">进行中</label>
@@ -38,9 +42,9 @@
                 <div class="act"><span class="btn primary">派给…（选人）</span></div>
               </div>
             </div>
-            <div class="composer">
-              <div class="composer-box">写下任务的第一句话，例：@ft 这个任务交给你，先做三个单元。</div>
-              <div class="composer-foot"><span class="btn primary small">发送</span><span class="card-sub">Enter 发送 · Shift+Enter 换行</span></div>
+            <div class="composer-live">
+              <div style="margin-bottom:6px"><span class="badge-state same">照现有</span> <span class="card-sub">composer 不重画：深色圆角输入区、左下回形针、右下圆形发送——与现在产品里的一致</span></div>
+              <div class="box"><div class="ph">回复此 Thread…</div><span class="clip">📎</span><span class="send">↑</span></div>
             </div>
           </main>
         </div>
@@ -71,10 +75,12 @@
                   <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">候选 #1 提交了：演示页 v1，3 个单元、3 张截图。</div><div class="s">19:05 · 引用：候选 #1 · 演示页 v1</div></span><span class="chip warn">待复核</span></div>
                   <div class="row"><span class="avatar">qa</span><span class="grow"><div class="t">复核：第 2 单元点读按钮在 390 宽下被挤掉，先修这个。</div><div class="s">19:20 · 复核 候选 #1</div></span></div>
                 </div>
-                <div class="composer">
-                  <div class="composer-quote"><span class="grow"><b>复核</b> · 候选 #1 · 演示页 v1</span><span class="link">取消引用</span></div>
-                  <div class="composer-box">写下复核意见：合格就写「可以验收」；不合格就写一条能复现的整改项。</div>
-                  <div class="composer-foot"><span class="btn primary small">发送</span><span class="card-sub">Enter 发送 · Shift+Enter 换行</span></div>
+                <div class="composer-live">
+                  <div style="margin-bottom:6px"><span class="badge-state same">照现有</span> <span class="card-sub">composer 与「引用」都是现有组件；这里只多一条引用行，说明「复核＝引用候选」</span> <span class="badge-state new">新用法</span></div>
+                  <div class="box">
+                    <div class="quote"><b>复核</b> · 候选 #1 · 演示页 v1　<span style="color:#6b7280">取消引用</span></div>
+                    <div class="ph">写下复核意见：合格就写「可以验收」；不合格就写一条能复现的整改项。</div><span class="clip">📎</span><span class="send">↑</span>
+                  </div>
                 </div>
               </div>
               <aside class="task-state">
