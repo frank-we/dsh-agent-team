@@ -94,7 +94,7 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   const selectionRecovery = selection === undefined ? undefined : desiredRecoveryOf(selection)
   const saved = outcome === undefined ? undefined : submissionOf(outcome)
   const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
-  // Without a selected Workspace this page has no address to name, and "name unknown" would claim one (#192).
+  // The members group names this page's own address; without one it says how to get one and never invents a name.
   const workspaceName = workspaceId === undefined ? undefined : workspaceNameOf(String(workspaceId))
   const noFence = snapshot.member.kind === 'ready' && snapshot.member.desired.version === undefined
 
@@ -183,9 +183,11 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
     <div className={css.group}>
       <h3 className={css.groupHeading}>{t('profileAuthoringMembers')}</h3>
       <p className={css.notice}>{t('profileAuthoringMembersPurpose')}</p>
-      {workspaceName === undefined ? null : <p className={css.notice} data-profile-workspace-name={workspaceId}>
-        {t('profileAuthoringWorkspace', { name: workspaceName })}
-      </p>}
+      {workspaceId === undefined
+        ? <p className={css.notice}>{t('profileAuthoringWorkspaceUnselected')}</p>
+        : workspaceName === undefined ? null : <p className={css.notice} data-profile-workspace-name={workspaceId}>
+          {t('profileAuthoringWorkspace', { name: workspaceName })}
+        </p>}
       {snapshot.members.kind === 'ready' && (snapshot.members.members.length === 0
         ? <p className={css.notice}>{t('profileAuthoringEmptyMembers')}</p>
         : <ul className={css.list}>

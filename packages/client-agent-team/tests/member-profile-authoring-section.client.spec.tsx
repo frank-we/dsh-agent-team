@@ -223,34 +223,44 @@ describe('the page calls the Host with the fence the read reported', () => {
   })
 })
 
-describe('the Workspace row names the address the page has, or prints nothing', () => {
+describe('the members group names the address the page has, or says how to get one', () => {
+  // The "name unknown" line this bench used to read is gone from the dictionary (#194), so the ban is written out.
+  const retiredUnknownRow = '当前工作区：名称未知'
+  // The card freezes this sentence word for word, so the bench keeps its own copy instead of borrowing the key's.
+  const unselectedCopy = '还没选中工作区：先在团队面选一个工作区，成员和「设为目标版本」才会出现在这里；上面的 Profile 是团队级的，现在就能改。'
+
   it('names the Workspace the page is addressed to', () => {
     const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service, { navigation: navigationOf({ mode: 'team', workspaceId }) })
     expect(view.getByText(t('profileAuthoringWorkspace', { name: 'Alpha' }))).toBeTruthy()
     expect(view.container.querySelector('[data-profile-workspace-name]')?.getAttribute('data-profile-workspace-name')).toBe('ws-a')
+    // Having an address is not the same state as having none: the "pick one" sentence must stay out.
+    expect(view.container.textContent ?? '').not.toContain(unselectedCopy)
   })
 
   it('prints no row when the Workspace title is not known, rather than claiming a name', () => {
     const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service, { navigation: navigationOf({ mode: 'team', workspaceId }), workspaceNameOf: () => undefined })
-    // The row is the only place either "unknown" sentence could come from; the group itself is still on screen.
+    // The row is the only place either sentence could come from; the group itself is still on screen.
     const text = view.container.textContent ?? ''
     expect(view.getByText(zh.profileAuthoringMembersPurpose)).toBeTruthy()
-    // Both "unknown" sentences are absent: neither the row's own word nor the workspace-name fallback.
-    expect(text).not.toContain(zh.profileAuthoringWorkspaceUnknown)
+    // An address without a title says nothing at all: neither the retired word, the overview fallback, nor "pick one".
+    expect(text).not.toContain(retiredUnknownRow)
     expect(text).not.toContain(zh.profileWorkspaceNameUnknown)
+    expect(text).not.toContain(unselectedCopy)
     expect(view.container.querySelector('[data-profile-workspace-name]')).toBeNull()
   })
 
-  it('prints no row when the Team navigation has selected no Workspace', () => {
+  it('says how to get an address when the Team navigation has selected no Workspace', () => {
     const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service, { navigation: navigationOf({ mode: 'team' }) })
     const text = view.container.textContent ?? ''
-    expect(view.getByText(zh.profileAuthoringMembersPurpose)).toBeTruthy()
-    expect(text).not.toContain(zh.profileAuthoringWorkspaceUnknown)
+    expect(view.getByText(unselectedCopy)).toBeTruthy()
+    expect(zh.profileAuthoringWorkspaceUnselected).toBe(unselectedCopy)
+    expect(text).not.toContain(retiredUnknownRow)
     expect(text).not.toContain(zh.profileWorkspaceNameUnknown)
     // No label without a name: the row's prefix is the whole sentence minus the name it would claim.
     expect(text).not.toContain('当前工作区：')
+    expect(view.container.querySelector('[data-profile-workspace-name]')).toBeNull()
   })
 })
