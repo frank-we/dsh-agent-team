@@ -116,7 +116,7 @@
                       <div class="input area">例如：回答用短句，先给结论再给理由</div>
                     </div>
                     <div class="field" style="margin-top:10px">
-                      <div class="field-q"><span class="lab">预设</span><span class="q" tabindex="0" data-hint="这个成员用哪一套 Agent 装配（挂哪些工具、走哪些指令）。今天这一格离线填写（当前安装的预设见 设置 → Agent 预设）；200 之后改成从列表里选，缺席时退回手填＋两句降级文案。">?</span></div>
+                      <div class="field-q"><span class="lab">预设</span><span class="q" tabindex="0" data-hint="这个成员用哪一套 Agent 装配（挂哪些工具、走哪些指令）。预设只能手填：这个部署读不到已安装的预设列表；预设名照安装时用的写，设置里有「Agent 预设」那一页时已安装的都在那儿。选择器未做——根 ctx 的 pluginInventory.agentPresets 不覆盖 Team 隔离组内注册的预设，做也只会是空下拉或装配时硬失败。">?</span></div>
                       <div class="input">team-member</div>
                     </div>
                     <div class="field" style="margin-top:10px">

@@ -63,7 +63,7 @@
                   <div class="field"><span class="lab">名称</span><div class="input">孩子英语</div></div>
                   <div class="field"><span class="lab">人设</span><div class="input area"><span class="ph">例如：回答用短句，先给结论再给理由</span></div></div>
                   <div class="field"><span class="lab">预设（Preset）</span><div class="input">team-member</div>
-                    <div class="card-sub">这一格今天<b>离线填写</b>；当前安装的预设见 设置 → Agent 预设。<br><b>200 之后</b>（预设选择器未合流前，产品仍如上）：这一格改成从列表里选，缺席时退回手填＋两句降级文案。</div></div>
+                    <div class="card-sub">预设只能手填：这个部署读不到已安装的预设列表。预设名照安装时用的写；设置里有「Agent 预设」那一页时，已安装的都在那儿。<br>（选择器未做：根 ctx 的 `pluginInventory.agentPresets` 不覆盖 Team 隔离组内注册的预设，做也只会是空下拉或装配时硬失败——前提缺口，另行开卡。）</div></div>
                   <div class="field"><span class="lab">模型提供方（留空则沿用默认）</span><div class="input"><span class="ph">留空＝跟随 Host 默认</span></div>
                     <div class="card-sub">这一版 Profile 自己声明的模型来源；留空＝跟随 Host 默认，不由这一版固定。</div></div>
                   <div class="note">保存为新版本后，回到这里就能选它。完整 Profile 管理在 设置 → 团队 → Profile。</div>
