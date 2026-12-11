@@ -172,12 +172,160 @@
   cursor: default;
   opacity: 0.6;
 }
-.hint {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--dsh-color-text-secondary);
-}
 .overviewVersion {
   color: var(--dsh-color-text-secondary);
   margin-left: 4px;
+}
+
+/* The authoring page alone widens past the section's 760px seat: 240px list + 24px gap + the editor's 560px cap. */
+.page {
+  max-width: 824px;
+}
+
+/* Every control states its own stroke: the prototype's .btn is 1px, the Button atom ships 0.5px or none. */
+.page button {
+  border: 1px solid var(--dsw-alias-border-l3);
+}
+
+/* The list's rows take 主设置's row treatment; the current Profile is the one marked, not a second control. */
+.page .profileRow {
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  padding: 8px 0;
+}
+
+.page .profileRow:last-child {
+  border-bottom: none;
+}
+
+.page .profileRow[aria-current='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.profileColumns {
+  align-items: start;
+  display: grid;
+  gap: 24px;
+  grid-template-columns: 240px minmax(0, 1fr);
+}
+
+.profileList,
+.profileForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.profileForm {
+  max-width: 560px;
+}
+
+/* The block separator is 主设置's own (team-settings.module.css .row): one hairline between blocks, none above the first. */
+.block {
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 0;
+}
+
+.block:last-child {
+  border-bottom: none;
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.editorTitle {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.page .rowName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.labelRow {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.labelRow .label {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.helpMark {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.helpButton {
+  align-items: center;
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 50%;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  height: 18px;
+  justify-content: center;
+  padding: 0;
+  width: 18px;
+}
+
+.helpButton:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.helpButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+/* The aria-describedby target: the same sentence the bubble shows, out of sight and out of flow until it is asked for. */
+.helpText {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+/* SingleMenuField prints its own label above its trigger; the row above supplies that label, so this copy is hidden. */
+.menuField > div > span:first-child {
+  display: none;
+}
+
+.modelRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.modelRow > * {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+/* The settings panel is the container: it hands over 524px at every desktop width, so the columns collapse when
+   240 + 24 would leave the form less than 216px — around an 804px viewport, and on every phone. */
+@container (max-width: 480px) {
+  .profileColumns {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

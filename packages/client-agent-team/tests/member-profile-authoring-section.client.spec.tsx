@@ -5,7 +5,7 @@
  * What is asserted here is the separation the card exists for: a refused save shows the next action and never the
  * saved line, and the applied area describes this Workspace's own reported fields rather than borrowing a green.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -33,6 +33,15 @@ function ok<T>(value: T): RemoteResult<T> { return { ok: true, value } }
 const workspaceId = 'ws-a' as WorkspaceId
 
 afterEach(cleanup)
+
+// jsdom ships no ResizeObserver; the shipped Tooltip measures its bubble with one and stays out of sight until it answers.
+class ResizeObserverStub {
+  constructor(private readonly report: (entries: unknown[]) => void) {}
+  observe(target: Element): void { this.report([{ target, borderBoxSize: [{ inlineSize: 200, blockSize: 20 }] }]) }
+  unobserve(): void {}
+  disconnect(): void {}
+}
+vi.stubGlobal('ResizeObserver', ResizeObserverStub)
 
 const profile: AgentTeamAgentProfile = {
   profileId: 'profile-1' as never,
@@ -151,7 +160,7 @@ describe('the surface renders Host answers', () => {
     const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringEdit }))
+    fireEvent.click(view.getByRole('button', { name: /编辑/ }))
     await waitFor(() => { expect(view.getByText(zh.profileAuthoringRevisions)).toBeTruthy() })
     fireEvent.click(view.getByRole('button', { name: '@worker' }))
     await waitFor(() => { expect(view.getAllByRole('button', { name: zh.profileAuthoringSelect }).length).toBeGreaterThan(0) })
@@ -195,7 +204,7 @@ describe('the page calls the Host with the fence the read reported', () => {
     const service = new ProfileAuthoringService(remote({}, calls), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringEdit }))
+    fireEvent.click(view.getByRole('button', { name: /编辑/ }))
     await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringPersona)).toBeTruthy() })
     fireEvent.change(view.getByLabelText(zh.profileAuthoringPersona), { target: { value: '改过的人设' } })
     fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringSave }))
@@ -211,7 +220,7 @@ describe('the page calls the Host with the fence the read reported', () => {
     const service = new ProfileAuthoringService(remote({}, calls), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringEdit }))
+    fireEvent.click(view.getByRole('button', { name: /编辑/ }))
     await waitFor(() => { expect(view.getByText(zh.profileAuthoringRevisions)).toBeTruthy() })
     fireEvent.click(view.getByRole('button', { name: '@worker' }))
     await waitFor(() => { expect(view.getAllByRole('button', { name: zh.profileAuthoringSelect }).length).toBeGreaterThan(0) })
@@ -262,5 +271,52 @@ describe('the members group names the address the page has, or says how to get o
     // No label without a name: the row's prefix is the whole sentence minus the name it would claim.
     expect(text).not.toContain('当前工作区：')
     expect(view.container.querySelector('[data-profile-workspace-name]')).toBeNull()
+  })
+})
+
+describe('the page puts the Profile list beside the selected Profile form', () => {
+  it('marks the chosen row and titles the editor with the same Profile', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    const list = view.container.querySelector('[data-profile-list]')
+    const editor = view.container.querySelector('[data-profile-editor]')
+    expect(list).not.toBeNull()
+    expect(editor).not.toBeNull()
+    // Two seats, not one stack: neither column contains the other.
+    expect(list!.contains(editor)).toBe(false)
+    expect(editor!.contains(list)).toBe(false)
+    expect(list!.querySelectorAll('[aria-current="true"]')).toHaveLength(0)
+    fireEvent.click(view.getByRole('button', { name: /编辑/ }))
+    await waitFor(() => { expect(list!.querySelectorAll('[aria-current="true"]')).toHaveLength(1) })
+    // One Profile on both sides: the selected row's name is the editor's title, not a second lookup.
+    expect(list!.querySelector('[aria-current="true"]')!.textContent).toContain('审阅者')
+    await waitFor(() => {
+      expect(editor!.querySelector('[data-profile-editor-title]')!.getAttribute('data-profile-editor-title')).toBe('审阅者')
+    })
+  })
+})
+
+describe('help lives behind the question mark', () => {
+  it('shows the sentence on hover and on keyboard focus, and never before', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
+    const persona = view.getByLabelText(zh.profileAuthoringPersona)
+    const described = view.getByText(zh.profileHelpPersona)
+    // Nothing is painted before it is asked for: no bubble, and the hint no longer sits under the field.
+    expect(view.queryByRole('tooltip')).toBeNull()
+    expect(persona.getAttribute('aria-describedby')).toBe(described.id)
+    expect(described.id).not.toBe('')
+    // The mark is named by the sentence it shows, so a pointer and a screen reader hear the same thing.
+    const mark = view.getByRole('button', { name: zh.profileHelpPersona })
+    expect(mark.textContent).toBe('')
+    fireEvent.mouseOver(mark)
+    await waitFor(() => { expect(view.getByRole('tooltip').textContent).toBe(zh.profileHelpPersona) })
+    fireEvent.mouseOut(mark)
+    await waitFor(() => { expect(view.queryByRole('tooltip')).toBeNull() })
+    // A keyboard user gets the same sentence: pointer-only help leaves them outside.
+    fireEvent.focus(mark)
+    await waitFor(() => { expect(view.getByRole('tooltip').textContent).toBe(zh.profileHelpPersona) })
   })
 })
