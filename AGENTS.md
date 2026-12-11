@@ -51,6 +51,14 @@ Run the narrowest applicable check, then escalate for the changed surface. The e
 
 `npm run test:browser` is required for changes that can affect the assembled Web bundle, Client loading, slot takeover, Remote activation, or visible UI. It uses the adjacent Harness checkout and a temporary profile; it does not modify the Harness repository permanently.
 
+**Every browser run on this macOS host needs `CHROME_PATH`** — the runner fails at its first `access()` with `Executable doesn't exist` when the binary is unset and `/usr/bin/google-chrome` is absent. Point it at any real Chromium; Microsoft Edge is the accepted fallback here:
+
+```bash
+CHROME_PATH='/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' npm run test:browser
+```
+
+Set it **before** the first attempt, not after a failure. A missing binary is an environment/setup failure, never a product failure — see [`scripts/AGENTS.md`](scripts/AGENTS.md) for the fallback rules and what to record in a report.
+
 Release cadence is batched: between releases the operator daily-drives a locally linked build as a lightweight acceptance channel, so choose the narrowest applicable check per change instead of demanding full acceptance for every small fix. When asking the operator to preview or accept a change, point them at the dev profile (`dsh web --profile web-dev`); the default `web` profile stays on the published stable release. See "Profile 模式与发布节奏" in [`docs/development/environments-and-install.md`](docs/development/environments-and-install.md).
 
 ## Further reading

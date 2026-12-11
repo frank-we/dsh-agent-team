@@ -41,7 +41,7 @@
     "check:public-baseline": "node scripts/check-public-baseline.mjs .",
     "test": "npm run generate:typert && npm run check:facades && npm run check:docs && npm run check:core-skills && npm run check:boundaries && npm run check:memory-steps && npm run check:versions && npm run check:comments && npm run check:execution-identity && npm run check:session-reads && vitest run",
     "test:window": "node scripts/fullsuite-lock.mjs run",
-    "test:browser": "npm run build && node scripts/run-browser-test.mjs",
+    "test:browser": "npm run build && CHROME_PATH=\"${CHROME_PATH:-/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge}\" node scripts/run-browser-test.mjs",
     "bench:team": "node --import tsx scripts/team-performance/team-performance-baseline.ts",
     "bench:team:matrix": "node scripts/team-performance/run-team-performance-matrix.mjs",
     "bench:team:compare": "node scripts/team-performance/compare-team-performance.mjs",
