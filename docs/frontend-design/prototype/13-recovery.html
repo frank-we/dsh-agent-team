@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>13 恢复队列 — 原型 v2.0</title>
+<title>13 需要恢复的执行 — 原型 v2.2</title>
 <link rel="stylesheet" href="proto.css">
 </head>
 <body>
 <div class="page-head">
-  <div class="crumbs"><a href="index.html">原型总览</a> / 13 恢复队列</div>
-  <h1>13 恢复队列（重启后要人处理的执行）</h1>
-  <p>进程消失或重启后，终态不明的执行不会显示成成功：它们进这里，写清「停在哪、证据到哪、下一步做什么」。桌面 1440 × 880。</p>
+  <div class="crumbs"><a href="index.html">原型总览</a> / 13 需要恢复的执行</div>
+  <h1>13 需要恢复的执行（成员 × 工作区，不是任务）</h1>
+  <p><b>恢复的对象是「一次执行」</b>——某个成员在某个工作区里跑着的那条会话；任务只是它的上下文（「这次执行来自 Task #12」）。所以它住在<b>成员详情</b>里，按成员 × 工作区一行；<b>不进收件箱</b>（收件箱只放需要你看的消息与条目）。动作只有两个：重试这次执行 / 放弃并移除；「看它做到哪」是只读的。桌面 1440 × 880。</p>
 </div>
 
 <div class="states-head">
@@ -22,21 +22,26 @@
 <div class="states">
 
   <section class="state" data-state="empty">
-    <p class="state-caption"><b>空态那句话：</b>「没有要恢复的执行：重启后能自动接上的都接上了。」</p>
+    <p class="state-caption"><b>空态那句话：</b>「这个成员没有需要恢复的执行：重启后能自动接上的都接上了。」</p>
     <div class="frames"><div>
-      <p class="frame-label">收件箱 · 恢复（空）</p>
+      <p class="frame-label">成员详情 · 需要恢复的执行（空）</p>
       <div class="frame">
         <div class="app">
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab on">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <aside class="side">
+            <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+            <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+            <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span></div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区</div></span></div></div></div>
+          </aside>
           <main class="main">
-            <div class="main-head"><h1>收件箱 · 待你处理</h1><span class="sub">恢复与失败</span></div>
+            <div class="main-head"><h1>成员 · ft</h1><span class="sub">2 个工作区 · 没有需要恢复的执行</span></div>
             <div class="main-body">
-              <div class="empty">
-                <div class="big">没有要恢复的执行</div>
-                <div>重启后能自动接上的都接上了。</div>
-                <div class="act"><span class="btn primary">去任务看板</span></div>
+              <div class="card" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>需要恢复的执行</b><span class="card-sub">成员 × 工作区；任务只是它的上下文</span></div>
+                <div class="empty" style="padding:16px 0;text-align:left"><div class="big">没有需要恢复的执行</div><div>重启后能自动接上的都接上了。</div></div>
               </div>
+              <div class="row" style="margin:0"><span class="grow"><div class="t">孩子英语</div><div class="s">在跑：Task #12 · 正常</div></span><span class="chip ok">运行中</span></div>
             </div>
           </main>
         </div>
@@ -45,26 +50,33 @@
   </section>
 
   <section class="state" data-state="data">
-    <p class="state-caption"><b>有待恢复那句话：</b>「这条执行在重启时终态不明：它会停在原地等你说怎么办——重试、放弃，或先看它做到哪。」</p>
+    <p class="state-caption"><b>有数据那句话：</b>「ft 在『孩子英语』里那次执行，重启前跑到第 3 步就断了；重试它，或放弃并移除。」</p>
     <div class="frames"><div>
-      <p class="frame-label">待恢复（两条）</p>
+      <p class="frame-label">成员详情 · 有待恢复（一行 = 一次执行）</p>
       <div class="frame">
         <div class="app">
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab on">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <aside class="side">
+            <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+            <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+            <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span></div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区 · 1 个要恢复</div></span><span class="chip warn">1</span></div></div></div>
+          </aside>
           <main class="main">
-            <div class="main-head"><h1>收件箱 · 待你处理</h1><span class="sub">恢复与失败</span></div>
+            <div class="main-head"><h1>成员 · ft</h1><span class="sub">2 个工作区 · 1 个执行需要恢复</span></div>
             <div class="main-body">
               <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>需要恢复</b><span class="card-sub">终态不明，不是失败也不是成功</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">Task #12 · 尝试 2 · ft</div><div class="s">停在「已提交调用、结果未返回」 · 最后记录 18:52 · 证据到候选 #1</div></span><span class="chip warn">需要恢复</span><span class="link">打开</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">成员 dd · 会话</div><div class="s">停在「回合提交后进程退出」 · 最后记录 17:40</div></span><span class="chip warn">需要恢复</span><span class="link">打开</span></div>
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>需要恢复的执行</b><span class="card-sub">一行 = 一次执行（成员 × 工作区）；任务只是它的上下文</span></div>
+                <div class="row" style="margin:0">
+                  <span class="grow"><div class="t">孩子英语 · 来自 Task #12（做一个幼儿英语启蒙演示页）</div><div class="s">重启前跑到第 3 步（共 5 步）· 最后一次活动 15:02 · 没有终态</div></span>
+                  <span class="chip warn">需要恢复</span>
+                  <span class="link">看它做到哪</span>
+                  <span class="btn small">重试这次执行</span>
+                  <span class="btn small">放弃并移除</span>
+                </div>
+                <div class="card-sub" style="margin-top:8px">「重试」从断点接着跑，不重头；「放弃并移除」把这次执行标成已放弃并移出这一行——任务本身不动，你还可以在任务里重新派。</div>
               </div>
-              <div class="card">
-                <div style="font-weight:600;margin-bottom:6px">可选的下一步</div>
-                <div class="card-sub">停在原地时，系统不会替你猜结果：重试会开新尝试；放弃会记成「已放弃」并保留证据。</div>
-                <div style="margin-top:10px"><span class="btn small">重试</span><span class="btn small">放弃</span><span class="btn small">先看它做到哪</span></div>
-              </div>
+              <div class="row" style="margin:0"><span class="grow"><div class="t">入口引导</div><div class="s">没有执行在跑 · 空闲</div></span><span class="chip">空闲</span></div>
             </div>
           </main>
         </div>
@@ -73,19 +85,32 @@
   </section>
 
   <section class="state" data-state="fail">
-    <p class="state-caption"><b>恢复失败那句话：</b>「这条恢复没做成：原因已记下，执行仍停在『需要恢复』；可以再试，或先看证据再决定。」</p>
+    <p class="state-caption"><b>恢复失败那句话：</b>「『孩子英语』那次重试没起来：原因写在这里；要么再试一次，要么放弃并移除——不会假装它成功了。」</p>
     <div class="frames"><div>
-      <p class="frame-label">恢复失败</p>
+      <p class="frame-label">成员详情 · 恢复失败（失败如实显示）</p>
       <div class="frame">
         <div class="app">
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab on">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <aside class="side">
+            <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+            <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+            <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span></div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区 · 1 个恢复失败</div></span><span class="chip danger">1</span></div></div></div>
+          </aside>
           <main class="main">
-            <div class="main-head"><h1>收件箱 · 待你处理</h1><span class="sub">恢复与失败</span></div>
+            <div class="main-head"><h1>成员 · ft</h1><span class="sub">2 个工作区 · 1 个恢复失败</span></div>
             <div class="main-body">
-              <div class="note danger">恢复没做成：该工作区的会话没能重新启动（指令文件读不到）。执行仍停在「需要恢复」，证据没丢。</div>
-              <div style="margin-top:10px"><span class="btn small">再试一次</span><span class="btn small">先看证据</span></div>
-              <div class="card" style="margin-top:12px"><div class="row" style="margin:0"><span class="grow"><div class="t">Task #12 · 尝试 2 · ft</div><div class="s">需要恢复 · 最后记录 18:52</div></span><span class="chip warn">需要恢复</span></div></div>
+              <div class="card">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>需要恢复的执行</b><span class="card-sub">失败也留在这一行，直到你处置</span></div>
+                <div class="row" style="margin:0">
+                  <span class="grow"><div class="t">孩子英语 · 来自 Task #12</div><div class="s">重试失败：该工作区的会话目录已被删除 · 15:21</div></span>
+                  <span class="chip danger">恢复失败</span>
+                  <span class="link">看原因</span>
+                  <span class="btn small">再试一次</span>
+                  <span class="btn small">放弃并移除</span>
+                </div>
+                <div class="note danger" style="margin-top:10px">这次执行不会显示成成功；放弃后任务仍停在原状态，你可以在任务里重新派。</div>
+              </div>
             </div>
           </main>
         </div>

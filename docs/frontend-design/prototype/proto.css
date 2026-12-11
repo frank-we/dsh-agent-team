@@ -288,3 +288,12 @@ body:has(#v-d:checked) .view[data-view="d"] { display: block; }
 .kv .k { color: var(--ink-2); font-size: 12.5px; }
 .kv .v { min-width: 0; }
 .kv .v small { color: var(--ink-3); }
+
+/* 09 任务详情：中间群聊 + 右侧任务状态 + 底部会话输入区（不是新组件，是现有会话区的画法） */
+.task-split { display: flex; flex: 1; min-height: 0; }
+.task-chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.task-state { width: 340px; flex: none; border-left: 1px solid var(--line); background: var(--bg); overflow: auto; padding: 12px 14px; }
+.composer { border-top: 1px solid var(--line); padding: 12px 20px; background: #fff; }
+.composer-quote { display: flex; align-items: center; gap: 8px; border-left: 3px solid var(--line-strong); padding: 4px 8px; margin-bottom: 8px; font-size: 12.5px; color: var(--ink-2); }
+.composer-box { min-height: 56px; border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 10px; font-size: 13px; color: var(--ink-3); background: #fff; }
+.composer-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }

@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>09 任务详情 — 原型 v2.0</title>
+<title>09 任务详情 — 原型 v2.2</title>
 <link rel="stylesheet" href="proto.css">
 </head>
 <body>
 <div class="page-head">
   <div class="crumbs"><a href="index.html">原型总览</a> / 09 任务详情</div>
-  <h1>09 任务详情（Task Context／Attempt／Candidate／Findings）</h1>
-  <p>点看板任一任务卡进入。一个任务的一生都在这一页：谁负责、谁协调、每一次尝试、候选、复核意见、验收与归档。桌面 1440 × 880。</p>
+  <h1>09 任务详情（Task Context／Attempt／Candidate／复核）</h1>
+  <p>点看板任一任务卡进入。中间永远是这条任务的群聊（现有会话，含输入区）；右侧是<b>任务状态</b>：目标、协调、尝试、候选。<b>复核不另开区</b>：点候选上的【复核】＝引用它，接下来发的消息就是对它的复核。桌面 1440 × 880。</p>
 </div>
 
 <div class="states-head">
@@ -22,9 +22,9 @@
 <div class="states">
 
   <section class="state" data-state="empty">
-    <p class="state-caption"><b>空态那句话：</b>「这个任务还没有开始做：先派给一个成员，或自己接手一条方向。」</p>
+    <p class="state-caption"><b>空态那句话：</b>「这个任务还没有开始做：先派一个成员，下面的输入区随时可以发话。」</p>
     <div class="frames"><div>
-      <p class="frame-label">新建任务、还没人接手</p>
+      <p class="frame-label">新建任务、还没人接手（输入区与正式页一致，只是没有历史消息）</p>
       <div class="frame">
         <div class="app">
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
@@ -34,9 +34,13 @@
             <div class="main-body">
               <div class="empty" style="padding:26px 0">
                 <div class="big">这个任务还没有开始做</div>
-                <div>先派给一个成员，或自己接手一条方向。</div>
-                <div class="act"><span class="btn primary">派给…（选人）</span><span class="btn">我自己接手</span></div>
+                <div>先派一个成员；下面的输入区随时可以发话（@ 谁就是叫谁）。</div>
+                <div class="act"><span class="btn primary">派给…（选人）</span></div>
               </div>
+            </div>
+            <div class="composer">
+              <div class="composer-box">写下任务的第一句话，例：@ft 这个任务交给你，先做三个单元。</div>
+              <div class="composer-foot"><span class="btn primary small">发送</span><span class="card-sub">Enter 发送 · Shift+Enter 换行</span></div>
             </div>
           </main>
         </div>
@@ -45,9 +49,9 @@
   </section>
 
   <section class="state" data-state="data">
-    <p class="state-caption"><b>进行中那句话：</b>「每次尝试、每份候选、每条复核意见都在这一页；交付物在『候选』，验收在顶部按钮。」</p>
+    <p class="state-caption"><b>进行中那句话：</b>「中间是这条任务的群聊，右侧是任务状态：目标、协调、尝试、候选。复核不用另开区——点候选上的【复核】等于引用它，接着发的那条消息就是对它的复核。」</p>
     <div class="frames"><div>
-      <p class="frame-label">进行中（有尝试、有候选）</p>
+      <p class="frame-label">进行中（有尝试、有候选；复核走会话）</p>
       <div class="frame">
         <div class="app">
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
@@ -59,32 +63,45 @@
           </aside>
           <main class="main">
             <div class="main-head"><h1>Task #12 · 做一个幼儿英语启蒙演示页</h1><span class="sub">负责人 你 · 进行中</span><span style="flex:1"></span><span class="btn small">验收</span><span class="btn small">关闭任务</span></div>
-            <div class="main-body">
-              <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><b>目标与完成定义</b><span class="card-sub">发起时写下的一句话，谁都能看到</span></div>
-                <div>做一个 3 个单元的幼儿英语启蒙演示页；桌面可开、离线可用。</div>
+            <div class="task-split">
+              <div class="task-chat">
+                <div class="main-body">
+                  <div class="row"><span class="avatar">你</span><span class="grow"><div class="t">@ft 这个任务交给你：三个单元，桌面可开、离线可用。</div><div class="s">18:12</div></span></div>
+                  <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">收到，先做首屏和第一个单元，做完提候选。</div><div class="s">18:13 · 已接手（方向：页面）</div></span></div>
+                  <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">候选 #1 提交了：演示页 v1，3 个单元、3 张截图。</div><div class="s">19:05 · 引用：候选 #1 · 演示页 v1</div></span><span class="chip warn">待复核</span></div>
+                  <div class="row"><span class="avatar">qa</span><span class="grow"><div class="t">复核：第 2 单元点读按钮在 390 宽下被挤掉，先修这个。</div><div class="s">19:20 · 复核 候选 #1</div></span></div>
+                </div>
+                <div class="composer">
+                  <div class="composer-quote"><span class="grow"><b>复核</b> · 候选 #1 · 演示页 v1</span><span class="link">取消引用</span></div>
+                  <div class="composer-box">写下复核意见：合格就写「可以验收」；不合格就写一条能复现的整改项。</div>
+                  <div class="composer-foot"><span class="btn primary small">发送</span><span class="card-sub">Enter 发送 · Shift+Enter 换行</span></div>
+                </div>
               </div>
+              <aside class="task-state">
+                <div class="side-group-head" style="padding-left:0">任务状态</div>
 
-              <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>协调</b><span class="card-sub">简单任务由负责人协调；多人时由负责人指派一名协调者。</span></div>
-                <div class="row" style="margin:0"><span class="avatar">你</span><span class="grow"><div class="t">协调者：负责人（你）</div><div class="s">接手：ft（已接手，方向：页面）、qa（待接手）</div></span><span class="link">改协调者</span></div>
-              </div>
+                <div class="card" style="margin-bottom:10px">
+                  <div class="card-sub" style="margin-bottom:4px">目标与完成定义</div>
+                  <div>做一个 3 个单元的幼儿英语启蒙演示页；桌面可开、离线可用。</div>
+                </div>
 
-              <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>尝试</b><span class="card-sub">每次执行一条；规则在开始时固定，不随后续改动</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 2 · ft · 进行中</div><div class="s">开始 18:40 · 使用配置版本 v4</div></span><span class="chip accent">进行中</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 1 · ft · 失败</div><div class="s">开始 18:12 · 原因：页面路径写错；可从上次检查点重试</div></span><span class="chip danger">失败</span></div>
-              </div>
+                <div class="card" style="margin-bottom:10px">
+                  <div class="card-sub" style="margin-bottom:4px">协调</div>
+                  <div class="row" style="margin:0"><span class="avatar">你</span><span class="grow"><div class="t">协调者：负责人（你）</div><div class="s">接手：ft（已接手，方向：页面）· qa（待接手）</div></span></div>
+                </div>
 
-              <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>候选</b><span class="card-sub">交付物；验收通过才进「已完成」</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1 · 演示页 v1（3 个单元）</div><div class="s">提交 19:05 · 证据 3 张截图</div></span><span class="chip warn">待复核</span><span class="link">看证据</span></div>
-              </div>
+                <div class="card" style="margin-bottom:10px">
+                  <div class="card-sub" style="margin-bottom:4px">尝试</div>
+                  <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 2 · ft · 进行中</div><div class="s">开始 18:40 · 配置版本 v4</div></span><span class="chip accent">进行中</span></div>
+                  <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 1 · ft · 失败</div><div class="s">开始 18:12 · 页面路径写错；可从检查点重试</div></span><span class="chip danger">失败</span></div>
+                </div>
 
-              <div class="card">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>复核意见</b><span class="card-sub">拒绝时给出可复现的整改项，下一次尝试按它做</span></div>
-                <div class="note">还没有复核意见。</div>
-              </div>
+                <div class="card">
+                  <div class="card-sub" style="margin-bottom:4px">候选 · 交付物；验收通过才进「已完成」</div>
+                  <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1 · 演示页 v1（3 个单元）</div><div class="s">提交 19:05 · 证据 3 张截图</div></span><span class="chip warn">待复核</span><span class="btn small">复核</span></div>
+                  <div class="card-sub" style="margin-top:6px">「复核」＝引用这条候选；点它以后，下面输入区里发的那条消息就记在这条候选的复核上。</div>
+                </div>
+              </aside>
             </div>
           </main>
         </div>
@@ -95,7 +112,7 @@
   <section class="state" data-state="fail">
     <p class="state-caption"><b>结束／只读那句话：</b>「这个任务已经结束：历史只读，证据可查；要接着做就开新任务并引用它。」</p>
     <div class="frames"><div>
-      <p class="frame-label">已验收结束（只读归档）</p>
+      <p class="frame-label">已验收结束（只读归档；没有输入区）</p>
       <div class="frame">
         <div class="app">
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
@@ -105,7 +122,7 @@
             <div class="main-body">
               <div class="note">这个任务已经验收结束：下面的记录只读，证据可查；要接着做就开新任务并引用它。</div>
               <div class="card" style="margin-top:12px">
-                <div class="row" style="margin:0"><span class="grow"><div class="t">验收</div><div class="s">由你于昨天 21:10 验收；candidate 由 qa 复核通过</div></span><span class="chip ok">已验收</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">验收</div><div class="s">由你于昨天 21:10 验收；候选 #1 由 qa 复核通过</div></span><span class="chip ok">已验收</span></div>
                 <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1</div><div class="s">首屏三入口 v2 · 证据 4 张</div></span><span class="link">看证据</span></div>
                 <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 1</div><div class="s">ft · 完成 · 用时 42 分钟</div></span><span class="link">看记录</span></div>
               </div>
