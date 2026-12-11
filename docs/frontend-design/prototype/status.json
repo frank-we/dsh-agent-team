@@ -131,15 +131,6 @@
           "state": "change"
         }
       ]
-    },
-    "14": {
-      "title": "成员名册",
-      "blocks": [
-        {
-          "area": "长期/临时/退休",
-          "state": "pending"
-        }
-      ]
     }
   }
 }

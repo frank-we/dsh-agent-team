@@ -16,7 +16,7 @@
 <div class="states-head">
   <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态</label>
   <input type="radio" name="st" id="st-data"><label for="st-data">多工作区</label>
-  <input type="radio" name="st" id="st-fail"><label for="st-fail">部分失败</label>
+  <input type="radio" name="st" id="st-fail"><label for="st-fail">多工作区 · 一行失败</label>
 </div>
 
 <div class="states">
@@ -70,25 +70,44 @@
               </div>
 
               <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>私有记忆</b><span class="card-sub">就是这个成员的记忆文件夹：memory.md 索引 + notes/ + skills/；只读浏览，全部列出来，不遗漏</span></div>
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>私有记忆</b>
+                  <span class="card-sub">就是这个成员的记忆文件夹；目录在前、可展开折叠，全部列出来不遗漏</span>
+                  <span style="flex:1"></span>
+                  <span class="badge-state same">照现有</span><span class="card-sub">形态同 DSH 侧栏文件树（折角箭头＋文件类型图标＋目录优先）</span>
+                  <span class="badge-state new">新增</span><span class="card-sub">软链标注</span>
+                </div>
                 <div style="display:flex;gap:14px;align-items:flex-start">
-                  <div style="width:300px;flex:none">
-                    <div class="row" style="margin:0 0 4px"><span class="grow"><div class="t">memory.md</div><div class="s">索引 · 8 行主题</div></span></div>
-                    <div class="row" style="margin:0 0 4px"><span class="grow"><div class="t">notes/</div><div class="s">6 个文件 · 方法、样本、原型</div></span></div>
-                    <div class="row" style="margin:0 0 4px;padding-left:26px"><span class="grow"><div class="t">durable-rules-scenario-samples-2026-12.md</div><div class="s">107 行</div></span></div>
-                    <div class="row" style="margin:0 0 4px;padding-left:26px"><span class="grow"><div class="t">prototype-workflow-2026-12.md</div><div class="s">软链 → ../shared/prototype-workflow.md</div></span><span class="chip">链接</span></div>
-                    <div class="row" style="margin:0 0 4px"><span class="grow"><div class="t">skills/</div><div class="s">0 个</div></span></div>
-                    <div class="card-sub" style="margin-top:6px">软链显示成「链接 + 目标路径」，不跟进去递归；指向本文件夹外的目标只标注、不展开，避免死循环与越权。</div>
+                  <div class="tree" style="width:340px;flex:none">
+                    <div class="node on"><span class="ico">📄</span><span>memory.md</span><span class="meta">索引</span></div>
+                    <details open>
+                      <summary><span class="tw">▸</span><span class="ico">📁</span><span>notes/</span><span class="meta">6</span></summary>
+                      <div class="children">
+                        <div class="node"><span class="ico">📄</span><span>durable-rules-scenario-samples-2026-12.md</span><span class="meta">107 行</span></div>
+                        <div class="node"><span class="ico">📄</span><span>prototype-workflow-2026-12.md</span><span class="meta">软链 → ../shared/</span></div>
+                        <div class="node"><span class="ico">📄</span><span>browser-product-verification.md</span><span class="meta">24 行</span></div>
+                        <div class="node"><span class="ico">📄</span><span>README.md</span><span class="meta">索引</span></div>
+                      </div>
+                    </details>
+                    <details>
+                      <summary><span class="tw">▸</span><span class="ico">📁</span><span>skills/</span><span class="meta">0</span></summary>
+                      <div class="children"><div class="node" style="color:var(--ink-3)"><span class="ico"></span><span>（空）</span></div></div>
+                    </details>
+                    <div class="card-sub" style="margin:8px 0 0 6px">软链显示成「文件名 + 目标路径」，不递归进本文件夹外的目标——避免死循环与越权。</div>
                   </div>
                   <div style="flex:1;min-width:0">
-                    <div class="card-sub" style="margin-bottom:4px">预览：notes/durable-rules-scenario-samples-2026-12.md</div>
-                    <div class="composer-box" style="min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap">## 10 去重先找结构性重复…
+                    <div class="card-sub" style="margin-bottom:4px">预览：memory.md</div>
+                    <div class="composer-box" style="min-height:190px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap"># Member memory
 
-判法：①听到「重复」先分别查三层——措辞／事实／结构。②结构重复优先。③写靶子用「读某个集合」。</div>
-                    <div class="card-sub" style="margin-top:6px">只读：这里看得到全部内容，改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
+## Identity and role
+- 资深前端…
+## Durable rules
+- 占位与出手：不占常设环…
+## In hand
+- 3191 as-of 2026-12-11：master 现取…
+</div>
+                    <div class="card-sub" style="margin-top:6px">只读浏览；改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
                   </div>
                 </div>
-                <div class="note" style="margin-top:10px">看记忆＝打开这个文件夹的文档树；<b>目录里有什么就列什么</b>（含 notes 下每一篇），不做“精选摘要”——摘要会漏。</div>
               </div>
 
               <div class="card">
@@ -105,7 +124,7 @@
   </section>
 
   <section class="state" data-state="fail">
-    <p class="state-caption"><b>部分失败那句话：</b>「『入口引导』这个工作区的会话启动失败：只影响这一行，另一边照常工作；可重试或先移除该工作区。」</p>
+    <p class="state-caption"><b>这一态就是「多工作区」那张页，只是其中一行失败：</b>「『入口引导』这个工作区的会话启动失败：只影响这一行，另一边照常工作；可重试，或先移除该工作区（移除不删历史）。」</p>
     <div class="frames"><div>
       <p class="frame-label">一个工作区失败</p>
       <div class="frame">

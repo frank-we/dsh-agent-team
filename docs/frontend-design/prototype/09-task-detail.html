@@ -116,22 +116,39 @@
   </section>
 
   <section class="state" data-state="fail">
-    <p class="state-caption"><b>结束／只读那句话：</b>「这个任务已经结束：历史只读，证据可查；要接着做就开新任务并引用它。」</p>
+    <p class="state-caption"><b>结束／只读那句话：</b>「这个任务已经结束：<b>布局与进行中一致</b>，只是底部没有输入区，多一行小字说它已关闭；历史只读，证据可查。」</p>
     <div class="frames"><div>
-      <p class="frame-label">已验收结束（只读归档；没有输入区）</p>
+      <p class="frame-label">已验收结束（同一套左右布局；无输入区，顶部一行小字）</p>
       <div class="frame">
         <div class="app">
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div></aside>
+          <aside class="side">
+            <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+            <div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div>
+            <div class="side-body"><div class="side-group"><div class="side-group-head"><span>项目</span></div>
+              <div class="row"><span class="grow"><div class="t">孩子英语</div><div class="s">进行中</div></span></div></div></div>
+          </aside>
           <main class="main">
-            <div class="main-head"><h1>Task #9 · 首屏三入口</h1><span class="sub">负责人 你 · 已完成（只读）</span></div>
-            <div class="main-body">
-              <div class="note">这个任务已经验收结束：下面的记录只读，证据可查；要接着做就开新任务并引用它。</div>
-              <div class="card" style="margin-top:12px">
-                <div class="row" style="margin:0"><span class="grow"><div class="t">验收</div><div class="s">由你于昨天 21:10 验收；候选 #1 由 qa 复核通过</div></span><span class="chip ok">已验收</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1</div><div class="s">首屏三入口 v2 · 证据 4 张</div></span><span class="link">看证据</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 1</div><div class="s">ft · 完成 · 用时 42 分钟</div></span><span class="link">看记录</span></div>
+            <div class="main-head"><h1>Task #9 · 首屏三入口</h1><span class="sub">负责人 你 · 已完成（只读）</span><span style="flex:1"></span><span class="btn small">关闭任务</span></div>
+            <div class="task-split">
+              <div class="task-chat">
+                <div class="main-body">
+                  <div class="note">任务已关闭：历史只读，证据可查；要接着做就开新任务并引用它。</div>
+                  <div class="row"><span class="avatar">你</span><span class="grow"><div class="t">@qa 这个任务交给你复核。</div><div class="s">昨天 20:12</div></span></div>
+                  <div class="row"><span class="avatar">qa</span><span class="grow"><div class="t">复核：候选 #1 通过，可以验收。</div><div class="s">昨天 20:40 · 复核 候选 #1</div></span><span class="chip ok">通过</span></div>
+                  <div class="row"><span class="avatar">你</span><span class="grow"><div class="t">验收通过，收工。</div><div class="s">昨天 21:10</div></span></div>
+                </div>
+                <div class="composer-live" style="border-top:1px solid var(--line)">
+                  <div class="card-sub">这个任务已关闭，不能再发消息；要看会话记录向下翻即可。</div>
+                </div>
               </div>
+              <aside class="task-state">
+                <div class="side-group-head" style="padding-left:0">任务状态</div>
+                <div class="card" style="margin-bottom:10px"><div class="card-sub" style="margin-bottom:4px">目标与完成定义</div><div>首页三个入口，5 分钟内能建出一个项目。</div></div>
+                <div class="card" style="margin-bottom:10px"><div class="card-sub" style="margin-bottom:4px">尝试</div><div class="row" style="margin:0"><span class="grow"><div class="t">尝试 1 · ft · 完成</div><div class="s">用时 42 分钟</div></span><span class="chip ok">完成</span></div></div>
+                <div class="card"><div class="card-sub" style="margin-bottom:4px">候选</div>
+                  <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1 · 首屏三入口 v2</div><div class="s">证据 4 张</div></span><span class="chip ok">已验收</span><span class="link">看证据</span></div></div>
+              </aside>
             </div>
           </main>
         </div>

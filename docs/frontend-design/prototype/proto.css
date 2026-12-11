@@ -309,3 +309,18 @@ body:has(#v-d:checked) .view[data-view="d"] { display: block; }
 .badge-state.same { border-color: #d8d2c0; background: #fdfbf4; }
 .badge-state.new { border-color: #bcd3c2; background: #f3faf5; }
 .badge-state.change { border-color: #e3c9bc; background: #fdf5f1; }
+
+/* 文件树：照 DSH 侧栏文件树（ui-sidebar-files）的形态——目录在前、折角箭头、缩进、文件类型图标 */
+.tree { font-size: 12.5px; }
+.tree details { margin: 0; }
+.tree summary { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 6px; cursor: pointer; list-style: none; }
+.tree summary::-webkit-details-marker { display: none; }
+.tree summary:hover { background: var(--bg-2); }
+.tree summary .tw { width: 10px; flex: none; color: var(--ink-3); transition: transform .12s; }
+.tree details[open] > summary .tw { transform: rotate(90deg); }
+.tree .node { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 28px; border-radius: 6px; cursor: default; color: var(--ink); }
+.tree .node:hover { background: var(--bg-2); }
+.tree .node.on { background: var(--bg-3); font-weight: 600; }
+.tree .ico { width: 14px; flex: none; text-align: center; color: var(--ink-3); font-size: 11.5px; }
+.tree .meta { margin-left: auto; color: var(--ink-3); font-size: 11.5px; }
+.tree .children { padding-left: 16px; border-left: 1px solid var(--line); margin-left: 10px; }
