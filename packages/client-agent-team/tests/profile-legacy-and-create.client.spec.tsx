@@ -177,3 +177,18 @@ describe('188 the Add-Agent empty list is a next step', () => {
     await b.runtime.dispose()
   })
 })
+
+describe('197 the member list holds templates only', () => {
+  it('⒟ never lists this Member own personal Profile beside the shared ones', async () => {
+    const personal = { ...profile, profileId: `profile:member:${String(memberId)}` as never, name: '成员个人' }
+    const service = new ProfileAuthoringService(remote({ desired: durable, personal: missingPersonal, profiles: [profile, personal] }), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    const list = await view.findByText('审阅者')
+    const rows = Array.from(list.closest('ul')!.querySelectorAll('li'))
+    const ids = rows.map(row => row.querySelector('span')?.textContent ?? '')
+    expect(ids).toContain('审阅者')
+    // The list is templates alone: this Member's own personal Profile is not a template to adopt from here.
+    expect(ids.some(id => id.includes('个人'))).toBe(false)
+    expect(list.closest('ul')!.querySelectorAll('li').length).toBe(1)
+  })
+})

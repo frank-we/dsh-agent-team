@@ -51,6 +51,10 @@ export type ProfileDraftBase =
     readonly revision: AgentTeamProfileRevision
   }
 
+export function isSharedProfile(profileId: string): boolean {
+  return !profileId.startsWith('profile:member:')
+}
+
 const INHERIT: AgentTeamAgentProfileModel = { kind: 'inherit-host-default' }
 const UNSET = { kind: 'unset' } as const
 

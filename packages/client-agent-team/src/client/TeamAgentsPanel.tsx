@@ -25,6 +25,7 @@ import { TeamSidebarSection } from './TeamSidebarSection.tsx'
 import { AgentEditorDialog, ModelPickerField, sameModel, warmModelCatalog } from './TeamMemberEditor.tsx'
 import { ProfileCreateDialog } from './ProfileCreateDialog.tsx'
 import { SingleMenuField } from './single-menu-field.tsx'
+import { isSharedProfile } from './profile/profile-authoring.ts'
 import { TeamAgentImport } from './TeamAgentImport.tsx'
 import createCss from './create.module.css'
 import { archiveKey, departuresOf, withdrawKey, type DepartureFlight } from './departures.ts'
@@ -175,7 +176,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   const profileSnapshot = useSyncExternalStore(memberProfiles.subscribe, memberProfiles.getSnapshot)
   // The templates this address may seed a Member from, and the revisions of the one chosen — both read facts, no copy.
   const sharedProfiles = profileSnapshot.profiles.kind === 'ready'
-    ? profileSnapshot.profiles.profiles.filter(profile => !profile.profileId.startsWith('profile:member:'))
+    ? profileSnapshot.profiles.profiles.filter(profile => isSharedProfile(profile.profileId))
     : []
   const revisionsRead = profileSnapshot.revisions
   const chosenProfile = sharedProfiles.find(profile => profile.profileId === profileId)
