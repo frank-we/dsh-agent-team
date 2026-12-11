@@ -78,6 +78,21 @@ describe('memberMemory tree: the three published categories, relative paths, lin
     }
   })
 
+  it('reports truncation only when a node was actually dropped, not when the tree exactly fills the ceiling', async () => {
+    for (const [count, expected] of [[999, false], [1000, false], [1001, true]] as const) {
+      const root = await mkdtemp(join(tmpdir(), `team-memory-tree-${count}-`))
+      await writeFile(join(root, 'memory.md'), '# index\n')
+      await mkdir(join(root, 'notes'))
+      await mkdir(join(root, 'skills'))
+      const files = count - 3
+      await Promise.all(Array.from({ length: files }, async (_unused, index) =>
+        writeFile(join(root, 'notes', `n${String(index).padStart(4, '0')}.md`), 'x\n')))
+      const tree = await readMemberMemoryTree(root)
+      expect(tree.truncated).toBe(expected)
+      if (!expected) expect(flatten(tree.entries)).toHaveLength(count)
+    }
+  })
+
   it('answers nothing for a root that does not exist', async () => {
     const tree = await readMemberMemoryTree(join(tmpdir(), 'team-memory-tree-missing-root'))
     expect(tree.entries).toEqual([])

@@ -32,17 +32,18 @@ export async function readMemberMemoryTree(root: string): Promise<{
   readonly entries: readonly AgentTeamMemberMemoryNode[]
   readonly truncated: boolean
 }> {
-  const state: WalkState = { remaining: MEMBER_MEMORY_NODE_LIMIT }
+  const state: WalkState = { remaining: MEMBER_MEMORY_NODE_LIMIT, dropped: false }
   const entries: AgentTeamMemberMemoryNode[] = []
   for (const name of MEMBER_MEMORY_TOP_LEVEL) {
     const node = await nodeUnder(root, name, name, state)
     if (node !== undefined) entries.push(node)
   }
-  return { entries: Object.freeze(entries), truncated: state.remaining <= 0 }
+  return { entries: Object.freeze(entries), truncated: state.dropped }
 }
 
 interface WalkState {
   remaining: number
+  dropped: boolean
 }
 
 function isSegment(name: string): boolean {
@@ -55,10 +56,14 @@ async function nodeUnder(
   relativePath: string,
   state: WalkState,
 ): Promise<AgentTeamMemberMemoryNode | undefined> {
-  if (!isSegment(name) || state.remaining <= 0) return undefined
+  if (!isSegment(name)) return undefined
   const absolute = join(directory, name)
   const stat = await lstat(absolute).catch(() => undefined)
   if (stat === undefined) return undefined
+  if (state.remaining <= 0) {
+    state.dropped = true
+    return undefined
+  }
   state.remaining -= 1
   const mtime = stat.mtime.toISOString()
   if (stat.isSymbolicLink()) {
