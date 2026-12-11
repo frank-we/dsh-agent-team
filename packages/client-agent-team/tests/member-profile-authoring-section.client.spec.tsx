@@ -89,6 +89,7 @@ function remote(options: { readonly submit?: 'rejected' | 'closed' } = {}, calls
       : ok({ kind: 'rejected', reason: 'preset-unavailable' }) },
     submitMemberProfile: async () => ok({ kind: 'rejected', reason: 'member-unavailable' }),
     setMemberDesiredProfile: async (request) => { calls.push({ name: 'setMemberDesiredProfile', request }); return ok({ kind: 'unchanged', desired: { memberId: 'm-a' as never, revisionId: 'rev-4' as never, version: 4, updatedAt: '2026-11-29T01:00:00.000Z' } }) },
+    updateMember: async request => { calls.push({ name: 'updateMember', request }); return ok({ receipt: {} as never, status: {} as never }) },
   }
 }
 

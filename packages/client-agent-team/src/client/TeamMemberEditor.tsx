@@ -400,6 +400,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             <span>{t('agentDescription')}{t('optionalSuffix')}</span>
             <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
           </label>
+          <small className={css.editHint}>{t('agentPersonaHint')}</small>
           <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
           <div className={createCss.field} data-team-model-target>
             {projection.kind === 'loading' && <small className={css.editHint}>{t('targetLoading')}</small>}

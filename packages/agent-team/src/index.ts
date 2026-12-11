@@ -1942,9 +1942,12 @@ export default class AgentTeam extends TypertRemoteService {
           ...(chosen.reasoningEffort === undefined ? {} : { reasoningEffort: chosen.reasoningEffort as ReasoningEffortId }) }
       : undefined
     const capabilities = capabilitiesFromConfig(config)
+    const description = request.description.trim() === '' && config.persona.trim() !== ''
+      ? config.persona.trim()
+      : request.description
     const derived: AgentTeamAddMemberRequest = {
       requestId: request.requestId, workspaceId: request.workspaceId, handle: request.handle,
-      description: request.description, projectRefs: request.projectRefs, presetId: config.preset,
+      description, projectRefs: request.projectRefs, presetId: config.preset,
       ...(model === undefined ? {} : { model }),
       ...(capabilities === undefined ? {} : { capabilities }),
     }

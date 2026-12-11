@@ -109,6 +109,7 @@ function remote(options: {
       calls.push({ name: 'setMemberDesiredProfile', request })
       return ok({ kind: 'accepted', desired: { memberId, revisionId: 'rev-3' as never, version: 5, updatedAt: '2026-11-29T01:00:00.000Z' } } as never)
     },
+    updateMember: async request => { calls.push({ name: 'updateMember', request }); return ok({ receipt: {} as never, status: {} as never }) },
   }
 }
 

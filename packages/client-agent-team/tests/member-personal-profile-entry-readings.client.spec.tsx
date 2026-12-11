@@ -173,6 +173,7 @@ function remoteWithRealRowsAndRecorder(calls: RecordedCall[]): ProfileAuthoringR
         receipt: { operationId: 'op-1' as never, requestId: request.requestId, sequence: 1, occurredAt: '2026-12-04T02:00:00.000Z' },
       })
     },
+    updateMember: async request => { calls.push({ name: 'updateMember', request }); return ok({ receipt: {} as never, status: {} as never }) },
   }
 }
 

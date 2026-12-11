@@ -23,6 +23,8 @@ import type {
   AgentTeamMemberId,
   AgentTeamMemberProfileActualRequest,
   AgentTeamMembersRequest,
+  AgentTeamMemberResult,
+  AgentTeamUpdateMemberRequest,
   AgentTeamMemberProfileSubmission,
   AgentTeamProfileActual,
   AgentTeamProfileId,
@@ -136,6 +138,23 @@ export type OverviewRead =
     readonly detail?: string
   } & Partial<OverviewTargetState>)
 
+export type PersonaSyncRead =
+  | { readonly kind: 'idle' }
+  | {
+    readonly kind: 'conflict'
+    readonly address: MemberAddress
+    readonly handle: string
+    readonly persona: string
+    readonly revisionId: AgentTeamProfileRevisionId
+  }
+  | {
+    readonly kind: 'stale'
+    readonly address: MemberAddress
+    readonly handle: string
+    readonly persona: string
+    readonly revisionId: AgentTeamProfileRevisionId
+  }
+
 export interface ProfileAuthoringSnapshot {
   readonly profiles: ProfilesRead
   readonly revisions: RevisionsRead
@@ -144,6 +163,7 @@ export interface ProfileAuthoringSnapshot {
   readonly overview: OverviewRead
   readonly personal: MemberPersonalRead
   readonly submission: SubmissionRead
+  readonly personaSync: PersonaSyncRead
 }
 
 /** The Remote calls this surface consumes, stated as functions so a test can drive the state machine alone. */
@@ -156,6 +176,7 @@ export interface ProfileAuthoringRemote {
   readonly submitAgentProfile: (request: AgentTeamSubmitAgentProfileRequest) => Promise<RemoteResult<AgentTeamSubmitAgentProfileResult>>
   readonly submitMemberProfile: (request: AgentTeamMemberProfileSubmission) => Promise<RemoteResult<AgentTeamSubmitMemberProfileWireResult>>
   readonly setMemberDesiredProfile: (request: AgentTeamSetMemberDesiredProfileRequest) => Promise<RemoteResult<AgentTeamSetMemberDesiredProfileWireResult>>
+  readonly updateMember: (request: AgentTeamUpdateMemberRequest) => Promise<RemoteResult<AgentTeamMemberResult>>
 }
 
 const INITIAL: ProfileAuthoringSnapshot = {
@@ -166,12 +187,19 @@ const INITIAL: ProfileAuthoringSnapshot = {
   overview: { kind: 'idle' },
   personal: { kind: 'idle' },
   submission: { kind: 'idle' },
+  personaSync: { kind: 'idle' },
 }
 
 /** A selection attempt: either the surface had no Host version to fence on, or the Host answered. */
 export type SelectionAttempt =
   | { readonly kind: 'no-fence' }
+  | { readonly kind: 'conflict'; readonly persona: string; readonly revisionId: AgentTeamProfileRevisionId }
   | { readonly kind: 'settled'; readonly outcome: DesiredOutcome }
+
+export interface MemberIdentity {
+  readonly handle: string
+  readonly description: string
+}
 
 const sameAddress = (left: MemberAddress, right: MemberAddress): boolean =>
   left.memberId === right.memberId && left.workspaceId === right.workspaceId
@@ -455,17 +483,81 @@ export class ProfileAuthoringService {
     return outcome
   }
 
+  private memberIdentity(address: MemberAddress): MemberIdentity | undefined {
+    if (this.snapshot.members.kind !== 'ready') return undefined
+    const row = this.snapshot.members.members.find(entry => entry.member.memberId === address.memberId)
+    return row === undefined ? undefined : { handle: row.member.handle, description: row.member.description }
+  }
+
+  private async writePersona(input: {
+    readonly address: MemberAddress
+    readonly handle: string
+    readonly persona: string
+    readonly revisionId: AgentTeamProfileRevisionId
+  }): Promise<void> {
+    try {
+      const result = await this.remote.updateMember({
+        requestId: this.mintRequestId(),
+        memberId: input.address.memberId,
+        handle: input.handle,
+        description: input.persona,
+      })
+      if (!result.ok) {
+        if (this.current(input.address)) this.update({ personaSync: { kind: 'stale', ...input } })
+        return
+      }
+      if (!this.current(input.address)) return
+      this.update({ personaSync: { kind: 'idle' } })
+      void this.loadMembers(input.address.workspaceId)
+    } catch {
+      if (this.current(input.address)) this.update({ personaSync: { kind: 'stale', ...input } })
+    }
+  }
+
+  async retryPersonaSync(): Promise<void> {
+    const sync = this.snapshot.personaSync
+    if (sync.kind !== 'stale') return
+    await this.writePersona(sync)
+  }
+
+  async overwritePersona(): Promise<void> {
+    const sync = this.snapshot.personaSync
+    if (sync.kind !== 'conflict') return
+    await this.writePersona(sync)
+  }
+
+  keepPersona(): void {
+    if (this.snapshot.personaSync.kind === 'conflict') this.update({ personaSync: { kind: 'idle' } })
+  }
+
+  private async syncPersona(address: MemberAddress, persona: string, revisionId: AgentTeamProfileRevisionId): Promise<void> {
+    let identity = this.memberIdentity(address)
+    if (identity === undefined) {
+      await this.loadMembers(address.workspaceId)
+      identity = this.memberIdentity(address)
+    }
+    if (identity === undefined || persona.trim() === '') return
+    const operation = { address, handle: identity.handle, persona, revisionId }
+    if (identity.description.trim() !== '' && identity.description.trim() !== persona.trim()) {
+      this.update({ personaSync: { kind: 'conflict', ...operation } })
+      return
+    }
+    await this.writePersona(operation)
+  }
+
   /**
    * Select a revision as the Member's desired profile. The fence is the version the read reported: with no version
-   * the surface asks for a re-read instead of submitting a number it made up.
+   * the surface asks for a re-read instead of submitting a number it made up. When a Profile persona is supplied,
+   * the accepted selection is followed by the separate Member description write.
    */
-  async selectDesired(address: MemberAddress, revisionId: AgentTeamProfileRevisionId): Promise<SelectionAttempt> {
+  async selectDesired(address: MemberAddress, revisionId: AgentTeamProfileRevisionId, persona?: string): Promise<SelectionAttempt> {
     const read = this.snapshot.member
     if (read.kind !== 'ready' || !sameAddress(read.address, address)) return { kind: 'no-fence' }
     const fence = read.desired.version
     if (fence === undefined) return { kind: 'no-fence' }
+    if (persona !== undefined && this.snapshot.members.kind !== 'ready') await this.loadMembers(address.workspaceId)
     const generation = this.generation
-    this.update({ submission: { kind: 'submitting' } })
+    this.update({ submission: { kind: 'submitting' }, personaSync: { kind: 'idle' } })
     const result = await this.remote.setMemberDesiredProfile({
       requestId: this.mintRequestId(),
       memberId: address.memberId,
@@ -483,16 +575,19 @@ export class ProfileAuthoringService {
         // The accepted target moves the overview: what was collected for the previous target is no longer about it,
         // and a collection still in flight for it must not land under this one. A refused, conflicting or dropped
         // selection changes nothing here, so the last read still stands.
-        const generation = ++this.generation
+        const nextGeneration = ++this.generation
         await this.collectOverview(
           address,
           { targetRevisionId: outcome.desired.revisionId, targetSource: 'durable' },
           overviewRecordOf(address, current.actual),
-          generation,
+          nextGeneration,
         )
       }
     }
     this.update({ submission: { kind: 'selected', outcome } })
+    if ((outcome.kind === 'accepted' || outcome.kind === 'unchanged') && persona !== undefined && this.current(address)) {
+      await this.syncPersona(address, persona, outcome.desired.revisionId)
+    }
     return { kind: 'settled', outcome }
   }
 }

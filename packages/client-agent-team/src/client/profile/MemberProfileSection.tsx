@@ -46,6 +46,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
 
   useEffect(() => { void service.loadProfiles() }, [service])
   useEffect(() => {
+    void service.loadMembers(workspaceId)
     void service.loadMember({ memberId, workspaceId })
     void service.loadMemberPersonal({ memberId, workspaceId })
     setEditing(false)
@@ -65,6 +66,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
   const selection = submission.kind === 'selected' ? submission.outcome : undefined
   const selectionRecovery = selection === undefined ? undefined : desiredRecoveryOf(selection)
   const saved = submission.kind === 'settled' ? submissionOf(submission.outcome) : undefined
+  const personaSync = snapshot.personaSync
   const member = snapshot.member
   const revisions = snapshot.revisions
   const personal = snapshot.personal
@@ -238,7 +240,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
                   <span className={css.rowMeta}>{revision.name}</span>
                   <Button
                     disabled={member.kind !== 'ready' || submission.kind === 'submitting'}
-                    onClick={() => { void service.selectDesired(address, revision.revisionId as AgentTeamProfileRevisionId) }}
+                    onClick={() => { void service.selectDesired(address, revision.revisionId as AgentTeamProfileRevisionId, revision.config.persona) }}
                   >{t('profileAuthoringSelect')}</Button>
                 </li>)}
               </ul>
@@ -253,6 +255,19 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
       {selection.kind === 'accepted' || selection.kind === 'unchanged' ? t('profileAuthoringSelected') : ''}
     </p>}
     {selectionRecovery !== undefined && <p className={css.failure}>{t(selectionRecovery)}</p>}
+    {personaSync.kind === 'stale' && <div className={css.failure} role="alert">
+       <p>{t('personaSyncStale')}</p>
+       <div className={css.actions}>
+         <button type="button" className={css.personalButton} onClick={() => { void service.retryPersonaSync() }}>{t('retry')}</button>
+       </div>
+     </div>}
+     {personaSync.kind === 'conflict' && <div className={css.notice} role="alert">
+       <p>{t('personaSyncConflict')}</p>
+       <div className={css.actions}>
+         <button type="button" className={css.personalButton} onClick={() => { void service.overwritePersona() }}>{t('personaSyncOverwrite')}</button>
+         <button type="button" className={css.personalButton} onClick={() => { service.keepPersona() }}>{t('personaSyncKeep')}</button>
+       </div>
+     </div>}
     <ProfileCreateDialog
       open={createOpen}
       onClose={() => { setCreateOpen(false) }}
