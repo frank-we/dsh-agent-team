@@ -70,7 +70,25 @@ const redact = text => String(text).replace(/([?&])token=[^&\s'"<>]*/g, '$1token
 
 const require2 = createRequire(import.meta.url)
 const { chromium } = await import(pathToFileURL(pwModule).href)
-const executablePath = process.env.CHROME_PATH === undefined ? undefined : resolve(process.env.CHROME_PATH)
+const edgeExecutable = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
+const configuredExecutable = process.env.CHROME_PATH?.trim()
+const browserCandidates = [
+  ...(configuredExecutable === undefined || configuredExecutable === '' ? [] : [resolve(configuredExecutable)]),
+  '/usr/bin/google-chrome',
+  edgeExecutable,
+]
+let executablePath
+for (const candidate of browserCandidates) {
+  try {
+    const candidateStat = await stat(candidate)
+    if (candidateStat.isFile() && (candidateStat.mode & 0o111) !== 0) { executablePath = candidate; break }
+  } catch {}
+}
+if (executablePath === undefined) {
+  console.error("找不到浏览器？先设 CHROME_PATH='/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'（见 scripts/AGENTS.md）")
+  process.exit(2)
+}
+console.log(`browser: ${executablePath}`)
 
 const resultsPath = join(artifacts, 'results.jsonl')
 await mkdir(artifacts, { recursive: true })
