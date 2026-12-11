@@ -19,7 +19,7 @@ import { TeamComposer } from './TeamComposer.tsx'
 import { diagnosticText, TeamPresenceDot } from './TeamPresenceDot.tsx'
 import { memberExecutionView } from './memberExecution.ts'
 import { TeamMessage } from './TeamMessage.tsx'
-import { firstSentence, formatActivity, formatRiskClass, formatTaskStatus, plainGist, taskStatusDot } from './team-formatters.ts'
+import { claimersLabel, firstSentence, formatActivity, formatRiskClass, formatTaskStatus, plainGist, taskStatusDot } from './team-formatters.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
 import { TeamThreadCard } from './TeamThreadCard.tsx'
 import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
@@ -497,7 +497,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
 
   // The action band's lifecycle group, decided once so the divider can ask whether that group renders:
   // a closed Task's reopen lives only in the composer-slot notice, so that state carries no group at all.
-  const activeClaimCount = activeProjection?.claims.filter(claim => claim.taskRef === task?.taskRef && claim.state === 'active').length ?? 0
+  const activeTaskClaims = activeProjection?.claims.filter(claim => claim.taskRef === task?.taskRef && claim.state === 'active') ?? []
+  const activeClaimCount = activeTaskClaims.length
   // Accepting early closes Claims with the Task, so it asks first; a todo Task's work finished outside
   // the ledger, so there is nothing to confirm and no Claims to list.
   const earlyAccept = task?.resolution === 'open' && task.status === 'in_progress' && activeClaimCount > 0
@@ -507,8 +508,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   // move — this band's or anyone else's — retires the line instead of contradicting the Task on screen.
   const transferLandedOn = transfer.landedOn !== undefined && task?.accountable === transfer.landedOn ? transfer.landedOn : undefined
 
-  return <main className={css.surface} data-team-thread={threadRef}>
-    <div className={`${css.surfaceHeader} ${css.surfaceHeaderStacked}`}>
+  return <main className={`${css.surface} ${task === undefined ? '' : threadCss.taskDetailSurface}`} data-team-thread={threadRef}>
+    <div className={`${css.surfaceHeader} ${css.surfaceHeaderStacked} ${task === undefined ? '' : threadCss.taskDetailHeader}`}>
       <div className={css.backRow}><Button size="sm" icon={<IconChevronLeftOutlineRegular />} onClick={backToWorkspace}>{backLabel}</Button></div>
       <header className={css.headerRow}>
         <div className={css.headerCopy}>
@@ -619,7 +620,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
       })()}
     </div>
 
-    <section ref={timelineRef} onScroll={onTimelineScroll} className={css.timeline} aria-label={t('timelineLabel')}>
+    <div className={task === undefined ? undefined : threadCss.taskDetailBody}>
+     <section ref={timelineRef} onScroll={onTimelineScroll} className={css.timeline} aria-label={t('timelineLabel')}>
       <div className={css.timelineContent}>
         {loading && activeProjection === undefined && error === undefined && <div className={css.emptySurface}><p className={css.loadingState}><span className={css.loadingMark} aria-hidden="true" />{t('loadingThread')}</p></div>}
         {activeProjection === undefined && error !== undefined && <div className={css.errorState} role="alert"><span>{error}</span><Button size="sm" variant="outline" onClick={() => { void readCurrent() }}>{t('retry')}</Button></div>}
@@ -670,5 +672,15 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
       t={t}
     />
     ) : <div />}
-  </main>
+       </div>
+
+     {task !== undefined && <aside className={threadCss.taskDetailRail} data-testid="task-detail-rail" aria-label={t('taskLabel', { number: resolvedTaskNumber ?? '…' })}>
+       <div className={threadCss.taskDetailRailHeader}>{t('taskLabel', { number: resolvedTaskNumber ?? '…' })}</div>
+       <dl className={threadCss.taskDetailFacts}>
+         <div data-task-detail-status><dt>{t('taskStatusInProgress')}</dt><dd>{formatTaskStatus(task.status, t)}</dd></div>
+         <div data-task-detail-accountable><dt>{t('boardAccountable', { name: memberName(task.accountable) })}</dt><dd>{memberName(task.accountable)}</dd></div>
+         <div data-task-detail-executor><dt>{t('boardExecutorRole')}</dt><dd>{activeTaskClaims.length === 0 ? t('claims') : claimersLabel(activeTaskClaims.map(claim => ({ name: memberName(claim.owner).replace(/^@/, '') })), t)}</dd></div>
+       </dl>
+     </aside>}
+   </main>
 }
