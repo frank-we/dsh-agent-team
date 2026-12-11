@@ -351,7 +351,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         return
       }
       if (result.value.kind === 'rejected') {
-        // A refusal creates nothing: the draft stays so another revision can be picked, and no row is drawn from it.
+        // A refusal creates nothing, and is said with the roster behind it: the draft stays so another revision can be picked.
         await refresh()
         setError(`${refusalText(result.value.reason)}${t('creationNotCreated')}`)
         return
@@ -450,7 +450,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
               setError(undefined)
               setRetryRequest(undefined)
               setRetryProfileRequest(undefined)
-              // Entering the source re-reads the list: one Host answer the Human is about to choose from, never a cache.
+              // Entering the source re-reads the list: one Host answer, never a cache, and nothing here reads during render.
               if (next === 'profile') void memberProfiles.loadProfiles()
             }}
           />
@@ -688,7 +688,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
         setRowAlert(t(wording.failed, { message: result.error.message }))
         return
       }
-      // The result confirms the request only: whether this address recovered comes from the projection the refresh installs.
+      // The result confirms the request only: recovery comes from the projection the refresh installs, never from the result's origin or the row's pre-refresh snapshot.
       const after = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
       const afterView = after === undefined ? undefined : memberExecutionView(after, workspaceId)
       // A start refuses in three shapes — a source that never resolved (not-started), a composition that failed
