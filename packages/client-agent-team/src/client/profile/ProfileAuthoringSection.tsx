@@ -66,7 +66,6 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   }, [service, workspaceId])
   useEffect(() => {
     const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
-  const noFence = snapshot.member.kind === 'ready' && snapshot.member.desired.version === undefined
     if (address === undefined) return
     void service.loadMember(address)
   }, [service, memberId, workspaceId])

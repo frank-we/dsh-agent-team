@@ -3378,7 +3378,7 @@ export class AgentTeamLedger {
       const threadRef = this.ref('thread')
       const taskRef = request.kind === 'task' ? this.ref('task') : undefined
       if (request.kind === 'task' && actor.kind === 'member' && request.accountable !== undefined && request.accountable !== actor.memberId) {
-        throw new Error(`An Agent names itself accountable when starting a Task (accountable_target_invalid) — ${recoveryFor('accountable_target_invalid').sentence({})}`)
+        throw new Error(`An Agent may name only itself as accountable when starting a Task (accountable_target_invalid) — ${recoveryFor('accountable_self_only').sentence({})}`)
       }
       const accountable = request.kind === 'task' ? this.resolveAccountable(project.projectRef, actor, request.accountable) : undefined
       if (request.kind !== 'task' && (request.accountable !== undefined || request.sourceThreadRefs !== undefined)) throw new Error('only a Task accepts accountable and sourceThreadRefs')
@@ -3534,7 +3534,7 @@ export class AgentTeamLedger {
       const base = this.operationBase(request, sequence)
       const taskRef = this.ref('task')
       if (request.actor.kind === 'member' && request.accountable !== undefined && request.accountable !== request.actor.memberId) {
-        throw new Error(`An Agent names itself accountable when promoting a Task (accountable_target_invalid) — ${recoveryFor('accountable_target_invalid').sentence({})}`)
+        throw new Error(`An Agent may name only itself as accountable when promoting a Task (accountable_target_invalid) — ${recoveryFor('accountable_self_only').sentence({})}`)
       }
       const accountable = this.resolveAccountable(projectRef, request.actor, request.accountable)
       const task: AgentTeamTask = Object.freeze({ taskRef, projectRef, threadRef: thread.threadRef, status: 'todo', resolution: 'open', accountable, sourceThreadRefs: [] })

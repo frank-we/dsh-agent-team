@@ -1296,7 +1296,11 @@ const teamTask = defineTool({
       return { kind: 'listed', taskRef: listed.task.taskRef, threadRef: listed.thread.threadRef, revision: listed.thread.revision, status: listed.task.status,
         accountable: listed.task.accountable, claims: listed.claims.map(claimView) }
     }
-    if (args.threadRef !== undefined || args.projectRef !== undefined) throw new Error(recoveryFor('task_action_requires_task').sentence({ action: args.action }))
+    if (args.threadRef !== undefined || args.projectRef !== undefined) {
+      const parameter = args.threadRef === undefined ? 'projectRef' : 'threadRef'
+      const owner = args.threadRef === undefined ? 'board' : 'promote'
+      throw new Error(recoveryFor('action_only_arguments').sentence({ action: args.action, parameter, owner }))
+    }
     if (args.accountable !== undefined) throw new Error(recoveryFor('action_only_arguments').sentence({ action: args.action, parameter: 'accountable', owner: 'promote' }))
     if (args.target !== undefined && args.action !== 'transfer') throw new Error(recoveryFor('action_only_arguments').sentence({ action: args.action, parameter: 'target', owner: 'transfer' }))
     const baseRevision = args.baseRevision

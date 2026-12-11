@@ -136,6 +136,22 @@ describe('team_task transfer', () => {
     expect(host.transferTaskForAgent.mock.calls[0]![1]).toMatchObject({ target: REVIEWER })
   })
 
+  it('explains a surplus Thread identity when the Task identity is already present', async () => {
+    const host = fakeHost()
+    const input = { action: 'transfer', taskRef: TASK, threadRef: THREAD, target: REVIEWER, baseRevision: 9100 }
+    let rejection: unknown
+    try {
+      await call(teamTools().get('team_task')!, input, host)
+    } catch (error) {
+      rejection = error
+    }
+    const message = rejection instanceof Error ? rejection.message : String(rejection)
+    console.log(`K3b rejection: ${message}`)
+    expect(message).toMatch(/transfer does not accept threadRef.*takes only taskRef, target and baseRevision.*action: promote/)
+    expect(message).not.toMatch(/needs a taskRef/)
+    expect(host.transferTaskForAgent).not.toHaveBeenCalled()
+  })
+
   it('requires a target and rejects the Claim parameters a transfer never takes', async () => {
     const host = fakeHost()
     await expect(call(teamTools().get('team_task')!, { action: 'transfer', taskRef: TASK, baseRevision: 9100 }, host))

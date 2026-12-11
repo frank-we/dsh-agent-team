@@ -17,6 +17,7 @@ const PRODUCED_KINDS: readonly string[] = Object.freeze([
   'accountable_owner_required',
   'self_acceptance_forbidden',
   'accountable_target_invalid',
+  'accountable_self_only',
   'accept_requires_in_review',
   'not_project_member',
   'main_stream_addressing',
@@ -90,6 +91,12 @@ describe('every entry names an action and the value that action takes', () => {
     expect(sentence).toContain('task:ref')
     expect(sentence).toContain('if you are the accountable owner, use team_task transfer')
     expect(sentence).toContain('otherwise ask the accountable owner or the Human')
+  })
+
+  it('gives the accountable-self route for an Agent starting a Task', () => {
+    const sentence = recoveryFor('accountable_self_only').sentence({})
+    expect(sentence).toContain('only itself as accountable')
+    expect(sentence).toContain('team_task transfer')
   })
 
   it('every kind is unique, so a lookup cannot silently bind two entries', () => {

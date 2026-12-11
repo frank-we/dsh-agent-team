@@ -68,6 +68,10 @@ export const RECOVERY_REGISTRY: readonly RecoveryEntry[] = Object.freeze([
     sentence: ({ taskRef }: RecoveryContext) => `An Agent accepts only an in_review Task${taskRef === undefined ? '' : ` (${taskRef})`} — mark your Claim done with team_task done to hand it to review, or ask the Human to accept early.`,
   },
   {
+    kind: 'accountable_self_only',
+    sentence: () => 'An Agent may name only itself as accountable when starting a Task — start it with yourself accountable, then use team_task transfer to give the owner who should carry it responsibility.',
+  },
+  {
     kind: 'not_project_member',
     sentence: ({ projectRef }: RecoveryContext) => `Only Project members take part in ${projectRef === undefined ? 'a Project' : projectRef} — choose a Project listed by team_view, or ask the Human or a Project owner to mention you there.`,
   },
@@ -109,7 +113,7 @@ export const RECOVERY_REGISTRY: readonly RecoveryEntry[] = Object.freeze([
   {
     kind: 'action_only_arguments',
     // Named by parameter: `messageRef` belongs to `message` alone and would otherwise be dropped silently.
-    sentence: ({ action, parameter, owner }: RecoveryContext) => `${action ?? 'read'} does not accept ${parameter ?? 'that parameter'} — drop it, or call action: ${owner ?? 'message'} where it belongs.`,
+    sentence: ({ action, parameter, owner }: RecoveryContext) => `${action ?? 'read'} does not accept ${parameter ?? 'that parameter'} — this action takes only taskRef, target and baseRevision; drop ${parameter ?? 'that parameter'}, or call action: ${owner ?? 'message'} where it belongs.`,
   },
   {
     kind: 'missing_write_token',
