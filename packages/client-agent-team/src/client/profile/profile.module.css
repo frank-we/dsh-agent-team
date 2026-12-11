@@ -177,9 +177,8 @@
   margin-left: 4px;
 }
 
-/* The authoring page alone widens past the section's 760px seat: 240px list + 24px gap + the editor's 560px cap. */
 .page {
-  max-width: 824px;
+  min-width: 0;
 }
 
 /* Every control states its own stroke: the prototype's .btn is 1px, the Button atom ships 0.5px or none. */
@@ -205,7 +204,7 @@
   align-items: start;
   display: grid;
   gap: 24px;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: 200px minmax(0, 1fr);
 }
 
 .profileList,
@@ -214,10 +213,6 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-}
-
-.profileForm {
-  max-width: 560px;
 }
 
 /* The block separator is 主设置's own (team-settings.module.css .row): one hairline between blocks, none above the first. */
@@ -322,9 +317,8 @@
   min-width: 0;
 }
 
-/* The settings panel is the container: it hands over 524px at every desktop width, so the columns collapse when
-   240 + 24 would leave the form less than 216px — around an 804px viewport, and on every phone. */
-@container (max-width: 480px) {
+/* The panel is the container and hands over 524px at desktop: two columns from 521px, one below — every phone. */
+@container (max-width: 520px) {
   .profileColumns {
     grid-template-columns: minmax(0, 1fr);
   }
