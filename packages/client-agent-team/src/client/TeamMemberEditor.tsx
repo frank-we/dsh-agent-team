@@ -434,7 +434,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             retry={management.retry} t={t} />
           <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
           {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
-          <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
+          <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} loadModels={loadModels} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
         </div>
       </form>
     </Modal>
