@@ -65,8 +65,10 @@ export const RECOVERY_REGISTRY: readonly RecoveryEntry[] = Object.freeze([
   },
   {
     kind: 'accountable_self_only',
-    sentence: () => 'An Agent may name only itself as accountable when starting a Task — start it with yourself accountable, then use team_task transfer to give the owner who should carry it responsibility.',
+    sentence: () => 'An Agent may name only itself as accountable on a Task — it starts or promotes with itself as the accountable, then hands the task over with team_task transfer.',
   },
+  {
+    kind: 'accept_requires_in_review',
     sentence: ({ taskRef }: RecoveryContext) => `An Agent accepts only an in_review Task${taskRef === undefined ? '' : ` (${taskRef})`} — mark your Claim done with team_task done to hand it to review, or ask the Human to accept early.`,
   },
   {

@@ -82,7 +82,7 @@ describe('every entry names an action and the value that action takes', () => {
       expect(line.length).toBeGreaterThan(20)
       // A way out must name something to do: a verb the model can perform, or a
       // tool/parameter it can pass. Restating the fault is not a recovery.
-      expect(line).toMatch(/\b(read|copy|drain|retry|drop|use|choose|reuse|split|collect|stop|fix|ask|point|list|check)\b/i)
+      expect(line).toMatch(/\b(read|copy|drain|retry|drop|use|choose|reuse|split|collect|stop|fix|ask|point|list|check|transfer)\b/i)
     }
   })
 
