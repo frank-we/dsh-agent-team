@@ -424,3 +424,47 @@ it('C8-cold: a corrupted initialProfile is refused by the unconditional validato
   expect(w.ledger.desiredProfileOf(made.value.status.member.memberId),
     'the live projection keeps its committed facts').toBeDefined()
 })
+
+it('S2a: an explicit model overrides the revision, is recorded, and reads back', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(undefined, undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const chosen = { kind: 'pinned', provider: 'mock', model: 'chosen-by-human' } as const
+  const created = await w.add({ ...w.request('override', authored.revision.revisionId), model: chosen })
+  if (created.kind !== 'accepted') throw new Error('creation refused')
+  expect(created.value.status.member.model, 'the Member starts on the chosen model').toStrictEqual({ provider: 'mock', model: 'chosen-by-human' })
+  const operation = w.ledger.getOperation(created.value.receipt.operationId)
+  if (operation?.kind !== 'team/member-added') throw new Error('creation operation missing')
+  expect(operation.data.initialProfile?.modelOverride, 'and the creation fact records it').toStrictEqual(chosen)
+})
+
+it('S2b: no model keeps today rule, so nothing is overridden', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(undefined, undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const created = await w.add(w.request('derived', authored.revision.revisionId))
+  if (created.kind !== 'accepted') throw new Error('creation refused')
+  expect(created.value.status.member.model, 'the revision still decides').toStrictEqual({ provider: 'mock', model: 'from-template' })
+  const operation = w.ledger.getOperation(created.value.receipt.operationId)
+  if (operation?.kind !== 'team/member-added') throw new Error('creation operation missing')
+  expect(operation.data.initialProfile?.modelOverride, 'and no override was recorded').toBeUndefined()
+})
+
+it('S2c: choosing another revision later keeps the model the Human chose', async () => {
+  const w = await boot()
+  const authored = await w.template(templateConfig(undefined, undefined))
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const chosen = { kind: 'pinned', provider: 'mock', model: 'chosen-by-human' } as const
+  const created = await w.add({ ...w.request('later', authored.revision.revisionId), model: chosen })
+  if (created.kind !== 'accepted') throw new Error('creation refused')
+  const memberId = created.value.status.member.memberId
+  const second = await w.template({ ...templateConfig(undefined, undefined), persona: 'second version' })
+  if (second.kind !== 'accepted') throw new Error('second revision was not created')
+  const desiredNow = w.ledger.desiredProfileOf(memberId)!
+  const moved = await w.invoke<{ kind: string }>('setMemberDesiredProfile', {
+    requestId: requestId('move'), memberId, revisionId: second.revision.revisionId, expectedDesiredVersion: desiredNow.version,
+  })
+  expect(moved.kind, 'the selection was accepted').toBe('accepted')
+  const after = w.ledger.listMembers().find(member => member.memberId === memberId)!
+  expect(after.model, 'the chosen model survives a later revision selection').toStrictEqual({ provider: 'mock', model: 'chosen-by-human' })
+})
