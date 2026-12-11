@@ -161,6 +161,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   const [handle, setHandle] = useState('')
   const [description, setDescription] = useState('')
   const [model, setModel] = useState<AgentTeamModelSelection | undefined>(undefined)
+  const [modelTouched, setModelTouched] = useState(false)
   const [creating, setCreating] = useState(false)
   const [routeVerdict, setRouteVerdict] = useState<AgentTeamCheckMemberModelRouteResult>()
   const [retryRequest, setRetryRequest] = useState<AgentTeamAddMemberRequest>()
@@ -398,6 +399,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         description: normalizedDescription,
         projectRefs: [],
         profileRevisionId: revisionId,
+        ...(modelTouched ? { model: model === undefined ? { kind: 'inherit-host-default' as const } : { kind: 'pinned' as const, provider: model.provider, model: model.model, ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort }) } } : {}),
       })
       return
     }
@@ -447,6 +449,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
             onSelect={id => {
               const next = id === 'profile' ? 'profile' : 'manual'
               setSource(next)
+              if (next === 'profile') setModelTouched(false)
               setError(undefined)
               setRetryRequest(undefined)
               setRetryProfileRequest(undefined)
@@ -517,7 +520,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
               <Button variant="outline" disabled={creating} onClick={() => { void memberProfiles.loadRevisions(profileId) }}>{t('readAgain')}</Button>
             </div>}
           </>}
-          <ModelPickerField model={source === 'profile' ? profileModel : model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating || source === 'profile'} t={t} />
+          <ModelPickerField model={source === 'profile' && !modelTouched ? profileModel : model} onModelChange={choice => { setModelTouched(true); setModel(choice); setRetryRequest(undefined); setRetryProfileRequest(undefined) }} loadModels={loadModels} disabled={creating} t={t} />
           <p className={createCss.notice}>{t('agentToolsAfterCreate')}</p>
           {routeVerdict?.kind === 'unavailable' && source === 'manual' && (
             <p className={createCss.error} role="status">

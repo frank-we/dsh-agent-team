@@ -201,11 +201,11 @@ describe('creating a Member from one shared Profile revision', () => {
     expect(modelTrigger.disabled).toBe(false)
     await chooseRevision(b, 'single-source')
 
-    expect(modelTrigger.disabled).toBe(true)
-    // A CSS-hidden control would still be focusable and still submit a value; a disabled one is neither.
+    // The request now carries the choice, so the control answers and still follows the revision until touched.
+    expect(modelTrigger.disabled).toBe(false)
     expect(modelTrigger.getAttribute('aria-haspopup')).toBe('menu')
     modelTrigger.focus()
-    expect(document.activeElement).not.toBe(modelTrigger)
+    expect(document.activeElement).toBe(modelTrigger)
     await b.runtime.dispose()
   })
 
@@ -231,7 +231,7 @@ describe('creating a Member from one shared Profile revision', () => {
     await waitFor(() => { expect(source.textContent).toContain('使用 Profile 版本') })
     // The Profile fields appear with the value, and the manual model control is the one that lost its say.
     await b.view.findByRole('button', { name: '共享 Profile' })
-    expect(model.disabled).toBe(true)
+    expect(model.disabled).toBe(false)
 
     // Escape closes the list only: the dialog stays, and the keyboard returns to the trigger.
     fireEvent.click(b.view.getByRole('button', { name: '初始配置' }))
@@ -261,17 +261,16 @@ describe('creating a Member from one shared Profile revision', () => {
     await pick(b, '模型', 'DeepSeek Chat')
     await pick(b, '推理强度', 'high')
     await pick(b, '初始配置', '使用 Profile 版本')
-    // The revision's own pair replaces the manual draft on this source, and both controls stop answering there.
+    // The revision's own pair replaces the manual draft once its read lands, and both controls answer.
+    await waitFor(() => { expect(b.view.getByRole('button', { name: '版本' }).textContent).toContain('v4') })
     await waitFor(() => { expect(b.view.getByRole('button', { name: '模型' }).textContent).toContain('DeepSeek Chat') })
     const model = b.view.getByRole('button', { name: '模型' }) as HTMLButtonElement
     const effort = b.view.getByRole('button', { name: '推理强度' }) as HTMLButtonElement
     expect(effort.textContent).toContain('high')
-    expect(model.disabled).toBe(true)
-    expect(effort.disabled).toBe(true)
+    expect(model.disabled).toBe(false)
+    expect(effort.disabled).toBe(false)
     model.focus()
-    expect(document.activeElement).not.toBe(model)
-    effort.focus()
-    expect(document.activeElement).not.toBe(effort)
+    expect(document.activeElement).toBe(model)
     // Back on the manual source the draft the Human typed is still theirs, and both controls answer again.
     await pick(b, '初始配置', '手工创建')
     expect((b.view.getByRole('button', { name: '模型' }) as HTMLButtonElement).textContent).toContain('DeepSeek Chat')
@@ -366,6 +365,7 @@ describe('creating a Member from one shared Profile revision', () => {
     // The manual source keeps its own (empty) draft while the Profile source shows the revision's pair.
     await pick(b, '模型', 'DeepSeek Chat')
     await pick(b, '初始配置', '使用 Profile 版本')
+    await waitFor(() => { expect(b.view.getByRole('button', { name: '版本' }).textContent).toContain('v4') })
     await waitFor(() => { expect(b.view.getByRole('button', { name: '模型' }).textContent).toContain('DeepSeek Chat') })
     expect(b.view.getByRole('button', { name: '推理强度' }).textContent).toContain('high')
     await pick(b, '初始配置', '手工创建')
@@ -380,7 +380,39 @@ describe('creating a Member from one shared Profile revision', () => {
     await openCreation(b)
     await pick(b, '初始配置', '使用 Profile 版本')
     await waitFor(() => { expect(b.view.getByRole('button', { name: '模型' }).textContent).toContain('runtime-v2-profile-journey / template-model') })
-    expect((b.view.getByRole('button', { name: '模型' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((b.view.getByRole('button', { name: '模型' }) as HTMLButtonElement).disabled).toBe(false)
+    await b.runtime.dispose()
+  })
+})
+
+describe('195 the model the Human changes on a Profile creation', () => {
+  it('⒞ reaches the request as the chosen model, and an untouched one stays absent', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    seedCatalogTemplate(b)
+    await openCreation(b)
+    await pick(b, '初始配置', '使用 Profile 版本')
+    await waitFor(() => { expect(b.view.getByRole('button', { name: '模型' }).textContent).toContain('DeepSeek Chat') })
+    await pick(b, '模型', 'DeepSeek Reasoner')
+    fireEvent.change(b.view.getByLabelText('名称'), { target: { value: 'model-changed' } })
+    fireEvent.click(b.view.getByRole('button', { name: '创建 Agent' }))
+    await waitFor(() => expect(b.addMemberFromProfile).toHaveBeenCalledTimes(1))
+    // The control answers on this source now, so the sentence "the Profile is only a preset" is true end to end.
+    expect((b.addMemberFromProfile.mock.calls[0]![0] as { model?: unknown }).model).toStrictEqual({
+      kind: 'pinned', provider: 'deepseek-official', model: 'deepseek-reasoner',
+    })
+    await b.runtime.dispose()
+  })
+
+  it('⒞ an untouched control sends no model, so the revision still decides', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    seedSharedTemplate(b)
+    await openCreation(b)
+    await pick(b, '初始配置', '使用 Profile 版本')
+    await waitFor(() => { expect(b.view.getByRole('button', { name: '版本' }).textContent).toContain('v4') })
+    fireEvent.change(b.view.getByLabelText('名称'), { target: { value: 'model-untouched' } })
+    fireEvent.click(b.view.getByRole('button', { name: '创建 Agent' }))
+    await waitFor(() => expect(b.addMemberFromProfile).toHaveBeenCalledTimes(1))
+    expect((b.addMemberFromProfile.mock.calls[0]![0] as { model?: unknown }).model).toBeUndefined()
     await b.runtime.dispose()
   })
 })
