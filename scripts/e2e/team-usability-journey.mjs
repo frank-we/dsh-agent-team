@@ -4,6 +4,7 @@
  * under test, drive the build-a-team path in the real GUI, read the five ledger
  * categories, archive every reading, then tear the instance down. No product
  * code is touched; the instance home is one-shot and deleted on exit by default.
+ * The Chinese UI is the verified first-run venue: match the sidebar Team entry bilingually (Team/团队); data-team-entry count 3 only proves we landed on the Team home, while the five entry selectors are logged for diagnosis.
  *
  * Usage:
  *   node scripts/e2e/team-usability-journey.mjs --port <n>                  # spawn + full journey + teardown
@@ -143,10 +144,12 @@ const ledger = async () => {
   if (dbPath === undefined) return { captured: false, reason: 'attach mode: instance home unknown' }
   const kindsSql = "select json_extract(value,'$.kind') k, count(*) c from u_agent_team_operations group by k order by k;"
   const acceptSql = "select count(*) from u_agent_team_operations where json_extract(value,'$.kind')='team/task-changed' and json_extract(value,'$.data.activity.kind')='accept';"
+  const tasksSql = "select count(*) from u_agent_team_operations where json_extract(value,'$.kind')='team/thread-started' and json_extract(value,'$.data.kind')='task';"
   try {
     const rows = (await run('sqlite3', [dbPath, kindsSql])).trim().split('\n').filter(l => l !== '').map(l => { const [k, c] = l.split('|'); return [k, Number(c)] })
     const acceptance = Number((await run('sqlite3', [dbPath, acceptSql])).trim())
-    return { captured: true, kinds: Object.fromEntries(rows), acceptance, total: rows.reduce((sum, [, count]) => sum + count, 0) }
+    const tasks = Number((await run('sqlite3', [dbPath, tasksSql])).trim())
+    return { captured: true, kinds: Object.fromEntries(rows), acceptance, tasks, total: rows.reduce((sum, [, count]) => sum + count, 0) }
   } catch (error) { return { captured: false, reason: String(error).slice(0, 200) } }
 }
 const baselineLedger = await ledger()
@@ -183,6 +186,9 @@ const step = async (page, id, runStep) => {
   }
 }
 const shot = async (page, name) => { await page.screenshot({ path: join(artifacts, name), fullPage: true }); return join(artifacts, name) }
+const bilingualName = (zh, en) => new RegExp(`^(?:${zh}|${en})$`)
+const selectorCounts = {}
+const teamRail = () => page.getByRole('button', { name: bilingualName('团队', 'Team') })
 
 let ok = await step(page, '1-open', async () => {
   await page.goto(`${targetUrl}/?token=${encodeURIComponent(token)}`, { waitUntil: 'load', timeout: 30_000 })
@@ -190,28 +196,32 @@ let ok = await step(page, '1-open', async () => {
   await page.keyboard.press('Escape').catch(() => {}) // the recipe's first-open dialog: Escape closes it, a no-op when absent
   await page.waitForTimeout(400)
   const seen = await survey(page)
+  selectorCounts.sidebarTeam = await teamRail().count()
   await shot(page, '1-open.png')
   if (seen.buttons.length === 0) throw new Error(`page opened but no visible buttons; title='${seen.title}' url='${seen.url}'`)
-  return { url: seen.url, buttons: seen.buttons.slice(0, 20) }
+  return { url: seen.url, buttons: seen.buttons.slice(0, 20), selectorCounts: { sidebarTeam: selectorCounts.sidebarTeam } }
 })
-const teamRail = () => page.getByRole('button', { name: 'Team', exact: true }).first()
 ok = ok && await step(page, '2-enter-team', async () => {
-  if (await teamRail().count() === 0) throw new Error('rail button Team not found; first screen carries no Team entry')
-  await teamRail().click()
+  selectorCounts.sidebarTeam = await teamRail().count()
+  if (selectorCounts.sidebarTeam === 0) throw new Error('sidebar Team/团队 button not found; supported UI labels were not present')
+  await teamRail().first().click()
   await page.waitForSelector('[data-team-workspace-trigger]', { timeout: 20_000 })
+  selectorCounts.teamHomeEntries = await page.locator('[data-team-entry]').count()
+  if (selectorCounts.teamHomeEntries !== 3) throw new Error(`expected 3 Team-home data-team-entry controls, found ${selectorCounts.teamHomeEntries}`)
   const seen = await survey(page)
   await shot(page, '2-team.png')
-  return { buttons: seen.buttons.slice(0, 30), inputs: seen.inputs }
+  return { buttons: seen.buttons.slice(0, 30), inputs: seen.inputs, selectorCounts: { sidebarTeam: selectorCounts.sidebarTeam, teamHomeEntries: selectorCounts.teamHomeEntries } }
 })
 
 if (!probe && ok) {
   ok = ok && await step(page, '3-create-project', async () => {
-    const create = page.getByRole('button', { name: 'New Project', exact: true }).first()
-    if (await create.count() === 0) {
-      const candidates = (await survey(page)).buttons.filter(name => /New|Add|Create|Project/.test(name))
+    const create = page.getByRole('button', { name: bilingualName('新建项目', 'New Project') })
+    selectorCounts.newProject = await create.count()
+    if (selectorCounts.newProject === 0) {
+      const candidates = (await survey(page)).buttons.filter(name => /新建|New|Add|Create|Project/.test(name))
       throw new Error(`no project-create control found; candidates on screen: ${JSON.stringify(candidates)}`)
     }
-    await create.click()
+    await create.first().click()
     const dialog = page.getByRole('dialog').first()
     await dialog.waitFor({ timeout: 10_000 })
     const seenDialog = await survey(page)
@@ -221,15 +231,16 @@ if (!probe && ok) {
     await dialog.getByRole('button', { name: /Create|Add|Save|OK|确定|创建/ }).first().click()
     await page.waitForTimeout(1500)
     await shot(page, '3-project.png')
-    return { dialogInputs: seenDialog.inputs, dialogText: (await dialog.textContent().catch(() => '')).slice(0, 200) }
+    return { dialogInputs: seenDialog.inputs, dialogText: (await dialog.textContent().catch(() => '')).slice(0, 200), selectorCounts: { newProject: selectorCounts.newProject } }
   })
   ok = ok && await step(page, '4-add-member', async () => {
-    const add = page.getByRole('button', { name: 'Add Agent', exact: true }).first()
-    if (await add.count() === 0) {
+    const add = page.getByRole('button', { name: bilingualName('添加 Agent', 'Add Agent') })
+    selectorCounts.addAgent = await add.count()
+    if (selectorCounts.addAgent === 0) {
       const candidates = (await survey(page)).buttons
       throw new Error(`no member-add control found; buttons on screen: ${JSON.stringify(candidates)}`)
     }
-    await add.click()
+    await add.first().click()
     const dialog = page.getByRole('dialog').first()
     await dialog.waitFor({ timeout: 10_000 })
     const seenDialog = await survey(page)
@@ -239,9 +250,9 @@ if (!probe && ok) {
     await dialog.getByRole('button', { name: /Create|Add|Save|OK|确定|添加/ }).first().click()
     await page.waitForTimeout(1500)
     await shot(page, '4-member.png')
-    return { dialogInputs: seenDialog.inputs }
+    return { dialogInputs: seenDialog.inputs, selectorCounts: { addAgent: selectorCounts.addAgent } }
   })
-  ok = ok && await step(page, '5-open-task', async () => {
+  ok = ok && await step(page, '5-open-project', async () => {
     const row = page.getByRole('button', { name: `# ${projectName}`, exact: true }).first()
     if (await row.count() === 0) {
       const candidates = (await survey(page)).buttons
@@ -250,48 +261,66 @@ if (!probe && ok) {
     await row.click()
     await page.waitForSelector('textarea,[contenteditable="true"]', { timeout: 15_000 })
     await page.waitForTimeout(800)
-    await shot(page, '5-task.png')
+    await shot(page, '5-project.png')
     return {}
   })
   ok = ok && await step(page, '6-dispatch', async () => {
     const composer = page.locator('textarea,[contenteditable="true"]').last()
-    if (await composer.count() === 0) throw new Error('no composer found after opening the task')
+    if (await composer.count() === 0) throw new Error('no composer found after opening the project')
     await page.keyboard.press('Escape')
-    const kindToggle = page.getByRole('button', { name: /Discussion\/Task|讨论\/任务/ }).first()
-    if (await kindToggle.count() > 0) {
-      await kindToggle.click()
-      const asTask = page.getByRole('checkbox', { name: /作为任务|as a task|task/i }).first()
-      if (await asTask.count() > 0) await asTask.click()
-      await page.keyboard.press('Escape')
+    const kindToggle = page.getByRole('button', { name: bilingualName('讨论/任务', 'Discussion/Task') })
+    selectorCounts.threadKindToggle = await kindToggle.count()
+    if (selectorCounts.threadKindToggle === 0) {
+      throw new Error(`discussion/task switch not found; buttons on screen: ${JSON.stringify((await survey(page)).buttons)}`)
     }
+    await kindToggle.first().click()
+    if (await kindToggle.first().getAttribute('aria-pressed') !== 'true') throw new Error('discussion/task switch did not stay enabled')
+    const asTask = page.getByRole('checkbox', { name: bilingualName('作为任务', 'As task') })
+    selectorCounts.asTask = await asTask.count()
+    if (selectorCounts.asTask === 0) {
+      throw new Error(`As task checkbox not found after opening discussion/task switch; buttons on screen: ${JSON.stringify((await survey(page)).buttons)}`)
+    }
+    await asTask.first().check()
+    if (!await asTask.first().isChecked()) throw new Error('As task checkbox did not stay checked')
     await composer.fill(`@${memberHandle} 请回复「收到」确认任务已建立`)
     await page.keyboard.press('Enter')
     await page.waitForTimeout(1200)
     await shot(page, '6-dispatch.png')
-    return {}
+    return { selectorCounts: { threadKindToggle: selectorCounts.threadKindToggle, asTask: selectorCounts.asTask } }
   })
   ok = ok && await step(page, '7-receipt', async () => {
-    const threadCard = page.getByRole('button', { name: /Open Task #\d+/ }).first()
-    const hasTaskCard = await threadCard.count() > 0
+    const threadCard = page.getByRole('button', { name: /^(?:Open Task #\d+|打开 Task #\d+)/ })
+    selectorCounts.taskCard = await threadCard.count()
+    const main = page.getByRole('button', { name: bilingualName('主对话', 'Main stream') })
+    selectorCounts.mainStream = await main.count()
+    const hasTaskCard = selectorCounts.taskCard > 0
     if (hasTaskCard) {
-      await threadCard.click()
+      await threadCard.first().click()
       await page.waitForTimeout(1500)
     } else {
-      const main = page.getByRole('button', { name: 'Main stream', exact: true }).first()
-      if (await main.count() > 0) await main.click()
+      if (selectorCounts.mainStream === 0) throw new Error('main-stream button not found; supported UI labels were not present')
+      await main.first().click()
     }
     const body = () => page.locator('main,[role="main"]').first().textContent().catch(() => '')
     const occurrences = async () => ((await body()).match(/收到/g) ?? []).length
     const before = await occurrences()
-    const deadline = Date.now() + 120_000
+    const startedAt = Date.now()
+    const deadline = startedAt + 180_000
+    let nextProgressAt = 15_000
     let reply = false
     while (Date.now() < deadline) {
-      if ((await occurrences()) > before) { reply = true; break }
+      const current = await occurrences()
+      const elapsed = Date.now() - startedAt
+      if (current > before) { reply = true; break }
+      if (elapsed >= nextProgressAt) {
+        await logLine(JSON.stringify({ step: '7-receipt-wait', elapsedSeconds: Math.floor(elapsed / 1000), receiptCount: current, at: new Date().toISOString() }))
+        nextProgressAt += 15_000
+      }
       await page.waitForTimeout(3000)
     }
     await shot(page, '7-receipt.png')
-    if (!reply) throw new Error(`no member receipt within 120s (dispatch text itself holds ${before}; console errors: ${JSON.stringify(consoleErrors.slice(-5))})`)
-    return { openedTaskCard: hasTaskCard, dispatchSelfCount: before, consoleErrorCount: consoleErrors.length }
+    if (!reply) throw new Error(`no member receipt within 180s (dispatch text itself holds ${before}; console errors: ${JSON.stringify(consoleErrors.slice(-5))})`)
+    return { openedTaskCard: hasTaskCard, dispatchSelfCount: before, consoleErrorCount: consoleErrors.length, selectorCounts: { taskCard: selectorCounts.taskCard, mainStream: selectorCounts.mainStream } }
   })
 }
 
@@ -310,11 +339,21 @@ const readViaLedger = {
   ...(replyKinds.length > 0 ? { '7-receipt': replyKinds.map(kind => `${kind} +${kindDelta[kind]}`).join(', ') } : {}),
 }
 const otherKindsGrew = Object.keys(kindDelta).filter(kind => grew(kind) && !namedKinds.has(kind))
-const pageOnlySteps = ['1-open', '2-enter-team', '5-open-task']
+const pageOnlySteps = ['1-open', '2-enter-team', '5-open-project']
+const fiveCategories = { project: finalLedger.kinds?.['team/project-created'] ?? 0, thread: finalLedger.kinds?.['team/thread-started'] ?? 0, task: finalLedger.kinds?.['team/task-changed'] ?? 0, claim: finalLedger.kinds?.['team/claim-created'] ?? 0, acceptance: finalLedger.acceptance ?? 0 }
+const ledgerAssertion = {
+  required: !probe && !attach,
+  threadStartedDelta: kindDelta['team/thread-started'] ?? 0,
+  tasks: (finalLedger.tasks ?? 0) - (baselineLedger.tasks ?? 0),
+}
+if (ledgerAssertion.required && (ledgerAssertion.threadStartedDelta < 1 || ledgerAssertion.tasks < 1)) {
+  ok = false
+  await logLine(JSON.stringify({ step: 'ledger-assertion', ok: false, expected: 'team/thread-started delta >= 1 and task thread-started delta >= 1', ...ledgerAssertion, at: new Date().toISOString() }))
+}
 await logLine(JSON.stringify({
   run: 'run', probe, ok, mode: attach ? 'attach' : 'spawn', ...(attach ? {} : { port }), stepResults,
   consoleErrorCount: consoleErrors.length, ledgerCaptured: finalLedger.captured === true,
-  fiveCategories: { project: finalLedger.kinds?.['team/project-created'] ?? 0, thread: finalLedger.kinds?.['team/thread-started'] ?? 0, task: finalLedger.kinds?.['team/task-changed'] ?? 0, claim: finalLedger.kinds?.['team/claim-created'] ?? 0, acceptance: finalLedger.acceptance ?? 0 },
+  fiveCategories, ledgerAssertion, selectorCounts,
   readViaLedger, pageOnlySteps, otherKindsGrew, artifacts, head, at: new Date().toISOString(),
 }))
 await browser.close()
