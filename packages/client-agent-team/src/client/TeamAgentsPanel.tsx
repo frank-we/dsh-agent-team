@@ -537,6 +537,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         open={profileDialogOpen}
         onClose={() => { setProfileDialogOpen(false) }}
         service={memberProfiles}
+        loadModels={loadModels}
         onCreated={async (created, revision) => {
           await memberProfiles.loadProfiles()
           await memberProfiles.loadRevisions(created.profileId)
