@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * The Profile form's model cells read the Host-scoped catalog the member editor already opens: a provider menu and a
- * model menu, with 「不指定（沿用默认）」 as an explicit row. Nothing here can name a provider or model the catalog does
- * not list — with an empty catalog there is no way to pin one, which is the red condition the card names.
+ * The Profile form's model cells read the Host-scoped catalog the member editor already opens: one model menu with
+ * 「不指定（沿用默认）」 as an explicit row, and one reasoning-effort menu beside it. Nothing here can name a model the
+ * catalog does not list, and a name two providers both list carries its provider in front of it.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { useState } from 'react'
@@ -24,7 +24,11 @@ type Groups = readonly {
   name: string
   models: readonly { id: string; name: string; reasoning?: { efforts: readonly Effort[] } }[]
 }[]
-const catalog: Groups = [{ id: 'provider-a', name: '供应商 A', models: [{ id: 'model-a', name: '模型 A' }] }]
+/** Two providers list the same model name, so the row label alone cannot say which one a click picks. */
+const catalog: Groups = [
+  { id: 'provider-a', name: '供应商 A', models: [{ id: 'model-a', name: '模型 A' }, { id: 'model-dup', name: '同名模型' }] },
+  { id: 'provider-b', name: '供应商 B', models: [{ id: 'model-dup', name: '同名模型' }] },
+]
 /** The same provider, with one model whose adapter exposes two efforts. */
 const effortCatalog: Groups = [{
   id: 'provider-a',
@@ -48,27 +52,41 @@ const draftModel = (view: ReturnType<typeof mount>): unknown =>
   JSON.parse(view.container.querySelector('[data-model]')!.getAttribute('data-model')!)
 
 describe('the Profile form picks its model from the Host catalog', () => {
-  it('offers the explicit default first and the catalog rows behind it', async () => {
+  it('offers one model menu, with the explicit default first and every provider behind it', async () => {
     const view = mount()
-    const provider = view.getByLabelText(zh.profileAuthoringModelProvider, { exact: true })
-    expect(provider.textContent).toContain(zh.profileModelFollowDefault)
-    provider.click()
-    await waitFor(() => { expect(view.getByRole('menuitem', { name: '供应商 A' })).toBeTruthy() })
-    view.getByRole('menuitem', { name: '供应商 A' }).click()
-    await waitFor(() => { expect(draftModel(view)).toStrictEqual({ kind: 'pinned', provider: 'provider-a', model: '' }) })
-    view.getByLabelText(zh.profileAuthoringModelName, { exact: true }).click()
+    const model = view.getByLabelText(zh.memberModel, { exact: true })
+    expect(model.textContent).toContain(zh.profileModelFollowDefault)
+    model.click()
     await waitFor(() => { expect(view.getByRole('menuitem', { name: '模型 A' })).toBeTruthy() })
+    // One box means one choice: the provider row the form used to ask for first is gone.
+    expect(view.queryByLabelText(zh.profileAuthoringModelProvider, { exact: true })).toBeNull()
+    expect(view.queryByText(zh.profileAuthoringModelName)).toBeNull()
     view.getByRole('menuitem', { name: '模型 A' }).click()
     await waitFor(() => { expect(draftModel(view)).toStrictEqual({ kind: 'pinned', provider: 'provider-a', model: 'model-a' }) })
   })
 
+  it('names a model two providers both list, and writes the provider that row belongs to', async () => {
+    const view = mount()
+    view.getByLabelText(zh.memberModel, { exact: true }).click()
+    await waitFor(() => { expect(view.getByRole('menuitem', { name: '供应商 B / 同名模型' })).toBeTruthy() })
+    // Both rows are on the list and each says where it comes from; a bare 「同名模型」 would name neither.
+    expect(view.getByRole('menuitem', { name: '供应商 A / 同名模型' })).toBeTruthy()
+    expect(view.queryByRole('menuitem', { name: '同名模型' })).toBeNull()
+    view.getByRole('menuitem', { name: '供应商 B / 同名模型' }).click()
+    await waitFor(() => { expect(draftModel(view)).toStrictEqual({ kind: 'pinned', provider: 'provider-b', model: 'model-dup' }) })
+  })
+
+  it('keeps a stored model readable when the catalog no longer lists it', async () => {
+    const view = mount(catalog, { kind: 'pinned', provider: 'provider-gone', model: 'model-gone' })
+    await waitFor(() => { expect(view.getByLabelText(zh.memberModel, { exact: true }).textContent).toContain('provider-gone / model-gone') })
+  })
+
   it('cannot pin a model when the catalog is empty', async () => {
     const view = mount([])
-    view.getByLabelText(zh.profileAuthoringModelProvider, { exact: true }).click()
+    await waitFor(() => { expect(view.getByText(zh.profileModelProviderNone)).toBeTruthy() })
+    view.getByLabelText(zh.memberModel, { exact: true }).click()
     await waitFor(() => { expect(view.getAllByRole('menuitem')).toHaveLength(1) })
     expect(view.getByRole('menuitem', { name: zh.profileModelFollowDefault })).toBeTruthy()
-    // No provider row exists, so a pinned model cannot be reached at all; the draft keeps the inherit default.
-    expect(view.queryByLabelText(zh.profileAuthoringModelName, { exact: true })).toBeNull()
     view.getByRole('menuitem', { name: zh.profileModelFollowDefault }).click()
     await waitFor(() => { expect(draftModel(view)).toStrictEqual({ kind: 'inherit-host-default' }) })
   })
@@ -108,7 +126,7 @@ describe('the Profile form picks its model from the Host catalog', () => {
   it('offers no effort cell for a model whose adapter exposes none', async () => {
     const view = mount(catalog, { kind: 'pinned', provider: 'provider-a', model: 'model-a' })
     // Prove the catalog answered first: an absent cell before the answer would pass this test for the wrong reason.
-    await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringModelName, { exact: true }).textContent).toBe('模型 A') })
+    await waitFor(() => { expect(view.getByLabelText(zh.memberModel, { exact: true }).textContent).toBe('模型 A') })
     expect(view.queryByLabelText(zh.reasoningEffort, { exact: true })).toBeNull()
   })
 })
