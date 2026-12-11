@@ -331,26 +331,33 @@ if (!probe && ok) {
       if (selectorCounts.mainStream === 0) throw new Error('main-stream button not found; supported UI labels were not present')
       await main.first().click()
     }
-    const body = () => page.locator('main,[role="main"]').first().textContent().catch(() => '')
-    const occurrences = async () => ((await body()).match(/收到/g) ?? []).length
-    const before = await occurrences()
+    const pageBody = () => page.locator('main,[role="main"]').first().textContent().catch(() => '')
+    const pageReceiptCount = async () => ((await pageBody()).match(/收到/g) ?? []).length
+    const threadRepliedDelta = async () => {
+      const currentLedger = await ledger()
+      if (!currentLedger.captured) throw new Error(`ledger unavailable while waiting for receipt: ${currentLedger.reason ?? 'unknown reason'}`)
+      return (currentLedger.kinds?.['team/thread-replied'] ?? 0) - (baselineLedger.kinds?.['team/thread-replied'] ?? 0)
+    }
+    const dispatchPageReceiptCount = await pageReceiptCount()
+    let replyDelta = await threadRepliedDelta()
     const startedAt = Date.now()
     const deadline = startedAt + 180_000
     let nextProgressAt = 15_000
-    let reply = false
-    while (Date.now() < deadline) {
-      const current = await occurrences()
+    let reply = replyDelta > 0
+    while (!reply && Date.now() < deadline) {
+      replyDelta = await threadRepliedDelta()
+      const pageCount = await pageReceiptCount()
       const elapsed = Date.now() - startedAt
-      if (current > before) { reply = true; break }
+      if (replyDelta > 0) { reply = true; break }
       if (elapsed >= nextProgressAt) {
-        await logLine(JSON.stringify({ step: '7-receipt-wait', elapsedSeconds: Math.floor(elapsed / 1000), receiptCount: current, at: new Date().toISOString() }))
+        await logLine(JSON.stringify({ step: '7-receipt-wait', elapsedSeconds: Math.floor(elapsed / 1000), threadRepliedDelta: replyDelta, pageReceiptCount: pageCount, at: new Date().toISOString() }))
         nextProgressAt += 15_000
       }
       await page.waitForTimeout(3000)
     }
     await shot(page, '7-receipt.png')
-    if (!reply) throw new Error(`no member receipt within 180s (dispatch text itself holds ${before}; console errors: ${JSON.stringify(consoleErrors.slice(-5))})`)
-    return { openedTaskCard: hasTaskCard, dispatchSelfCount: before, consoleErrorCount: consoleErrors.length, selectorCounts: { taskCard: selectorCounts.taskCard, mainStream: selectorCounts.mainStream } }
+    if (!reply) throw new Error(`no team/thread-replied within 180s (ledger delta=${replyDelta}; page receipt count=${await pageReceiptCount()}, dispatch count=${dispatchPageReceiptCount}; console errors: ${JSON.stringify(consoleErrors.slice(-5))})`)
+    return { openedTaskCard: hasTaskCard, dispatchPageReceiptCount, threadRepliedDelta: replyDelta, consoleErrorCount: consoleErrors.length, selectorCounts: { taskCard: selectorCounts.taskCard, mainStream: selectorCounts.mainStream } }
   })
 }
 
