@@ -52,28 +52,33 @@
                       </div>
                     </div>
                     <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>工具</b><span class="card-sub">建好后再选；这里能看出现在挂了哪些</span></div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>工具</b><span class="badge-state same">照现有</span><span class="q" tabindex="0" style="width:15px;height:15px;border-radius:50%;border:1px solid var(--line-strong);color:var(--ink-3);font-size:10px;display:inline-grid;place-items:center;cursor:help;position:relative" data-hint="工具沿用现在的多选与授予流程：这里只示意「已挂／未挂」，实际勾选在「工具」里做。">?</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">文件读写</div><div class="s">在 Team 组内可用</div></span><span class="chip ok">已挂</span></div>
                       <div class="row" style="margin:0"><span class="grow"><div class="t">Shell</div><div class="s">未授予</div></span><span class="chip">未挂</span></div>
+                    </div>
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>管理授权</b><span class="badge-state same">照现有</span><span class="q" tabindex="0" style="width:15px;height:15px;border-radius:50%;border:1px solid var(--line-strong);color:var(--ink-3);font-size:10px;display:inline-grid;place-items:center;cursor:help;position:relative" data-hint="管理授权＝允许这个成员改哪些成员的模型与工具；与「归档／暂停」不同，它不改任何配置，只给权限。">?</span></div>
+                      <div class="card-sub">还没有授予：这个成员不能改别人的模型与工具。</div>
+                      <div style="margin-top:8px"><span class="btn small">授予…</span></div>
                     </div>
                   </div>
 
                   <div class="eright">
                     <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>目标版本</b><span class="chip warn">历史个人配置</span></div>
-                      <div class="note">目标版本：历史个人配置（自动生成，没有版本号）。</div>
-                      <div class="note">来源：这个成员原来的个人配置；不是你保存过的正式版本。</div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b>现在用的版本</b><span class="chip warn">历史个人配置</span></div>
+                      <div class="note">这个成员跑的是历史个人配置（自动生成，没有版本号）。</div>
+                      <div class="note">来源：它原来的个人配置；不是你保存过的正式版本。</div>
                     </div>
 
                     <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>个人配置</b><span class="card-sub">只读：这个成员自己那份 Profile 版本的来历</span></div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>换成别的版本</b><span class="card-sub">点哪一行就把那一版设为目标</span></div>
+                      <div class="note">还没有正式版本：先在「设置 → 团队 → Profile」建一版，再回来选。</div>
+                    </div>
+
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>这个成员自己的个人版本</b><span class="card-sub">只读；它不是「现在跑哪一版」</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v1</div><div class="s">来源：历史个人配置（不是正式版本）</div></span></div>
                       <div class="card-sub">这一版的人设＝左栏那段文字，改它请回左栏——这里不提供第二个输入框。</div>
-                    </div>
-
-                    <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>版本历史</b><span class="card-sub">「设为目标版本」只改目标，等它应用才生效</span></div>
-                      <div class="note">还没有正式版本：先在「设置 → 团队 → Profile」建一版，再回来选。</div>
                     </div>
                   </div>
                 </div>
@@ -113,30 +118,34 @@
                       </div>
                     </div>
                     <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>工具</b><span class="card-sub">选完即生效；右侧的「应用记录」会告诉你哪些真生效了</span></div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>工具</b><span class="badge-state same">照现有</span><span class="q" tabindex="0" style="width:15px;height:15px;border-radius:50%;border:1px solid var(--line-strong);color:var(--ink-3);font-size:10px;display:inline-grid;place-items:center;cursor:help;position:relative" data-hint="工具沿用现在的多选与授予流程：选完即生效；右侧「应用记录」告诉你哪些真生效了。这里只示意已挂／未挂。">?</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">文件读写</div><div class="s">在 Team 组内可用</div></span><span class="chip ok">已挂</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">Shell</div><div class="s">已授予，需逐次确认</div></span><span class="chip ok">已挂</span></div>
                       <div class="row" style="margin:0"><span class="grow"><div class="t">网页抓取</div><div class="s">未授予</div></span><span class="chip">未挂</span></div>
+                    </div>
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>管理授权</b><span class="badge-state same">照现有</span><span class="q" tabindex="0" style="width:15px;height:15px;border-radius:50%;border:1px solid var(--line-strong);color:var(--ink-3);font-size:10px;display:inline-grid;place-items:center;cursor:help;position:relative" data-hint="管理授权＝允许这个成员改哪些成员的模型与工具；与「归档／暂停」不同，它不改任何配置，只给权限。">?</span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">可以改 qa、re 的模型与推理强度</div><div class="s">由你授予 · 12-10</div></span><span class="link">撤销</span></div>
+                      <div style="margin-top:6px"><span class="btn small">授予…</span></div>
                     </div>
                   </div>
 
                   <div class="eright">
                     <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>目标版本</b><span class="chip ok">版本 v4</span></div>
-                      <div class="card-sub">本工作区实际在用：版本 v4 · 已生效</div>
-                      <div style="margin-top:8px"><span class="btn small">设为目标版本</span><span class="card-sub">选版本在下面「版本历史」里</span></div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b>现在用的版本</b><span class="chip ok">版本 v4</span></div>
+                      <div class="card-sub">本工作区实际在用：版本 v4 · 已生效。这一块只报现状，没有动作——换版本在下面那块做。</div>
                     </div>
 
                     <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>个人配置</b><span class="card-sub">只读：这个成员自己那份 Profile 版本</span></div>
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>换成别的版本</b><span class="card-sub">点哪一行就把那一版设为目标；目标只决定「应该跑哪版」，要等它应用才生效</span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">v4 · 孩子英语</div><div class="s">昨天 · 由你保存 · 已在用</div></span><span class="chip ok">当前目标</span></div>
+                      <div class="row" style="margin:0"><span class="grow"><div class="t">v2 · 默认配置</div><div class="s">12-08 · 由你保存</div></span><span class="btn small">设为目标版本</span></div>
+                    </div>
+
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>这个成员自己的个人版本</b><span class="card-sub">只读；它不是「现在跑哪一版」</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v4</div><div class="s">来源：你保存的正式版本；本地差异：没有</div></span></div>
-                      <div class="card-sub">这一版的人设就是左栏那段文字。这里不再放输入框——同一个字段两个入口，用户永远得猜「改哪个才算数」。</div>
-                    </div>
-
-                    <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>版本历史</b><span class="card-sub">「设为目标版本」只改目标，等它应用才生效</span></div>
-                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">v4 · 孩子英语</div><div class="s">昨天 · 由你保存</div></span><span class="btn small">设为目标版本</span></div>
-                      <div class="row" style="margin:0"><span class="grow"><div class="t">v2 · 默认配置</div><div class="s">12-08</div></span><span class="chip ok">已在用</span></div>
+                      <div class="card-sub">上面「现在用的版本」说的是这个成员在跑哪一版；这里说的是<b>它自己那份配置</b>从哪来、有没有本地改动。人设只在左栏改，这里不放输入框。</div>
                     </div>
                   </div>
                 </div>
