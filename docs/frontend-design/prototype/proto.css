@@ -324,3 +324,12 @@ body:has(#v-d:checked) .view[data-view="d"] { display: block; }
 .tree .ico { width: 14px; flex: none; text-align: center; color: var(--ink-3); font-size: 11.5px; }
 .tree .meta { margin-left: auto; color: var(--ink-3); font-size: 11.5px; }
 .tree .children { padding-left: 16px; border-left: 1px solid var(--line); margin-left: 10px; }
+
+/* 05 设置→Profile：左列表 + 右表单（Human 16:01 要求）；说明收进问号，hover/focus 展开 */
+.two-pane { display: flex; gap: 18px; align-items: flex-start; padding: 0 0 8px; }
+.pane-left { width: 240px; flex: none; }
+.pane-right { flex: 1; min-width: 0; max-width: 560px; }
+.field-q { display: flex; align-items: center; gap: 6px; }
+.field-q .q { width: 15px; height: 15px; border-radius: 50%; border: 1px solid var(--line-strong); color: var(--ink-3); font-size: 10px; display: inline-grid; place-items: center; cursor: help; position: relative; }
+.field-q .q:hover::after, .field-q .q:focus::after { content: attr(data-hint); position: absolute; left: 20px; top: -6px; width: 260px; padding: 7px 9px; background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow); font-size: 11.5px; line-height: 1.5; color: var(--ink-2); z-index: 3; }
+.pane-right .card + .card { margin-top: 12px; }

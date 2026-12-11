@@ -95,35 +95,49 @@
             <div class="settings-body">
               <div class="tabs2"><label class="t" for="st-empty" style="cursor:pointer">主设置</label><label class="t on" for="st-data" style="cursor:pointer">Profile</label></div>
 
-              <div class="side-group-head" style="padding-left:0">Profile 列表</div>
-              <div class="row"><span class="grow"><div class="t">孩子英语</div></span><span class="s">v4</span><span class="btn small">编辑</span></div>
-              <div class="row"><span class="grow"><div class="t">默认配置</div></span><span class="s">v2</span><span class="btn small">编辑</span></div>
-              <div style="margin-top:10px"><span class="btn primary">新建 Profile</span></div>
+              <div class="two-pane">
+                <div class="pane-left">
+                  <div class="side-group-head" style="padding-left:0">Profile 列表</div>
+                  <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">孩子英语</div><div class="s">4 个版本</div></span><span class="chip">v4</span></div>
+                  <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">默认配置</div><div class="s">2 个版本</div></span><span class="chip">v2</span></div>
+                  <div style="margin:8px 0 14px"><span class="btn primary">新建 Profile</span></div>
+                  <div class="side-group-head" style="padding-left:0">成员</div>
+                  <div class="card-sub" style="margin:0 0 6px">选一个成员，看它的目标版本与本工作区实际在用的版本。</div>
+                  <div class="row" style="margin:0 0 6px"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">目标 v4</div></span><span class="chip ok">选中</span></div>
+                  <div class="row" style="margin:0"><span class="avatar">qa</span><span class="grow"><div class="t">qa</div><div class="s">目标 v2</div></span></div>
+                </div>
 
-              <div class="card" style="margin-top:14px">
-                <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><b>编辑版本</b><span class="card-sub">保存会生成新版本，不覆盖旧版。</span></div>
-                <div class="field"><span class="lab">名称</span><div class="input">孩子英语</div></div>
-                <div class="field" style="margin-top:10px"><span class="lab">人设</span><div class="input area">例如：回答用短句，先给结论再给理由</div>
-                  <div class="card-sub">人设＝写给模型的身份说明文字，随这一版 Profile 保存；今天它还装不到成员上，要立刻改成员的说话方式，用成员编辑里的「个人人设」。</div></div>
-                <div class="field" style="margin-top:10px"><span class="lab">预设（Preset）</span><div class="input">team-member</div>
-                  <div class="card-sub">预设＝这个成员用哪一套 Agent 装配。这一格今天离线填写；当前安装的预设见 设置 → Agent 预设。</div></div>
-                <div class="field" style="margin-top:10px"><span class="lab">模型提供方（留空则沿用默认）</span>
-                  <div class="input select"><span>不指定（沿用默认）</span><span>▾</span></div>
-                  <div class="card-sub">这一版 Profile 自己声明的模型来源；选「不指定（沿用默认）」＝跟随 Host 默认，不由这一版固定。</div></div>
-                <div class="card-sub" style="margin-top:6px">选了具体提供方后，下面会多出「模型名称」一栏；模型名同样从列表里选，不手填。</div>
-                <div style="display:flex;gap:10px;margin-top:14px"><span class="btn primary">保存为新版本</span><span class="btn">取消编辑</span></div>
-                <div class="note ok" style="margin-top:12px">已保存，尚未在本工作区生效</div>
+                <div class="pane-right">
+                  <div class="card">
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><b>编辑版本</b><span class="card-sub">保存会生成新版本，不覆盖旧版</span></div>
+                    <div class="field"><span class="lab">名称</span><div class="input">孩子英语</div></div>
+                    <div class="field" style="margin-top:10px">
+                      <div class="field-q"><span class="lab">人设</span><span class="q" tabindex="0" data-hint="写给模型的身份说明文字，随这一版 Profile 保存；今天还装不到成员上（采用后应用记录会显示未被接管）。要改成员真正在用的身份说明，用成员编辑里的「人设」。">?</span></div>
+                      <div class="input area">例如：回答用短句，先给结论再给理由</div>
+                    </div>
+                    <div class="field" style="margin-top:10px">
+                      <div class="field-q"><span class="lab">预设</span><span class="q" tabindex="0" data-hint="这个成员用哪一套 Agent 装配（挂哪些工具、走哪些指令）。这一格今天离线填写；当前安装的预设见 设置 → Agent 预设。">?</span></div>
+                      <div class="input">team-member</div>
+                    </div>
+                    <div class="field" style="margin-top:10px">
+                      <div class="field-q"><span class="lab">模型</span><span class="q" tabindex="0" data-hint="这一版 Profile 自己声明的模型；「不指定（沿用默认）」＝跟随 Host 默认。与「编辑成员」用同一个选择器：一个框里同时选提供方与模型。">?</span></div>
+                      <div class="input select"><span>DeepSeek-V4.1-Flash</span><span>▾</span></div>
+                    </div>
+                    <div class="field" style="margin-top:10px">
+                      <div class="field-q"><span class="lab">推理强度</span><span class="q" tabindex="0" data-hint="跟随模型目录里这一模型的推理档位；不选＝沿用模型自己的默认。">?</span></div>
+                      <div class="input select"><span>High</span><span>▾</span></div>
+                    </div>
+                    <div style="display:flex;gap:10px;margin-top:16px"><span class="btn primary">保存为新版本</span><span class="btn">取消编辑</span></div>
+                  </div>
+
+                  <div class="card">
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>版本历史</b><span class="card-sub">「设为目标版本」只改目标，等它应用才生效</span></div>
+                    <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">v4 · 孩子英语</div><div class="s">昨天 · 由你保存</div></span><span class="btn small">设为目标版本</span></div>
+                    <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">v3 · 初版</div><div class="s">12-09 · 由你保存</div></span><span class="btn small">设为目标版本</span></div>
+                    <div class="row" style="margin:0"><span class="grow"><div class="t">v2 · 默认配置</div><div class="s">12-08</div></span><span class="chip ok">已设为目标</span></div>
+                  </div>
+                </div>
               </div>
-
-              <div class="side-group-head" style="padding-left:0;margin-top:16px">版本历史</div>
-              <div class="row"><span class="grow"><div class="t">v4</div></span><span class="s">孩子英语</span><span class="btn small">设为目标版本</span></div>
-              <div class="row"><span class="grow"><div class="t">v3</div></span><span class="s">初版</span><span class="btn small">设为目标版本</span></div>
-
-              <div class="side-group-head" style="padding-left:0;margin-top:16px">成员</div>
-              <div class="card-sub" style="margin-bottom:6px">选一个成员，看它当前的目标版本与各工作区实际在用的版本；在这里「设为目标版本」就是给这个成员。</div>
-              <div class="card-sub" style="margin-bottom:10px">当前工作区：openMind</div>
-              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div></span><span class="btn small">选中</span></div>
-              <div class="row"><span class="avatar">qa</span><span class="grow"><div class="t">qa</div></span><span class="btn small">选中</span></div>
             </div>
           </div>
         </div>
