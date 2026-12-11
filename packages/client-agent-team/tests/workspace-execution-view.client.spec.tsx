@@ -99,7 +99,7 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
     const alert = await b.view.findByRole('alert')
-    expect(alert.textContent).toContain('重启已执行，成员仍不可用')
+    expect(alert.textContent).toContain('已重试，成员仍不可用')
     await b.runtime.dispose()
   })
 

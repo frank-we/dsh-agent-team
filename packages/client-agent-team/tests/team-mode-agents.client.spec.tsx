@@ -1102,6 +1102,58 @@ describe('Team create dialog route pre-check', () => {
     expect(within(dialog).getByRole('button', { name: '创建 Agent' }).hasAttribute('disabled')).toBe(false)
     await b.runtime.dispose()
   })
+
+  it('names the address of a stopped execution, retries it through the Host, and never reports the attempt as a recovery', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const detail = 'the cancelled turn\'s request had already reached the adapter and its outcome cannot be proven'
+    b.members.mockImplementation(async () => ({ ok: true, value: [
+      b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail, occurredAt: '2026-12-11T07:30:00.000Z' }),
+    ] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('paused')
+
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    expect(block).toBeTruthy()
+    // The entry names one execution, not one Member: the address pair is member × workspace, and the workspace half
+    // is on screen rather than left to the panel around it.
+    expect(block.getAttribute('data-recovery-member')).toBe('member:paused')
+    expect(block.getAttribute('data-recovery-workspace')).toBe('w1')
+    const address = block.querySelector('[data-recovery-address]')!.textContent ?? ''
+    expect(address).toContain('paused')
+    const [addressMember, addressWorkspace] = address.split(' · ')
+    expect(addressMember).toContain('paused')
+    expect(addressWorkspace?.length ?? 0).toBeGreaterThan(0)
+    // The read-only half quotes the Host: class label, its own words, and when it saw them.
+    const progress = block.querySelector('[data-recovery-progress]')!.textContent ?? ''
+    expect(progress).toContain(detail)
+    expect(progress).toContain('2026-12-11T07:30:00.000Z')
+    expect(progress).toContain(zh.riskClassRouteAdmissionPaused)
+    // Two named actions and no third; the unimplemented one says so instead of disappearing.
+    const discard = within(block).getByRole('button', { name: zh.executionDiscard }) as HTMLButtonElement
+    expect(discard.disabled).toBe(true)
+    expect(block.textContent).toContain(zh.executionDiscardUnimplemented)
+    const buttons = within(block).getAllByRole('button')
+    expect(buttons).toHaveLength(2)
+    expect(buttons.filter(button => !(button as HTMLButtonElement).disabled)).toHaveLength(1)
+
+    // The failure path first: a refused attempt names itself, and the entry stays where it was.
+    b.recoverMember.mockResolvedValueOnce({ ok: false, error: { message: 'carrier closed' } } as never)
+    fireEvent.click(within(block).getByRole('button', { name: zh.executionRetry }))
+    await waitFor(() => {
+      expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:paused' }))
+    })
+    await waitFor(() => { expect(b.view.container.textContent).toContain(zh.restartFailed.replace('{message}', 'carrier closed')) })
+    expect(b.view.container.querySelector('[data-execution-recovery]')).toBeTruthy()
+    // Then the ok answer: it confirms the request only, so the address is still in the recoverable state afterwards —
+    // the block cannot be painted away by the return value.
+    const readsBefore = b.members.mock.calls.length
+    b.recoverMember.mockResolvedValueOnce({ ok: true, value: { status: b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail, occurredAt: '2026-12-11T07:30:00.000Z' }) } } as never)
+    fireEvent.click(within(b.view.container.querySelector('[data-execution-recovery]')!).getByRole('button', { name: zh.executionRetry }))
+    await waitFor(() => { expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore) })
+    expect(b.view.container.querySelector('[data-execution-recovery]')).toBeTruthy()
+    await b.runtime.dispose()
+  })
 })
 
 describe('196 the persona cell and the creation notice', () => {

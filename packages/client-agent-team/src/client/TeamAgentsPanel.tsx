@@ -1,5 +1,5 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   AgentTeamAddMemberFromProfileRequest,
   AgentTeamAddMemberRequest,
@@ -20,6 +20,7 @@ import { moveSidebarItem, useSidebarOrder } from './sidebar-order.ts'
 import { useSidebarSectionOpen, setSidebarSectionOpen } from './sidebar-sections.ts'
 import { mintRequestId } from './requests.ts'
 import { diagnosticText, restartOffered } from './TeamPresenceDot.tsx'
+import { formatRiskClass } from './team-formatters.ts'
 import { TeamRowMenu } from './TeamRowMenu.tsx'
 import { TeamSidebarSection } from './TeamSidebarSection.tsx'
 import { AgentEditorDialog, ModelPickerField, sameModel, warmModelCatalog } from './TeamMemberEditor.tsx'
@@ -774,6 +775,12 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     ...(locationNote === undefined ? [] : [locationNote]),
     ...(sessionId === undefined ? [t('agentNotStartedHere')] : []),
   ]
+  const recoveryNoteId = useId()
+  const recoveryState = view.presence === 'error' || (view.availability === 'unavailable' && restartOffered(view))
+  const recoveryWorkspace = workspaceNameOf?.(String(workspaceId)) ?? t('profileWorkspaceNameUnknown')
+  const stoppedAt = view.diagnostic === undefined
+    ? t('executionProgressUnavailable')
+    : `${formatRiskClass({ diagnostic: view.diagnostic }, t).label} · ${view.diagnostic.detail}${view.diagnostic.occurredAt === undefined ? '' : ` · ${view.diagnostic.occurredAt}`}`
   return (
     <>
       <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || editing || undefined} {...(sessionId === undefined ? { 'data-not-started': '' } : {})}>
@@ -817,6 +824,21 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           />
         </span>
       </div>
+      {recoveryState && <div
+        className={css.executionRecovery}
+        data-execution-recovery
+        data-recovery-member={status.member.memberId}
+        data-recovery-workspace={String(workspaceId)}
+      >
+        <p className={css.executionRecoveryHeading}>{t('executionRecoveryTitle')}</p>
+        <p className={css.executionRecoveryAddress} data-recovery-address>{t('executionAddress', { member: status.member.handle, workspace: recoveryWorkspace })}</p>
+        <p className={css.executionRecoveryProgress} data-recovery-progress>{`${t('executionProgress')}：${stoppedAt}`}</p>
+        <div className={css.executionRecoveryActions}>
+          <Button variant="outline" size="sm" onClick={() => { void recover('restart') }}>{t('executionRetry')}</Button>
+          <Button variant="outline" size="sm" disabled aria-describedby={recoveryNoteId}>{t('executionDiscard')}</Button>
+          <span id={recoveryNoteId} className={css.executionRecoveryNote}>{t('executionDiscardUnimplemented')}</span>
+        </div>
+      </div>}
       {!archiving && rowAlert !== undefined && <div className={css.rowAlert} role="alert">{rowAlert}</div>}
       {archiving && (
         <Modal
