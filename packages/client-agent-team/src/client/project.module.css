@@ -159,6 +159,33 @@
 
 .boardCard[data-resolved] { opacity: 0.62; }
 
+.boardCardStack { display: flex; flex-direction: column; }
+
+.boardCardMention {
+  color: var(--dsw-alias-label-caption);
+  display: block;
+  font-size: 11px;
+  line-height: 17px;
+  margin-bottom: 6px;
+}
+
+.boardCardActions { display: flex; gap: 6px; margin: -1px 0 10px; }
+
+.boardCardAction {
+  appearance: none;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 2px 8px;
+}
+
+.boardCardAction:hover { background: var(--dsw-alias-interactive-bg-hover); }
+
 .boardCardNum {
   align-items: center;
   color: var(--dsw-alias-label-caption);

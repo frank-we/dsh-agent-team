@@ -20,6 +20,7 @@ import type {
   AgentTeamMainStreamReadRequest,
   AgentTeamMainStreamHistoryRequest,
   AgentTeamThreadHistoryRequest,
+  AgentTeamThreadHistory,
   AgentTeamThreadObservationsRequest,
   AgentTeamThreadReadRequest,
   AgentTeamCreateProjectRequest,
@@ -150,7 +151,7 @@ function registerTeamPanel(
     key: TEAM_PANEL_ID,
     priority: -100,
     locale: NS,
-    inject: () => teamSeatInject(ctx, navigation, reads, sharedRemotes, 'main'),
+    inject: () => teamSeatInject(ctx, navigation, queries, reads, sharedRemotes, 'main'),
   }, TeamConversation as never))
 }
 
@@ -211,6 +212,14 @@ function inboxQuery(request: AgentTeamInboxRequest): TeamQueryIdentity<RemoteRes
   return {
     key: teamQueryKey<RemoteResult<AgentTeamInbox>>(`inbox:${request.workspaceId}:${request.limit ?? 'all'}`),
     rule: { kinds: ['scopeLess', 'workspace', 'project', 'thread'], workspaceId: request.workspaceId },
+  }
+}
+
+function threadHistoryQuery(request: AgentTeamThreadHistoryRequest): TeamQueryIdentity<RemoteResult<AgentTeamThreadHistory>> {
+  const subject = request.threadRef ?? request.taskRef ?? ''
+  return {
+    key: teamQueryKey<RemoteResult<AgentTeamThreadHistory>>(`threadHistory:${request.workspaceId}:${subject}:${request.beforeSequence ?? 0}:${request.limit ?? 20}`),
+    rule: { kinds: ['thread'], workspaceId: request.workspaceId },
   }
 }
 
@@ -295,6 +304,7 @@ function teamSharedRemotes(
 function teamSeatInject(
   ctx: ClientContext,
   navigation: TeamNavigation,
+  queries: TeamQueries,
   reads: TeamReadStream,
   sharedRemotes: Record<string, unknown>,
   name: 'sidebar.workspaces' | 'main',
@@ -314,7 +324,7 @@ function teamSeatInject(
         if (result.ok) reads.bump()
         return result
       },
-      loadThreadHistory: (request: AgentTeamThreadHistoryRequest) => ctx.remote.agentTeam.threadHistory(request),
+      loadThreadHistory: (request: AgentTeamThreadHistoryRequest) => queries.read(threadHistoryQuery(request), () => ctx.remote.agentTeam.threadHistory(request)),
       threadObservations: (request: AgentTeamThreadObservationsRequest) => ctx.remote.agentTeam.threadObservations(request),
       postMainMessage: (request: AgentTeamPostMainMessageRequest) => ctx.remote.agentTeam.postMainMessage(request),
       startThread: (request: AgentTeamStartThreadRequest) => ctx.remote.agentTeam.startThread(request),
@@ -373,7 +383,7 @@ function registerModeShadow<T extends object>(
           ...(entryKey === undefined ? {} : { key: entryKey }),
           priority: -100,
           locale: NS,
-          inject: () => teamSeatInject(ctx, navigation, reads, sharedRemotes, name),
+          inject: () => teamSeatInject(ctx, navigation, queries, reads, sharedRemotes, name),
         } as never, component as never)
       } else if (!active && dispose !== undefined) {
         dispose()

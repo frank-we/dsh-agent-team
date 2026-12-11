@@ -39,7 +39,7 @@ describe('Team task board page', () => {
     expect(card.textContent).toContain('实现 API 网关')
     expect(card.textContent).not.toContain('细节在 Thread 里')
     expect(card.textContent).toContain('你负责')
-    expect(card.textContent).toContain('待认领')
+    expect(card.textContent).toContain('还没人接手')
     expect(card.querySelector('time')?.getAttribute('dateTime')).toBe('2026-10-14T09:00:00.000Z')
 
     // A card opens the Task's own Thread level and leaves the global face,
@@ -77,5 +77,76 @@ describe('Team task board page', () => {
     })
     expect(await within(surface).findByRole('alert')).toBeTruthy()
     expect(within(surface).getByText('看板不可用')).toBeTruthy()
+  })
+
+  it('names the last mention on the card and times it by that message', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '这个谁接', occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'] },
+    ] })
+    // The board asks with a wider window; the fixture answers with the one Message that names a Member.
+    const mentionFact = { kind: 'message' as const, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'],
+      message: { messageRef: 'message:1', projectRef: 'project:1', threadRef: 'thread:1', sender: 'member:human', body: '这个谁接', topLevel: true, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z' } }
+    const answerWithMention = b.loadThreadHistory.getMockImplementation()!
+    // The fixture's own history carries no facts, so widen it only for this cell.
+    b.loadThreadHistory.mockImplementation((async (request: { taskRef?: string; threadRef?: string }) => {
+      const result = await answerWithMention(request)
+      return result.ok ? { ok: true as const, value: { ...result.value, facts: [mentionFact] } } : result
+    }) as never)
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    const surface = await waitFor(() => {
+      const element = b.view.container.querySelector('[data-team-task-board]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    const card = await within(surface).findByRole('button', { name: /Task #1/ })
+    const line = await waitFor(() => {
+      const found = card.querySelector('[data-last-mention]')
+      expect(found?.textContent).toContain('最近一次点名')
+      return found as HTMLElement
+    })
+    expect(line.textContent).toContain('@builder')
+    expect(line.querySelector('time')?.getAttribute('dateTime'), 'the time is that message\'s own instant').toBe('2026-10-14T09:00:00.000Z')
+  })
+
+  it('says the last mention is unavailable when the Thread read fails, rather than staying silent', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '这个谁接', occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'] },
+    ] })
+    b.failThreadHistory('读不到（spec）')
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    const surface = await waitFor(() => {
+      const element = b.view.container.querySelector('[data-team-task-board]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    const card = await within(surface).findByRole('button', { name: /Task #1/ })
+    expect(await within(card).findByText('最近一次点名：取不到')).toBeTruthy()
+  })
+
+  it('offers dispatch, nudge and remind per card, and a nudge only fills the composer', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '这个谁接', occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'] },
+    ] })
+    // The board asks with a wider window; the fixture answers with the one Message that names a Member.
+    const mentionFact = { kind: 'message' as const, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'],
+      message: { messageRef: 'message:1', projectRef: 'project:1', threadRef: 'thread:1', sender: 'member:human', body: '这个谁接', topLevel: true, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z' } }
+    const answerWithMention = b.loadThreadHistory.getMockImplementation()!
+    // The fixture's own history carries no facts, so widen it only for this cell.
+    b.loadThreadHistory.mockImplementation((async (request: { taskRef?: string; threadRef?: string }) => {
+      const result = await answerWithMention(request)
+      return result.ok ? { ok: true as const, value: { ...result.value, facts: [mentionFact] } } : result
+    }) as never)
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    const surface = await waitFor(() => {
+      const element = b.view.container.querySelector('[data-team-task-board]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    expect(await within(surface).findByRole('button', { name: '派发' })).toBeTruthy()
+    expect(within(surface).getByRole('button', { name: '提醒' })).toBeTruthy()
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    const composer = await b.view.findByPlaceholderText('回复此 Thread…')
+    expect((composer as HTMLTextAreaElement).value, 'the draft names the last-mentioned member and says nothing was sent')
+      .toBe('@builder 这个任务等你推进：现在到哪一步？卡在哪就直说。')
   })
 })
