@@ -679,7 +679,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
        <dl className={threadCss.taskDetailFacts}>
          <div data-task-detail-status><dt>{t('taskStatusInProgress')}</dt><dd>{formatTaskStatus(task.status, t)}</dd></div>
          <div data-task-detail-accountable><dt>{t('boardAccountable', { name: memberName(task.accountable) })}</dt><dd>{memberName(task.accountable)}</dd></div>
-         <div data-task-detail-executor><dt>{t('boardExecutorRole')}</dt><dd>{activeTaskClaims.length === 0 ? t('boardAwaitingClaim') : claimersLabel(activeTaskClaims.map(claim => ({ name: memberName(claim.owner).replace(/^@/, '') })), t)}</dd></div>
+         <div data-task-detail-executor><dt>{t('boardExecutorRole')}</dt><dd>{activeTaskClaims.length === 0 ? t('claims') : claimersLabel(activeTaskClaims.map(claim => ({ name: memberName(claim.owner).replace(/^@/, '') })), t)}</dd></div>
        </dl>
      </aside>}
    </main>
