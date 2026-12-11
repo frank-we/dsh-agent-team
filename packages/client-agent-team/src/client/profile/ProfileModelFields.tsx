@@ -55,6 +55,14 @@ export function ProfileModelFields({ model, onChange, loadModels, t, disabled }:
   const models = groups?.find(group => group.id === provider)?.models ?? []
   const modelItems: MenuEntry[] = models.map(entry => ({ id: entry.id, label: entry.name }))
   const modelName = models.find(entry => entry.id === (model.kind === 'pinned' ? model.model : ''))?.name
+  // Efforts come from the same catalog row the member editor reads; an effort it does not list is still shown as stored.
+  const efforts = models.find(entry => entry.id === (model.kind === 'pinned' ? model.model : ''))?.reasoning?.efforts ?? []
+  const effortId = model.kind === 'pinned' ? model.reasoningEffort : undefined
+  const effortItems: MenuEntry[] = [
+    { id: '', label: t('effortFollowDefault') },
+    ...efforts.map(effort => ({ id: effort.id, label: effort.name })),
+  ]
+  const effortName = efforts.find(effort => effort.id === effortId)?.name
 
   return <>
     <div className={css.field}>
@@ -80,6 +88,17 @@ export function ProfileModelFields({ model, onChange, loadModels, t, disabled }:
         onSelect={id => { onChange({ kind: 'pinned', provider: model.provider, model: id }) }}
       />
       {models.length === 0 && <small className={css.hint} role="status">{t('profileModelNoModels')}</small>}
+      {(efforts.length > 0 || effortId !== undefined) && <SingleMenuField
+        label={t('reasoningEffort')}
+        items={effortItems}
+        selectedId={effortId ?? ''}
+        valueLabel={effortName ?? effortId ?? t('effortFollowDefault')}
+        disabled={disabled}
+        onSelect={id => {
+          // Clearing writes no value, so the revision carries the model's own default — exactly how an unwritten effort reads.
+          onChange({ kind: 'pinned', provider: model.provider, model: model.model, ...(id === '' ? {} : { reasoningEffort: id }) })
+        }}
+      />}
     </div>}
     {groups === undefined && failure === undefined && <p className={css.notice}>{t('profileModelLoading')}</p>}
     {failure !== undefined && <p className={css.failure} role="alert">

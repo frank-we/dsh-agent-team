@@ -171,8 +171,40 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   const [retryProfileRequest, setRetryProfileRequest] = useState<AgentTeamAddMemberFromProfileRequest>()
   /** What the Host's last accepted creation says: the row exists, its configuration is not applied until it first works. */
   const [createdNotice, setCreatedNotice] = useState<string>()
-  // The Profile rows are the editor's own read facts, consumed here rather than copied into a second store.
   const profileSnapshot = useSyncExternalStore(memberProfiles.subscribe, memberProfiles.getSnapshot)
+  // The templates this address may seed a Member from, and the revisions of the one chosen — both read facts, no copy.
+  const sharedProfiles = profileSnapshot.profiles.kind === 'ready'
+    ? profileSnapshot.profiles.profiles.filter(profile => !profile.profileId.startsWith('profile:member:'))
+    : []
+  const revisionsRead = profileSnapshot.revisions
+  const chosenProfile = sharedProfiles.find(profile => profile.profileId === profileId)
+  const revisionChoices = revisionsRead.kind === 'ready' && revisionsRead.profile.profileId === profileId ? revisionsRead.revisions : []
+  const chosenRevision = revisionChoices.find(revision => revision.revisionId === revisionId)
+  // One template is nothing to choose, so it starts picked; two stay unpicked. Only the deciding name is a dependency.
+  const onlySharedProfileId = sharedProfiles.length === 1 ? sharedProfiles[0]?.profileId : undefined
+  useEffect(() => {
+    if (!formOpen || source !== 'profile' || profileId !== undefined || onlySharedProfileId === undefined) return
+    setProfileId(onlySharedProfileId)
+    void memberProfiles.loadRevisions(onlySharedProfileId)
+  }, [formOpen, memberProfiles, onlySharedProfileId, profileId, source])
+  // The default revision is the Profile's head version, not the highest row: an unread or foreign list picks nothing.
+  const headRevisionId = revisionsRead.kind === 'ready' && revisionsRead.profile.profileId === profileId
+    ? revisionsRead.revisions.find(revision => revision.version === chosenProfile?.headVersion)?.revisionId
+    : undefined
+  useEffect(() => {
+    if (source !== 'profile' || profileId === undefined || revisionId !== undefined || headRevisionId === undefined) return
+    setRevisionId(headRevisionId)
+  }, [headRevisionId, profileId, revisionId, source])
+  // What the revision configures, drawn into the disabled picker: the Host derives these same fields at creation.
+  const profileModel: AgentTeamModelSelection | undefined = chosenRevision === undefined || chosenRevision.config.model.kind !== 'pinned'
+    ? undefined
+    : {
+      provider: chosenRevision.config.model.provider,
+      model: chosenRevision.config.model.model,
+      ...(chosenRevision.config.model.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: chosenRevision.config.model.reasoningEffort as NonNullable<AgentTeamModelSelection['reasoningEffort']> }),
+    }
   useEffect(() => {
     // The manual model route is no input to a Profile creation, so its verdict must not be read, cached or obeyed there.
     if (!formOpen || importing || source === 'profile') { setRouteVerdict(undefined); return }
@@ -319,8 +351,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         return
       }
       if (result.value.kind === 'rejected') {
-        // A business refusal creates nothing, which is why it is said with the roster behind it: the draft stays so the
-        // Human can pick another revision, and no row is drawn from the answer.
+        // A refusal creates nothing: the draft stays so another revision can be picked, and no row is drawn from it.
         await refresh()
         setError(`${refusalText(result.value.reason)}${t('creationNotCreated')}`)
         return
@@ -337,8 +368,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         return
       }
       setRetryProfileRequest(undefined)
-      // What is true now: the Member exists. Whether its configuration took effect is the address's own answer later,
-      // so the page says when it applies instead of claiming it already did.
+      // The Member exists; whether its configuration took effect is the address's own later answer, not this one.
       setCreatedNotice(`${t('creationAccepted', { name: request.handle })} ${t('creationConfigOnFirstWork')}`)
       queueMicrotask(() => { triggerRef.current?.focus() })
     } catch (cause) {
@@ -390,13 +420,6 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   // `members` is empty both before the first successful load and after a failed
   // one, so claiming the roster is empty additionally requires a clear error.
   const showEmptyRoster = !loading && error === undefined && members.length === 0
-  const sharedProfiles = profileSnapshot.profiles.kind === 'ready'
-    ? profileSnapshot.profiles.profiles.filter(profile => !profile.profileId.startsWith('profile:member:'))
-    : []
-  const revisionsRead = profileSnapshot.revisions
-  const chosenProfile = sharedProfiles.find(profile => profile.profileId === profileId)
-  const revisionChoices = revisionsRead.kind === 'ready' && revisionsRead.profile.profileId === profileId ? revisionsRead.revisions : []
-  const chosenRevision = revisionChoices.find(revision => revision.revisionId === revisionId)
   const routeBlocks = source === 'manual' && routeVerdict?.kind === 'unavailable'
   const canCreate = handle.trim().length > 0 && (source === 'manual' || revisionId !== undefined)
 
@@ -427,8 +450,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
               setError(undefined)
               setRetryRequest(undefined)
               setRetryProfileRequest(undefined)
-              // Entering the source is the read's trigger: the list is one Host answer the Human is about to choose
-              // from, so it is re-read on entry rather than cached across dialogs. Nothing here reads during render.
+              // Entering the source re-reads the list: one Host answer the Human is about to choose from, never a cache.
               if (next === 'profile') void memberProfiles.loadProfiles()
             }}
           />
@@ -451,47 +473,51 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
                   <p>{t('profileSharedEmpty')}</p>
                   <Button variant="outline" disabled={creating} onClick={() => { setProfileDialogOpen(true) }}>{t('profileGoCreate')}</Button>
                 </div>
-                : <SingleMenuField
-                  label={t('sharedProfile')}
-                  items={[
-                    { id: '', label: profileSnapshot.profiles.kind === 'ready' ? t('sharedProfilePlaceholder') : t('profileLoading') },
-                    ...sharedProfiles.map(profile => ({ id: profile.profileId, label: profile.name })),
-                  ]}
-                  selectedId={profileId ?? ''}
-                  valueLabel={chosenProfile?.name ?? (profileSnapshot.profiles.kind === 'ready' ? t('sharedProfilePlaceholder') : t('profileLoading'))}
-                  disabled={creating || profileSnapshot.profiles.kind !== 'ready'}
-                  onSelect={id => {
-                    const next = sharedProfiles.find(profile => profile.profileId === id)?.profileId
-                    setProfileId(next)
-                    setRevisionId(undefined)
-                    setRetryProfileRequest(undefined)
-                    // Only the chosen Profile's revisions are read, and only when it is chosen.
-                    if (next !== undefined) void memberProfiles.loadRevisions(next)
-                  }}
-                />}
-            {profileId !== undefined && (revisionsRead.kind === 'failed'
-              ? <div className={createCss.failure} role="alert">
-                <p>{t('profileReadFailed', { detail: revisionsRead.detail })}</p>
-                <Button variant="outline" disabled={creating} onClick={() => { void memberProfiles.loadRevisions(profileId) }}>{t('readAgain')}</Button>
-              </div>
-              : <SingleMenuField
-                label={t('profileRevision')}
-                items={[
-                  { id: '', label: revisionsRead.kind === 'ready' ? t('profileRevisionPlaceholder') : t('profileLoading') },
-                  ...revisionChoices.map(revision => ({ id: revision.revisionId, label: `v${revision.version} ${revision.name}` })),
-                ]}
-                selectedId={revisionId ?? ''}
-                valueLabel={chosenRevision === undefined
-                  ? (revisionsRead.kind === 'ready' ? t('profileRevisionPlaceholder') : t('profileLoading'))
-                  : `v${chosenRevision.version} ${chosenRevision.name}`}
-                disabled={creating || revisionsRead.kind !== 'ready'}
-                onSelect={id => {
-                  setRevisionId(revisionChoices.find(revision => revision.revisionId === id)?.revisionId)
-                  setRetryProfileRequest(undefined)
-                }}
-              />)}
+                : <div className={createCss.profileRow} data-profile-row="">
+                  <SingleMenuField
+                    label={t('sharedProfile')}
+                    items={[
+                      { id: '', label: profileSnapshot.profiles.kind === 'ready' ? t('sharedProfilePlaceholder') : t('profileLoading') },
+                      ...sharedProfiles.map(profile => ({ id: profile.profileId, label: profile.name })),
+                    ]}
+                    selectedId={profileId ?? ''}
+                    valueLabel={chosenProfile?.name ?? (profileSnapshot.profiles.kind === 'ready' ? t('sharedProfilePlaceholder') : t('profileLoading'))}
+                    disabled={creating || profileSnapshot.profiles.kind !== 'ready'}
+                    onSelect={id => {
+                      const next = sharedProfiles.find(profile => profile.profileId === id)?.profileId
+                      setProfileId(next)
+                      setRevisionId(undefined)
+                      setRetryProfileRequest(undefined)
+                      // Only the chosen Profile's revisions are read, and only when it is chosen.
+                      if (next !== undefined) void memberProfiles.loadRevisions(next)
+                    }}
+                  />
+                  {/* One decision, one row: the default is the head, and the menu keeps the older revisions reachable. */}
+                  <div className={createCss.profileVersion}>
+                    <SingleMenuField
+                      label={t('profileRevision')}
+                      items={[
+                        { id: '', label: revisionsRead.kind === 'ready' ? t('profileRevisionPlaceholder') : t('profileLoading') },
+                        ...revisionChoices.map(revision => ({ id: revision.revisionId, label: `v${revision.version} ${revision.name}` })),
+                      ]}
+                      selectedId={revisionId ?? ''}
+                      valueLabel={chosenRevision !== undefined
+                        ? `v${chosenRevision.version}`
+                        : profileId === undefined || revisionsRead.kind === 'ready' ? t('profileRevisionPlaceholder') : t('profileLoading')}
+                      disabled={creating || profileId === undefined || revisionsRead.kind !== 'ready'}
+                      onSelect={id => {
+                        setRevisionId(revisionChoices.find(revision => revision.revisionId === id)?.revisionId)
+                        setRetryProfileRequest(undefined)
+                      }}
+                    />
+                  </div>
+                </div>}
+            {profileId !== undefined && revisionsRead.kind === 'failed' && <div className={createCss.failure} role="alert">
+              <p>{t('profileReadFailed', { detail: revisionsRead.detail })}</p>
+              <Button variant="outline" disabled={creating} onClick={() => { void memberProfiles.loadRevisions(profileId) }}>{t('readAgain')}</Button>
+            </div>}
           </>}
-          <ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating || source === 'profile'} t={t} />
+          <ModelPickerField model={source === 'profile' ? profileModel : model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating || source === 'profile'} t={t} />
           <p className={createCss.notice}>{t('agentToolsAfterCreate')}</p>
           {routeVerdict?.kind === 'unavailable' && source === 'manual' && (
             <p className={createCss.error} role="status">
@@ -662,8 +688,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
         setRowAlert(t(wording.failed, { message: result.error.message }))
         return
       }
-      // The result confirms the request only: whether this address recovered is read from the projection the refresh
-      // installed, never from the result's origin aggregate and never from the row's pre-recovery snapshot.
+      // The result confirms the request only: whether this address recovered comes from the projection the refresh installs.
       const after = refreshedRoster().find(entry => entry.member.memberId === status.member.memberId)
       const afterView = after === undefined ? undefined : memberExecutionView(after, workspaceId)
       // A start refuses in three shapes — a source that never resolved (not-started), a composition that failed

@@ -63,6 +63,27 @@
   white-space: nowrap;
 }
 
+/* One line for one decision: a long Profile name ellipsizes rather than pushing the version slot onto a second line. */
+.profileRow {
+  align-items: end;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.profileRow .field {
+  min-width: 0;
+}
+
+.profileRow > .field {
+  flex: 1 1 auto;
+}
+
+.profileVersion {
+  flex: 0 1 auto;
+  max-width: 45%;
+}
+
 .chevron {
   color: var(--dsw-alias-label-tertiary);
   display: inline-flex;

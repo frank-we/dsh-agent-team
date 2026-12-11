@@ -154,7 +154,7 @@ describe('188 the Add-Agent empty list is a next step', () => {
     fireEvent.click(b.view.getByRole('button', { name: '添加 Agent' }))
     const addDialog = await b.view.findByRole('dialog', { name: '添加 Agent' })
     fireEvent.click(within(addDialog).getByRole('button', { name: '初始配置' }))
-    fireEvent.click(await b.view.findByRole('menuitem', { name: '使用 Profile revision' }))
+    fireEvent.click(await b.view.findByRole('menuitem', { name: '使用 Profile 版本' }))
 
     // P1: the empty list has a next step; the button opens our own form, not a dead end.
     expect(await b.view.findByText(/还没有共享 Profile/u)).toBeTruthy()
@@ -173,7 +173,7 @@ describe('188 the Add-Agent empty list is a next step', () => {
     // Backfill: the new Profile and its first version are what the Add dialog now holds.
     await waitFor(() => { expect(b.view.queryByRole('dialog', { name: zh.profileAuthoringNew })).toBeNull() })
     expect((b.view.getByRole('button', { name: '共享 Profile' }) as HTMLButtonElement).textContent).toContain('孩子英语')
-    expect((b.view.getByRole('button', { name: 'Profile revision' }) as HTMLButtonElement).textContent).toContain('v1 孩子英语')
+    expect((b.view.getByRole('button', { name: '版本' }) as HTMLButtonElement).textContent).toContain('v1')
     await b.runtime.dispose()
   })
 })
