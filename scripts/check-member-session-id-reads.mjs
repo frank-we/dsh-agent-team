@@ -147,14 +147,14 @@ if (expectation !== undefined) {
     if (entry === '') continue
     const equals = entry.lastIndexOf('=')
     const at = equals > 0 ? entry.indexOf('@', equals) : -1
-    const counts = at === -1 ? '' : entry.slice(equals + 1, at)
+    const counts = at === -1 ? entry.slice(equals + 1) : entry.slice(equals + 1, at)
     const slash = counts.indexOf('/')
-    const unreadable = equals <= 0 || at === -1 || slash <= 0
+    const unreadable = equals <= 0 || slash <= 0
     if (unreadable) {
-      console.error(`member.sessionId reads — unreadable --expect entry '${entry}': each entry is <path>=<code>/<comment>@<line>[.<line>...] with 'c' on a comment hit, separated by ','.`)
+      console.error(`member.sessionId reads — unreadable --expect entry '${entry}': each entry is <path>=<code>/<comment>[@<line>[.<line>...]] with 'c' on a comment hit, separated by ','. Omit the '@…' part to assert only the counts and the code/comment split.`)
       process.exit(1)
     }
-    const lines = entry.slice(at + 1).split('.').map(item => item.trim()).filter(item => item !== '')
+    const lines = at === -1 ? [] : entry.slice(at + 1).split('.').map(item => item.trim()).filter(item => item !== '')
     expected.set(entry.slice(0, equals).trim(), {
       code: Number(counts.slice(0, slash)),
       comment: Number(counts.slice(slash + 1)),
@@ -171,7 +171,8 @@ if (expectation !== undefined) {
     }
     const wantLines = sortLines(want.lines)
     const gotLines = sortLines(got.lines)
-    const sameLines = wantLines.length === gotLines.length && wantLines.every((item, index) => item === gotLines[index])
+    const pinsLines = wantLines.length > 0
+    const sameLines = !pinsLines || (wantLines.length === gotLines.length && wantLines.every((item, index) => item === gotLines[index]))
     if (want.code !== got.code || want.comment !== got.comment || !sameLines) {
       problems.push(`${path}: expected ${want.code}/${want.comment}@${wantLines.join(',')}, measured ${got.code}/${got.comment}@${gotLines.join(',')}`)
     }
@@ -180,8 +181,8 @@ if (expectation !== undefined) {
     if (!expected.has(path)) problems.push(`${path}: expected no read, measured ${got.code}/${got.comment}@${sortLines(got.lines).join(',')}`)
   }
   if (problems.length > 0) {
-    console.error(`member.sessionId reads — MISMATCH (per file; counts and the line-number multiset): ${problems.join('; ')}`)
+    console.error(`member.sessionId reads — MISMATCH (per file; counts and, where pinned, the line-number multiset): ${problems.join('; ')}`)
     process.exit(1)
   }
-  console.log(`  expected per file: matched (${expected.size} file(s), ${total} occurrence(s), line numbers compared as a multiset)`)
+  console.log(`  expected per file: matched (${expected.size} file(s), ${total} occurrence(s), line numbers compared as a multiset for entries that pin them)`)
 }

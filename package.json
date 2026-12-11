@@ -34,7 +34,7 @@
     "check:memory-steps": "node scripts/check-memory-operation-steps.mjs",
     "check:versions": "node scripts/check-version-consistency.mjs",
     "check:execution-identity": "node scripts/check-execution-identity.mjs",
-    "check:session-reads": "node scripts/check-member-session-id-reads.mjs --expect packages/agent-team/src/binding/binding-ledger.ts=1/0@56,packages/agent-team/src/binding/execution-history-reads.ts=2/0@57.68,packages/agent-team/src/ledger.ts=13/0@5487.5536.5537.5548.5549.5576.5693.5736.6324.6786.6815.6824.9285,packages/agent-team/src/team-context-management.ts=3/0@92.104.148,packages/client-agent-team/src/client/refs.ts=0/1@286c,packages/client-agent-team/src/client/TeamAgentsPanel.tsx=0/1@103c",
+    "check:session-reads": "node scripts/check-member-session-id-reads.mjs --expect packages/agent-team/src/binding/binding-ledger.ts=1/0@56,packages/agent-team/src/binding/execution-history-reads.ts=2/0@57.68,packages/agent-team/src/ledger.ts=13/0,packages/agent-team/src/team-context-management.ts=3/0@92.104.148,packages/client-agent-team/src/client/refs.ts=0/1@286c,packages/client-agent-team/src/client/TeamAgentsPanel.tsx=0/1@103c",
     "check:comments": "node scripts/check-comments.mjs",
     "check:facades": "node scripts/sync-paths.mjs --check",
     "check:artifact": "node scripts/check-artifact.mjs .",
