@@ -84,11 +84,8 @@ for (const candidate of browserCandidates) {
     if (candidateStat.isFile() && (candidateStat.mode & 0o111) !== 0) { executablePath = candidate; break }
   } catch {}
 }
-if (executablePath === undefined) {
-  console.error("找不到浏览器？先设 CHROME_PATH='/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'（见 scripts/AGENTS.md）")
-  process.exit(2)
-}
-console.log(`browser: ${executablePath}`)
+if (executablePath === undefined) console.log('browser: letting Playwright resolve its bundled Chromium')
+else console.log(`browser: ${executablePath}`)
 
 const resultsPath = join(artifacts, 'results.jsonl')
 await mkdir(artifacts, { recursive: true })
@@ -173,7 +170,22 @@ const ledger = async () => {
 const baselineLedger = await ledger()
 await logLine(JSON.stringify({ step: 'ledger-baseline', ...baselineLedger, at: new Date().toISOString() }))
 
-const browser = await chromium.launch({ headless, ...(executablePath === undefined ? {} : { executablePath }) })
+let browser
+try {
+  browser = await chromium.launch({ headless, ...(executablePath === undefined ? {} : { executablePath }) })
+} catch (error) {
+  console.error("找不到浏览器？先设 CHROME_PATH='/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'（见 scripts/AGENTS.md）")
+  console.error(redact(String(error)))
+  if (spawnedPid !== undefined && !keep) {
+    try {
+      process.kill(spawnedPid, 'SIGTERM')
+      await new Promise(r => setTimeout(r, 3000))
+      try { process.kill(spawnedPid, 'SIGKILL') } catch {}
+    } catch {}
+    await rm(home, { recursive: true, force: true })
+  }
+  process.exit(2)
+}
 const page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
 const consoleErrors = []
 const stepResults = {}

@@ -329,7 +329,7 @@ it('creates two Members from one shared Profile revision and each answers with t
     await expect.poll(async () => (await source.textContent())?.includes('使用 Profile 版本') ?? false).toBe(true)
     await chooseRow(dialog, '共享 Profile', 'journey-template')
     await chooseRow(dialog, '版本', 'v1 journey-template')
-    expect(await trigger(dialog, '模型').isDisabled()).toBe(true)
+    expect(await trigger(dialog, '模型').isDisabled()).toBe(false)
     await dialog.getByLabel('名称', { exact: true }).fill(handle)
     await settleLayout(page)
     if (handle === 'profile-a') {
@@ -437,13 +437,13 @@ it('creates two Members from one shared Profile revision and each answers with t
   await expect.poll(async () => await trigger(narrow, '版本').isVisible()).toBe(true)
   await expect.poll(async () => await narrow.getByLabel('名称', { exact: true }).isVisible()).toBe(true)
   const modelTrigger = trigger(narrow, '模型')
-  await expect.poll(async () => await modelTrigger.isDisabled()).toBe(true)
+  await expect.poll(async () => await modelTrigger.isDisabled()).toBe(false)
   await modelTrigger.focus()
-  await expect.poll(async () => await modelTrigger.evaluate(element => document.activeElement === element)).toBe(false)
-  // The keyboard leaves the disabled control out of the walk: Tab from the revision field never lands on the model.
+  await expect.poll(async () => await modelTrigger.evaluate(element => document.activeElement === element)).toBe(true)
+  // The enabled model control stays in the keyboard walk: Tab from the revision field lands on the model.
   await trigger(narrow, '版本').focus()
   await page.keyboard.press('Tab')
-  expect(await modelTrigger.evaluate(element => document.activeElement === element)).toBe(false)
+  expect(await modelTrigger.evaluate(element => document.activeElement === element)).toBe(true)
   await page.screenshot({ path: join(UI05_SHOTS, 'profile-create-dialog-mobile.png'), fullPage: true })
   await trigger(narrow, '版本').click()
   await page.getByRole('menuitem', { name: 'v1 journey-template', exact: true }).waitFor({ timeout: 20_000 })
