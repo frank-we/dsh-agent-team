@@ -277,7 +277,7 @@ if (!probe && ok) {
     const fields = dialog.locator('input,textarea')
     memberHandle = `e2e-${Date.now().toString(36)}`
     await fields.first().fill(memberHandle)
-    await dialog.getByRole('button', { name: /Create|Add|Save|OK|确定|添加/ }).first().click()
+    await dialog.getByRole('button', { name: /Create|Add|Save|OK|确定|创建|添加/ }).first().click()
     await page.waitForTimeout(1500)
     await shot(page, '4-member.png')
     return { dialogInputs: seenDialog.inputs, selectorCounts: { addAgent: selectorCounts.addAgent } }
@@ -370,7 +370,7 @@ const readViaLedger = {
 }
 const otherKindsGrew = Object.keys(kindDelta).filter(kind => grew(kind) && !namedKinds.has(kind))
 const pageOnlySteps = ['1-open', '2-enter-team', '5-open-project']
-const fiveCategories = { project: finalLedger.kinds?.['team/project-created'] ?? 0, thread: finalLedger.kinds?.['team/thread-started'] ?? 0, task: finalLedger.kinds?.['team/task-changed'] ?? 0, claim: finalLedger.kinds?.['team/claim-created'] ?? 0, acceptance: finalLedger.acceptance ?? 0 }
+const fiveCategories = { project: finalLedger.kinds?.['team/project-created'] ?? 0, thread: finalLedger.kinds?.['team/thread-started'] ?? 0, task: finalLedger.tasks ?? 0, claim: finalLedger.kinds?.['team/claim-created'] ?? 0, acceptance: finalLedger.acceptance ?? 0 }
 const ledgerAssertion = {
   required: !probe && !attach,
   threadStartedDelta: kindDelta['team/thread-started'] ?? 0,
