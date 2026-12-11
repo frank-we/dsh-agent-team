@@ -1,17 +1,145 @@
 {
   "note": "每个块的实现状态。same=照现有实现，不改；new=产品里还没有；change=会推翻现有行为，必须开卡并由 Human 验收；pending=待定（评审时逐页钉）。开发者按这个决定「保留还是按新的做」，不按画面猜。",
-  "legend": { "same": "照现有实现（不改）", "new": "新增（产品没有）", "change": "改现有（推翻现有行为，需 Human 验收）", "pending": "待定" },
+  "legend": {
+    "same": "照现有实现（不改）",
+    "new": "新增（产品没有）",
+    "change": "改现有（推翻现有行为，需 Human 验收）",
+    "pending": "待定"
+  },
   "pages": {
-    "01": { "title": "首屏三入口", "blocks": [ { "area": "三入口与计数", "state": "same" }, { "area": "空态句", "state": "same" } ] },
-    "02": { "title": "项目页", "blocks": [ { "area": "主对话/看板/最新", "state": "same" } ] },
-    "03": { "title": "任务看板", "blocks": [ { "area": "看板列与卡", "state": "same" }, { "area": "卡上「新建任务／派给…（选人）／催」", "state": "new" } ] },
-    "04": { "title": "添加/编辑成员对话框", "blocks": [ { "area": "人设/模型/推理强度", "state": "change" }, { "area": "工具区左移、创建后提示进框", "state": "change" } ] },
-    "05": { "title": "设置 → 团队 → Profile", "blocks": [ { "area": "两 tab、成员目标版本四态回执", "state": "same" }, { "area": "两栏版式、问号说明、模型两框、按钮边框", "state": "change" } ] },
-    "06": { "title": "成员个人配置（编辑成员内）", "blocks": [ { "area": "个人配置块与版本历史", "state": "same" }, { "area": "去重后横幅/版本行", "state": "change" } ] },
-    "09": { "title": "任务详情", "blocks": [ { "area": "composer（深色圆角、回形针、圆形发送）", "state": "same" }, { "area": "「复核」按钮＝引用候选", "state": "new" }, { "area": "右栏任务状态、删除复核意见区", "state": "change" }, { "area": "空态去掉「我自己接手」、补输入区", "state": "change" } ] },
-    "10": { "title": "复核与验收", "blocks": [ { "area": "验收按钮与四态", "state": "same" }, { "area": "复核就绪清单", "state": "pending" } ] },
-    "11": { "title": "成员详情 + 私有记忆", "blocks": [ { "area": "工作区行、容量、紧急撤销", "state": "same" }, { "area": "私有记忆按文件夹文档树读（软链标注不递归）", "state": "change" } ] },
-    "13": { "title": "需要恢复的执行", "blocks": [ { "area": "恢复对象＝执行（成员×工作区）", "state": "change" }, { "area": "重试这次执行／放弃并移除／看它做到哪", "state": "change" } ] },
-    "14": { "title": "成员名册", "blocks": [ { "area": "长期/临时/退休", "state": "pending" } ] }
+    "01": {
+      "title": "首屏三入口",
+      "blocks": [
+        {
+          "area": "三入口与计数",
+          "state": "same"
+        },
+        {
+          "area": "空态句",
+          "state": "same"
+        }
+      ]
+    },
+    "02": {
+      "title": "项目页",
+      "blocks": [
+        {
+          "area": "主对话/看板/最新",
+          "state": "same"
+        }
+      ]
+    },
+    "03": {
+      "title": "任务看板",
+      "blocks": [
+        {
+          "area": "看板列与卡",
+          "state": "same"
+        },
+        {
+          "area": "卡上「新建任务／派给…（选人）／催」",
+          "state": "new"
+        }
+      ]
+    },
+    "04": {
+      "title": "添加/编辑成员对话框",
+      "blocks": [
+        {
+          "area": "人设/模型/推理强度",
+          "state": "change"
+        },
+        {
+          "area": "工具区左移、创建后提示进框",
+          "state": "change"
+        }
+      ]
+    },
+    "05": {
+      "title": "设置 → 团队 → Profile",
+      "blocks": [
+        {
+          "area": "两 tab、成员目标版本四态回执",
+          "state": "same"
+        },
+        {
+          "area": "两栏版式、问号说明、模型两框、按钮边框",
+          "state": "change"
+        }
+      ]
+    },
+    "06": {
+      "title": "成员个人配置（编辑成员内）",
+      "blocks": [
+        {
+          "area": "个人配置块与版本历史",
+          "state": "same"
+        },
+        {
+          "area": "去重后横幅/版本行",
+          "state": "change"
+        }
+      ]
+    },
+    "09": {
+      "title": "任务详情",
+      "blocks": [
+        {
+          "area": "composer（深色圆角、回形针、圆形发送）",
+          "state": "same"
+        },
+        {
+          "area": "「复核」按钮＝引用候选",
+          "state": "new"
+        },
+        {
+          "area": "右栏任务状态、删除复核意见区",
+          "state": "change"
+        },
+        {
+          "area": "空态去掉「我自己接手」、补输入区",
+          "state": "change"
+        },
+        {
+          "area": "复核与验收的位置：复核＝会话消息，验收＝任务页顶部按钮／看板「待验收」列（不再有单独验收队列）",
+          "state": "same"
+        }
+      ]
+    },
+    "11": {
+      "title": "成员详情 + 私有记忆",
+      "blocks": [
+        {
+          "area": "工作区行、容量、紧急撤销",
+          "state": "same"
+        },
+        {
+          "area": "私有记忆按文件夹文档树读（软链标注不递归）",
+          "state": "change"
+        }
+      ]
+    },
+    "13": {
+      "title": "需要恢复的执行",
+      "blocks": [
+        {
+          "area": "恢复对象＝执行（成员×工作区）",
+          "state": "change"
+        },
+        {
+          "area": "重试这次执行／放弃并移除／看它做到哪",
+          "state": "change"
+        }
+      ]
+    },
+    "14": {
+      "title": "成员名册",
+      "blocks": [
+        {
+          "area": "长期/临时/退休",
+          "state": "pending"
+        }
+      ]
+    }
   }
 }
