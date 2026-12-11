@@ -776,7 +776,9 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     ...(sessionId === undefined ? [t('agentNotStartedHere')] : []),
   ]
   const recoveryNoteId = useId()
-  const recoveryState = view.presence === 'error' || (view.availability === 'unavailable' && restartOffered(view))
+  const recoveryState = view.presence === 'error'
+    || view.diagnostic?.class === 'notification-stopped'
+    || (view.availability === 'unavailable' && restartOffered(view))
   const recoveryWorkspace = workspaceNameOf?.(String(workspaceId)) ?? t('profileWorkspaceNameUnknown')
   const stoppedAt = view.diagnostic === undefined
     ? t('executionProgressUnavailable')
@@ -800,9 +802,6 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
             label={t('actionsAgent', { name: status.member.handle })}
             items={[
               { id: 'edit', label: t('editAgent'), icon: <IconEditOutlineRegular /> },
-              ...((view.presence === 'error' || view.diagnostic?.class === 'notification-stopped')
-                ? [{ id: 'resume', label: t('resumeAgent'), icon: <IconPlayOutlineRegular /> }] : []),
-              ...(view.availability === 'unavailable' && restartOffered(view) ? [{ id: 'restart', label: t('restartAgent'), icon: <IconRefreshOutlineRegular /> }] : []),
               // An address that never started here has no Session to reopen and nothing to restart: it gets its own
               // entry and its own word, because "restart" would claim a previous run this row never had. A not-started
               // row that already carries a failure keeps the recovery entry it has — same remote, so one activation
