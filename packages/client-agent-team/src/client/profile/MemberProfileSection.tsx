@@ -20,7 +20,7 @@ import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import { MemberProfileOverview } from './MemberProfileOverview.tsx'
 import type { TeamConversationProps } from '../slots.ts'
 import { submissionOf, versionOfRevision } from './profile-actual-view.ts'
-import { desiredRecoveryOf } from './profile-authoring.ts'
+import { desiredRecoveryOf, isSharedProfile } from './profile-authoring.ts'
 import type { MemberAddress, MemberPersonalRead, ProfileAuthoringService } from './profile-authoring-service.ts'
 import css from './profile.module.css'
 
@@ -68,11 +68,11 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
   const member = snapshot.member
   const revisions = snapshot.revisions
   const personal = snapshot.personal
+  const sharedTemplates = snapshot.profiles.kind === 'ready' ? snapshot.profiles.profiles.filter(profile => isSharedProfile(profile.profileId)) : []
 
   /**
-   * One Member's personal difference, read from the Host's own head: the source revision, the fields the Host
-   * recorded as this Member's difference, and the persona draft. Editing is offered only while every recorded
-   * difference is a persona one, because the existing narrow submission would drop anything else it did not carry.
+   * One Member's personal difference, read from the Host's own head; editing is offered only while every recorded
+   * difference is a persona one, because the narrow submission would drop anything else it did not carry.
    */
   const personalArea = (read: Extract<MemberPersonalRead, { kind: 'ready' }>): ReactElement => {
     const origin = read.revision.origin
@@ -222,13 +222,13 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
     <h3 className={css.groupHeading}>{t('profileMemberRevisionsTitle')}</h3>
     {snapshot.profiles.kind === 'loading' && <p className={css.notice}>{t('profileAuthoringLoading')}</p>}
     {snapshot.profiles.kind === 'failed' && <p className={css.failure}>{t('profileAuthoringReadFailed')}: {snapshot.profiles.detail}</p>}
-    {snapshot.profiles.kind === 'ready' && (snapshot.profiles.profiles.length === 0
+    {snapshot.profiles.kind === 'ready' && (sharedTemplates.length === 0
       ? <div className={css.notice}>
         <p>{t('profileMemberEmptyProfiles')}</p>
         <Button variant="outline" onClick={() => { setCreateOpen(true) }}>{t('profileGoCreate')}</Button>
       </div>
       : <ul className={css.list}>
-        {snapshot.profiles.profiles.map(profile => <li key={profile.profileId} className={css.row}>
+        {sharedTemplates.map(profile => <li key={profile.profileId} className={css.row}>
           <span>{profile.name}</span>
           <span className={css.rowMeta}>{`v${profile.headVersion}`}</span>
           <Button onClick={() => { void expand(profile) }}>{t('profileAuthoringEdit')}</Button>
