@@ -20,7 +20,7 @@ it('shows the Member profile region in the editor at both viewports', async () =
     await page.getByRole('button', { name: '添加 Agent' }).click()
     const create = page.getByRole('dialog', { name: '添加 Agent' })
     await create.getByLabel('名称').fill(handle)
-    await create.getByLabel('说明').fill(`${handle} 的说明`)
+    await create.getByLabel(/^人设/).fill(`${handle} 的说明`)
     await create.getByRole('button', { name: '创建 Agent' }).click()
     await page.getByText(handle, { exact: true }).waitFor({ timeout: 20_000 })
   }

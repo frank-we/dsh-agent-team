@@ -16,7 +16,7 @@ it('edits Project owners from the Project dialog under rules version 2 in real W
   await page.getByRole('button', { name: '添加 Agent' }).click()
   const createAgent = page.getByRole('dialog', { name: '添加 Agent' })
   await createAgent.getByLabel('名称').fill('steward')
-  await createAgent.getByLabel('说明').fill('负责交付')
+  await createAgent.getByLabel(/^人设/).fill('负责交付')
   await createAgent.getByRole('button', { name: '创建 Agent' }).click()
   await page.getByText('steward', { exact: true }).waitFor({ timeout: 20_000 })
 

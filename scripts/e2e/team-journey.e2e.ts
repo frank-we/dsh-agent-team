@@ -174,7 +174,7 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
     await page.getByRole('button', { name: '添加 Agent' }).click()
     const dialog = page.getByRole('dialog', { name: '添加 Agent' })
     await dialog.getByLabel('名称').fill(name)
-    await dialog.getByLabel('说明').fill(description)
+    await dialog.getByLabel(/^人设/).fill(description)
     expect(await dialog.getByRole('button', { name: '初始项目' }).count()).toBe(0)
     if (name === 'builder') {
       // The import entry shares the create dialog; toggling reveals the (empty)

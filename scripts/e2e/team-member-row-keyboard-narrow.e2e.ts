@@ -11,7 +11,7 @@ it('reaches a Member row by real Tab order, with the ring drawn, and keeps the s
   await page.getByRole('button', { name: '添加 Agent' }).click()
   const create = page.getByRole('dialog', { name: '添加 Agent' })
   await create.getByLabel('名称').fill('keyboard-worker')
-  await create.getByLabel('说明').fill('键盘与窄屏下的行')
+  await create.getByLabel(/^人设/).fill('键盘与窄屏下的行')
   await create.getByRole('button', { name: '创建 Agent' }).click()
   await page.getByText('keyboard-worker', { exact: true }).waitFor({ timeout: 20_000 })
   await settleLayout(page)
