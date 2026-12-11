@@ -529,3 +529,15 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     expect(area.queryByRole('button', { name: '编辑个人人设' })).toBeNull()
   })
 })
+
+describe('197 the difference state keeps its own contrast', () => {
+  it('⒞ lists the difference when the member-local revision records one, and never prints the retired sentence', async () => {
+    const view = mount146(new ProfileAuthoringService(remote146([]), () => 'req-146' as AgentTeamRequestId))
+    await openPersonalEditor(view)
+    // The recorded difference is the visible counterpart of the silent state: the list replaces the retired sentence.
+    expect(view.container.textContent ?? '').toContain('PERSONAL_OLD')
+    expect(view.container.textContent ?? '').not.toContain('没有差异')
+    expect(view.container.textContent ?? '').not.toContain('个人版本号')
+    await view.unmount()
+  })
+})
