@@ -370,6 +370,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
       }
       setRetryProfileRequest(undefined)
       // The Member exists; whether its configuration took effect is the address's own later answer, not this one.
+      setSidebarSectionOpen(workspaceId, 'agents', true)
       setCreatedNotice(`${t('creationAccepted', { name: request.handle })} ${t('creationConfigOnFirstWork')}`)
       queueMicrotask(() => { triggerRef.current?.focus() })
     } catch (cause) {
@@ -575,7 +576,6 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
             </SortableRow>
           ))}
         </div>
-        {/* Inside the Members frame, on the warning colour: the row exists, but its configuration has not applied yet. */}
         {!formOpen && createdNotice !== undefined && <p className={css.createdNotice} role="status">{createdNotice}</p>}
       </TeamSidebarSection>
       {!formOpen && error !== undefined && (

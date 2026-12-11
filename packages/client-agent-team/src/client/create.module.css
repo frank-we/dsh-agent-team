@@ -305,7 +305,6 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* Model and effort are one choice, so they share a line; the effort keeps a short slot and the model name ellipsizes. */
 .modelRow {
   align-items: end;
   display: flex;

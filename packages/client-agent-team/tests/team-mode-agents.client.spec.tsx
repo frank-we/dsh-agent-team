@@ -1103,3 +1103,53 @@ describe('Team create dialog route pre-check', () => {
     await b.runtime.dispose()
   })
 })
+
+describe('196 the persona cell and the creation notice', () => {
+  it('⒜ the description cell is the only 人设 field', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('builder')
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
+    const editor = await b.view.findByRole('dialog', { name: '编辑 Agent' }) as HTMLElement
+    expect(within(editor).getByLabelText(/人设（可选）/)).toBeTruthy()
+    expect(within(editor).queryByLabelText(/说明/)).toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('⒟ the creation notice sits inside the Members frame on the warning colour', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    // The notice belongs to a Profile creation: that is the path whose row has a configuration still to apply.
+    const profile = { profileId: 'profile:shared' as never, name: '模板', headRevisionId: 'revision:1' as never, headVersion: 1, createdAt: '2026-12-01T00:00:00.000Z', createdBy: 'human' } as never
+    const revision = {
+      revisionId: 'revision:1' as never, profileId: 'profile:shared' as never, version: 1, name: '模板',
+      config: {
+        persona: '', preset: 'team-member',
+        model: { kind: 'pinned', provider: 'deepseek-official', model: 'deepseek-chat' },
+        skills: { kind: 'unrestricted' }, tools: { kind: 'unrestricted' },
+        permissions: { shell: { kind: 'unset' }, fileWrite: { kind: 'unset' }, network: { kind: 'unset' } },
+        delegation: { kind: 'unset' }, concurrency: { maxParallelAttempts: { kind: 'unset' } },
+        budget: { maxTokensPerAttempt: { kind: 'unset' }, maxAttemptsPerTask: { kind: 'unset' } },
+        memoryPolicy: { autoPublish: { kind: 'unset' }, requireConfirmation: { kind: 'unset' } },
+      },
+      origin: { kind: 'authored' }, createdAt: '2026-12-01T00:00:00.000Z', createdBy: 'human',
+    } as never
+    b.seedAgentProfiles([profile], { kind: 'found', profile, revisions: [revision] } as never)
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('builder')
+    fireEvent.click(b.view.getByRole('button', { name: '添加 Agent' }))
+    fireEvent.click(b.view.getByRole('button', { name: '初始配置' }))
+    fireEvent.click(await b.view.findByRole('menuitem', { name: '使用 Profile 版本' }))
+    await waitFor(() => { expect(b.view.getByRole('button', { name: '版本' }).textContent).toContain('v1') })
+    fireEvent.change(b.view.getByLabelText('名称'), { target: { value: 'notice-one' } })
+    await waitFor(() => { expect((b.view.getByRole('button', { name: '创建 Agent' }) as HTMLButtonElement).disabled).toBe(false) })
+    fireEvent.click(b.view.getByRole('button', { name: '创建 Agent' }))
+    await waitFor(() => expect(b.addMemberFromProfile).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    const notice = await b.view.findByText(/已创建 notice-one/)
+    const section = notice.closest('section')
+    expect(section).not.toBeNull()
+    expect(section!.querySelectorAll('[data-agent-row]').length).toBeGreaterThan(0)
+    expect(notice.className).toContain('createdNotice')
+    await b.runtime.dispose()
+  })
+})
