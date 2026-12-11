@@ -96,10 +96,11 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
       value: { status: { ...b.status('member:builder', 'w1', 'builder', 'available'), availability: 'active' as const } },
     } as never)
     await b.view.findByText('builder')
-    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
+    // The block is the only door to the remote now: the row menu carries no recovery entry.
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    fireEvent.click(block.querySelectorAll('button')[0]!)
     const alert = await b.view.findByRole('alert')
-    expect(alert.textContent).toContain('重启已执行，成员仍不可用')
+    expect(alert.textContent).toContain('已重试，成员仍不可用')
     await b.runtime.dispose()
   })
 
@@ -124,8 +125,9 @@ describe('the Member row speaks for the Workspace it is drawn in', () => {
       return { ok: true, value: { status: b.status('member:builder', 'w1', 'builder', 'available') } } as never
     })
     await b.view.findByText('builder')
-    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
+    // The block is the only door to the remote now: the row menu carries no recovery entry.
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    fireEvent.click(block.querySelectorAll('button')[0]!)
     await waitFor(() => { expect(b.view.getByRole('button', { name: '打开 builder 的会话' }).hasAttribute('disabled')).toBe(false) })
     expect(b.view.queryByRole('alert'), 'a recovered address owes no alert').toBeNull()
     await b.runtime.dispose()
