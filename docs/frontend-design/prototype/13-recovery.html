@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>13 恢复队列 — 原型 v2.0</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<div class="page-head">
+  <div class="crumbs"><a href="index.html">原型总览</a> / 13 恢复队列</div>
+  <h1>13 恢复队列（重启后要人处理的执行）</h1>
+  <p>进程消失或重启后，终态不明的执行不会显示成成功：它们进这里，写清「停在哪、证据到哪、下一步做什么」。桌面 1440 × 880。</p>
+</div>
+
+<div class="states-head">
+  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态（没有要恢复的）</label>
+  <input type="radio" name="st" id="st-data"><label for="st-data">有待恢复</label>
+  <input type="radio" name="st" id="st-fail"><label for="st-fail">恢复失败</label>
+</div>
+
+<div class="states">
+
+  <section class="state" data-state="empty">
+    <p class="state-caption"><b>空态那句话：</b>「没有要恢复的执行：重启后能自动接上的都接上了。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">收件箱 · 恢复（空）</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab on">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <main class="main">
+            <div class="main-head"><h1>收件箱 · 待你处理</h1><span class="sub">恢复与失败</span></div>
+            <div class="main-body">
+              <div class="empty">
+                <div class="big">没有要恢复的执行</div>
+                <div>重启后能自动接上的都接上了。</div>
+                <div class="act"><span class="btn primary">去任务看板</span></div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="state" data-state="data">
+    <p class="state-caption"><b>有待恢复那句话：</b>「这条执行在重启时终态不明：它会停在原地等你说怎么办——重试、放弃，或先看它做到哪。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">待恢复（两条）</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab on">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <main class="main">
+            <div class="main-head"><h1>收件箱 · 待你处理</h1><span class="sub">恢复与失败</span></div>
+            <div class="main-body">
+              <div class="card" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>需要恢复</b><span class="card-sub">终态不明，不是失败也不是成功</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">Task #12 · 尝试 2 · ft</div><div class="s">停在「已提交调用、结果未返回」 · 最后记录 18:52 · 证据到候选 #1</div></span><span class="chip warn">需要恢复</span><span class="link">打开</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">成员 dd · 会话</div><div class="s">停在「回合提交后进程退出」 · 最后记录 17:40</div></span><span class="chip warn">需要恢复</span><span class="link">打开</span></div>
+              </div>
+              <div class="card">
+                <div style="font-weight:600;margin-bottom:6px">可选的下一步</div>
+                <div class="card-sub">停在原地时，系统不会替你猜结果：重试会开新尝试；放弃会记成「已放弃」并保留证据。</div>
+                <div style="margin-top:10px"><span class="btn small">重试</span><span class="btn small">放弃</span><span class="btn small">先看它做到哪</span></div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="state" data-state="fail">
+    <p class="state-caption"><b>恢复失败那句话：</b>「这条恢复没做成：原因已记下，执行仍停在『需要恢复』；可以再试，或先看证据再决定。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">恢复失败</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab on">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <main class="main">
+            <div class="main-head"><h1>收件箱 · 待你处理</h1><span class="sub">恢复与失败</span></div>
+            <div class="main-body">
+              <div class="note danger">恢复没做成：该工作区的会话没能重新启动（指令文件读不到）。执行仍停在「需要恢复」，证据没丢。</div>
+              <div style="margin-top:10px"><span class="btn small">再试一次</span><span class="btn small">先看证据</span></div>
+              <div class="card" style="margin-top:12px"><div class="row" style="margin:0"><span class="grow"><div class="t">Task #12 · 尝试 2 · ft</div><div class="s">需要恢复 · 最后记录 18:52</div></span><span class="chip warn">需要恢复</span></div></div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+</div>
+</body>
+</html>

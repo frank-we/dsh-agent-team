@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01 团队首屏 — 原型 v2.1</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<div class="page-head">
+  <div class="crumbs"><a href="index.html">原型总览</a> / 01 团队首屏</div>
+  <h1>01 团队首屏（Team 主页入口区）</h1>
+  <p>点左侧「团队」后打开的那块主区。三张入口卡＝新建团队项目／我的任务／验收队列；点「我的任务」「验收队列」在原地展开列表，不跳编辑页。已随 186 落到界面（v2.1 按实况校正）。</p>
+</div>
+
+<div class="states-head">
+  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态</label>
+  <input type="radio" name="st" id="st-data"><label for="st-data">有数据</label>
+  <input type="radio" name="st" id="st-fail"><label for="st-fail">失败／不可用</label>
+  <span class="states-legend">箭头可点，纯 CSS 切状态 · 无脚本</span>
+</div>
+
+<div class="states">
+
+  <!-- ───────────── 空态 ───────────── -->
+  <section class="state" data-state="empty">
+    <p class="state-caption"><b>空态那句话：</b>「这个工作区还没有团队。先点『新建团队项目』建一个，建完会出现在左边『项目』里。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail" aria-label="全局面板">
+              <div class="ico" title="插件">插</div>
+              <div class="ico" title="自动化任务">自</div>
+              <div class="ico" title="上下文洞察">洞</div>
+              <div class="ico on" title="团队">团</div>
+              <div class="spacer"></div>
+            </nav>
+            <aside class="side">
+              <div class="side-head">
+                <span class="ws-switch">工作区：openMind ▾</span>
+              </div>
+              <div class="side-tabs">
+                <div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div>
+              </div>
+              <div class="side-body">
+                <div class="side-group">
+                  <div class="side-group-head"><span>项目</span><span class="grow"></span><span class="link">新建项目</span></div>
+                  <div class="side-empty">还没有项目</div>
+                </div>
+                <div class="side-group">
+                  <div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
+                  <div class="side-empty">还没有 Agent</div>
+                </div>
+              </div>
+            </aside>
+            <main class="main">
+              <div class="main-head">
+                <h1>团队</h1>
+                <span class="sub">当前工作区：openMind</span>
+              </div>
+              <div class="main-body">
+                <div class="entries">
+                  <div class="entry">
+                    <div class="name">新建团队项目</div>
+                    <div class="hint">建一个项目，把成员和目标放进去</div>
+                    <div class="count">0 <small>个项目</small></div>
+                  </div>
+                  <div class="entry">
+                    <div class="name">我的任务</div>
+                    <div class="hint">你负责或正在做的任务</div>
+                    <div class="count">0 <small>项</small></div>
+                  </div>
+                  <div class="entry">
+                    <div class="name">验收队列</div>
+                    <div class="hint">等你验收的任务</div>
+                    <div class="count">0 <small>项</small></div>
+                  </div>
+                </div>
+                <div class="empty">
+                  <div class="big">这个工作区还没有团队</div>
+                  <div>先点「新建团队项目」建一个，建完会出现在左边「项目」里。</div>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">390 × 844（单列，顶部一条，不是缩小的桌面）</p>
+        <div class="frame mobile">
+          <div class="app">
+            <div class="mobilebar">
+              <span class="mtitle">团队</span>
+              <span class="mtab on">对话</span><span class="mtab">收件箱</span><span class="mtab">任务看板</span><span class="mtab">项目</span><span class="mtab">Agents</span>
+            </div>
+            <main class="main">
+              <div class="main-head"><h1>团队</h1><span class="sub">openMind</span></div>
+              <div class="main-body">
+                <div class="entries">
+                  <div class="entry"><div class="name">新建团队项目</div><div class="hint">建一个项目，把成员和目标放进去</div><div class="count">0 <small>个项目</small></div></div>
+                  <div class="entry"><div class="name">我的任务</div><div class="hint">你负责或正在做的任务</div><div class="count">0 <small>项</small></div></div>
+                  <div class="entry"><div class="name">验收队列</div><div class="hint">等你验收的任务</div><div class="count">0 <small>项</small></div></div>
+                </div>
+                <div class="empty">
+                  <div class="big">这个工作区还没有团队</div>
+                  <div>先点「新建团队项目」建一个，建完会出现在「项目」里。</div>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────── 有数据 ───────────── -->
+  <section class="state" data-state="data">
+    <p class="state-caption"><b>有数据那句话：</b>「3 项任务等你处理，1 项等你验收；最近的项目在下面，点任意一张继续。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail" aria-label="全局面板">
+              <div class="ico" title="插件">插</div>
+              <div class="ico" title="自动化任务">自</div>
+              <div class="ico" title="上下文洞察">洞</div>
+              <div class="ico on" title="团队">团</div>
+              <div class="spacer"></div>
+            </nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+              <div class="side-body">
+                <div class="side-group">
+                  <div class="side-group-head"><span>项目</span><span class="grow"></span><span class="link">新建项目</span></div>
+                  <div class="row"><span class="grow"><div class="t">孩子英语</div><div class="s">3 项任务</div></span></div>
+                  <div class="row"><span class="grow"><div class="t">入口引导</div><div class="s">1 项任务</div></span></div>
+                </div>
+                <div class="side-group">
+                  <div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
+                  <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">在线</div></span></div>
+                  <div class="row"><span class="avatar">qa</span><span class="grow"><div class="t">qa</div><div class="s">忙碌</div></span></div>
+                </div>
+              </div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>团队</h1><span class="sub">当前工作区：openMind</span></div>
+              <div class="main-body">
+                <div class="entries">
+                  <div class="entry"><div class="name">新建团队项目</div><div class="hint">建一个项目，把成员和目标放进去</div><div class="count">2 <small>个项目</small></div></div>
+                  <div class="entry"><div class="name">我的任务</div><div class="hint">你负责或正在做的任务</div><div class="count">3 <small>项</small></div></div>
+                  <div class="entry"><div class="name">验收队列</div><div class="hint">等你验收的任务</div><div class="count">1 <small>项</small></div></div>
+                </div>
+                <div class="note" style="margin-top:14px">3 项任务等你处理，1 项等你验收；最近的项目在下面，点任意一张继续。</div>
+                <div class="side-group-head" style="padding-left:0;margin-top:16px">最近的项目</div>
+                <div class="row"><span class="grow"><div class="t">孩子英语</div><div class="s">3 项任务</div></span><span class="link">打开</span></div>
+                <div class="row"><span class="grow"><div class="t">入口引导</div><div class="s">1 项任务</div></span><span class="link">打开</span></div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">同一页 · 点「我的任务」→ 在原位展开列表（不跳走）</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail" aria-label="全局面板"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+              <div class="side-body">
+                <div class="side-group"><div class="side-group-head"><span>项目</span><span class="grow"></span><span class="link">新建项目</span></div>
+                  <div class="row"><span class="grow"><div class="t">孩子英语</div><div class="s">3 项任务</div></span></div>
+                  <div class="row"><span class="grow"><div class="t">入口引导</div><div class="s">1 项任务</div></span></div>
+                </div>
+              </div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>团队</h1><span class="sub">当前工作区：openMind</span></div>
+              <div class="main-body">
+                <div class="entries">
+                  <div class="entry"><div class="name">新建团队项目</div><div class="hint">建一个项目，把成员和目标放进去</div><div class="count">2 <small>个项目</small></div></div>
+                  <div class="entry" style="outline:2px solid var(--accent,#3b6ef5)"><div class="name">我的任务</div><div class="hint">你负责或正在做的任务</div><div class="count">3 <small>项</small></div></div>
+                  <div class="entry"><div class="name">验收队列</div><div class="hint">等你验收的任务</div><div class="count">1 <small>项</small></div></div>
+                </div>
+                <div class="side-group-head" style="padding-left:0;margin-top:16px">我的任务<span class="grow"></span>3</div>
+                <div class="row"><span class="grow"><div class="t">Task #12 · 做一个幼儿英语启蒙演示页</div><div class="s">孩子英语 · 待处理</div></span><span class="link">打开</span></div>
+                <div class="row"><span class="grow"><div class="t">Task #13 · 把首屏三个入口做出来</div><div class="s">孩子英语 · 进行中</div></span><span class="link">打开</span></div>
+                <div class="row"><span class="grow"><div class="t">Task #9 · 首屏三入口 + 空态话术</div><div class="s">入口引导 · 待验收</div></span><span class="link">打开</span></div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────── 失败／不可用 ───────────── -->
+  <section class="state" data-state="fail">
+    <p class="state-caption"><b>失败那句话：</b>「工作区数据暂时读不到（Host 未就绪）。不影响你新建项目；点『重新读取』再试。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail" aria-label="全局面板">
+              <div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div>
+            </nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+              <div class="side-body">
+                <div class="side-group"><div class="side-group-head"><span>项目</span><span class="grow"></span><span class="link">新建项目</span></div><div class="side-empty">还没有项目</div></div>
+                <div class="side-group"><div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div><div class="side-empty">还没有 Agent</div></div>
+              </div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>团队</h1><span class="sub">当前工作区：openMind</span></div>
+              <div class="main-body">
+                <div class="entries">
+                  <div class="entry"><div class="name">新建团队项目</div><div class="hint">建一个项目，把成员和目标放进去</div><div class="count">—</div></div>
+                  <div class="entry"><div class="name">我的任务</div><div class="hint">你负责或正在做的任务</div><div class="count">—</div></div>
+                  <div class="entry"><div class="name">验收队列</div><div class="hint">等你验收的任务</div><div class="count">—</div></div>
+                </div>
+                <div class="note danger" style="margin-top:14px">工作区数据暂时读不到（Host 未就绪）。不影响你新建项目；点「重新读取」再试。</div>
+                <div style="margin-top:12px"><span class="btn">重新读取</span></div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">390 × 844</p>
+        <div class="frame mobile">
+          <div class="app">
+            <div class="mobilebar"><span class="mtitle">团队</span><span class="mtab on">对话</span><span class="mtab">收件箱</span><span class="mtab">任务看板</span><span class="mtab">项目</span><span class="mtab">Agents</span></div>
+            <main class="main">
+              <div class="main-head"><h1>团队</h1><span class="sub">openMind</span></div>
+              <div class="main-body">
+                <div class="entries">
+                  <div class="entry"><div class="name">新建团队项目</div><div class="hint">建一个项目</div><div class="count">—</div></div>
+                  <div class="entry"><div class="name">我的任务</div><div class="hint">你负责或正在做的任务</div><div class="count">—</div></div>
+                  <div class="entry"><div class="name">验收队列</div><div class="hint">等你验收的任务</div><div class="count">—</div></div>
+                </div>
+                <div class="note danger" style="margin-top:14px">工作区数据暂时读不到（Host 未就绪）。点「重新读取」再试。</div>
+                <div style="margin-top:12px"><span class="btn">重新读取</span></div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+</body>
+</html>

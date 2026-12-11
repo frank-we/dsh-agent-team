@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02 项目页 — 原型 v1</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<div class="page-head">
+  <div class="crumbs"><a href="index.html">原型总览</a> / 02 项目页</div>
+  <h1>02 项目页（Team 主页内视图）</h1>
+  <p>点左边任一项目后打开的那块主区：标题＝项目名，三个 tab＝<b>主对话／看板／最新</b>。开新话题的「讨论/任务」在输入框那一行的左端（今天已有），本页面不改它的位置，只改<b>空态那句话</b>。</p>
+</div>
+
+<div class="states-head">
+  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态</label>
+  <input type="radio" name="st" id="st-data"><label for="st-data">有数据</label>
+  <input type="radio" name="st" id="st-fail"><label for="st-fail">失败／不可用</label>
+  <span class="states-legend">空态那句「或用『讨论/任务』开一个新话题」建议原样保留（实机已在用）</span>
+</div>
+
+<div class="states">
+  <section class="state" data-state="empty">
+    <p class="state-caption"><b>空态那句话：</b>「这个项目还没有内容：在下面写一句话，或点输入框左边的『讨论/任务』开一个新话题（勾『作为任务』就会出现在看板）。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+              <div class="side-body">
+                <div class="side-group"><div class="side-group-head"><span>项目</span><span class="grow"></span><span class="link">新建项目</span></div>
+                  <div class="row"><span class="grow"><div class="t">孩子英语</div><div class="s">进行中</div></span></div>
+                </div>
+                <div class="side-group"><div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
+                  <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">在线</div></span></div>
+                </div>
+              </div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>孩子英语</h1><span class="sub">负责人：你</span></div>
+              <div class="main-tabs"><div class="main-tab on">主对话</div><div class="main-tab">看板</div><div class="main-tab">最新</div></div>
+              <div class="main-body" style="display:flex;flex-direction:column">
+                <div class="empty" style="flex:1">
+                  <div class="big">这个项目还没有内容</div>
+                  <div>在下面写一句话，或点输入框左边的「讨论/任务」开一个新话题（勾「作为任务」就会出现在看板）。</div>
+                </div>
+                <div class="card">
+                  <div class="input area"><span class="ph">写一条消息…</span></div>
+                  <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+                    <span class="btn small">添加附件</span><span class="btn small">讨论/任务</span>
+                    <span class="small" style="font-size:12px;color:var(--ink-3)">↑ 点它 → 勾「作为任务」→ 提示会变成「写下任务内容…」</span>
+                    <span class="grow" style="flex:1"></span>
+                    <span class="btn primary small">发送</span>
+                  </div>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">390 × 844</p>
+        <div class="frame mobile">
+          <div class="app"><div class="mobilebar"><span class="mtitle">孩子英语</span><span class="mtab on">主对话</span><span class="mtab">看板</span><span class="mtab">最新</span></div>
+            <main class="main">
+              <div class="main-body" style="display:flex;flex-direction:column;height:100%">
+                <div class="empty" style="flex:1"><div class="big">这个项目还没有内容</div><div>写一句话，或点「讨论/任务」开一个新话题。</div></div>
+                <div class="card"><div class="input area"><span class="ph">写一条消息…</span></div>
+                  <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><span class="btn small">添加附件</span><span class="btn small">讨论/任务</span><span style="flex:1"></span><span class="btn primary small">发送</span></div>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="state" data-state="data">
+    <p class="state-caption"><b>有数据那句话：</b>「3 个话题在这里；点任意一张进去看谁说了什么，点『看板』看任务状态。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+              <div class="side-body">
+                <div class="side-group"><div class="side-group-head"><span>项目</span><span class="grow"></span><span class="link">新建项目</span></div>
+                  <div class="row"><span class="grow"><div class="t">孩子英语</div><div class="s">进行中</div></span></div>
+                  <div class="row"><span class="grow"><div class="t">入口引导</div><div class="s">待验收</div></span></div>
+                </div>
+              </div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>孩子英语</h1><span class="sub">负责人：你</span></div>
+              <div class="main-tabs"><div class="main-tab on">主对话</div><div class="main-tab">看板</div><div class="main-tab">最新</div></div>
+              <div class="main-body">
+                <div class="row"><span class="grow"><div class="t">Task #12 · 做一个幼儿英语启蒙演示页</div><div class="s">待接手 · 已派给 ft · 2 条回复 · 12 分钟前</div></span><span class="chip accent">任务</span></div>
+                <div class="row"><span class="grow"><div class="t">讨论：演示页用几张大卡？</div><div class="s">3 条回复 · 1 小时前</div></span><span class="chip">讨论</span></div>
+                <div class="row"><span class="grow"><div class="t">Task #9 · 首页三个入口</div><div class="s">已验收 · 负责人 你 · 昨天</div></span><span class="chip ok">已验收</span></div>
+                <div class="note" style="margin-top:8px">每一行都能点开：里面是这条话题的完整时间线，任务行还能看到负责人、接手人和验收按钮。</div>
+                <div class="card" style="margin-top:14px">
+                  <div class="input area"><span class="ph">写一条消息…</span></div>
+                  <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+                    <span class="btn small">添加附件</span><span class="btn small">讨论/任务</span>
+                    <span class="small" style="font-size:12px;color:var(--ink-3)">列表有内容时输入框仍在最下方——你随时可以继续说话，草稿不会因为列表刷新而丢。</span>
+                    <span style="flex:1"></span><span class="btn primary small">发送</span>
+                  </div>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">390 × 844</p>
+        <div class="frame mobile">
+          <div class="app"><div class="mobilebar"><span class="mtitle">孩子英语</span><span class="mtab on">主对话</span><span class="mtab">看板</span><span class="mtab">最新</span></div>
+            <main class="main"><div class="main-body">
+              <div class="row"><span class="grow"><div class="t">Task #12 · 做一个幼儿英语启蒙演示页</div><div class="s">待接手 · 已派给 ft · 12 分钟前</div></span></div>
+              <div class="row"><span class="grow"><div class="t">讨论：演示页用几张大卡？</div><div class="s">3 条回复 · 1 小时前</div></span></div>
+              <div class="row"><span class="grow"><div class="t">Task #9 · 首页三个入口</div><div class="s">已验收 · 昨天</div></span></div>
+            </div></main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="state" data-state="fail">
+    <p class="state-caption"><b>失败那句话：</b>「这个项目的消息暂时读不到（Host 未就绪）。你的草稿还在；点『重新读取』再试。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+              <div class="side-body"><div class="side-group"><div class="side-group-head"><span>项目</span></div><div class="side-empty">读取失败</div></div></div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>孩子英语</h1><span class="sub">当前工作区：openMind</span></div>
+              <div class="main-tabs"><div class="main-tab on">主对话</div><div class="main-tab">看板</div><div class="main-tab">最新</div></div>
+              <div class="main-body">
+                <div class="note danger">这个项目的消息暂时读不到（Host 未就绪）。你的草稿还在；点「重新读取」再试。</div>
+                <div style="margin-top:12px"><span class="btn">重新读取</span></div>
+                <div class="card" style="margin-top:14px">
+                  <div class="input area"><span class="ph">写一条消息…</span></div>
+                  <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+                    <span class="btn small">添加附件</span><span class="btn small">讨论/任务</span>
+                    <span style="flex:1"></span><span class="btn primary small">发送</span>
+                  </div>
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">390 × 844</p>
+        <div class="frame mobile">
+          <div class="app"><div class="mobilebar"><span class="mtitle">孩子英语</span><span class="mtab on">主对话</span><span class="mtab">看板</span><span class="mtab">最新</span></div>
+            <main class="main"><div class="main-body">
+              <div class="note danger">这个项目的消息暂时读不到（Host 未就绪）。点「重新读取」再试。</div>
+              <div style="margin-top:12px"><span class="btn">重新读取</span></div>
+            </div></main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+</body>
+</html>

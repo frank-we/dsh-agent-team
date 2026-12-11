@@ -14,3 +14,4 @@
 | [thread-and-composer.zh.md](thread-and-composer.zh.md) | 时间线滚动、composer 与 mention、Thread/Task 入口行，以及状态胶囊与弹层 |
 | [sidebar-browser.zh.md](sidebar-browser.zh.md) | 侧栏工作区浏览器，以及它承载的 Inbox 界面 |
 | [refresh-copy-accessibility.zh.md](refresh-copy-accessibility.zh.md) | 数据刷新语义、文案与本地化、可访问性基线，以及体系如何演进 |
+| [prototype/](prototype/) | 带日期的 Team 动线与各页 HTML 快照（离线可开、无服务器）；有 git 历史的设计材料，不是行为权威 |

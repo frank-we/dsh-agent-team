@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05 设置 → 团队 — 原型 v2.1</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<div class="page-head">
+  <div class="crumbs"><a href="index.html">原型总览</a> / 05 设置 → 团队</div>
+  <h1>05 设置 → 团队（主设置／Profile 两个 tab）</h1>
+  <p>团队设置页合并两个面：<b>主设置</b>（今天真实的五项）与 <b>Profile</b>（共享模板＋逐成员目标）。一级导航里不再有独立的 Profile 页。已随 190 落到界面（v2.1 按实况校正）。桌面 1440 × 880。</p>
+</div>
+
+<div class="states-head">
+  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态（还没有 Profile）</label>
+  <input type="radio" name="st" id="st-data"><label for="st-data">有数据</label>
+  <input type="radio" name="st" id="st-fail"><label for="st-fail">失败／不可用</label>
+</div>
+
+<div class="states">
+
+  <!-- 空态 -->
+  <section class="state" data-state="empty">
+    <p class="state-caption"><b>空态那句话：</b>「还没有 Profile。点『新建 Profile』写名字、选模型，保存后它就有了第一版。」</p>
+    <div class="frames">
+
+      <div>
+        <p class="frame-label">主设置 tab（今天真实的五项）</p>
+        <div class="frame">
+          <div class="settings">
+            <div class="settings-nav"><div class="h">设置</div><div class="item">通用设置</div><div class="item on">团队</div><div class="item">模型</div><div class="item">内置插件</div><div class="item">Agent 预设</div></div>
+            <div class="settings-body">
+              <div class="tabs2"><label class="t on" for="st-empty" style="cursor:pointer">主设置</label><label class="t" for="st-data" style="cursor:pointer">Profile →</label></div>
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="font-weight:600;margin-bottom:10px">名字</div>
+                <div style="display:flex;gap:10px;align-items:center"><div class="input" style="flex:1">你的显示名</div><span class="btn primary small">保存</span></div>
+                <div class="card-sub">Agents 用这个名字 @ 到你；改名只对之后的消息生效。</div>
+              </div>
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="font-weight:600;margin-bottom:10px">头像</div>
+                <div style="display:flex;gap:10px;align-items:center"><span class="avatar" style="width:36px;height:36px">你</span><span class="btn small">上传头像</span><span class="btn small">移除头像</span></div>
+                <div class="card-sub">只收图片，最大 10MB；移除或文件损坏时回退为默认头像。</div>
+              </div>
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="font-weight:600;margin-bottom:10px">成员上下文压缩阈值</div>
+                <div style="display:flex;gap:10px;align-items:center"><div class="input" style="width:160px">256K</div><span class="link">恢复默认</span></div>
+                <div class="card-sub">超过这个大小就压缩成员上下文；点「恢复默认」回到 256K（留空是无效输入）。</div>
+              </div>
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="font-weight:600;margin-bottom:10px">环境检查</div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">DSH 与 Team 版本、插件与预设</div><div class="s">逐项检查当前实例；异常会写明原因与下一步。</div></span><span class="link">查看</span></div>
+              </div>
+
+              <div style="font-size:11.5px;color:var(--ink-3)">Team 版本 0.2.6 · GitHub · 有新版本时这里会出现更新链接</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p class="frame-label">Profile tab · 还没有 Profile</p>
+        <div class="frame">
+          <div class="settings">
+            <div class="settings-nav"><div class="h">设置</div><div class="item">通用设置</div><div class="item on">团队</div><div class="item">模型</div></div>
+            <div class="settings-body">
+              <div class="tabs2"><label class="t" for="st-empty" style="cursor:pointer">主设置</label><label class="t on" for="st-empty" style="cursor:pointer">Profile</label></div>
+              <div class="side-group-head" style="padding-left:0">Profile 列表</div>
+              <div class="empty" style="padding:22px 0;text-align:left">
+                <div>还没有 Profile</div>
+                <div style="margin-top:12px"><span class="btn primary">新建 Profile</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 有数据 -->
+  <section class="state" data-state="data">
+    <p class="state-caption"><b>有数据那句话：</b>「左边选一个 Profile 改它的新版本；右边选一个成员，把它当前的目标版本和各工作区实际在用的版本看清楚——『设为目标版本』只改目标，要等它应用才生效。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">Profile tab · 列表与编辑</p>
+        <div class="frame">
+          <div class="settings">
+            <div class="settings-nav"><div class="h">设置</div><div class="item">通用设置</div><div class="item on">团队</div><div class="item">模型</div></div>
+            <div class="settings-body">
+              <div class="tabs2"><label class="t" for="st-empty" style="cursor:pointer">主设置</label><label class="t on" for="st-data" style="cursor:pointer">Profile</label></div>
+
+              <div class="side-group-head" style="padding-left:0">Profile 列表</div>
+              <div class="row"><span class="grow"><div class="t">孩子英语</div></span><span class="s">v4</span><span class="btn small">编辑</span></div>
+              <div class="row"><span class="grow"><div class="t">默认配置</div></span><span class="s">v2</span><span class="btn small">编辑</span></div>
+              <div style="margin-top:10px"><span class="btn primary">新建 Profile</span></div>
+
+              <div class="card" style="margin-top:14px">
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><b>编辑版本</b><span class="card-sub">保存会生成新版本，不覆盖旧版。</span></div>
+                <div class="field"><span class="lab">名称</span><div class="input">孩子英语</div></div>
+                <div class="field" style="margin-top:10px"><span class="lab">人设</span><div class="input area">例如：回答用短句，先给结论再给理由</div>
+                  <div class="card-sub">人设＝写给模型的身份说明文字，随这一版 Profile 保存；今天它还装不到成员上，要立刻改成员的说话方式，用成员编辑里的「个人人设」。</div></div>
+                <div class="field" style="margin-top:10px"><span class="lab">预设（Preset）</span><div class="input">team-member</div>
+                  <div class="card-sub">预设＝这个成员用哪一套 Agent 装配。这一格今天离线填写；当前安装的预设见 设置 → Agent 预设。</div></div>
+                <div class="field" style="margin-top:10px"><span class="lab">模型提供方（留空则沿用默认）</span>
+                  <div class="input select"><span>不指定（沿用默认）</span><span>▾</span></div>
+                  <div class="card-sub">这一版 Profile 自己声明的模型来源；选「不指定（沿用默认）」＝跟随 Host 默认，不由这一版固定。</div></div>
+                <div class="card-sub" style="margin-top:6px">选了具体提供方后，下面会多出「模型名称」一栏；模型名同样从列表里选，不手填。</div>
+                <div style="display:flex;gap:10px;margin-top:14px"><span class="btn primary">保存为新版本</span><span class="btn">取消编辑</span></div>
+                <div class="note ok" style="margin-top:12px">已保存，尚未在本工作区生效</div>
+              </div>
+
+              <div class="side-group-head" style="padding-left:0;margin-top:16px">版本历史</div>
+              <div class="row"><span class="grow"><div class="t">v4</div></span><span class="s">孩子英语</span><span class="btn small">设为目标版本</span></div>
+              <div class="row"><span class="grow"><div class="t">v3</div></span><span class="s">初版</span><span class="btn small">设为目标版本</span></div>
+
+              <div class="side-group-head" style="padding-left:0;margin-top:16px">成员</div>
+              <div class="card-sub" style="margin-bottom:6px">选一个成员，看它当前的目标版本与各工作区实际在用的版本；在这里「设为目标版本」就是给这个成员。</div>
+              <div class="card-sub" style="margin-bottom:10px">当前工作区：openMind</div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div></span><span class="btn small">选中</span></div>
+              <div class="row"><span class="avatar">qa</span><span class="grow"><div class="t">qa</div></span><span class="btn small">选中</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p class="frame-label">同一页 · 选中 ft 之后看到的目标版本与各工作区实况</p>
+        <div class="frame">
+          <div class="settings">
+            <div class="settings-nav"><div class="h">设置</div><div class="item">通用设置</div><div class="item on">团队</div><div class="item">模型</div></div>
+            <div class="settings-body">
+              <div class="tabs2"><label class="t" for="st-empty" style="cursor:pointer">主设置</label><label class="t on" for="st-data" style="cursor:pointer">Profile</label></div>
+
+              <div class="side-group-head" style="padding-left:0">成员</div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div></span><span class="s">选中</span></div>
+
+              <div class="card" style="margin-top:10px">
+                <div class="kv"><span class="k">目标版本</span><span class="v">版本 v4</span></div>
+                <div style="margin-top:10px"><b>本工作区实际在用</b> · 版本 v4</div>
+                <ul style="margin:8px 0 0 18px;padding:0;font-size:12.5px;color:var(--ink-2)">
+                  <li>模型 <span style="color:var(--ink-3)">已生效</span></li>
+                  <li>工具 <span style="color:var(--ink-3)">已生效</span></li>
+                  <li>人设 <span style="color:var(--ink-3)">未强制执行</span></li>
+                </ul>
+              </div>
+
+              <div class="card" style="margin-top:12px">
+                <div style="font-weight:600;margin-bottom:8px">各工作区实际在用的版本</div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">openMind</div><div class="s">本工作区实际在用 · 版本 v4</div></span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">default-workspace</div><div class="s">本工作区实际在用 · 版本 v3</div></span></div>
+              </div>
+
+              <div class="card" style="margin-top:12px">
+                <div style="font-weight:600;margin-bottom:8px">旧的成员（目标由历史个人配置自动算出）</div>
+                <div class="note">目标版本：历史个人配置（自动生成，没有版本号）。</div>
+                <div class="note">这个目标没有版本号（历史配置自动生成）。要换：在下面「Profile 与版本」里选一个，或先建一个版本。</div>
+                <div style="margin-top:8px"><span class="btn" style="opacity:.5">设为目标版本</span> <span class="card-sub">不能点：这个成员没有可换的版本号。</span></div>
+              </div>
+
+              <div class="card" style="margin-top:12px">
+                <div style="font-weight:600;margin-bottom:8px">点「设为目标版本」后的四种回执（每一种都要有字）</div>
+                <div class="note ok">已更新为 v5；尚未生效，需应用。</div>
+                <div class="note" style="margin-top:6px">已被另一次提交改动，请重读后再提交</div>
+                <div class="note danger" style="margin-top:6px">提交被拒绝</div>
+                <div class="note" style="margin-top:6px">这个成员的目标是历史配置，没有版本号，暂时不能改；先在下面为它选定一个版本。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 失败 -->
+  <section class="state" data-state="fail">
+    <p class="state-caption"><b>失败那句话：</b>「Profile 列表暂时读不到（Host 未就绪）。已经保存的版本不会丢；点『重新读取』再试。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">Profile tab · 读取失败</p>
+        <div class="frame">
+          <div class="settings">
+            <div class="settings-nav"><div class="h">设置</div><div class="item">通用设置</div><div class="item on">团队</div><div class="item">模型</div></div>
+            <div class="settings-body">
+              <div class="tabs2"><label class="t" for="st-empty" style="cursor:pointer">主设置</label><label class="t on" for="st-fail" style="cursor:pointer">Profile</label></div>
+              <div class="note danger">Profile 列表暂时读不到（Host 未就绪）。已经保存的版本不会丢；点「重新读取」再试。</div>
+              <div style="margin-top:12px"><span class="btn">重新读取</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+</body>
+</html>

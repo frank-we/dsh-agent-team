@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-team 高保真原型 · 总览（v2.1）</title>
+<link rel="stylesheet" href="proto.css">
+<style>
+  .hero { max-width: 1180px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 14px 0 26px; }
+  .item { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .item h3 { margin: 0 0 6px; font-size: 14.5px; }
+  .item p { margin: 0 0 8px; font-size: 12.5px; color: var(--ink-2); }
+  .item .states-mini { display: flex; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
+  .item .states-mini span { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--ink-2); }
+  h2 { font-size: 16px; margin: 26px 0 8px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 12.5px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--bg-2); font-weight: 600; color: var(--ink-2); }
+  tr:last-child td { border-bottom: 0; }
+  code { font-family: var(--font); background: var(--bg-2); padding: 0 4px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="crumbs">agent-team · 高保真原型 v2.1 · 2026-12-11</div>
+  <h1>照着就能实现的原型</h1>
+  <p><b>只做桌面 web 大窗口</b>（Human 17:21：移动端暂不要求）。每个页面一个文件，<b>双击就能离线打开</b>（无外部依赖、无脚本）；页内顶部切「空态／有数据／失败」，编辑类页面再按状态分屏。
+  <br><b>v2.1 口径</b>：01／04／05／06 已按合流实现（186／188／190）校正；03 的「新建任务」「派给…（选人）」「催」仍是提案（要开工先开卡）。</p>
+  <p class="note" style="font-size:12px;color:var(--ink-3)"><b>归属与版本</b>：这套页面自 2026-12-11 起住在 <code>docs/frontend-design/prototype/</code> 并由 git 记录（此前在 <code>.scratch/</code> 里没有历史，每次改动都覆盖上一版）。它是<b>带日期的设计快照</b>——描述「当时想让人看到什么」，不是当前行为的权威；实现以 <code>packages/</code> 源码与测试为准。改版式或文案请开卡改这里并提交，别在会话里口头覆盖。</p>
+
+  <h2>页面清单</h2>
+  <div class="grid">
+    <div class="item"><h3><a href="01-first-screen.html">01 团队首屏</a></h3><p>三张入口卡（新建团队项目／我的任务／验收队列）＋原地展开列表＋最近的项目；空态与读取失败各一句。已随 186 落到界面。</p><div class="states-mini"><span>空态</span><span>有数据</span><span>失败</span></div></div>
+    <div class="item"><h3><a href="02-project.html">02 项目页</a></h3><p>项目名＋主对话／看板／最新；空态那句话与开任务的「讨论/任务」开关。</p><div class="states-mini"><span>空态</span><span>有数据</span><span>失败</span></div></div>
+    <div class="item"><h3><a href="03-board.html">03 任务看板</a></h3><p>三列状态＋「负责人／几个人已接手／多久没动」；「新建任务」入口与「派给…（选人）」是提案，今天未实现。</p><div class="states-mini"><span>空态</span><span>有数据</span><span>失败</span></div></div>
+    <div class="item"><h3><a href="04-agent-dialog.html">04 添加／编辑 Agent</a></h3><p>「去建 Profile」在本页直接开「新建 Profile」表单，建完自动选中；编辑弹窗在 06。已随 188 落到界面。</p><div class="states-mini"><span>空态</span><span>有数据</span><span>失败</span></div></div>
+    <div class="item"><h3><a href="05-settings-team.html">05 设置 → 团队</a></h3><p>两个 tab：主设置／Profile；模型提供方与模型名从列表里选；预设仍是离线填写（指向 设置 → Agent 预设）；成员「设为目标版本」四态回执。已随 190 落到界面。</p><div class="states-mini"><span>空态</span><span>有数据</span><span>失败</span></div></div>
+    <div class="item"><h3><a href="06-member-profile.html">06 编辑 Agent（按状态分屏）</a></h3><p>个人信息直接可改；配置区一次只显示一种状态（旧式配置／已保存待应用／已生效）；个人配置区单独一块。已随 188／190 落到界面。</p><div class="states-mini"><span>空态</span><span>按状态分屏</span><span>失败</span></div></div>
+  </div>
+
+  <h2>第二批：runtime-v2 故事需要的其余面（2026-12-11 新增）</h2>
+  <div class="grid">
+    <div class="item"><h3><a href="09-task-detail.html">09 任务详情</a></h3><p>任务一生：协调者、尝试、候选、复核意见、只读归档。（故事 40–43／46–47／56–57／64）</p><div class="states-mini"><span>空态</span><span>进行中</span><span>结束／只读</span></div></div>
+    <div class="item"><h3><a href="10-verification.html">10 复核与验收</a></h3><p>候选复核 ≠ 任务验收；拒绝产生可复现整改项。（故事 58–63）</p><div class="states-mini"><span>空态</span><span>待复核</span><span>拒绝后整改</span></div></div>
+    <div class="item"><h3><a href="11-member-detail.html">11 成员详情</a></h3><p>一个成员多个工作区：逐工作区会话／容量与排队／紧急撤销影响面。（故事 1–16／22）</p><div class="states-mini"><span>空态</span><span>多工作区</span><span>部分失败</span></div></div>
+    <div class="item"><h3><a href="12-memory.html">12 私人记忆</a></h3><p>读取／修改／发布；未发布标记、冲突、部分完成如实显示。（故事 26–36）</p><div class="states-mini"><span>空态</span><span>有内容</span><span>冲突</span></div></div>
+    <div class="item"><h3><a href="13-recovery.html">13 恢复队列</a></h3><p>重启后终态不明的执行停在原地等人处置：重试／放弃／先看做到哪。（故事 66–67）</p><div class="states-mini"><span>空态</span><span>待恢复</span><span>恢复失败</span></div></div>
+    <div class="item"><h3><a href="14-roster.html">14 成员名册</a></h3><p>长期／临时／已退休；临时可晋升、退休后只读可追溯。（故事 40–43／50–55）</p><div class="states-mini"><span>空态</span><span>三类并存</span><span>退休只读</span></div></div>
+  </div>
+
+  <h2>动线与术语</h2>
+  <div class="grid">
+    <div class="item"><h3><a href="07-flow.html">07 八步动线图</a></h3><p>空实例→建项目→加成员→开任务→派工→回执→验收→回看；每步标出<b>今天会卡住的地方</b>。</p></div>
+    <div class="item"><h3><a href="08-glossary.html">08 术语表</a></h3><p>哪些词不许上界面、每个位置该用什么中文。</p></div>
+    <div class="item"><h3><a href="README.md">README</a></h3><p>怎么用这套原型、六条硬约束、字段来源表。</p></div>
+  </div>
+
+  <h2>六条硬约束（ar 16:46）怎么落在这套原型里</h2>
+  <table>
+    <tr><th style="width:34%">约束</th><th>落在哪</th></tr>
+    <tr><td>① 只落在今天存在的插槽</td><td>每页底部「插槽与边界」框写明；首屏／项目页／看板都是 Team 主页内视图，弹窗沿用现有 dialog，设置沿用 <code>team-settings</code>＋<code>team-profiles</code> 两个注册。没有新一级导航、没有新路由。</td></tr>
+    <tr><td>② 每个字段标数据来源</td><td>画布只放用户看得到的文案；字段来源（账本投影／配置文档／暂无读口）统一列在 <a href="README.md">README §11 附录</a>。</td></tr>
+    <tr><td>③ 术语左列不许上界面</td><td>见 <a href="08-glossary.html">08 术语表</a>；原型里所有可见文案已是右列中文。</td></tr>
+    <tr><td>④ 空态按钮只指现成入口</td><td>首屏「新建团队项目」＝现成 dialog；04「去建 Profile」指向<b>搬迁后</b>的 设置→团队→Profile（190），并在页内注明这条依赖。</td></tr>
+    <tr><td>⑤ 派工只反映账本已有事实</td><td>03 看板：负责人＝<code>accountableOwner</code>；参与人状态＝<code>claim</code> 的 active／done／released；「最近一次点名」取该 Thread 最近一条含 @ 的消息（<code>mentions</code>）与 <code>occurredAt</code>；三种催＝打开线程＋预填草稿，不一键直发。</td></tr>
+    <tr><td>⑥ 390 不是缩小桌面</td><td><b>本轮不验</b>（Human 17:21／mi 17:23）：v1 只交桌面；390 帧保留在 01–03 里作参考，不作为验收面。</td></tr>
+  </table>
+
+  <h2>怎么看（给 Human／⑥／⑦）</h2>
+  <ol style="font-size:13px;color:var(--ink-2);line-height:1.9">
+    <li>双击本文件打开 <code>index.html</code>，从 01 开始点。</li>
+    <li>每页顶部切「空态 / 有数据 / 失败」，看三种情况下用户看到什么、那句话怎么把他送到下一步。</li>
+    <li>要判「第一步点哪」：在 01 的空态里找 <b>新建团队项目</b>——它直接开建项目对话框；没有项目时任务只能从项目页的「讨论/任务」开。</li>
+    <li>要核对「漏没漏」：看 <a href="README.md">README 的对应表</a>（每块画布 ↔ F1–F10 ↔ P1–P15）。</li>
+  </ol>
+</div>
+</body>
+</html>

@@ -14,3 +14,4 @@ The UI system is maintained in focused files:
 | [thread-and-composer.md](thread-and-composer.md) | timeline scrolling, the composer and mentions, Thread/Task entry rows, and status pills |
 | [sidebar-browser.md](sidebar-browser.md) | the sidebar Workspace browser and the Inbox surface it hosts |
 | [refresh-copy-accessibility.md](refresh-copy-accessibility.md) | data refresh semantics, copy and localization, the accessibility baseline, and how the system evolves |
+| [prototype/](prototype/) | dated HTML snapshots of the Team journey and its pages (open offline, no server); design material with history, not behavior authority |

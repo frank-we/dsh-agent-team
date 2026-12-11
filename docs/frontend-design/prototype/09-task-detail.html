@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09 任务详情 — 原型 v2.0</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<div class="page-head">
+  <div class="crumbs"><a href="index.html">原型总览</a> / 09 任务详情</div>
+  <h1>09 任务详情（Task Context／Attempt／Candidate／Findings）</h1>
+  <p>点看板任一任务卡进入。一个任务的一生都在这一页：谁负责、谁协调、每一次尝试、候选、复核意见、验收与归档。桌面 1440 × 880。</p>
+</div>
+
+<div class="states-head">
+  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态</label>
+  <input type="radio" name="st" id="st-data"><label for="st-data">进行中</label>
+  <input type="radio" name="st" id="st-fail"><label for="st-fail">结束／只读</label>
+</div>
+
+<div class="states">
+
+  <section class="state" data-state="empty">
+    <p class="state-caption"><b>空态那句话：</b>「这个任务还没有开始做：先派给一个成员，或自己接手一条方向。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">新建任务、还没人接手</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div></aside>
+          <main class="main">
+            <div class="main-head"><h1>Task #12 · 做一个幼儿英语启蒙演示页</h1><span class="sub">负责人 你 · 待处理</span><span style="flex:1"></span><span class="link">返回项目</span></div>
+            <div class="main-body">
+              <div class="empty" style="padding:26px 0">
+                <div class="big">这个任务还没有开始做</div>
+                <div>先派给一个成员，或自己接手一条方向。</div>
+                <div class="act"><span class="btn primary">派给…（选人）</span><span class="btn">我自己接手</span></div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="state" data-state="data">
+    <p class="state-caption"><b>进行中那句话：</b>「每次尝试、每份候选、每条复核意见都在这一页；交付物在『候选』，验收在顶部按钮。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">进行中（有尝试、有候选）</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side">
+            <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+            <div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div>
+            <div class="side-body"><div class="side-group"><div class="side-group-head"><span>项目</span></div>
+              <div class="row"><span class="grow"><div class="t">孩子英语</div><div class="s">进行中</div></span></div></div></div>
+          </aside>
+          <main class="main">
+            <div class="main-head"><h1>Task #12 · 做一个幼儿英语启蒙演示页</h1><span class="sub">负责人 你 · 进行中</span><span style="flex:1"></span><span class="btn small">验收</span><span class="btn small">关闭任务</span></div>
+            <div class="main-body">
+              <div class="card" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><b>目标与完成定义</b><span class="card-sub">发起时写下的一句话，谁都能看到</span></div>
+                <div>做一个 3 个单元的幼儿英语启蒙演示页；桌面可开、离线可用。</div>
+              </div>
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>协调</b><span class="card-sub">简单任务由负责人协调；多人时由负责人指派一名协调者。</span></div>
+                <div class="row" style="margin:0"><span class="avatar">你</span><span class="grow"><div class="t">协调者：负责人（你）</div><div class="s">接手：ft（已接手，方向：页面）、qa（待接手）</div></span><span class="link">改协调者</span></div>
+              </div>
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>尝试</b><span class="card-sub">每次执行一条；规则在开始时固定，不随后续改动</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 2 · ft · 进行中</div><div class="s">开始 18:40 · 使用配置版本 v4</div></span><span class="chip accent">进行中</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 1 · ft · 失败</div><div class="s">开始 18:12 · 原因：页面路径写错；可从上次检查点重试</div></span><span class="chip danger">失败</span></div>
+              </div>
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>候选</b><span class="card-sub">交付物；验收通过才进「已完成」</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1 · 演示页 v1（3 个单元）</div><div class="s">提交 19:05 · 证据 3 张截图</div></span><span class="chip warn">待复核</span><span class="link">看证据</span></div>
+              </div>
+
+              <div class="card">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>复核意见</b><span class="card-sub">拒绝时给出可复现的整改项，下一次尝试按它做</span></div>
+                <div class="note">还没有复核意见。</div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="state" data-state="fail">
+    <p class="state-caption"><b>结束／只读那句话：</b>「这个任务已经结束：历史只读，证据可查；要接着做就开新任务并引用它。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">已验收结束（只读归档）</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div></aside>
+          <main class="main">
+            <div class="main-head"><h1>Task #9 · 首屏三入口</h1><span class="sub">负责人 你 · 已完成（只读）</span></div>
+            <div class="main-body">
+              <div class="note">这个任务已经验收结束：下面的记录只读，证据可查；要接着做就开新任务并引用它。</div>
+              <div class="card" style="margin-top:12px">
+                <div class="row" style="margin:0"><span class="grow"><div class="t">验收</div><div class="s">由你于昨天 21:10 验收；candidate 由 qa 复核通过</div></span><span class="chip ok">已验收</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1</div><div class="s">首屏三入口 v2 · 证据 4 张</div></span><span class="link">看证据</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">尝试 1</div><div class="s">ft · 完成 · 用时 42 分钟</div></span><span class="link">看记录</span></div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+</div>
+</body>
+</html>

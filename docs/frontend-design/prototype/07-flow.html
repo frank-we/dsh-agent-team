@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07 八步动线 — 原型 v1</title>
+<link rel="stylesheet" href="proto.css">
+<style>
+  .flow { max-width: 1180px; margin: 20px auto 0; display: grid; gap: 14px; }
+  .step { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; display: grid; grid-template-columns: 46px 1fr; gap: 14px; }
+  .step .n { width: 34px; height: 34px; border-radius: 10px; background: var(--ink); color: #fff; display: grid; place-items: center; font-weight: 600; font-size: 14px; }
+  .step h3 { margin: 0 0 6px; font-size: 15px; }
+  .step .k { font-size: 12.5px; color: var(--ink-2); margin: 2px 0; }
+  .step .k b { color: var(--ink); font-weight: 600; }
+  .step .blocked { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--danger-soft); border: 1px solid #f3c9c6; color: #8c1d18; font-size: 12.5px; }
+  .step .fixed { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--ok-soft); border: 1px solid #c8e9d5; color: #14532d; font-size: 12.5px; }
+  .step a { font-size: 12.5px; }
+  .legend { max-width: 1180px; margin: 0 auto 10px; font-size: 12.5px; color: var(--ink-2); }
+</style>
+</head>
+<body>
+<div class="page-head">
+  <div class="crumbs"><a href="index.html">原型总览</a> / 07 动线</div>
+  <h1>07 八步动线：空实例 → 回看</h1>
+  <p>每一步写三行：<b>你点哪</b>、<b>看到什么</b>、<b>今天会卡在哪</b>。红色＝今天真会卡（带 F 编号或 ar 187 缺陷名）；绿色＝今天已通、原型沿用。</p>
+</div>
+<div class="legend">
+  每一步写清三行：你点哪、看到什么、今天会不会卡住。
+</div>
+
+<div class="flow">
+  <div class="step"><div class="n">1</div><div>
+    <h3>打开 3193（测试实例），找团队</h3>
+    <div class="k"><b>点哪：</b>左侧竖排「团队」（与插件／自动化任务／上下文洞察同级）</div>
+    <div class="k"><b>看到什么：</b>主区出现「团队」＋当前工作区名＋三张入口卡（3193 是空实例，从零开始）</div>
+    <div class="fixed"><b>今天已通（186 合流）：</b>首屏就是三入口，数和空态句都在；「新建团队项目」在本页直接开建项目对话框。</div>
+    <div class="blocked"><b>只剩 F1：</b>用户得先认出左侧「团队」这个按钮；<b>F7：</b>390×844 下这个按钮根本不存在（左栏竖排被收起，抽屉与账号菜单里都没有，本轮不验）。</div>
+    <div class="k">原型落点：<a href="01-first-screen.html">01 首屏</a>（含 390 帧）</div>
+  </div></div>
+
+  <div class="step"><div class="n">2</div><div>
+    <h3>建项目</h3>
+    <div class="k"><b>点哪：</b>首屏「新建团队项目」（或左栏「新建项目」）→ 填名称 →「创建项目」</div>
+    <div class="k"><b>看到什么：</b>左栏出现项目，主区切到项目页；账本新增 <code>project-created</code></div>
+    <div class="blocked"><b>F3 卡：</b>对话框里的「初始成员」在 0 个 Agent 时让人以为必须先加人（实际可留空）；<b>F2 卡：</b>主区只写「从左侧选择一个项目开始协作」，不说下一步。</div>
+    <div class="k">原型落点：<a href="01-first-screen.html">01 空态那句</a>＋<a href="02-project.html">02 项目页</a></div>
+  </div></div>
+
+  <div class="step"><div class="n">3</div><div>
+    <h3>加成员</h3>
+    <div class="k"><b>点哪：</b>左栏「Agents」→「添加 Agent」→ 填名称 →「创建 Agent」</div>
+    <div class="k"><b>看到什么：</b>左栏出现成员；账本新增 <code>member-added</code>／<code>member-binding-created</code></div>
+    <div class="blocked"><b>F4 卡：</b>创建时看不到角色／工具，建完才在成员卡里选；<b>F9 卡：</b>换 Workspace 后这里整个变空，界面不标注你在哪个工作区。</div>
+    <div class="k">原型落点：<a href="04-agent-dialog.html">04 添加 Agent</a>（含「使用 Profile 版本」空态指路）</div>
+  </div></div>
+
+  <div class="step"><div class="n">4</div><div>
+    <h3>开任务</h3>
+    <div class="k"><b>点哪：</b>项目页「主对话」→ 输入框左端「讨论/任务」→ 勾「作为任务」→ 写内容 → 发送</div>
+    <div class="k"><b>看到什么：</b>自动切到「看板」，待处理 +1，卡片出现；账本 <code>thread-started(kind=task)</code></div>
+    <div class="fixed"><b>今天已通（实机＋账本）：</b>开关位置、提示文案变化、卡片形态都对；F6 已从「源码路径」升为实机。空看板现在也直接指路：「第一条任务在项目里开：点输入框左边的「讨论/任务」，勾「作为任务」。」</div>
+    <div class="blocked"><b>看板里没有「新建任务」按钮（本版仍不做）：</b><a href="03-board.html">03 看板</a>上那个入口是提案——要它得先开一张卡（必须先选项目），不在 186–190 范围。</div>
+  </div></div>
+
+  <div class="step"><div class="n">5</div><div>
+    <h3>派工（今天最缺的一步）</h3>
+    <div class="k"><b>点哪：</b>任务卡「派给…（选人）」→ <b>显式选一个成员</b>（复用现有多选控件）→ 发送（今天就是那条带 @ 的普通消息）</div>
+    <div class="k"><b>看到什么：</b>卡片上写「已派给 @ft · 等接手」；成员认领后同一位置变成「ft 已接手」（让他 Claim 的方向句可见）；<b>没接手也要看得见</b>——写「等接手（已过 35 分钟）」，而不是静默一个「待认领」。催分两种：<b>催未接手（请认领一条方向）</b>／<b>催接手未动（请更新进展）</b>；「改负责人」是另一个独立动作（transfer）。</div>
+    <div class="blocked"><b>今天没有这个概念（ar 187 已入册）：</b>「派工」只等于在正文里 @ 人，账本里派工与闲聊 @ 不可区分 ⇒ 卡片今天只有四样：负责人／几个人已接手／多久没动／打开。本原型第 5 步是它的产品补法（邀请名单＝派工那条消息的 mentions＋每人 Claim 状态）；<b>要开工先开一张实现卡</b>，不落在 186–190 里。</div>
+    <div class="k">原型落点：<a href="03-board.html">03 看板「有数据」态</a></div>
+  </div></div>
+
+  <div class="step"><div class="n">6</div><div>
+    <h3>等回执</h3>
+    <div class="k"><b>点哪：</b>不用点；回执落在<b>该任务的 Thread</b> 里，不在主对话</div>
+    <div class="k"><b>看到什么：</b>≤120 秒内出现被派成员的一条真实回复（或 Claim）</div>
+    <div class="fixed"><b>今天已通：</b>3191 实测 41 秒、3193 实测 53 秒回执（Main 版 54 秒）；本动线在 3193 上复跑。<b>唯一注意：</b>页面停在「看板」tab 时看不到回执原文，要切回「主对话」或在卡片上看到「已回复 N 条」。</div>
+    <div class="k">原型落点：<a href="02-project.html">02 有数据态</a>（话题行显示「N 条回复」）</div>
+  </div></div>
+
+  <div class="step"><div class="n">7</div><div>
+    <h3>验收</h3>
+    <div class="k"><b>点哪：</b>任务页（或看板「待验收」列的卡）→「验收」</div>
+    <div class="k"><b>看到什么：</b>任务进「已完成」，时间线记一条验收；账本 <code>task-changed(kind=accept)</code></div>
+    <div class="blocked"><b>口径注意：</b>账本里没有 <code>acceptance</code> 这个 kind——按 kind 搜任何实例都读 0，那是谓词错不是缺陷（sre 15:41）。原型按「验收后卡片写『已验收』」画。</div>
+    <div class="k">原型落点：<a href="03-board.html">03 待验收列</a></div>
+  </div></div>
+
+  <div class="step"><div class="n">8</div><div>
+    <h3>回看</h3>
+    <div class="k"><b>点哪：</b>「收件箱」看新消息；项目页「最新」看最近动态；任务卡看谁做了什么</div>
+    <div class="k"><b>看到什么：</b>刷新后同一实体还在；每条都能追到操作者与时间</div>
+    <div class="blocked"><b>口径：</b>回看对象落在**测试实例 3193 自己的账本**——跑前记基线（`team-ledger-counts.sh`）、跑后看新增；3193 每次重起账本会重置，基线随实例写进结果。3191 只读，不再跑测试。</div>
+    <div class="k">原型落点：<a href="01-first-screen.html">01 有数据态</a>＋<a href="02-project.html">02 有数据态</a></div>
+  </div></div>
+</div>
+
+</body>
+</html>

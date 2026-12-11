@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03 任务看板 — 原型 v1</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<div class="page-head">
+  <div class="crumbs"><a href="index.html">原型总览</a> / 03 任务看板</div>
+  <h1>03 任务看板（含「新建任务」入口与任务卡三态）</h1>
+  <p>看板是 Team 主页内视图（今天就有：对话／收件箱／任务看板）。本页加两件事：<b>①</b> 看板页自己有一个「新建任务」按钮（今天只能从项目对话的隐藏开关开）；<b>②</b> 每张任务卡显式写「派给谁、谁接手了」——数据全部来自账本现有操作，不新增字段。</p>
+</div>
+
+<div class="states-head">
+  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态</label>
+  <input type="radio" name="st" id="st-data"><label for="st-data">有数据（含派工三态）</label>
+  <input type="radio" name="st" id="st-fail"><label for="st-fail">失败／不可用</label>
+  <span class="states-legend">桌面 1440 × 880（390 本轮不验）</span>
+</div>
+
+<div class="states">
+  <section class="state" data-state="empty">
+    <p class="state-caption"><b>空态那句话：</b>「还没有任务：点右上『新建任务』写一句话就能开——不用先回项目里找开关。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div>
+              <div class="side-body">
+                <div class="side-group"><div class="side-group-head"><span>项目</span><span class="grow"></span><span class="link">新建项目</span></div><div class="side-empty">还没有项目</div></div>
+              </div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>任务看板</h1><span class="sub">所有项目的待处理、进行中、待验收任务</span><span style="flex:1"></span><span class="btn primary small">新建任务</span></div>
+              <div class="main-body">
+                <div class="columns">
+                  <div class="col"><div class="col-head">待处理<span class="n">0</span></div></div>
+                  <div class="col"><div class="col-head">进行中<span class="n">0</span></div></div>
+                  <div class="col"><div class="col-head">待验收<span class="n">0</span></div></div>
+
+                </div>
+                <div class="empty"><div class="big">还没有任务</div><div>点右上「新建任务」写一句话就能开——不用先回项目里找开关。</div>
+                  <div class="act"><span class="btn primary">新建任务</span></div></div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">390 × 844（单列，四个状态纵向排）</p>
+        <div class="frame mobile">
+          <div class="app"><div class="mobilebar"><span class="mtitle">任务看板</span><span class="mtab">对话</span><span class="mtab">收件箱</span><span class="mtab on">任务看板</span><span class="mtab">项目</span></div>
+            <main class="main"><div class="main-body">
+              <div style="display:flex;justify-content:flex-end;gap:8px;align-items:center;margin-bottom:10px"><span class="btn primary small">新建任务</span></div>
+              <div class="columns">
+                <div class="col"><div class="col-head">待处理<span class="n">0</span></div></div>
+                <div class="col"><div class="col-head">进行中<span class="n">0</span></div></div>
+                <div class="col"><div class="col-head">待验收<span class="n">0</span></div></div>
+
+              </div>
+              <div class="empty"><div class="big">还没有任务</div><div>点「新建任务」写一句话就能开。</div></div>
+            </div></main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">同一页 · 点「新建任务」后的对话框（必须先选项目）</p>
+        <div class="frame">
+          <div class="app" style="background:var(--bg-2)">
+            <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+            <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div></aside>
+            <main class="main" style="display:grid;place-items:center">
+              <div class="dialog">
+                <div class="dialog-head"><h2>新建任务</h2><span class="x">✕</span></div>
+                <div class="dialog-body">
+                  <div class="field"><span class="lab">项目 </span><div class="input select"><span class="ph">选一个项目（必填）</span><span>▾</span></div>
+                    
+                  </div>
+                  <div class="field"><span class="lab">任务内容</span><div class="input area"><span class="ph">写一句话：要做什么、做到什么算完成</span></div></div>
+                  <div class="note">开完后这条任务出现在所选项目的看板与该项目的对话里。</div>
+                </div>
+                <div class="dialog-foot"><span class="btn">取消</span><span class="btn primary" style="opacity:.5">开任务</span></div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="state" data-state="data">
+    <p class="state-caption"><b>有数据那句话：</b>「每张卡写着负责人、几个人接了、多久没动；点催会打开任务线程并预填草稿。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div>
+              <div class="side-body">
+                <div class="side-group"><div class="side-group-head"><span>项目</span><span class="grow"></span><span class="link">新建项目</span></div>
+                  <div class="row"><span class="grow"><div class="t">孩子英语</div><div class="s">进行中</div></span></div>
+                  <div class="row"><span class="grow"><div class="t">入口引导</div><div class="s">待验收</div></span></div>
+                </div>
+              </div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>任务看板</h1><span class="sub">所有项目的待处理、进行中、待验收任务</span><span style="flex:1"></span><span class="btn primary small">新建任务</span></div>
+              <div class="main-body">
+                <div class="columns">
+                  <div class="col">
+                    <div class="col-head">待处理<span class="n">3</span></div>
+                    <div class="task">
+                      <div class="id">Task #12 · 孩子英语 · 负责人 你</div>
+                      <div class="ttl">做一个幼儿英语启蒙演示页</div>
+                      <div class="meta"><span class="chip accent">负责人（你）</span><span class="chip ok">1 人已接手</span><span class="chip">自上次更新已 12 分钟</span></div>
+                      <div class="card-sub" style="margin-top:6px">派给与催都会发一条消息给对方；点开会打开任务线程并预填内容，由你按发送。</div>
+                      <div class="meta" style="margin-top:8px">
+                        <span class="btn small">催未接手（2）：请认领一条方向</span>
+                        <span class="btn small">催接手未动（1）：请更新进展</span>
+                        <span class="btn small">再派给别人</span><span class="btn small">提醒负责人（验收前置）</span>
+                        <span class="link">打开</span>
+                      </div>
+                    </div>
+                    <div class="task">
+                      <div class="id">Task #13 · 孩子英语 · 负责人 你</div>
+                      <div class="ttl">把首屏三个入口做出来</div>
+                      <div class="meta"><span class="chip accent">负责人（你）</span><span class="chip">0 人已接手</span><span class="chip">自上次更新已 35 分钟</span></div>
+                      <div class="meta" style="margin-top:8px"><span class="btn small">催未接手（2）：请认领一条方向</span><span class="btn small">再派给别人</span><span class="btn small">提醒负责人（验收前置）</span></div>
+                    </div>
+                    <div class="task">
+                      <div class="id">Task #14 · 入口引导 · 负责人 你</div>
+                      <div class="ttl">把编辑器收进第二层</div>
+                      <div class="meta"><span class="chip">还没有人接手</span><span class="link">派给…（选人）</span></div>
+                    </div>
+                  </div>
+                  <div class="col">
+                    <div class="col-head">进行中<span class="n">1</span></div>
+                    <div class="task">
+                      <div class="id">Task #11 · 孩子英语</div>
+                      <div class="ttl">写 3 个学习单元内容</div>
+                      <div class="meta"><span class="chip ok">ft 已接手</span><span>2 小时前</span></div>
+                    </div>
+                  </div>
+                  <div class="col">
+                    <div class="col-head">待验收<span class="n">1</span></div>
+                    <div class="task">
+                      <div class="id">Task #9 · 入口引导</div>
+                      <div class="ttl">首屏三入口 + 空态话术</div>
+                      <div class="meta"><span class="chip">负责人 你</span><span class="link">验收</span><span class="link">关闭任务</span></div>
+                    </div>
+                  </div>
+
+                </div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">390 × 844（三列改单列：待处理→进行中→待验收；390 本轮不验）</p>
+        <div class="frame mobile">
+          <div class="app"><div class="mobilebar"><span class="mtitle">任务看板</span><span class="mtab">对话</span><span class="mtab">收件箱</span><span class="mtab on">任务看板</span><span class="mtab">项目</span></div>
+            <main class="main"><div class="main-body">
+              <div style="display:flex;justify-content:flex-end;gap:8px;align-items:center;margin-bottom:10px"><span class="btn primary small">新建任务</span></div>
+              <div class="columns">
+                <div class="col"><div class="col-head">待处理<span class="n">3</span></div>
+                  <div class="task"><div class="id">Task #12</div><div class="ttl">做一个幼儿英语启蒙演示页</div><div class="meta"><span class="chip accent">负责人（你）</span><span class="chip ok">1 人已接手</span><span class="chip">自上次更新已 12 分钟</span></div>
+                    <div class="meta" style="margin-top:8px"><span class="btn small">催未接手</span><span class="btn small">再派给别人</span><span class="btn small">提醒负责人</span></div></div>
+                  <div class="task"><div class="id">Task #13</div><div class="ttl">把首屏三个入口做出来</div><div class="meta"><span class="chip">负责人（你）</span><span class="chip">0 人已接手</span><span class="chip">自上次更新已 35 分钟</span></div></div>
+                  <div class="task"><div class="id">Task #14</div><div class="ttl">把编辑器收进第二层</div><div class="meta"><span class="chip">还没有人接手</span><span class="link">派给…</span></div></div>
+                </div>
+                <div class="col"><div class="col-head">进行中<span class="n">1</span></div>
+                  <div class="task"><div class="id">Task #11</div><div class="ttl">写 3 个学习单元内容</div><div class="meta"><span class="chip ok">ft 已接手</span></div></div>
+                </div>
+                <div class="col"><div class="col-head">待验收<span class="n">1</span></div>
+                  <div class="task"><div class="id">Task #9</div><div class="ttl">首屏三入口 + 空态话术</div><div class="meta"><span class="link">验收</span></div></div>
+                </div>
+              </div>
+            </div></main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="state" data-state="fail">
+    <p class="state-caption"><b>失败那句话：</b>「看板暂时读不到（Host 未就绪）。已有任务不会丢；点『重新读取』再试。」</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">桌面 1440 × 880</p>
+        <div class="frame">
+          <div class="app">
+            <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+            <aside class="side">
+              <div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div>
+              <div class="side-tabs"><div class="side-tab">对话</div><div class="side-tab">收件箱</div><div class="side-tab on">任务看板</div></div>
+              <div class="side-body"><div class="side-group"><div class="side-group-head"><span>项目</span></div><div class="side-empty">读取失败</div></div></div>
+            </aside>
+            <main class="main">
+              <div class="main-head"><h1>任务看板</h1><span class="sub">所有项目的待处理、进行中、待验收任务</span></div>
+              <div class="main-body">
+                <div class="note danger">看板暂时读不到（Host 未就绪）。已有任务不会丢；点「重新读取」再试。</div>
+                <div style="margin-top:12px"><span class="btn">重新读取</span></div>
+              </div>
+            </main>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="frame-label">390 × 844</p>
+        <div class="frame mobile">
+          <div class="app"><div class="mobilebar"><span class="mtitle">任务看板</span><span class="mtab">对话</span><span class="mtab">收件箱</span><span class="mtab on">任务看板</span><span class="mtab">项目</span></div>
+            <main class="main"><div class="main-body">
+              <div class="note danger">看板暂时读不到（Host 未就绪）。点「重新读取」再试。</div>
+              <div style="margin-top:12px"><span class="btn">重新读取</span></div>
+            </div></main>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+</body>
+</html>

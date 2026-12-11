@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14 成员名册 — 原型 v2.0</title>
+<link rel="stylesheet" href="proto.css">
+</head>
+<body>
+<div class="page-head">
+  <div class="crumbs"><a href="index.html">原型总览</a> / 14 成员名册</div>
+  <h1>14 成员名册（长期成员／临时成员／已退休）</h1>
+  <p>左栏 Agents 的完整视图：长期成员、临时成员（跑完就退休）、已退休（只读可追溯）。临时成员可晋升为长期成员，身份不变。桌面 1440 × 880。</p>
+</div>
+
+<div class="states-head">
+  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态</label>
+  <input type="radio" name="st" id="st-data"><label for="st-data">三类并存</label>
+  <input type="radio" name="st" id="st-fail"><label for="st-fail">退休后可追溯</label>
+</div>
+
+<div class="states">
+
+  <section class="state" data-state="empty">
+    <p class="state-caption"><b>空态那句话：</b>「还没有成员：点『添加 Agent』建一个长期成员，或在任务里让系统派一个临时成员。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">名册 · 空</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <main class="main">
+            <div class="main-head"><h1>成员名册</h1><span class="sub">长期成员／临时成员／已退休</span><span style="flex:1"></span><span class="btn primary small">添加 Agent</span></div>
+            <div class="main-body">
+              <div class="empty">
+                <div class="big">还没有成员</div>
+                <div>点「添加 Agent」建一个长期成员，或在任务里让系统派一个临时成员。</div>
+                <div class="act"><span class="btn primary">添加 Agent</span></div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="state" data-state="data">
+    <p class="state-caption"><b>三类并存那句话：</b>「长期成员接长期责任；临时成员只在一次任务范围内；已退休的仍可查历史，但不再接活。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">名册 · 三类并存</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <main class="main">
+            <div class="main-head"><h1>成员名册</h1><span class="sub">长期成员／临时成员／已退休</span><span style="flex:1"></span><span class="btn primary small">添加 Agent</span></div>
+            <div class="main-body">
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>长期成员</b><span class="card-sub">可以承担协调与长期责任</span></div>
+                <div class="row" style="margin:0"><span class="avatar">ft</span><span class="grow"><div class="t">ft · 前端</div><div class="s">2 个工作区 · 已接手 1 件</div></span><span class="chip ok">长期</span><span class="link">详情</span></div>
+                <div class="row" style="margin:0"><span class="avatar">qa</span><span class="grow"><div class="t">qa · 复核</div><div class="s">1 个工作区 · 待接手 1 件</div></span><span class="chip ok">长期</span><span class="link">详情</span></div>
+              </div>
+
+              <div class="card" style="margin-bottom:12px">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>临时成员</b><span class="card-sub">只活在一次任务范围内；有自己的身份与证据</span></div>
+                <div class="row" style="margin:0"><span class="avatar">w</span><span class="grow"><div class="t">worker-7 · 由 Task #12 派</div><div class="s">范围：Task #12 · 结束后自动退休</div></span><span class="chip">临时</span><span class="link">晋升为长期</span></div>
+              </div>
+
+              <div class="card">
+                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>已退休</b><span class="card-sub">不再接活；历史与证据按保留策略可查</span></div>
+                <div class="row" style="margin:0"><span class="avatar">w</span><span class="grow"><div class="t">worker-5</div><div class="s">退休于 昨天 · 参与过 Task #9</div></span><span class="chip">已退休</span><span class="link">看历史</span></div>
+              </div>
+
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="state" data-state="fail">
+    <p class="state-caption"><b>退休后那句话：</b>「这个成员已退休：记录只读，名单里仍可查；要它再干活请新建成员，不要复活旧身份。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">已退休成员 · 只读</p>
+      <div class="frame">
+        <div class="app">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <main class="main">
+            <div class="main-head"><h1>成员 · worker-5（已退休）</h1><span class="sub">只读 · 保留策略：与任务历史同存</span></div>
+            <div class="main-body">
+              <div class="note">这个成员已退休：记录只读，名单里仍可查。要它再干活请新建成员，不要复活旧身份。</div>
+              <div class="card" style="margin-top:12px">
+                <div class="row" style="margin:0"><span class="grow"><div class="t">参与过的任务</div><div class="s">Task #9 · 已完成</div></span><span class="link">看任务</span></div>
+                <div class="row" style="margin:0"><span class="grow"><div class="t">证据与尝试</div><div class="s">2 次尝试 · 1 份候选</div></span><span class="link">看证据</span></div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+</div>
+</body>
+</html>
