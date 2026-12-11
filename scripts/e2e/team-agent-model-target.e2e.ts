@@ -54,8 +54,19 @@ it('edits an Agent model target through the narrow submission at both viewports'
   await expect.poll(() => picker.getAttribute('aria-expanded')).toBe('true')
   const menu = page.locator('[role="menu"]').filter({ hasText: '跟随全局默认' })
   await menu.waitFor()
+  // autoFocus opens the menu on its first row, so one arrow walks to the next. Reading the rows first makes the step,
+  // not this deployment's catalog, the thing under test; the ArrowUp leg is the one this cell exists for — the row
+  // above must stay reachable.
+  const rows = menu.locator('button:not(:disabled)')
+  const rowText = async (index: number): Promise<string> => ((await rows.nth(index).textContent()) ?? '').trim()
+  expect(await rowText(0)).toBe('跟随全局默认')
+  // Opening keeps the keyboard on the trigger (the probe reads role '' there, not 'menuitem'): what `autoFocus`
+  // contributes is the walk's starting index, which is why the first ArrowDown lands on the second row.
+  await expect.poll(async () => (await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? ''))).toBe('模型')
   await page.keyboard.press('ArrowDown')
   await expect.poll(async () => (await page.evaluate(() => document.activeElement?.getAttribute('role') ?? ''))).toBe('menuitem')
+  await expect.poll(async () => (await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ''))).toBe(await rowText(1))
+  await page.keyboard.press('ArrowUp')
   await expect.poll(async () => (await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ''))).toBe('跟随全局默认')
   await page.keyboard.press('Escape')
   await expect.poll(() => picker.getAttribute('aria-expanded')).toBe('false')
