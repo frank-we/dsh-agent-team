@@ -64,12 +64,10 @@ export const RECOVERY_REGISTRY: readonly RecoveryEntry[] = Object.freeze([
     sentence: ({ taskRef }: RecoveryContext) => `The accountable must be an enabled Project owner here or the Human${taskRef === undefined ? '' : ` (${taskRef})`} — choose a current owner with team_view as the accountable and retry; only the Human may transfer a finished Task.`,
   },
   {
-    kind: 'accept_requires_in_review',
-    sentence: ({ taskRef }: RecoveryContext) => `An Agent accepts only an in_review Task${taskRef === undefined ? '' : ` (${taskRef})`} — mark your Claim done with team_task done to hand it to review, or ask the Human to accept early.`,
-  },
-  {
     kind: 'accountable_self_only',
     sentence: () => 'An Agent may name only itself as accountable when starting a Task — start it with yourself accountable, then use team_task transfer to give the owner who should carry it responsibility.',
+  },
+    sentence: ({ taskRef }: RecoveryContext) => `An Agent accepts only an in_review Task${taskRef === undefined ? '' : ` (${taskRef})`} — mark your Claim done with team_task done to hand it to review, or ask the Human to accept early.`,
   },
   {
     kind: 'not_project_member',
