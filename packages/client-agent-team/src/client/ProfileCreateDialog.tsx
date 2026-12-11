@@ -6,6 +6,7 @@ import { ProfileModelFields } from './profile/ProfileModelFields.tsx'
 import { draftOf, recoveryOf, type ProfileDraft } from './profile/profile-authoring.ts'
 import type { ProfileAuthoringService } from './profile/profile-authoring-service.ts'
 import createCss from './create.module.css'
+import profileCss from './profile/profile.module.css'
 
 /**
  * The in-place 「新建 Profile」 form the add-Agent dialog and a Member's Profile section both host: the same create
@@ -61,7 +62,7 @@ export function ProfileCreateDialog({ open, onClose, service, onCreated, loadMod
   >
     <form id="team-profile-create-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
       <label className={createCss.field}><span>{t('profileAuthoringName')}</span><Input className={createCss.input!} value={draft.name} disabled={busy} autoFocus onChange={event => { setDraft({ ...draft, name: event.target.value }) }} /></label>
-      <label className={createCss.field}><span>{t('profileAuthoringPersona')}</span><Input className={createCss.input!} value={draft.persona} disabled={busy} onChange={event => { setDraft({ ...draft, persona: event.target.value }) }} /></label>
+      <label className={createCss.field}><span>{t('profileAuthoringPersona')}</span><textarea className={profileCss.personaInput} rows={3} value={draft.persona} disabled={busy} onChange={event => { setDraft({ ...draft, persona: event.target.value }) }} /></label>
       <label className={createCss.field}><span>{t('profileAuthoringPreset')}</span><Input className={createCss.input!} value={draft.preset} disabled={busy} onChange={event => { setDraft({ ...draft, preset: event.target.value }) }} /></label>
       {loadModels === undefined
         ? <>
