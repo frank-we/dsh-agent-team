@@ -132,12 +132,12 @@ describe('the section reads this address and no other', () => {
     const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.container.querySelector('[data-desired-revision]')).toBeTruthy() })
-    // The row is keyed by the revision the Host reported, and it names the source the same answer carried.
-    const line = view.container.querySelector('[data-desired-revision]')
-    expect(line?.getAttribute('data-desired-revision')).toBe('rev-4')
-    // The row names the version the answer carried; the source term is not user copy anymore.
-    expect(line?.textContent).toContain('v4')
-    expect(line?.textContent).not.toContain('durable')
+    // The block is keyed by the revision the Host reported; the duplicate version row is gone, so the heading
+    // carries the read point and the number appears only on the personal-version line.
+    const block = view.container.querySelector('[data-desired-revision]')
+    expect(block?.getAttribute('data-desired-revision')).toBe('rev-4')
+    expect(block?.textContent).not.toContain('v4')
+    expect(block?.textContent).not.toContain('durable')
     expect(view.getByRole('heading', { name: zh.profileAuthoringDesired })).toBeTruthy()
   })
 

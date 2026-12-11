@@ -413,7 +413,9 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     fireEvent.click(area.getByRole('button', { name: '保存个人配置' }))
     await waitFor(() => { expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(1) })
     expect((area.getByLabelText('个人人设', { exact: true }) as HTMLTextAreaElement).value).toBe('PERSONAL_NEW')
-    expect(area.getByText('8', { exact: true })).toBeTruthy()
+    // The Host's reported head is the number the personal-version line prints, and the attribute keeps the read point.
+    expect(area.getByText(/个人版本[:：]\s*v8/)).toBeTruthy()
+    expect(view.container.querySelector('[data-personal-head-version]')?.getAttribute('data-personal-head-version')).toBe('8')
   })
 
   it('取消编辑零写且回到原persona显示', async () => {
@@ -521,8 +523,8 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     const view = mount146(service)
     const area = personalAreaOf(view)
     // The legacy origin keeps its own line, in words, and the id it used to print is gone.
-    await waitFor(() => { expect(area.getAllByText(zh.profilePersonalLegacyNote, { exact: true }).length).toBeGreaterThanOrEqual(1) })
-    expect(area.queryByText(zh.profilePersonalUnknownSource, { exact: true })).toBeNull()
+    await waitFor(() => { expect(area.getAllByText(zh.profilePersonaEntryLegacy, { exact: true }).length).toBeGreaterThanOrEqual(1) })
+    expect(area.queryByText(/来源未知/)).toBeNull()
     expect(view.container.textContent ?? '').not.toContain('profile-revision:')
     expect(area.queryByRole('button', { name: '编辑个人人设' })).toBeNull()
   })

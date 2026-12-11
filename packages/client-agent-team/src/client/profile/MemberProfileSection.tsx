@@ -122,21 +122,18 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
       }
     }
     return <>
-      <p className={css.notice} data-personal-revision={read.revision.revisionId}>{`${t('profilePersonalRevision')}: ${t('profileOverviewVersion', { version: read.revision.version })}`}</p>
+      <p className={css.notice} data-personal-revision={read.revision.revisionId} data-personal-head-version={String(headVersion)}>{`${t('profilePersonalRevision')}: v${headVersion}`}</p>
       {origin.kind === 'adopted-legacy'
         ? <p className={css.notice}>{t('profilePersonalLegacyNote')}</p>
         : memberLocal !== undefined
           ? <p className={css.notice}>{t('profileDesiredLegacySource')}</p>
           : <p className={css.notice}>{`${t('profilePersonalSource')}: `}<span>{t('profilePersonalUnknownSource')}</span></p>}
-      <p className={css.notice}>{`${t('profilePersonalHeadVersion')}: `}<span data-personal-head-version="">{String(headVersion)}</span></p>
-      {difference.length === 0
-        ? <p className={css.notice}>{t('profilePersonalNoDiff')}</p>
-        : <ul className={css.list}>
-          {difference.map(([field, value]) => <li key={field} className={css.row}>
-            <span>{field === 'persona' ? t('profileAuthoringPersona') : field}</span>
-            <span className={css.rowMeta}>{typeof value === 'string' ? value : JSON.stringify(value)}</span>
-          </li>)}
-        </ul>}
+      {difference.length > 0 && <ul className={css.list}>
+        {difference.map(([field, value]) => <li key={field} className={css.row}>
+          <span>{field === 'persona' ? t('profileAuthoringPersona') : field}</span>
+          <span className={css.rowMeta}>{typeof value === 'string' ? value : JSON.stringify(value)}</span>
+        </li>)}
+      </ul>}
       {canEdit
         ? <div className={css.actions}>
           {showEditor && <label className={css.field}>{t('profilePersonalPersona')}
@@ -168,19 +165,19 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
 
   const legacy = member.kind === 'ready' && member.desired.source === 'legacy-synthesis'
   return <section className={css.section} aria-label={t('profileAuthoringTitle')} data-team-profile-authoring="" data-member-profile={memberId}>
-    <h3 className={css.groupHeading}>{t('profileAuthoringDesired')}</h3>
+    <h3 className={css.groupHeading} data-desired-revision={member.kind === 'ready' ? member.desired.revisionId : undefined}>{t('profileAuthoringDesired')}</h3>
     {member.kind === 'loading' && <p className={css.notice}>{t('profileAuthoringLoading')}</p>}
     {member.kind === 'failed' && <p className={css.failure}>{t('profileAuthoringReadFailed')}: {member.detail}</p>}
     {member.kind === 'ready' && <>
       {member.desired.source === 'legacy-synthesis'
         ? <>
-          <p className={css.notice} data-desired-revision={member.desired.revisionId}>{t('profileDesiredLegacy')}</p>
+          <p className={css.notice} data-desired-legacy={member.desired.revisionId}>{t('profileDesiredLegacy')}</p>
           <p className={css.notice}>{t('profileDesiredLegacySource')}</p>
         </>
-        : <p className={css.notice} data-desired-revision={member.desired.revisionId}>
-          {`${t('profileAuthoringDesired')}: ${member.desired.version === undefined ? t('profileDesiredNoNumber') : `v${member.desired.version}`}`}
-        </p>}
+        : null}
       {member.desired.version === undefined && <p className={css.notice}>{t('profileAuthoringNoVersion')}</p>}
+      {member.actual.application.kind === 'applied' && member.actual.application.revisionId !== member.desired.revisionId && member.desired.version !== undefined
+        && <p className={css.notice}>{t('profileTargetAhead', { version: member.desired.version })}</p>}
       <ProfileSurfacePanel
         workspaceId={String(member.address.workspaceId)}
         desired={member.desired}

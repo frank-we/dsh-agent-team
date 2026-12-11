@@ -119,7 +119,7 @@ describe('188 legacy configuration is not a read failure', () => {
     // The legacy branch and the empty 「Profile 与版本」 list each offer the same next step.
     expect(view.getAllByRole('button', { name: zh.profileGoCreate }).length).toBeGreaterThan(0)
     // P2: the desired row names the legacy configuration without the machine term or a uuid at the head.
-    const line = view.container.querySelector('[data-desired-revision]')?.textContent ?? ''
+    const line = view.container.querySelector('[data-desired-legacy]')?.textContent ?? ''
     expect(line).toContain('历史个人配置（自动生成，没有版本号）')
     expect(line).not.toContain('rev-legacy')
     expectNoMachineTerms(view.container.textContent ?? '')
