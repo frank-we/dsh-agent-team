@@ -50,6 +50,44 @@ describe('memberMemory Remote: one snapshot per Member, relative paths, links na
     expect(JSON.stringify(tree)).not.toContain(root)
   })
 
+  it('answers in a joined Workspace exactly as in the Member own Workspace: one memory, one tree', async () => {
+    const { ctx, workspaceId, workspaces, checkout } = await realHarness()
+    const project = await ctx.agentTeam.createProject({
+      requestId: requestId('project'), workspaceId, name: 'Shared', description: 'Memory across addresses',
+    })
+    const member = await ctx.agentTeam.addMember({
+      requestId: requestId('member'), workspaceId, handle: 'shared-notes', description: 'Keeps one memory',
+      presetId: 'team-member', projectRefs: [project.project.projectRef],
+    })
+    const memberId = member.status.member.memberId
+    const root = dshHomePath('agent-team', 'members', memberMemoryDirectoryName(memberId))
+    await mkdir(join(root, 'notes'), { recursive: true })
+    await writeFile(join(root, 'memory.md'), '# index\n')
+    await writeFile(join(root, 'notes', 'entry.md'), 'note\n')
+    const second = 'workspace:memory-second' as never
+    workspaces.set(second, { id: second, path: checkout, attachSession: async () => {} })
+    await ctx.agentTeam.joinWorkspace({ requestId: requestId('join'), workspaceId: second, memberId })
+    const joined = await ctx.agentTeam.memberMemory({ workspaceId: second, memberId })
+    const home = await ctx.agentTeam.memberMemory({ workspaceId, memberId })
+    expect(joined.entries.map(entry => entry.path)).toEqual(home.entries.map(entry => entry.path))
+    expect(joined.entries.map(entry => entry.name)).toEqual(['memory.md', 'notes', 'skills'])
+    expect(joined.memberId).toBe(memberId)
+  })
+
+  it('rejects an archived Member with the archived wording every ref-addressed read uses', async () => {
+    const { ctx, workspaceId } = await realHarness()
+    const project = await ctx.agentTeam.createProject({
+      requestId: requestId('project'), workspaceId, name: 'Gone', description: 'Archival',
+    })
+    const member = await ctx.agentTeam.addMember({
+      requestId: requestId('member'), workspaceId, handle: 'archived-one', description: 'Will be archived',
+      presetId: 'team-member', projectRefs: [project.project.projectRef],
+    })
+    await ctx.agentTeam.archiveMember({ requestId: requestId('archive'), memberId: member.status.member.memberId })
+    await expect(ctx.agentTeam.memberMemory({ workspaceId, memberId: member.status.member.memberId }))
+      .rejects.toThrow(/is archived/)
+  })
+
   it('refuses an unknown Member instead of answering an empty tree', async () => {
     const { ctx, workspaceId } = await realHarness()
     await expect(ctx.agentTeam.memberMemory({ workspaceId, memberId: 'member:00000000-0000-4000-8000-000000000000' as never }))

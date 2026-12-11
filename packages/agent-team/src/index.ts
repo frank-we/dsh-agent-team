@@ -3744,8 +3744,13 @@ export default class AgentTeam extends TypertRemoteService {
   @Remote('memberMemory')
   async memberMemory(request: AgentTeamMemberMemoryRequest): Promise<AgentTeamMemberMemoryTree> {
     this.requireWorkspace(request.workspaceId)
-    const member = this.requireLedger().getMember(request.memberId)
-    if (member === undefined || member.workspaceId !== request.workspaceId) throw new Error('Member is not readable in this Workspace')
+    const ledger = this.requireLedger()
+    const member = ledger.getMember(request.memberId)
+    if (member === undefined) throw new Error(`unknown Agent Member '${request.memberId}'`)
+    if (member.state === 'archived') throw new Error(`Agent Member '${member.memberId}' is archived and no longer readable`)
+    if (!ledger.participatesIn(member.memberId, request.workspaceId)) {
+      throw new Error(`Agent Member '${member.handle}' does not participate in Workspace '${request.workspaceId}'`)
+    }
     const tree = await readMemberMemoryTree(member.privateMemoryPath)
     return Object.freeze({ memberId: member.memberId, entries: tree.entries, truncated: tree.truncated })
   }
