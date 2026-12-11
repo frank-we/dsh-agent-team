@@ -3,177 +3,145 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>06 编辑 Agent · 按状态展示 — 原型 v2.1</title>
+<title>06 编辑 Agent（桌面）— 原型 v2.2</title>
 <link rel="stylesheet" href="proto.css">
 </head>
 <body>
 <div class="page-head">
   <div class="crumbs"><a href="index.html">原型总览</a> / 06 编辑 Agent</div>
-  <h1>06 编辑 Agent（桌面）：个人信息 → 目标版本 → 各工作区实况 → 个人配置</h1>
-  <p><b>①</b>「个人信息」是弹窗第一块，<b>名称与人设直接可编辑</b>（不开二段式；说明与人设是同一个字段，界面上只叫「人设」）；<b>②</b> 配置区<b>按状态分屏</b>——旧式配置／已保存待应用／已生效各自一套话，屏幕上不同时挂两套说法。已随 188／190 落到界面（v2.1 按实况校正）。桌面版；390 暂不要求。</p>
+  <h1>06 编辑 Agent（桌面）：左＝成员本身，右＝版本与实况</h1>
+  <p>弹窗<b>恢复左右分栏</b>：左边是「这个成员本身」（名称／人设／模型与推理强度／工具）；右边是「它的版本与实况」（目标版本／版本历史／个人配置／各工作区实际在用的版本）。<b>两栏各自滚动</b>，内容再高也不会消失；整个弹窗底部固定「保存／取消」。桌面 1440 × 880。</p>
+</div>
+
+<div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
+  <b>「个人配置」这块到底做什么（Human 17:01 问）</b>：它是这个成员<b>自己那份 Profile 版本</b>的记录（个人版本号、来源、「有没有差异」），<b>不是第二个编辑人设的地方</b>。同一个人设文字今天只在一个地方能改——<b>左栏「人设」</b>（写的是成员的身份说明，会进模型）。右栏这块因此做成<b>只读</b>：看它是哪一版、来源是什么、有没有本地差异；要改就回左栏。两个编辑框并排时，用户永远得先猜「改哪个才算数」。
 </div>
 
 <div class="states-head">
-  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">旧式配置（没有正式版本）</label>
-  <input type="radio" name="st" id="st-data"><label for="st-data">按状态分屏</label>
-  <input type="radio" name="st" id="st-fail"><label for="st-fail">失败（真缺失）</label>
-  <span class="states-legend">桌面 1440 × 880（Human 17:21：先只做桌面）</span>
+  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">旧式成员（目标＝历史个人配置）</label>
+  <input type="radio" name="st" id="st-data"><label for="st-data">有正式版本</label>
+  <span class="states-legend">桌面 1440 × 880</span>
 </div>
 
 <div class="states">
 
-  <!-- ───────── 旧式配置：目标由历史个人配置自动算出，没有版本号 ───────── -->
   <section class="state" data-state="empty">
-    <p class="state-caption"><b>旧式配置那句话：</b>「这个成员还是旧式配置，没有正式的个人 Profile 版本。要给它一个正式版本：点『去建 Profile』在这里建一个（或选一个已有的），再回来采用。」</p>
-    <div class="frames">
-      <div>
-        <p class="frame-label">桌面 1440 × 880</p>
-        <div class="frame">
-          <div class="app" style="background:var(--bg-2)">
-            <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-            <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
-            <main class="main" style="display:grid;place-items:center">
-              <div class="dialog" style="width:760px">
-                <div class="dialog-head"><h2>编辑 Agent · ft</h2><span class="x">✕</span></div>
-                <div class="dialog-body">
-
-                  <div class="card">
-                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>个人信息</b><span class="card-sub">打开即可改；说明与人设是同一个字段</span></div>
-                    <div class="field"><span class="lab">名称</span><div class="input">ft</div></div>
-                    <div class="field" style="margin-top:8px"><span class="lab">人设</span><div class="input area">回答用短句，先给结论再给理由</div></div>
-                  </div>
-
-                  <div class="card">
-                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>目标版本</b><span class="chip warn">历史个人配置</span></div>
-                    <div class="note">目标版本：历史个人配置（自动生成，没有版本号）。</div>
-                    <div class="note">来源：这个成员原来的个人配置；不是你保存过的正式版本。</div>
-                    <div class="note" style="margin-top:8px">这个目标没有版本号（历史配置自动生成）。要换：在下面「Profile 与版本」里选一个，或先建一个版本。</div>
-                    <div style="margin-top:10px"><span class="btn">去建 Profile</span></div>
-                  </div>
-
-                  <div class="card">
-                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b>个人配置</b></div>
-                    <div class="note">这个成员还是旧式配置，没有正式的个人 Profile 版本。</div>
-                    <div class="note">要给它一个正式版本：点「去建 Profile」在这里建一个（或选一个已有的），再回来采用。</div>
-                  </div>
-
-                  <div class="card">
-                    <div style="font-weight:600;margin-bottom:6px">Profile 与版本</div>
-                    <div class="row" style="margin:0"><span class="grow"><div class="t">孩子英语</div><div class="s">v4</div></span><span class="link">编辑</span></div>
-                    <div class="row" style="margin:0"><span class="grow"><div class="t">默认配置</div><div class="s">v2</div></span><span class="link">编辑</span></div>
-                  </div>
-
-                </div>
-                <div class="dialog-foot"><span class="btn">关闭</span><span class="btn primary">保存</span></div>
-              </div>
-            </main>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ───────── 按状态分屏：B 待应用 / C 已生效 ───────── -->
-  <section class="state" data-state="data">
-    <p class="state-caption"><b>一句话：</b>「配置区一次只显示一种状态——点标签切换看两种真实情况，屏幕上永远只有当前这一种该有的信息。」</p>
-    <div class="vhead">
-      <input type="radio" name="view" id="v-b" checked><label for="v-b">B 已保存、还没生效</label>
-      <input type="radio" name="view" id="v-c"><label for="v-c">C 已生效</label>
-    </div>
+    <p class="state-caption"><b>旧式成员那句话：</b>「这个成员的目标还是历史个人配置（没有版本号）：左边能改的是它现在真正在用的身份文字，右边只告诉你版本从哪来。」</p>
     <div class="frames"><div>
-      <p class="frame-label">桌面 1440 × 880 · 同一弹窗，配置区内容随状态换</p>
-      <div class="frame">
-        <div class="app" style="background:var(--bg-2)">
-          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
-          <main class="main" style="display:grid;place-items:start center;padding-top:28px">
-            <div class="dialog" style="width:760px">
-              <div class="dialog-head"><h2>编辑 Agent · ft</h2><span class="x">✕</span></div>
-              <div class="dialog-body">
-
-                <div class="card">
-                  <div style="font-weight:600;margin-bottom:8px">个人信息</div>
-                  <div class="field"><span class="lab">名称</span><div class="input">ft</div></div>
-                  <div class="field" style="margin-top:8px"><span class="lab">人设</span><div class="input area">回答用短句，先给结论再给理由</div></div>
-                  <div class="note" style="margin-top:8px">人设是写给模型的身份说明，也是这个成员唯一的个人差异字段；保存后作为该成员的个人差异保留，成员下一次应用才会用上。</div>
-                </div>
-
-                <div class="card">
-
-                  <!-- 状态 B：已保存待应用 -->
-                  <div class="view" data-view="b">
-                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>目标版本</b><span class="chip warn">待应用</span></div>
-                    <div class="kv"><span class="k">目标版本</span><span class="v">v4 · 孩子英语<br><small>只改目标，不会立刻生效；下一次应用后才在成员上生效。</small></span></div>
-                    <div class="kv"><span class="k">已保存的版本（还没在本工作区生效）</span><span class="v">· 版本 v4</span></div>
-                    <div class="note">这一屏不显示「各工作区实际在用」的新结果，因为现在还没有新的结果可看。</div>
-                  </div>
-
-                  <!-- 状态 C：已生效 -->
-                  <div class="view" data-view="c">
-                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>目标版本</b><span class="chip ok">已生效</span></div>
-                    <div class="kv"><span class="k">目标版本</span><span class="v">v4 · 孩子英语<br><small>只改目标，不会立刻生效；应用后才在成员上生效。</small></span><span class="link">设为目标版本</span></div>
-                    <div class="kv"><span class="k">本工作区实际在用</span><span class="v">· 版本 v4 <span class="chip">当前工作区</span></span></div>
-                    <ul style="margin:6px 0 0 18px;padding:0;font-size:12.5px;color:var(--ink-2)">
-                      <li>模型 <span style="color:var(--ink-3)">已生效</span></li>
-                      <li>工具 <span style="color:var(--ink-3)">已生效</span></li>
-                      <li>人设 <span style="color:var(--ink-3)">未强制执行</span></li>
-                    </ul>
-                    <div class="note" style="margin-top:10px"><b>各工作区实际在用的版本</b></div>
-                    <div class="row" style="margin:0"><span class="grow"><div class="t">openMind</div><div class="s">本工作区实际在用 · 版本 v4</div></span></div>
-                    <div class="row" style="margin:0"><span class="grow"><div class="t">default-workspace</div><div class="s">本工作区实际在用 · 版本 v3</div></span></div>
-                  </div>
-
-                </div>
-
-                <div class="card">
-                  <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b>个人配置</b></div>
-                  <div class="kv"><span class="k">个人版本</span><span class="v">版本 v3</span></div>
-                  <div class="kv"><span class="k">来源版本</span><span class="v">原来的个人配置</span></div>
-                  <div class="kv"><span class="k">个人人设</span><span class="v">回答用短句，先给结论再给理由</span><span class="link">编辑个人人设</span></div>
-                  <div class="note">保存个人配置会让 Host 把它记为该成员的目标版本，但不会在本工作区立即生效。</div>
-                </div>
-
-                <div class="card">
-                  <div style="font-weight:600;margin-bottom:6px">Profile 与版本</div>
-                  <div class="row" style="margin:0"><span class="grow"><div class="t">孩子英语</div><div class="s">v4</div></span><span class="link">编辑</span></div>
-                  <div class="row" style="margin:0"><span class="grow"><div class="t">默认配置</div><div class="s">v2</div></span><span class="link">编辑</span></div>
-                </div>
-
-              </div>
-              <div class="dialog-foot"><span class="btn">关闭</span><span class="btn primary">保存</span></div>
-            </div>
-          </main>
-        </div>
-      </div>
-    </div></div>
-  </section>
-
-  <!-- ───────── 失败：只有 id 指向已删除实体 ───────── -->
-  <section class="state" data-state="fail">
-    <p class="state-caption"><b>失败那句话：</b>「个人配置读不到（Host 返回 profile-unavailable：这份配置已不存在）。这不影响这个成员能不能用；点『重新读取』再试一次；不需要就不用管它。」</p>
-    <div class="frames"><div>
-      <p class="frame-label">桌面 1440 × 880</p>
+      <p class="frame-label">编辑 Agent · ft · 旧式成员</p>
       <div class="frame">
         <div class="app" style="background:var(--bg-2)">
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
           <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
           <main class="main" style="display:grid;place-items:center">
-            <div class="dialog" style="width:760px">
+            <div class="dialog" style="width:840px">
               <div class="dialog-head"><h2>编辑 Agent · ft</h2><span class="x">✕</span></div>
-              <div class="dialog-body">
-                <div class="card">
-                  <div style="font-weight:600;margin-bottom:8px">个人信息</div>
-                  <div class="kv"><span class="k">名称</span><span class="v">ft</span><span></span></div>
-                </div>
-                <div class="card">
-                  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>个人配置</b><span class="chip danger">读不到</span></div>
-                  <div class="note danger">个人配置读不到（Host 返回 profile-unavailable：这份配置已不存在）。</div>
-                  <div class="note">这不影响这个成员能不能用。</div>
-                  <div class="note">点「重新读取」再试一次；不需要就不用管它。</div>
-                  <div style="margin-top:10px"><span class="btn">重新读取</span></div>
+              <div class="dialog-body scroll">
+                <div class="editor2col">
+                  <div class="eleft">
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>成员本身</b><span class="card-sub">左边改的是它现在真正在用的东西</span></div>
+                      <div class="field"><span class="lab">名称</span><div class="input">ft</div></div>
+                      <div class="field" style="margin-top:10px">
+                        <div class="field-q"><span class="lab">人设</span><span class="q" tabindex="0" data-hint="写给模型的身份说明；今天这就是成员进模型的那段文字。旧式成员的这一段是从原来的个人配置继承来的。">?</span></div>
+                        <div class="input area">全能编程高手，精通前后端各种编程语言与开发方法论…</div>
+                      </div>
+                      <div class="row-inline" style="margin-top:10px">
+                        <div class="field"><span class="lab">模型</span><div class="input select"><span>DeepSeek-V4.1-Flash</span><span>▾</span></div></div>
+                        <div class="field"><span class="lab">推理强度</span><div class="input select"><span>High</span><span>▾</span></div></div>
+                      </div>
+                    </div>
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>工具</b><span class="card-sub">建好后再选；这里能看出现在挂了哪些</span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">文件读写</div><div class="s">在 Team 组内可用</div></span><span class="chip ok">已挂</span></div>
+                      <div class="row" style="margin:0"><span class="grow"><div class="t">Shell</div><div class="s">未授予</div></span><span class="chip">未挂</span></div>
+                    </div>
+                  </div>
+
+                  <div class="eright">
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>目标版本</b><span class="chip warn">历史个人配置</span></div>
+                      <div class="note">目标版本：历史个人配置（自动生成，没有版本号）。</div>
+                      <div class="note">来源：这个成员原来的个人配置；不是你保存过的正式版本。</div>
+                    </div>
+
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>个人配置</b><span class="card-sub">只读：这个成员自己那份 Profile 版本的来历</span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v1</div><div class="s">来源：历史个人配置（不是正式版本）</div></span></div>
+                      <div class="card-sub">这一版的人设＝左栏那段文字，改它请回左栏——这里不提供第二个输入框。</div>
+                    </div>
+
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>版本历史</b><span class="card-sub">「设为目标版本」只改目标，等它应用才生效</span></div>
+                      <div class="note">还没有正式版本：先在「设置 → 团队 → Profile」建一版，再回来选。</div>
+                    </div>
+                  </div>
                 </div>
               </div>
-              <div class="dialog-foot"><span class="btn">关闭</span></div>
+              <div class="dialog-foot"><span class="btn">取消</span><span class="btn primary">保存</span></div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="state" data-state="data">
+    <p class="state-caption"><b>有正式版本那句话：</b>「左边是这个成员本身；右边是它跑哪一版、各工作区实际在用哪一版——两栏各自滚动，内容再多也不丢。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">编辑 Agent · ft · 已采用 v4</p>
+      <div class="frame">
+        <div class="app" style="background:var(--bg-2)">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
+          <main class="main" style="display:grid;place-items:center">
+            <div class="dialog" style="width:840px">
+              <div class="dialog-head"><h2>编辑 Agent · ft</h2><span class="x">✕</span></div>
+              <div class="dialog-body scroll">
+                <div class="editor2col">
+                  <div class="eleft">
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>成员本身</b><span class="card-sub">保存后立即对这个成员生效</span></div>
+                      <div class="field"><span class="lab">名称</span><div class="input">ft</div></div>
+                      <div class="field" style="margin-top:10px">
+                        <div class="field-q"><span class="lab">人设</span><span class="q" tabindex="0" data-hint="写给模型的身份说明；成员进模型的就是这段。改它不会回写 Profile 版本里的人设。">?</span></div>
+                        <div class="input area">全能编程高手，精通前后端各种编程语言与开发方法论…</div>
+                      </div>
+                      <div class="row-inline" style="margin-top:10px">
+                        <div class="field"><span class="lab">模型</span><div class="input select"><span>DeepSeek-V4.1-Flash</span><span>▾</span></div></div>
+                        <div class="field"><span class="lab">推理强度</span><div class="input select"><span>High</span><span>▾</span></div></div>
+                      </div>
+                    </div>
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>工具</b><span class="card-sub">选完即生效；右侧的「应用记录」会告诉你哪些真生效了</span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">文件读写</div><div class="s">在 Team 组内可用</div></span><span class="chip ok">已挂</span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">Shell</div><div class="s">已授予，需逐次确认</div></span><span class="chip ok">已挂</span></div>
+                      <div class="row" style="margin:0"><span class="grow"><div class="t">网页抓取</div><div class="s">未授予</div></span><span class="chip">未挂</span></div>
+                    </div>
+                  </div>
+
+                  <div class="eright">
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>目标版本</b><span class="chip ok">版本 v4</span></div>
+                      <div class="card-sub">本工作区实际在用：版本 v4 · 已生效</div>
+                      <div style="margin-top:8px"><span class="btn small">设为目标版本</span><span class="card-sub">选版本在下面「版本历史」里</span></div>
+                    </div>
+
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>个人配置</b><span class="card-sub">只读：这个成员自己那份 Profile 版本</span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v4</div><div class="s">来源：你保存的正式版本；本地差异：没有</div></span></div>
+                      <div class="card-sub">这一版的人设就是左栏那段文字。这里不再放输入框——同一个字段两个入口，用户永远得猜「改哪个才算数」。</div>
+                    </div>
+
+                    <div class="card">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>版本历史</b><span class="card-sub">「设为目标版本」只改目标，等它应用才生效</span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">v4 · 孩子英语</div><div class="s">昨天 · 由你保存</div></span><span class="btn small">设为目标版本</span></div>
+                      <div class="row" style="margin:0"><span class="grow"><div class="t">v2 · 默认配置</div><div class="s">12-08</div></span><span class="chip ok">已在用</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="dialog-foot"><span class="btn">取消</span><span class="btn primary">保存</span></div>
             </div>
           </main>
         </div>
@@ -181,6 +149,5 @@
     </div></div>
   </section>
 </div>
-
 </body>
 </html>
