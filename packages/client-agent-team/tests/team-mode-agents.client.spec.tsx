@@ -158,7 +158,7 @@ describe('Team agent surfaces', () => {
     const agentName = b.view.getByLabelText('名称')
     await waitFor(() => expect(document.activeElement).toBe(agentName))
     fireEvent.change(agentName, { target: { value: 'reviewer' } })
-    fireEvent.change(b.view.getByLabelText(/说明/), { target: { value: 'Reviews changes' } })
+    fireEvent.change(b.view.getByLabelText(/人设（可选）/), { target: { value: 'Reviews changes' } })
     expect(b.view.queryByRole('button', { name: /初始项目/ })).toBeNull()
     b.addMember.mockResolvedValueOnce({ ok: false, error: { message: 'connection lost' } } as never)
     fireEvent.click(b.view.getByRole('button', { name: '创建 Agent' }))
@@ -714,7 +714,7 @@ describe('Team agent surfaces', () => {
     fireEvent.click(within(modelMenu).getByRole('menuitem', { name: 'DeepSeek Reasoner' }))
     await waitFor(() => { expect(modelTrigger.textContent).toContain('DeepSeek Reasoner') })
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'architect' } })
-    fireEvent.change(within(editor).getByLabelText(/说明/), { target: { value: 'System design owner' } })
+    fireEvent.change(within(editor).getByLabelText(/人设（可选）/), { target: { value: 'System design owner' } })
     fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
     // The target travels on the narrow interface, so the member update that follows carries the identity only.
     await waitFor(() => { expect(b.submitMemberModelTarget).toHaveBeenCalledWith(expect.objectContaining({
@@ -883,7 +883,7 @@ describe('Team agent surfaces', () => {
     expect(within(editor).queryByRole('button', { name: '移除' })).toBeNull()
     expect(within(editor).queryByText(/项目成员/)).toBeNull()
     expect(within(editor).getByLabelText('名称')).toBeTruthy()
-    fireEvent.change(within(editor).getByLabelText(/说明/), { target: { value: 'Edited description' } })
+    fireEvent.change(within(editor).getByLabelText(/人设（可选）/), { target: { value: 'Edited description' } })
     fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalledWith(expect.objectContaining({
       memberId: 'member:builder', handle: 'builder', description: 'Edited description',

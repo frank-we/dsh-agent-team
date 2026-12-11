@@ -175,29 +175,33 @@ export function ModelPickerField({ model, onModelChange, loadModels, disabled, t
   }
   return <>
     {modelsStatus !== undefined && <div className={createCss.field}>{modelsStatus}</div>}
-    <SingleMenuField
-      label={t('memberModel')}
-      items={items}
-      selectedId={selectedModelKey}
-      valueLabel={triggerLabel}
-      disabled={disabled}
-      onSelect={key => {
-        const choice = byKey.get(key)
-        onModelChange(choice === undefined ? undefined : { provider: choice.provider, model: choice.id })
-      }}
-    />
-    {model !== undefined && efforts.length > 0 && <SingleMenuField
-      label={t('reasoningEffort')}
-      items={effortItems}
-      selectedId={selectedEffort}
-      valueLabel={effortTriggerLabel}
-      disabled={disabled}
-      onSelect={key => {
-        onModelChange(key === ''
-          ? { provider: model.provider, model: model.model }
-          : { provider: model.provider, model: model.model, reasoningEffort: key as NonNullable<AgentTeamModelSelection['reasoningEffort']> })
-      }}
-    />}
+    <div className={createCss.modelRow} data-model-row="">
+      <SingleMenuField
+        label={t('memberModel')}
+        items={items}
+        selectedId={selectedModelKey}
+        valueLabel={triggerLabel}
+        disabled={disabled}
+        onSelect={key => {
+          const choice = byKey.get(key)
+          onModelChange(choice === undefined ? undefined : { provider: choice.provider, model: choice.id })
+        }}
+      />
+      {model !== undefined && efforts.length > 0 && <div className={createCss.effortCell}>
+        <SingleMenuField
+          label={t('reasoningEffort')}
+          items={effortItems}
+          selectedId={selectedEffort}
+          valueLabel={effortTriggerLabel}
+          disabled={disabled}
+          onSelect={key => {
+            onModelChange(key === ''
+              ? { provider: model.provider, model: model.model }
+              : { provider: model.provider, model: model.model, reasoningEffort: key as NonNullable<AgentTeamModelSelection['reasoningEffort']> })
+          }}
+        />
+      </div>}
+    </div>
   </>
 }
 
@@ -387,7 +391,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
       footer={<><Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button><Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0 || targetUnavailable || toolsUnavailable}>{saving ? t('editSaving') : t('editSave')}</Button></>}
     >
       <form id="team-agent-edit-form" className={createCss.editorGrid} onSubmit={event => { void submit(event) }}>
-      <div className={createCss.editorPane}>
+      <div className={createCss.editorPane} data-editor-pane="">
           <label className={createCss.field}>
             <span>{t('agentName')}</span>
             <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} data-modal-autofocus />
@@ -425,8 +429,6 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
           </div>
           {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
           {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
-        </div>
-        <div className={createCss.editorPane}>
           <ManagementField status={status} members={memberStatuses} projection={management.projection}
             feedback={management.feedback} busy={management.busy} grant={management.grant} revoke={management.revoke}
             retry={management.retry} t={t} />

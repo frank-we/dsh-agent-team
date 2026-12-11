@@ -770,6 +770,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.createdNotice {
+  color: var(--dsh-text-warning, #b45309);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  padding: 2px 8px 6px;
+}
+
 .editHint {
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;

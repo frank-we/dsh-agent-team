@@ -298,15 +298,29 @@
   width: min(880px, 100%);
 }
 
-/* AC-P1 two-column edit form: the left pane keeps the name/description/model fields and their states, the right
-   pane is the tools area alone, and the footer still drives the whole form. minmax(0, 1fr) makes each pane a
-   zero-floor track so long identifiers wrap inside their own column instead of widening the other one; the two
-   panes stay side by side at 390×844 too — the split is a product shape, not a breakpoint — and this grid belongs
-   to this editor alone (the shared Modal and the create forms keep theirs). */
+/* One column: the tools and the personal Profile follow the fields they qualify, so the editor reads top to bottom. */
 .editorGrid {
   display: grid;
   gap: 16px;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Model and effort are one choice, so they share a line; the effort keeps a short slot and the model name ellipsizes. */
+.modelRow {
+  align-items: end;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.modelRow .field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.effortCell {
+  flex: 0 1 40%;
+  min-width: 0;
 }
 
 .editorPane {

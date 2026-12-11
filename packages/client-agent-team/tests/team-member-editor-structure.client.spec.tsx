@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 /**
- * The edit-Agent dialog's two-column shape, held by a committed structure check instead of a one-off browser
- * probe: the shared catalog and the tool area were split into panes, and any later edit that quietly folds the
- * form back to a single column or drops the model picker must fail here rather than in a manual inspection.
+ * The edit-Agent dialog's one-column shape, held by a committed structure check instead of a one-off browser probe:
+ * the fields lead, then the management, tool and personal-Profile areas follow in the same column, and the model keeps
+ * its effort beside it. Any later edit that quietly splits the form back into two panes must fail here rather than in a
+ * manual inspection.
  *
- * Class assertions read the same CSS module the component binds, so a hashed name stays self-consistent and no
- * literal class is written down. Only structure is asserted: computed sizes belong to the browser lane.
+ * Class assertions read the same CSS module the component binds, so a hashed name stays self-consistent and no literal
+ * class is written down. Only structure is asserted: computed sizes belong to the browser lane.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, within } from '@testing-library/react'
@@ -27,25 +28,34 @@ async function openEditor(b: Bench): Promise<HTMLElement> {
 }
 
 describe('edit-Agent dialog structure', () => {
-  it('keeps the editor grid with exactly two panes, the model picker in the first one', async () => {
+  it('keeps one column whose fields lead and whose tool and Profile areas follow', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openEditor(b)
 
     const form = dialog.querySelector('form') as HTMLFormElement
     expect(form).toBeTruthy()
-    // The form is the grid: going back to the shared form layout leaves the panes below stacked in one column.
     expect(form.className).toBe(createCss.editorGrid)
 
+    // One pane holds the whole form: nothing the fields qualify sits in a second column beside them.
     const panes = Array.from(form.children).filter(child => child.className === createCss.editorPane)
-    expect(panes).toHaveLength(2)
-    // Two panes and nothing else under the grid, so neither pane can be replaced by an inline block later.
-    expect(form.children).toHaveLength(2)
+    expect(panes).toHaveLength(1)
+    expect(form.children).toHaveLength(1)
+    const pane = panes[0] as HTMLElement
 
-    const [leftPane, rightPane] = panes as [HTMLElement, HTMLElement]
-    // The model picker is the left pane's own field, addressed by the name its trigger exposes.
-    const modelTrigger = await within(leftPane).findByRole('button', { name: zh.memberModel })
+    // The model and its effort are one row of that column, and the row is a field the human reads left to right.
+    const row = pane.querySelector('[data-model-row]') as HTMLElement | null
+    expect(row).not.toBeNull()
+    const modelTrigger = within(row!).getByRole('button', { name: zh.memberModel })
     expect(modelTrigger.getAttribute('aria-haspopup')).toBe('menu')
-    // ...and it is a left-pane field, not a copy the human finds on both sides.
-    expect(within(rightPane).queryByRole('button', { name: zh.memberModel })).toBeNull()
+    // Following the Host default exposes no effort list; a catalog model that carries efforts puts the second field
+    // on this same row rather than under it.
+    fireEvent.click(modelTrigger)
+    fireEvent.click(await b.view.findByRole('menuitem', { name: 'DeepSeek Chat' }))
+    expect(within(row!).getByRole('button', { name: zh.reasoningEffort })).toBeTruthy()
+
+    // What used to live in the right column now follows the pair, inside the same pane.
+    const profile = pane.querySelector('[data-team-profile-authoring]')
+    expect(profile).not.toBeNull()
+    expect(modelTrigger.compareDocumentPosition(profile!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })

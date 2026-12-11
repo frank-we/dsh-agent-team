@@ -575,8 +575,9 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
             </SortableRow>
           ))}
         </div>
+        {/* Inside the Members frame, on the warning colour: the row exists, but its configuration has not applied yet. */}
+        {!formOpen && createdNotice !== undefined && <p className={css.createdNotice} role="status">{createdNotice}</p>}
       </TeamSidebarSection>
-      {!formOpen && createdNotice !== undefined && <p className={css.rowAlert} role="status">{createdNotice}</p>}
       {!formOpen && error !== undefined && (
         <div className={css.retryError} role="alert">
           <span>{error}</span>
