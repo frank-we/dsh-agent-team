@@ -91,7 +91,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
     await choose('初始配置', '使用 Profile 版本')
     await expect.poll(async () => (await trigger('初始配置').textContent())?.includes('使用 Profile 版本') ?? false).toBe(true)
     await choose('共享 Profile', TEMPLATE)
-    await choose('Profile revision', `v1 ${TEMPLATE}`)
+    await choose('版本', `v1 ${TEMPLATE}`)
     await dialog.getByLabel('名称', { exact: true }).fill(handle)
     await dialog.getByRole('button', { name: '创建 Agent' }).click()
     await page.locator('[data-agent-row]').filter({ hasText: handle }).first().waitFor({ timeout: 30_000 })
