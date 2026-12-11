@@ -142,9 +142,11 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
               <label className={css.label} htmlFor={personaId}>{t('profileAuthoringPersona')}</label>
               <ProfileFieldHelp help={t('profileHelpPersona')} id={`${baseId}-persona-help`} />
             </div>
-            <Input
+            <textarea
               id={personaId}
+              className={css.personaInput}
               aria-describedby={`${baseId}-persona-help`}
+              rows={3}
               value={draft.persona}
               onChange={event => { setDraft({ ...draft, persona: event.target.value }) }}
             />

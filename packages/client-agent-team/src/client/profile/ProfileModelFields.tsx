@@ -98,19 +98,21 @@ export function ProfileModelFields({ model, onChange, loadModels, t, disabled }:
           <span className={css.label}>{t('memberModel')}</span>
           <ProfileFieldHelp help={t('profileHelpModelProvider')} id={helpId} />
         </div>
-        <SingleMenuField
-          label={t('memberModel')}
-          items={items}
-          selectedId={selectedKey}
-          valueLabel={triggerLabel}
-          disabled={disabled}
-          onSelect={key => {
-            const choice = byKey.get(key)
-            onChange(choice === undefined
-              ? { kind: 'inherit-host-default' }
-              : { kind: 'pinned', provider: choice.provider, model: choice.id })
-          }}
-        />
+        <div className={css.menuHost}>
+          <SingleMenuField
+            label={t('memberModel')}
+            items={items}
+            selectedId={selectedKey}
+            valueLabel={triggerLabel}
+            disabled={disabled}
+            onSelect={key => {
+              const choice = byKey.get(key)
+              onChange(choice === undefined
+                ? { kind: 'inherit-host-default' }
+                : { kind: 'pinned', provider: choice.provider, model: choice.id })
+            }}
+          />
+        </div>
       </div>
       {model.kind === 'pinned' && (efforts.length > 0 || effortId !== undefined) && <div className={css.menuField}>
         <SingleMenuField

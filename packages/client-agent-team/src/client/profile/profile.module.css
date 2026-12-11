@@ -302,8 +302,27 @@
 }
 
 /* SingleMenuField prints its own label above its trigger; the row above supplies that label, so this copy is hidden. */
-.menuField > div > span:first-child {
+.menuHost {
+  min-width: 0;
+}
+
+.menuHost > div > span:first-child {
   display: none;
+}
+
+/* The persona is prose, not a name: it gets the prototype's text area seat instead of one line. */
+.personaInput {
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm, 8px);
+  box-sizing: border-box;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  line-height: 20px;
+  min-height: 76px;
+  padding: 8px 10px;
+  resize: vertical;
+  width: 100%;
 }
 
 .modelRow {
