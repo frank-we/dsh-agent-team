@@ -88,8 +88,8 @@ it('edits one Member personal persona and leaves the shared template and the oth
       await trigger(label).click()
       await page.getByRole('menuitem', { name: row, exact: true }).click()
     }
-    await choose('初始配置', '使用 Profile revision')
-    await expect.poll(async () => (await trigger('初始配置').textContent())?.includes('使用 Profile revision') ?? false).toBe(true)
+    await choose('初始配置', '使用 Profile 版本')
+    await expect.poll(async () => (await trigger('初始配置').textContent())?.includes('使用 Profile 版本') ?? false).toBe(true)
     await choose('共享 Profile', TEMPLATE)
     await choose('Profile revision', `v1 ${TEMPLATE}`)
     await dialog.getByLabel('名称', { exact: true }).fill(handle)
