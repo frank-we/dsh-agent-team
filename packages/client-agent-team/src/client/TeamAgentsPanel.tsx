@@ -569,7 +569,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
       >
         {loading && members.length === 0 && <p className={css.emptyState}>{t('loadingAgents')}</p>}
         {showEmptyRoster && <p className={css.emptyState}>{t('emptyAgents')}</p>}
-        <div className={css.agentList}>
+        <div className={css.agentList} data-agent-list="">
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
               <AgentRow workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberProfiles={memberProfiles} memberToolOptions={memberToolOptions} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} refreshedRoster={() => installedRoster.current} t={t} />

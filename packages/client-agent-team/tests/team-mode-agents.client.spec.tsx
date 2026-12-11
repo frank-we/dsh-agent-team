@@ -1146,9 +1146,10 @@ describe('196 the persona cell and the creation notice', () => {
     fireEvent.click(b.view.getByRole('button', { name: '创建 Agent' }))
     await waitFor(() => expect(b.addMemberFromProfile).toHaveBeenCalledTimes(1), { timeout: 5000 })
     const notice = await b.view.findByText(/已创建 notice-one/)
-    const section = notice.closest('section')
-    expect(section).not.toBeNull()
-    expect(section!.querySelectorAll('[data-agent-row]').length).toBeGreaterThan(0)
+    // Directly after the member list, inside the same frame: a copy parked anywhere else would fail here.
+    const list = notice.previousElementSibling as HTMLElement | null
+    expect(list?.getAttribute('data-agent-list')).toBe('')
+    expect(list!.querySelectorAll('[data-agent-row]').length).toBeGreaterThan(0)
     expect(notice.className).toContain('createdNotice')
     await b.runtime.dispose()
   })
