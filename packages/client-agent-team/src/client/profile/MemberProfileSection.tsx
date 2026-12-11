@@ -154,7 +154,14 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
           </>}
           {(!showEditor || !editing) && <button type="button" className={css.personalButton} onClick={startEdit}>{t('profilePersonalEdit')}</button>}
         </div>
-        : <p className={css.notice}>{memberLocal === undefined ? t('profilePersonalLegacyNote') : t('profilePersonalMixedNote')}</p>}
+        : memberLocal === undefined
+          ? <>
+            <p className={css.notice}>{t('profilePersonaEntryLegacy')}</p>
+            <div className={css.actions}>
+              <Button variant="outline" onClick={() => { setCreateOpen(true) }}>{t('profileGoCreate')}</Button>
+            </div>
+          </>
+          : <p className={css.notice}>{t('profilePersonalMixedNote')}</p>}
       <p className={css.notice}>{t('profilePersonalDesiredNote')}</p>
     </>
   }
