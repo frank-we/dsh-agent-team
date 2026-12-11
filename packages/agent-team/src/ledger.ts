@@ -265,7 +265,8 @@ import type {
   AgentTeamCheckpointSource, AgentTeamRejectionFinding, AgentTeamInclusionManifest, AgentTeamInclusionEntry,
 } from './types/task-context.ts'
 import type {
-  AgentTeamAgentProfile, AgentTeamAgentProfileConfig, AgentTeamInitialProfile, AgentTeamMemberDesiredProfile,
+  AgentTeamAgentProfile,
+  AgentTeamAgentProfileModel, AgentTeamAgentProfileConfig, AgentTeamInitialProfile, AgentTeamMemberDesiredProfile,
   AgentTeamProfileId, AgentTeamProfileOrigin, AgentTeamProfileRevision, AgentTeamProfileRevisionId,
   AgentTeamSetMemberDesiredProfileRequest, AgentTeamSetMemberDesiredProfileResult,
   AgentTeamSubmitAgentProfileRequest, AgentTeamSubmitAgentProfileResult,
@@ -347,7 +348,7 @@ export interface AgentTeamAuthorizedAddMemberRequest extends AgentTeamAddMemberR
    * plus an empty legacy set in this same operation, and `refused` creates nothing.
    */
   readonly baseline?: AgentTeamBaselineResolution
-  readonly initialProfile?: { readonly sourceRevisionId: AgentTeamProfileRevisionId }
+  readonly initialProfile?: { readonly sourceRevisionId: AgentTeamProfileRevisionId; readonly modelOverride?: AgentTeamAgentProfileModel }
 }
 
 export interface AgentTeamAuthorizedSetMemberStateRequest extends AgentTeamSetMemberStateRequest {
@@ -658,6 +659,8 @@ interface Projection {
   /** Control receipts bucketed per Member and Thread, kept sorted by sequence for stable ordering. */
   readonly controlFactsByMember: Map<AgentTeamMemberId, Map<AgentTeamThreadRef, AgentTeamControlFact[]>>
   /** Per-Member monotonic version of the durable model target; 0 means no target has been accepted yet. */
+  /** The model the Human chose when the Member was created from a Profile revision; the projection prefers it. */
+  readonly profileModelOverrides: Map<AgentTeamMemberId, AgentTeamAgentProfileModel>
   readonly modelTargetVersions: Map<AgentTeamMemberId, number>
   /** Receipt ref of the operation that produced each Member's current model target; absent before the first acceptance. */
   readonly modelTargetReceipts: Map<AgentTeamMemberId, AgentTeamReceiptRef>
@@ -755,7 +758,7 @@ function emptyProjection(): Projection {
     directMarkersByMember: new Map(), activityMarkersByMember: new Map(), reminderMarkersByMember: new Map(), observationsByThread: new Map(), rulesVersion: 1, owners: new Map(), mentionedByProject: new Map(),
     mainSourcesByProject: new Map(), mainSourceByRef: new Map(), mainMarkers: new Map(), mainMarkersByMember: new Map(), mainAttention: new Map(), humanMainWatermarks: new Map(),
     controlFacts: new Map(), controlFactsByMember: new Map(),
-    modelTargetVersions: new Map(), modelTargetReceipts: new Map(), managementGrants: new Map(), routeAttempts: new Map(),
+    profileModelOverrides: new Map(), modelTargetVersions: new Map(), modelTargetReceipts: new Map(), managementGrants: new Map(), routeAttempts: new Map(),
     agentProfiles: new Map(), agentProfileRevisions: new Map(), desiredProfiles: new Map() }
 }
 
@@ -1440,7 +1443,11 @@ export class AgentTeamLedger {
     })
     const profile = this.mintProfileHead(revision, undefined)
     const desired = this.mintDesired(memberId, revision.revisionId, undefined)
-    return Object.freeze({ profile, revision, desired })
+    const modelOverride = request.initialProfile?.modelOverride
+    return Object.freeze({
+      profile, revision, desired,
+      ...(modelOverride === undefined ? {} : { modelOverride }),
+    })
   }
 
   /** Human edit of one Member's mutable facts; identity, preset, and lifecycle state are preserved. */
@@ -1676,10 +1683,12 @@ export class AgentTeamLedger {
 
   private desiredProfileProjection(member: AgentTeamAgentMember, revision: AgentTeamProfileRevision, operationId: AgentTeamOperationId): AgentTeamMemberDesiredProfileProjection {
     const config = revision.config
-    const model: AgentTeamMemberModelIntent = config.model.kind === 'inherit-host-default' ? null : Object.freeze({
-      provider: config.model.provider,
-      model: config.model.model,
-      ...(config.model.reasoningEffort === undefined ? {} : { reasoningEffort: config.model.reasoningEffort as ReasoningEffortId }),
+    const chosen = this.state.profileModelOverrides.get(member.memberId) ?? config.model
+    const pinned = chosen.kind === 'inherit-host-default' ? undefined : chosen
+    const model: AgentTeamMemberModelIntent = pinned === undefined ? null : Object.freeze({
+      provider: pinned.provider,
+      model: pinned.model,
+      ...(pinned.reasoningEffort === undefined ? {} : { reasoningEffort: pinned.reasoningEffort as ReasoningEffortId }),
     })
     const skills = config.skills.kind === 'unrestricted' ? undefined : Object.freeze({ allow: Object.freeze([...config.skills.allow]) })
     const priorTools = member.capabilities?.tools
@@ -6749,6 +6758,9 @@ export class AgentTeamLedger {
       target.participations.set(operation.data.member.memberId, new Set([operation.data.member.workspaceId]))
       for (const projectRef of operation.data.projectRefs) this.addMembership(target, projectRef, operation.data.member.memberId)
       const initialProfile = operation.data.initialProfile
+      if (initialProfile?.modelOverride !== undefined) {
+        target.profileModelOverrides.set(operation.data.member.memberId, initialProfile.modelOverride)
+      }
       if (initialProfile !== undefined) {
         target.agentProfiles.set(initialProfile.profile.profileId, initialProfile.profile)
         target.agentProfileRevisions.set(initialProfile.revision.revisionId, initialProfile.revision)

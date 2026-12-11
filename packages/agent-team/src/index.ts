@@ -1936,9 +1936,10 @@ export default class AgentTeam extends TypertRemoteService {
   private async createMemberFromProfile(request: AgentTeamAddMemberFromProfileRequest,
     source: { readonly config: AgentTeamAgentProfileConfig }): Promise<AgentTeamAddMemberResult> {
     const config = source.config
-    const model = config.model.kind === 'pinned'
-      ? { provider: config.model.provider, model: config.model.model,
-          ...(config.model.reasoningEffort === undefined ? {} : { reasoningEffort: config.model.reasoningEffort as ReasoningEffortId }) }
+    const chosen = request.model ?? config.model
+    const model = chosen.kind === 'pinned'
+      ? { provider: chosen.provider, model: chosen.model,
+          ...(chosen.reasoningEffort === undefined ? {} : { reasoningEffort: chosen.reasoningEffort as ReasoningEffortId }) }
       : undefined
     const capabilities = capabilitiesFromConfig(config)
     const derived: AgentTeamAddMemberRequest = {
@@ -1947,7 +1948,10 @@ export default class AgentTeam extends TypertRemoteService {
       ...(model === undefined ? {} : { model }),
       ...(capabilities === undefined ? {} : { capabilities }),
     }
-    return this.createMember(derived, undefined, { sourceRevisionId: request.profileRevisionId })
+    return this.createMember(derived, undefined, {
+      sourceRevisionId: request.profileRevisionId,
+      ...(request.model === undefined ? {} : { modelOverride: request.model }),
+    })
   }
 
   /**

@@ -129,6 +129,8 @@ export interface AgentTeamInitialProfile {
   readonly profile: AgentTeamAgentProfile
   readonly revision: AgentTeamProfileRevision
   readonly desired: AgentTeamMemberDesiredProfile
+  /** The model the Human chose at creation, when it was not the revision's own; the projection prefers it. */
+  readonly modelOverride?: AgentTeamAgentProfileModel
 }
 
 export interface AgentTeamSubmitAgentProfileRequest {

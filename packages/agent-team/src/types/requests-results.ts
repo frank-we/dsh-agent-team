@@ -1,5 +1,6 @@
 import type {
   AgentTeamAgentProfile,
+  AgentTeamAgentProfileModel,
   AgentTeamMemberDesiredProfile,
   AgentTeamMemberDesiredProfileRejection,
   AgentTeamMemberProfileRejection,
@@ -262,6 +263,8 @@ export interface AgentTeamAddMemberFromProfileRequest {
   readonly description: string
   readonly projectRefs: readonly AgentTeamProjectRef[]
   readonly profileRevisionId: AgentTeamProfileRevisionId
+  /** The model this Member starts on; absent keeps today's rule and derives it from the revision. */
+  readonly model?: AgentTeamAgentProfileModel
 }
 
 export type AgentTeamAddMemberFromProfileRejection =
