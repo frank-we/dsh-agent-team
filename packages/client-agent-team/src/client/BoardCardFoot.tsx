@@ -26,7 +26,7 @@ export function BoardCardFoot({ item, human, humanMemberId, t }: {
   return <span className={css.boardCardFoot}>
     <span className={css.boardCardOwner}>{ownerLabel}</span>
     {!resolved && (executors.length === 0
-      ? <span className={css.boardCardOwner}>{t('boardAwaitingClaim')}</span>
+      ? <span className={css.boardCardOwner}>{t('boardNoClaimer')}</span>
       : <span className={css.boardCardExecutor}>
         <span className={css.boardCardRole}>{t('boardExecutorRole')}</span>
         <TeamAvatarStack owners={executors} label={claimersLabel(executors, t)} human={human} />

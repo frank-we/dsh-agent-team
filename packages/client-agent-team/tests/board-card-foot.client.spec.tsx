@@ -43,7 +43,7 @@ describe('Task card foot', () => {
     const { container } = render(<BoardCardFoot item={item('in_progress', [])} human={undefined} humanMemberId={humanMemberId} t={t} />)
     expect(container.textContent).toContain('负责人 lead')
     // No claimer yet: say so as a claim state, never as "the owner is unassigned".
-    expect(container.textContent).toContain('待认领')
+    expect(container.textContent).toContain('还没人接手')
     expect(container.textContent).not.toContain('未指派')
     cleanup()
 

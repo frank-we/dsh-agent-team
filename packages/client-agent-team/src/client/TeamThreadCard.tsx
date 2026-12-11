@@ -32,7 +32,7 @@ export function TeamThreadCard({ card, unread, human, t, onOpen, displayOccurred
   const label = [
     task === undefined ? t('openDiscussionCard', { title }) : t('openTaskCard', { number: task.taskNumber, title }),
     task === undefined ? undefined : formatTaskStatus(task.status, t),
-    task === undefined || resolved ? undefined : owners.length === 0 ? t('boardAwaitingClaim') : claimersLabel(owners, t),
+    task === undefined || resolved ? undefined : owners.length === 0 ? t('boardNoClaimer') : claimersLabel(owners, t),
     replies,
     people,
     unread ? t('cardUnread') : undefined,
@@ -53,7 +53,7 @@ export function TeamThreadCard({ card, unread, human, t, onOpen, displayOccurred
         </>}
       </span>
       {task !== undefined && <span className={streamCss.cardStatus}>{formatTaskStatus(task.status, t)}</span>}
-      {task !== undefined && !resolved && owners.length === 0 && <span>{t('boardAwaitingClaim')}</span>}
+      {task !== undefined && !resolved && owners.length === 0 && <span>{t('boardNoClaimer')}</span>}
       {task !== undefined && !resolved && owners.length > 0 && <TeamAvatarStack owners={owners} label={claimersLabel(owners, t)} human={human} />}
       <span className={streamCss.cardMeta}>
         <span>{replies}</span>
