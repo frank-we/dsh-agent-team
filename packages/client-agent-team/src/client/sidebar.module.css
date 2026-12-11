@@ -737,6 +737,42 @@
   padding: 8px 12px;
 }
 
+.executionRecovery {
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0 8px 12px;
+}
+
+.executionRecoveryHeading {
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.executionRecoveryAddress,
+.executionRecoveryProgress {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.executionRecoveryActions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.executionRecoveryNote {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .rowAlert {
   color: var(--dsw-alias-state-error-primary);
   font-size: 11px;

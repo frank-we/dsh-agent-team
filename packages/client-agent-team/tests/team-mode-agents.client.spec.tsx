@@ -11,6 +11,16 @@ function mainViewSessionId(b: Awaited<ReturnType<typeof runtimeWithTeam>>): stri
   return Object.values(b.runtime.sessions.list.getSnapshot().byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
 }
 
+const recoveryMembers = (view: { container: HTMLElement }): string[] =>
+  [...view.container.querySelectorAll('[data-execution-recovery]')].map(block => block.getAttribute('data-recovery-member') ?? '')
+const blockOf = (view: { container: HTMLElement }, memberId: string): HTMLElement => {
+  const block = [...view.container.querySelectorAll('[data-execution-recovery]')]
+    .find(element => element.getAttribute('data-recovery-member') === memberId) as HTMLElement | undefined
+  if (block === undefined) throw new Error(`no recovery block for ${memberId}`)
+  return block
+}
+const retryButton = (block: HTMLElement): HTMLElement => block.querySelectorAll('button')[0] as HTMLElement
+
 usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
 beforeEach(() => { localStorage.clear() })
@@ -327,19 +337,14 @@ describe('Team agent surfaces', () => {
     fireEvent.click(b.view.getByRole('button', { name: '团队' }))
     await b.view.findByText('healthy')
 
-    // The healthy Member's menu has no recovery entry.
-    fireEvent.click(b.view.getByRole('button', { name: 'healthy 的操作' }))
-    let menu = await within(document.body).findByRole('menu')
-    expect(within(menu).queryByRole('menuitem', { name: '恢复' })).toBeNull()
-    fireEvent.keyDown(document, { key: 'Escape' })
-
-    // Both stopped Members — available and working — offer the entry, and it
-    // routes through the same Host remote the error rows use.
+    // The entry is the row's own block, and only the two stopped addresses carry one.
+    expect(recoveryMembers(b.view)).toEqual(['member:stopped-flush', 'member:stopped-read'])
+    // Both stopped Members — available and working — offer it, and the one
+    // button in each routes through the same Host remote the error rows use.
     for (const handle of ['stopped-flush', 'stopped-read']) {
-      fireEvent.click(b.view.getByRole('button', { name: `${handle} 的操作` }))
-      menu = await within(document.body).findByRole('menu')
-      const entry = within(menu).getByRole('menuitem', { name: '恢复' })
-      fireEvent.click(entry)
+      const block = blockOf(b.view, `member:${handle}`)
+      expect(within(block).getAllByRole('button')).toHaveLength(2)
+      fireEvent.click(retryButton(block))
       await waitFor(() => {
         expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ memberId: `member:${handle}` }))
       })
@@ -357,9 +362,9 @@ describe('Team agent surfaces', () => {
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     const healthyMenu = await within(document.body).findByRole('menu')
     expect(within(healthyMenu).getByRole('menuitem', { name: '编辑 Agent' })).toBeTruthy()
-    expect(within(healthyMenu).queryAllByRole('menuitem', { name: '恢复' })).toEqual([])
-    expect(within(healthyMenu).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
     expect(within(healthyMenu).queryAllByRole('menuitem', { name: '在此 Workspace 启动' })).toEqual([])
+    // The recovery entry is the row's block, never a menu item: this Member has none.
+    expect(recoveryMembers(b.view)).not.toContain('member:builder')
     // One menu at a time, so each read below belongs to a named Member instead of to whichever menu is still mounted.
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => { expect(within(document.body).queryAllByRole('menu')).toEqual([]) })
@@ -367,26 +372,19 @@ describe('Team agent surfaces', () => {
     // the Host reports for a route-paused Member. That equivalence is a Host fact — this client test cannot prove it.
     const pausedShape = (await b.members({ workspaceId: 'w1' })).value.find(row => row.member.memberId === 'member:failed')
     expect({ availability: pausedShape?.availability, presence: pausedShape?.presence }).toEqual({ availability: 'active', presence: 'error' })
-    // The error Member additionally gets the recovery entry.
-    fireEvent.click(b.view.getByRole('button', { name: 'failed 的操作' }))
-    const errorMenu = await within(document.body).findByRole('menu')
-    // Both halves are asserted: resume is present and restart is absent. Restart is gated on
-    // `availability === 'unavailable'`, so a paused-shaped Member can never reach it — the unavailable Member
-    // below is the control where the same query must find that entry.
-    expect(within(errorMenu).getByRole('menuitem', { name: '恢复' })).toBeTruthy()
-    expect(within(errorMenu).queryAllByRole('menuitem', { name: '重启' })).toEqual([])
-    fireEvent.click(within(errorMenu).getByRole('menuitem', { name: '恢复' }))
+    // The error Member additionally gets the recovery entry, and the row menu no longer carries one: the block is
+    // the only door to the same remote. The unavailable Member below is the control where it must also appear.
+    expect(recoveryMembers(b.view)).toContain('member:failed')
+    fireEvent.click(retryButton(blockOf(b.view, 'member:failed')))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:failed' }))
     })
     // The unavailable Member gets the restart entry for a failed activation, and an address that never started here
     // gets its own word: never "restart", which claims a previous run that row never had. Both assertions ride one
     // cell, so the entry cannot drift onto a row it does not describe.
-    fireEvent.click(b.view.getByRole('button', { name: 'offline 的操作' }))
-    const offlineMenu = await within(document.body).findByRole('menu')
-    expect(within(offlineMenu).queryAllByRole('menuitem', { name: '重启' })).toHaveLength(1)
-    expect(within(offlineMenu).queryAllByRole('menuitem', { name: '在此 Workspace 启动' })).toEqual([])
-    fireEvent.click(within(offlineMenu).getByRole('menuitem', { name: '重启' }))
+    expect(recoveryMembers(b.view)).toContain('member:offline')
+    expect(within(blockOf(b.view, 'member:offline')).getAllByRole('button')).toHaveLength(2)
+    fireEvent.click(retryButton(blockOf(b.view, 'member:offline')))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:offline' }))
     })
@@ -446,7 +444,7 @@ describe('Team agent surfaces', () => {
     // A2: the recovery entry this row already had — the new entry must not ride on it.
     fireEvent.click(b.view.getByRole('button', { name: 'attempted 的操作' }))
     const attemptedMenu = await within(document.body).findByRole('menu')
-    expect(within(attemptedMenu).getByRole('menuitem', { name: '恢复' })).toBeTruthy()
+    expect(recoveryMembers(b.view)).toContain('member:attempted')
     expect(within(attemptedMenu).queryAllByRole('menuitem', { name: '在此 Workspace 启动' })).toEqual([])
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => { expect(within(document.body).queryAllByRole('menu')).toEqual([]) })
@@ -459,8 +457,7 @@ describe('Team agent surfaces', () => {
       return { ok: true as const, value: { status: rowFrom(offlineBase, offlineView) } } as never
     })
     const readsBefore6b = b.members.mock.calls.length
-    fireEvent.click(b.view.getByRole('button', { name: 'offline 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '重启' }))
+    fireEvent.click(retryButton(blockOf(b.view, 'member:offline')))
     // The landing is asserted before the silence, so "no alert" cannot be a panel that never re-read: the row has to
     // have become the not-started one (its menu carries the start word and no longer the operator's) first.
     await waitFor(() => { expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore6b) })
@@ -1100,6 +1097,58 @@ describe('Team create dialog route pre-check', () => {
     await waitFor(() => { expect(b.checkMemberModelRoute).toHaveBeenCalled() })
     expect(within(dialog).queryByRole('status')).toBeNull()
     expect(within(dialog).getByRole('button', { name: '创建 Agent' }).hasAttribute('disabled')).toBe(false)
+    await b.runtime.dispose()
+  })
+
+  it('names the address of a stopped execution, retries it through the Host, and never reports the attempt as a recovery', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const detail = 'the cancelled turn\'s request had already reached the adapter and its outcome cannot be proven'
+    b.members.mockImplementation(async () => ({ ok: true, value: [
+      b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail, occurredAt: '2026-12-11T07:30:00.000Z' }),
+    ] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('paused')
+
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    expect(block).toBeTruthy()
+    // The entry names one execution, not one Member: the address pair is member × workspace, and the workspace half
+    // is on screen rather than left to the panel around it.
+    expect(block.getAttribute('data-recovery-member')).toBe('member:paused')
+    expect(block.getAttribute('data-recovery-workspace')).toBe('w1')
+    const address = block.querySelector('[data-recovery-address]')!.textContent ?? ''
+    expect(address).toContain('paused')
+    const [addressMember, addressWorkspace] = address.split(' · ')
+    expect(addressMember).toContain('paused')
+    expect(addressWorkspace?.length ?? 0).toBeGreaterThan(0)
+    // The read-only half quotes the Host: class label, its own words, and when it saw them.
+    const progress = block.querySelector('[data-recovery-progress]')!.textContent ?? ''
+    expect(progress).toContain(detail)
+    expect(progress).toContain('2026-12-11T07:30:00.000Z')
+    expect(progress).toContain(zh.riskClassRouteAdmissionPaused)
+    // Two named actions and no third; the unimplemented one says so instead of disappearing.
+    const discard = within(block).getByRole('button', { name: zh.executionDiscard }) as HTMLButtonElement
+    expect(discard.disabled).toBe(true)
+    expect(block.textContent).toContain(zh.executionDiscardUnimplemented)
+    const buttons = within(block).getAllByRole('button')
+    expect(buttons).toHaveLength(2)
+    expect(buttons.filter(button => !(button as HTMLButtonElement).disabled)).toHaveLength(1)
+
+    // The failure path first: a refused attempt names itself, and the entry stays where it was.
+    b.recoverMember.mockResolvedValueOnce({ ok: false, error: { message: 'carrier closed' } } as never)
+    fireEvent.click(within(block).getByRole('button', { name: zh.executionRetry }))
+    await waitFor(() => {
+      expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:paused' }))
+    })
+    await waitFor(() => { expect(b.view.container.textContent).toContain(zh.restartFailed.replace('{message}', 'carrier closed')) })
+    expect(b.view.container.querySelector('[data-execution-recovery]')).toBeTruthy()
+    // Then the ok answer: it confirms the request only, so the address is still in the recoverable state afterwards —
+    // the block cannot be painted away by the return value.
+    const readsBefore = b.members.mock.calls.length
+    b.recoverMember.mockResolvedValueOnce({ ok: true, value: { status: b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail, occurredAt: '2026-12-11T07:30:00.000Z' }) } } as never)
+    fireEvent.click(within(b.view.container.querySelector('[data-execution-recovery]')!).getByRole('button', { name: zh.executionRetry }))
+    await waitFor(() => { expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore) })
+    expect(b.view.container.querySelector('[data-execution-recovery]')).toBeTruthy()
     await b.runtime.dispose()
   })
 })
