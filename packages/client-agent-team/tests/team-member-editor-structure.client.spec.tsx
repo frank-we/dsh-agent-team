@@ -57,5 +57,11 @@ describe('edit-Agent dialog structure', () => {
     const profile = pane.querySelector('[data-team-profile-authoring]')
     expect(profile).not.toBeNull()
     expect(modelTrigger.compareDocumentPosition(profile!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const tools = document.querySelectorAll('[data-team-tool-selection]')
+    expect(tools).toHaveLength(1)
+    const toolArea = tools[0] as HTMLElement
+    expect(pane.contains(toolArea)).toBe(true)
+    expect(modelTrigger.compareDocumentPosition(toolArea) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(toolArea.compareDocumentPosition(profile!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })
