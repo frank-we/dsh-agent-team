@@ -1589,3 +1589,47 @@ export interface AgentTeamMemberProfileActualRequest {
   readonly memberId: AgentTeamMemberId
   readonly workspaceId: WorkspaceId
 }
+
+/** Read one Member's private memory as a tree of names, kinds and sizes; content never leaves the Host. */
+export interface AgentTeamMemberMemoryRequest {
+  readonly workspaceId: WorkspaceId
+  readonly memberId: AgentTeamMemberId
+}
+
+/**
+ * One node of a Member's private memory. The variant carries the card's security reading in its shape:
+ * `children` belongs to directories alone, a symlink publishes its recorded `target` and can hold no children,
+ * and every `path` stays relative to the Member's own root.
+ */
+export type AgentTeamMemberMemoryNode =
+  | {
+    readonly name: string
+    readonly path: string
+    readonly kind: 'dir'
+    readonly size: number
+    readonly mtime: string
+    readonly children: readonly AgentTeamMemberMemoryNode[]
+  }
+  | {
+    readonly name: string
+    readonly path: string
+    readonly kind: 'file'
+    readonly size: number
+    readonly mtime: string
+  }
+  | {
+    readonly name: string
+    readonly path: string
+    readonly kind: 'symlink'
+    readonly size: number
+    readonly mtime: string
+    /** The recorded link target, unresolved: a link outside the Member's root is named, never followed. */
+    readonly target: string
+  }
+
+/** One snapshot of a Member's private-memory tree; `truncated` says the node ceiling cut the listing short. */
+export interface AgentTeamMemberMemoryTree {
+  readonly memberId: AgentTeamMemberId
+  readonly entries: readonly AgentTeamMemberMemoryNode[]
+  readonly truncated: boolean
+}

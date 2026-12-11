@@ -70,6 +70,8 @@ import type {
   AgentTeamMainStreamHistory,
   AgentTeamCheckMemberModelRouteRequest,
   AgentTeamCheckMemberModelRouteResult,
+  AgentTeamMemberMemoryRequest,
+  AgentTeamMemberMemoryTree,
   AgentTeamMemberModelTargetRequest,
   AgentTeamMemberModelTargetResult,
   AgentTeamSubmitMemberModelTargetRequest,
@@ -171,6 +173,7 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     grantMemberManagement: (request: AgentTeamGrantMemberManagementRequest) => Promise<RemoteResult<AgentTeamGrantMemberManagementResult>>
     /** Human revoke write, addressed by the grant's stable ref. */
     revokeMemberManagement: (request: AgentTeamRevokeMemberManagementRequest) => Promise<RemoteResult<AgentTeamRevokeMemberManagementResult>>
+    memberMemory: (request: AgentTeamMemberMemoryRequest) => Promise<RemoteResult<AgentTeamMemberMemoryTree>>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>

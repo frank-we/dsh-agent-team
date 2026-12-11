@@ -29,6 +29,7 @@ import type {
   AgentTeamLeaveWorkspaceRequest,
   AgentTeamMembersRequest,
   AgentTeamCheckMemberModelRouteRequest,
+  AgentTeamMemberMemoryRequest,
   AgentTeamMemberModelTargetRequest,
   AgentTeamMemberModelTargetResult,
   AgentTeamPromoteThreadRequest,
@@ -272,6 +273,7 @@ function teamSharedRemotes(
     removeProjectOwner: (request: AgentTeamProjectOwnerRequest) => ctx.remote.agentTeam.removeProjectOwner(request),
     updateMember: (request: AgentTeamUpdateMemberRequest) => ctx.remote.agentTeam.updateMember(request),
     memberModelTarget: (request: AgentTeamMemberModelTargetRequest) => queries.read(memberModelTargetQuery(request), () => ctx.remote.agentTeam.memberModelTarget(request)),
+    memberMemory: (request: AgentTeamMemberMemoryRequest) => ctx.remote.agentTeam.memberMemory(request),
     submitMemberModelTarget: (request: AgentTeamSubmitMemberModelTargetRequest) => ctx.remote.agentTeam.submitMemberModelTarget(request),
     // Tokens are process-local Host credentials, so this read is never cached: every call answers with the current
     // directory and the tokens this Host instance just minted.

@@ -62,6 +62,7 @@ import { ExecutionDiagnostics, type ExecutionDiagnosticSlots } from './execution
 import { projectWorkspaceExecution } from './workspace-execution-status.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
 import { HostMemoryDelegation, createHostMemoryQualification } from './memory-host/delegation.ts'
+import { readMemberMemoryTree } from './memory/member-memory-tree.ts'
 import TeamMemoryPlugin from './memory/plugin/index.ts'
 import type { TeamMemoryRequest, TeamMemoryResult } from './memory/plugin/interface.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
@@ -279,6 +280,8 @@ import type {
   AgentTeamCheckMemberModelRouteRequest,
   AgentTeamCheckMemberModelRouteResult,
   AgentTeamMemberModelSubmitRejection,
+  AgentTeamMemberMemoryRequest,
+  AgentTeamMemberMemoryTree,
   AgentTeamMemberModelTargetRequest,
   AgentTeamMemberModelTargetResult,
   AgentTeamSubmitMemberModelTargetRequest,
@@ -3735,6 +3738,16 @@ export default class AgentTeam extends TypertRemoteService {
   view(request: AgentTeamViewRequest): AgentTeamView {
     this.requireWorkspace(request.workspaceId)
     return this.requireLedger().view(request)
+  }
+
+  /** Read-only snapshot of one Member's private memory: the three published categories, names, kinds, sizes and symlink targets, never content. */
+  @Remote('memberMemory')
+  async memberMemory(request: AgentTeamMemberMemoryRequest): Promise<AgentTeamMemberMemoryTree> {
+    this.requireWorkspace(request.workspaceId)
+    const member = this.requireLedger().getMember(request.memberId)
+    if (member === undefined || member.workspaceId !== request.workspaceId) throw new Error('Member is not readable in this Workspace')
+    const tree = await readMemberMemoryTree(member.privateMemoryPath)
+    return Object.freeze({ memberId: member.memberId, entries: tree.entries, truncated: tree.truncated })
   }
 
   /** Agent-only start of a discussion or Task Thread; Project owners only. */
