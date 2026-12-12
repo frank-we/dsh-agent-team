@@ -35,7 +35,6 @@ export interface ReplyTarget {
   readonly memberId?: AgentTeamMemberId
   readonly senderName: string
   readonly excerpt: string
-  /** The Message this quote answers, carried verbatim so the banner can be read as that identity. */
   readonly messageRef?: AgentTeamMessageRef
 }
 
