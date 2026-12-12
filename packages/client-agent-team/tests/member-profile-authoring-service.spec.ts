@@ -121,6 +121,10 @@ function stub(options: {
       if (options.selection === 'closed') return closed as never
       return ok({ kind: 'accepted', desired: { memberId: request.memberId, revisionId: 'rev-3' as never, version: 9, updatedAt: '2026-11-29T01:00:00.000Z' }, receipt: { operationId: 'op' } as never })
     },
+    updateMember: async request => {
+      note(`updateMember:${request.description}`)
+      return ok({ receipt: { operationId: 'op' as never, requestId: request.requestId, sequence: 1, occurredAt: '2026-11-29T01:00:00.000Z' }, status: {} as never })
+    },
   }
   return { remote, calls, deferred }
 }
@@ -232,6 +236,70 @@ describe('a save adopts only what the Host answered', () => {
   })
 })
 
+describe('Profile adoption synchronizes the Member persona as a separate second step', () => {
+  function adoption(options: { readonly description: string; readonly update?: 'accepted' | 'closed' }) {
+    const base = stub()
+    const calls = base.calls
+    const remote: ProfileAuthoringRemote = {
+      ...base.remote,
+      members: async () => ok([{
+        member: { memberId: memberA.memberId, handle: '@reviewer', description: options.description },
+        workspaceIds: [memberA.workspaceId],
+        sessions: [],
+      }] as never),
+      updateMember: async request => {
+        calls.push({ name: `updateMember:${request.description}` })
+        if (options.update === 'closed') return closed as never
+        return ok({ receipt: { operationId: 'member-op' as never, requestId: request.requestId, sequence: 1, occurredAt: '2026-11-29T01:00:00.000Z' }, status: {} as never })
+      },
+    }
+    return { service: new ProfileAuthoringService(remote, () => 'req-1' as AgentTeamRequestId), calls }
+  }
+
+  it('adopts first, then writes an equal Member persona without a prompt', async () => {
+    const a = adoption({ description: 'persona' })
+    await a.service.loadMembers(memberA.workspaceId)
+    await a.service.loadMember(memberA)
+    const attempt = await a.service.selectDesired(memberA, 'rev-7' as never, 'persona')
+    expect(attempt.kind).toBe('settled')
+    expect(a.calls.map(call => call.name).filter(name => name.startsWith('setMember') || name.startsWith('updateMember'))).toEqual([
+      'setMemberDesiredProfile:4', 'updateMember:persona',
+    ])
+    expect(a.service.getSnapshot().personaSync).toEqual({ kind: 'idle' })
+  })
+
+  it('shows stale after the second step fails and retries only that step', async () => {
+    const a = adoption({ description: '', update: 'closed' })
+    await a.service.loadMembers(memberA.workspaceId)
+    await a.service.loadMember(memberA)
+    await a.service.selectDesired(memberA, 'rev-7' as never, 'persona')
+    expect(a.service.getSnapshot().personaSync).toMatchObject({ kind: 'stale', persona: 'persona' })
+    await a.service.retryPersonaSync()
+    expect(a.calls.filter(call => call.name.startsWith('setMemberDesiredProfile'))).toHaveLength(1)
+    expect(a.calls.filter(call => call.name.startsWith('updateMember'))).toHaveLength(2)
+  })
+
+  it('exposes a conflict after adopt, then overwrite writes the Profile persona', async () => {
+    const a = adoption({ description: 'member edit' })
+    await a.service.loadMembers(memberA.workspaceId)
+    await a.service.loadMember(memberA)
+    await a.service.selectDesired(memberA, 'rev-7' as never, 'persona')
+    expect(a.service.getSnapshot().personaSync).toMatchObject({ kind: 'conflict', persona: 'persona' })
+    await a.service.overwritePersona()
+    expect(a.calls.filter(call => call.name.startsWith('updateMember'))).toEqual([{ name: 'updateMember:persona' }])
+    expect(a.service.getSnapshot().personaSync).toEqual({ kind: 'idle' })
+  })
+
+  it('keeps both values on the explicit keep choice', async () => {
+    const a = adoption({ description: 'member edit' })
+    await a.service.loadMembers(memberA.workspaceId)
+    await a.service.loadMember(memberA)
+    await a.service.selectDesired(memberA, 'rev-7' as never, 'persona')
+    a.service.keepPersona()
+    expect(a.calls.filter(call => call.name.startsWith('updateMember'))).toHaveLength(0)
+    expect(a.service.getSnapshot().personaSync).toEqual({ kind: 'idle' })
+  })
+})
 describe('a read that fails is its own state', () => {
   it('reports the failure instead of an empty ready list', async () => {
     const s = stub()

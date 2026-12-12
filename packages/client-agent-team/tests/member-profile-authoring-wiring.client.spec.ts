@@ -27,6 +27,7 @@ const profileRemotes = (): Record<string, unknown> => ({
   submitAgentProfile: vi.fn(),
   submitMemberProfile: vi.fn(),
   setMemberDesiredProfile: vi.fn(),
+   updateMember: vi.fn(),
 })
 
 /**

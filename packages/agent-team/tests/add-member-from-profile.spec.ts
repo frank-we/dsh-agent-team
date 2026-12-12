@@ -148,6 +148,20 @@ it('C1: one shared revision creates two Members that each own a personal copy, o
   }
 })
 
+it('C1-description: an empty creation description seeds the trimmed Profile persona, while an explicit description wins', async () => {
+  const w = await boot()
+  const authored = await w.template({ ...templateConfig(undefined, undefined), persona: '  profile persona  \n' })
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+
+  const seeded = await w.add(w.request('seeded-description', authored.revision.revisionId))
+  const explicit = await w.add({ ...w.request('explicit-description', authored.revision.revisionId), description: 'member description\nwith line' })
+  expect(seeded.kind, 'empty description creation was accepted').toBe('accepted')
+  expect(explicit.kind, 'explicit description creation was accepted').toBe('accepted')
+  if (seeded.kind !== 'accepted' || explicit.kind !== 'accepted') throw new Error('creation refused')
+  expect(seeded.value.status.member.description, 'empty description uses the trimmed Profile persona').toBe('profile persona')
+  expect(explicit.value.status.member.description, 'an explicit description is preserved with its internal newline').toBe('member description\nwith line')
+})
+
 it('C1a/C1b: limited maps to the allow-list and unrestricted is omitted, on both axes', async () => {
   const w = await boot()
   const limited = await w.template(templateConfig(['team_task', 'working_directory'], ['plain-skill']))

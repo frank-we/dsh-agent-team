@@ -414,6 +414,7 @@ function profileAuthoringService(ctx: ClientContext): ProfileAuthoringService {
     submitAgentProfile: request => ctx.remote.agentTeam.submitAgentProfile(request),
     submitMemberProfile: request => ctx.remote.agentTeam.submitMemberProfile(request),
     setMemberDesiredProfile: request => ctx.remote.agentTeam.setMemberDesiredProfile(request),
+    updateMember: request => ctx.remote.agentTeam.updateMember(request),
   }, () => mintRequestId())
   ctx.effect(() => () => service.dispose(), 'agent-team: profile authoring')
   return service

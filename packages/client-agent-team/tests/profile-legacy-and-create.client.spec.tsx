@@ -92,6 +92,7 @@ function remote(options: {
     submitAgentProfile: async () => ok({ kind: 'rejected', reason: 'preset-unavailable' }),
     submitMemberProfile: async () => ok({ kind: 'rejected', reason: 'member-unavailable' }),
     setMemberDesiredProfile: async () => ok({ kind: 'rejected', reason: 'member-unavailable' }),
+     updateMember: async () => ok({ receipt: {} as never, status: {} as never }),
   } as ProfileAuthoringRemote
 }
 
