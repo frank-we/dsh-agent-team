@@ -191,15 +191,15 @@ describe('Task Context Host write entries', () => {
       }))
       committed(await ledger.recordTaskArtifact({
         requestId: requestId('read-artifacts-first'), workspaceId: alpha, taskRef, actor: host,
-        artifact: { artifactId: 'artifact:first', attemptId: 'attempt:read-artifacts', candidateRevision: 1, kind: 'code', ref: 'index.html' },
+        artifact: { artifactId: 'artifact:zeta', attemptId: 'attempt:read-artifacts', candidateRevision: 1, kind: 'code', ref: 'index.html' },
       }))
       committed(await ledger.recordTaskArtifact({
         requestId: requestId('read-artifacts-second'), workspaceId: alpha, taskRef, actor: host,
-        artifact: { artifactId: 'artifact:second', attemptId: 'attempt:read-artifacts', candidateRevision: 1, kind: 'report', ref: 'report.md' },
+        artifact: { artifactId: 'artifact:alpha', attemptId: 'attempt:read-artifacts', candidateRevision: 1, kind: 'report', ref: 'report.md' },
       }))
 
       const read = team.readTaskArtifacts({ workspaceId: alpha, taskRef }) as { readonly context: { readonly artifacts: readonly { readonly artifactId: string }[] } }
-      expect(read.context.artifacts.map(artifact => artifact.artifactId)).toEqual(['artifact:first', 'artifact:second'])
+      expect(read.context.artifacts.map(artifact => artifact.artifactId)).toEqual(['artifact:zeta', 'artifact:alpha'])
       expect(() => team.readTaskArtifacts({ workspaceId: 'workspace:other', taskRef })).toThrow(/unknown Workspace|does not belong to Workspace/)
     } finally {
       await test.fiber.dispose()
