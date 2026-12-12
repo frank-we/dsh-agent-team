@@ -1618,7 +1618,16 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   const replyWithFile = page.locator('article').filter({ hasText: '这是带附件的 Thread 回复' })
   await replyWithFile.waitFor()
   await expect.poll(() => replyWithFile.locator('img[src^="data:image/png"]').count()).toBeGreaterThanOrEqual(1)
-  await expect.poll(() => page.getByText('thread-evidence.png', { exact: true }).count()).toBe(0)
+  // The picker's filename outlives the send in exactly one place: the Task
+  // rail's candidate row, which names the file so a reviewer can pick it. The
+  // composer tray is empty again, and the row draws the picture instead of the
+  // machine-facing `[attachment] <path>` prompt line the Host stores — a
+  // page-wide count of the bare name would have measured the rail instead.
+  const fileNames = page.getByText('thread-evidence.png', { exact: true })
+  await expect.poll(() => fileNames.count()).toBe(1)
+  expect(await page.locator('[data-task-detail-review-list]').getByText('thread-evidence.png', { exact: true }).count()).toBe(1)
+  await expect.poll(() => replyWithFile.evaluate(node => node.textContent?.includes('[attachment]') ?? false)).toBe(false)
+  await expect.poll(() => page.locator('[data-team-composer]').getByText('thread-evidence.png', { exact: true }).count()).toBe(0)
   await page.screenshot({ path: join(UI04_SHOTS, 'thread-reply-attachment.png'), fullPage: true })
 
   await page.getByRole('button', { name: '返回项目' }).click()
