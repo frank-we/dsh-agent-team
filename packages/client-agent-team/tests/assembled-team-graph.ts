@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { bundlePatchPaths, composeEntries, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 import { bootInjections, orderByModuleGraph } from '@deepseek-ai/dsh-client-modules'
 import type { ClientModuleLoaderTarget, WebBootEntry, WebBootGraph } from '@deepseek-ai/dsh-client-modules/client'
-import { harnessDir } from '../harness-dir.mjs'
+import { harnessDir } from '../../../scripts/harness-dir.mjs'
 
 export const TEAM_PLUGIN_ID = '@contexera/dsh-agent-team'
 
@@ -32,7 +32,7 @@ interface ComposedEntry {
 const comboReference = (ids: readonly string[], rev: string): string =>
   `plugins/??${ids.map(id => `${id}/client.js`).join(',')}&rev=${rev}`
 
-const REPO_ROOT = resolve(import.meta.dirname, '../..')
+const REPO_ROOT = resolve(import.meta.dirname, '../../..')
 const BUNDLE_LAYERS = ['packages/bundle/base', 'packages/bundle/web-app'].map(dir => ({
   dir: join(harnessDir, dir),
   manifest: join(harnessDir, dir, 'package.json'),
