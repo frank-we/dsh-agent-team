@@ -100,12 +100,26 @@ describe('memberMemory tree: the three published categories, relative paths, lin
   })
 
   it('imports only the listing effects: it may ask what is there, never what it says', async () => {
-    // The operation-step gate watches `src/memory/**`; this port deliberately lives outside it, so
-    // its own contract needs its own cell: a listing may lstat, readdir and readlink, and may never
-    // open a file body or write one. A comment beside the import is not a guard; this allowlist is.
+    // Spelling must not decide the verdict: every node:fs specifier in the port is read, in either
+    // quote style, whatever the binding form - default, namespace, or named; the answer is a set.
     const source = await readFile(new URL('../src/member-memory-tree.ts', import.meta.url), 'utf8')
-    const effects = [...source.matchAll(/^import \{([^}]+)\} from 'node:fs\/promises'/gm)]
-      .flatMap(match => (match[1] as string).split(',').map(name => name.trim()))
-    expect(effects.sort(), 'the read port imports exactly the three listing effects').toEqual(['lstat', 'readdir', 'readlink'])
+    const specifiers = [...source.matchAll(/(?:from|import\()\s*['"]([^'"]+)['"]/g)]
+      .map(match => match[1] as string)
+      .filter(specifier => /^node:fs(\/|$)/.test(specifier))
+    expect([...new Set(specifiers)].sort(), 'the port imports one node:fs entry: promises').toEqual(['node:fs/promises'])
+
+    const clauses = [...source.matchAll(/^import\s+([^'"]+?)\s+from\s+['"]node:fs\/promises['"]/gm)]
+      .map(match => (match[1] as string).trim())
+    expect(clauses.length, 'the port really has an fs/promises import to judge').toBeGreaterThan(0)
+    const names: string[] = []
+    for (const clause of clauses) {
+      expect(clause.startsWith('{'), 'the fs/promises import is named-only: no default binding, no namespace import').toBe(true)
+      expect(clause.includes('*'), 'no namespace import').toBe(false)
+      for (const part of clause.replace(/[{}]/g, '').split(',')) {
+        const name = part.trim().split(/\s+as\s+/)[0]
+        if (name !== undefined && name.length > 0) names.push(name)
+      }
+    }
+    expect([...new Set(names)].sort(), 'the named imports are exactly the three listing effects').toEqual(['lstat', 'readdir', 'readlink'])
   })
 })
