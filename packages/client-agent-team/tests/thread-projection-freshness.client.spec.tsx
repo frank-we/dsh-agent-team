@@ -57,12 +57,32 @@ function mount(overrides: { readonly readThread: unknown; readonly loadThreadHis
 }
 
 describe('Thread projection freshness', () => {
+  it('paints the newest generation the opening settlement already holds', async () => {
+    // The bounded read was issued before the Claim; the history settling beside it is the newer generation.
+    const hook = mount({
+      readThread: vi.fn(async () => readResult(12, { claims: [], facts: [fact(1)] })),
+      loadThreadHistory: vi.fn(async () => historyResult(13, { claims: [claim('claim:1', '实现验收功能')], facts: [bareFact(1), bareFact(2)] })),
+    })
+    await waitFor(() => { expect(hook.result.current.currentFacts.length).toBeGreaterThan(1) })
+    expect(hook.result.current.thread?.revision).toBe(13)
+    expect(hook.result.current.projection?.claims).toHaveLength(1)
+  })
+
+  it('keeps the read\'s own generation when the history beside it is the older one', async () => {
+    const hook = mount({
+      readThread: vi.fn(async () => readResult(13, { claims: [claim('claim:1', '实现验收功能')], facts: [fact(1)] })),
+      loadThreadHistory: vi.fn(async () => historyResult(12, { claims: [], facts: [bareFact(1)] })),
+    })
+    await waitFor(() => { expect(hook.result.current.projection?.claims).toHaveLength(1) })
+    expect(hook.result.current.thread?.revision).toBe(13)
+  })
+
   it('keeps the delivered Claim when a read issued before it answers after it', async () => {
     const held: { release?: (value: unknown) => void } = {}
     const readThread = vi.fn()
       .mockResolvedValueOnce(readResult(12, { claims: [claim('claim:1', '实现验收功能')], facts: [fact(1)] }))
       .mockImplementation(() => new Promise(resolve => { held.release = resolve }))
-    const hook = mount({ readThread })
+    const hook = mount({ readThread, loadThreadHistory: vi.fn(async () => historyResult(12, { claims: [claim('claim:1', '实现验收功能')] })) })
     await waitFor(() => { expect(hook.result.current.projection?.thread.revision).toBe(12) })
     expect(hook.result.current.projection?.claims).toHaveLength(1)
     let pending!: Promise<boolean>
@@ -76,7 +96,7 @@ describe('Thread projection freshness', () => {
   it('keeps the delivered Claim when a passive history payload is from the older generation', async () => {
     const held: { release?: (value: unknown) => void } = {}
     const loadThreadHistory = vi.fn()
-      .mockResolvedValueOnce(historyResult(12, { facts: [bareFact(1)] }))
+      .mockResolvedValueOnce(historyResult(12, { claims: [claim('claim:1', '实现验收功能')], facts: [bareFact(1)] }))
       .mockImplementation(() => new Promise(resolve => { held.release = resolve }))
     const hook = mount({ readThread: vi.fn(async () => readResult(12, { claims: [claim('claim:1', '实现验收功能')] })), loadThreadHistory })
     await waitFor(() => { expect(hook.result.current.projection?.claims).toHaveLength(1) })
@@ -110,7 +130,7 @@ describe('Thread projection freshness', () => {
   it('lets a passive history payload from the newer generation replace the projection', async () => {
     const held: { release?: (value: unknown) => void } = {}
     const loadThreadHistory = vi.fn()
-      .mockResolvedValueOnce(historyResult(12, { facts: [bareFact(1)] }))
+      .mockResolvedValueOnce(historyResult(12, { claims: [claim('claim:1', '实现验收功能')], facts: [bareFact(1)] }))
       .mockImplementation(() => new Promise(resolve => { held.release = resolve }))
     const hook = mount({ readThread: vi.fn(async () => readResult(12, { claims: [claim('claim:1', '实现验收功能')] })), loadThreadHistory })
     await waitFor(() => { expect(hook.result.current.projection?.claims).toHaveLength(1) })

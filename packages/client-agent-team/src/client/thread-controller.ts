@@ -14,6 +14,7 @@ import type {
   AgentTeamThread,
   AgentTeamThreadFact,
   AgentTeamThreadReadFact,
+  AgentTeamThreadHistory,
   AgentTeamThreadReadResult,
   AgentTeamThreadRef,
   AgentTeamThreadTaskCard,
@@ -153,8 +154,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   // The Message this opening lands on, held until its row exists: the jump is
   // decided from the first read, and rows render a paint later.
   const [pendingJump, setPendingJump] = useState<AgentTeamMessageRef>()
-  // The target whose opening pulse has already started; released with the pulse. This effect also re-runs while the
-  // timeline settles, and a state write on each of those commits would keep re-centring a reader who has already arrived.
+  // The target whose opening pulse already started, released with the pulse; a state write per settle would re-centre a reader who has arrived.
   const pulsedRef = useRef<AgentTeamMessageRef>()
   const [pending, setPending] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -175,6 +175,15 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   // An older Thread revision loses to the projection on screen: such a read was issued before a newer one committed.
   const olderThanProjection = (current: AgentTeamThreadReadResult | undefined, incoming: AgentTeamThread): boolean =>
     current !== undefined && incoming.revision < current.thread.revision
+
+  // A payload's generation is its Thread revision, not the call that carried it: claims and the Task follow the newest.
+  const applyProjection = (incoming: AgentTeamThreadHistory): void => {
+    const shown = projectionRef.current // accepted at receipt, not at commit: React may still hold the earlier payload
+    if (shown === undefined || olderThanProjection(shown, incoming.thread)) return
+    const next = { ...shown, ...(incoming.task === undefined ? {} : { task: incoming.task }), thread: incoming.thread, claims: incoming.claims }
+    projectionRef.current = next
+    setProjection(next)
+  }
 
   const updateProjection = (next: AgentTeamThreadReadResult): void => {
     if (olderThanProjection(projectionRef.current, next.thread)) return
@@ -232,6 +241,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
       const result = await loadThreadHistory({ workspaceId, ...request, limit: 100 })
       if (!mountedRef.current || !result.ok) return
       setTaskCards(result.value.taskCards ?? [])
+      applyProjection(result.value) // even before anything is on screen this payload owns a generation
       const incoming = result.value.facts
       const shown = currentFactsRef.current
       if (shown.length === 0) return
@@ -244,12 +254,6 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
         currentFactsRef.current = merged
         return merged
       })
-      const shownProjection = projectionRef.current // accepted at receipt, not at commit: React may still hold the earlier payload
-      if (shownProjection !== undefined && !olderThanProjection(shownProjection, result.value.thread)) {
-        const next = { ...shownProjection, ...(result.value.task === undefined ? {} : { task: result.value.task }), thread: result.value.thread, claims: result.value.claims }
-        projectionRef.current = next
-        setProjection(next)
-      }
       if (additions.length === 0) return
       // Every arrival while the Thread is open is acknowledged durably. The count only feeds the
       // jump hint for a reader away from the tail.
@@ -313,6 +317,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
       if (addressed === undefined) timeline.scrollToBottom()
       else setPendingJump(addressed)
       if (history !== undefined && history.ok) {
+        applyProjection(history.value)
         setCurrentFacts(current => {
           const merged = mergeFacts(current, history.value.facts)
           currentFactsRef.current = merged
