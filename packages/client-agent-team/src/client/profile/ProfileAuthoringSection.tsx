@@ -55,6 +55,7 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   const [base, setBase] = useState<ProfileDraftBase>()
   const [draft, setDraft] = useState<ProfileDraft>()
   const [memberId, setMemberId] = useState<AgentTeamMemberId>()
+  const [selectedProfileId, setSelectedProfileId] = useState<string>()
   const baseId = useId()
   const nameId = `${baseId}-name`
   const personaId = `${baseId}-persona`
@@ -72,12 +73,14 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   }, [service, memberId, workspaceId])
 
   const startNew = (): void => {
+    setSelectedProfileId(undefined)
     const next: ProfileDraftBase = { kind: 'new' }
     setBase(next)
     setDraft(draftOf(next))
   }
 
   const startEdit = async (profile: AgentTeamAgentProfile): Promise<void> => {
+    setSelectedProfileId(profile.profileId)
     await service.loadRevisions(profile.profileId)
     const read = service.getSnapshot().revisions
     const revision = read.kind === 'ready' ? latestRevision(read.revisions) : undefined
@@ -114,10 +117,13 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
               key={profile.profileId}
               className={`${css.row} ${css.profileRow}`}
               aria-current={selectedId === profile.profileId ? 'true' : undefined}
+              aria-selected={selectedProfileId === profile.profileId}
               data-profile-row={profile.profileId}
             >
-              <span className={css.rowName}>{profile.name}</span>
-              <span className={css.rowMeta}>{`v${profile.headVersion}`}</span>
+              <button type="button" className={css.rowSelect} aria-selected={selectedProfileId === profile.profileId || undefined} onClick={() => { void startEdit(profile) }}>
+                <span className={css.rowName}>{profile.name}</span>
+                <span className={css.rowMeta}>{`v${profile.headVersion}`}</span>
+              </button>
               <Button variant="outline" size="sm" onClick={() => { void startEdit(profile) }}>{t('profileAuthoringEdit')}</Button>
             </li>)}
           </ul>)}
