@@ -67,7 +67,7 @@ function deliverableRecipients(
   ])].sort()
 }
 
-export function TeamComposer({ workspaceId, members, followerMemberIds, projectMemberIds, ownerMemberIds, drafts, draftKey, pending, notice, error, onEdit, onSubmit, placeholder, pendingFiles, onFilesChange, replyTo, onCancelReply, toolbarExtra, t }: {
+export function TeamComposer({ workspaceId, members, followerMemberIds, projectMemberIds, ownerMemberIds, drafts, draftKey, pending, notice, error, onEdit, onSubmit, placeholder, pendingFiles, onFilesChange, replyTo, onCancelReply, reviewCandidate, onCancelReview, toolbarExtra, t }: {
   /** The Workspace the reader writes in: the address whose projection decides who reads as online and what the dot says. */
   readonly workspaceId: WorkspaceId
   readonly members: readonly AgentTeamClientMemberStatus[]
@@ -92,6 +92,8 @@ export function TeamComposer({ workspaceId, members, followerMemberIds, projectM
   readonly onFilesChange?: (files: readonly File[]) => void
   readonly replyTo?: ReplyTarget | undefined
   readonly onCancelReply?: (() => void) | undefined
+  readonly reviewCandidate?: number | undefined
+  readonly onCancelReview?: (() => void) | undefined
   /** Extra controls after the attach button, for surfaces whose send has modes. */
   readonly toolbarExtra?: ReactNode
   readonly t: TeamConversationProps['t']
@@ -257,6 +259,10 @@ export function TeamComposer({ workspaceId, members, followerMemberIds, projectM
         </span>
         {onCancelReply !== undefined && <button type="button" className={css.replyBannerCancel} onClick={onCancelReply}
           aria-label={t('cancelReply')} title={t('cancelReply')}>×</button>}
+      </div>}
+      {reviewCandidate !== undefined && <div className={css.replyBanner} data-review-banner="">
+        <span className={css.replyBannerBody}><span className={css.replyBannerAuthor}>复核 · 候选 #{reviewCandidate}</span></span>
+        {onCancelReview !== undefined && <button type="button" className={css.replyBannerCancel} onClick={onCancelReview} aria-label="取消复核">×</button>}
       </div>}
       <div className={css.inputArea}>
         {menuOpen && <div id={listId} ref={menuRef} className={css.mentionMenu} role="listbox" aria-label={t('mentionSuggestions')} style={{ maxHeight: menuMaxHeight }}>

@@ -45,6 +45,7 @@ interface TeamThreadPageProps {
   readonly backToWorkspace: TeamConversationProps['backToWorkspace']
   readonly loadProjects: TeamConversationProps['loadProjects']
   readonly readThread: TeamConversationProps['readThread']
+  readonly readTaskArtifacts: TeamConversationProps['readTaskArtifacts']
   readonly loadThreadHistory: TeamConversationProps['loadThreadHistory']
   readonly threadObservations: TeamConversationProps['threadObservations']
   readonly subscribeChanges: TeamConversationProps['subscribeChanges']
@@ -74,7 +75,7 @@ function readMeta(facts: readonly AgentTeamThreadReadFact[]): ReadonlyMap<Thread
 export function TeamThreadPage(props: TeamThreadPageProps) {
   const {
     workspaceId, humanName, humanAvatarUrl, projectRef, taskRef, threadRef, taskNumber, backToWorkspace, selectProject, selectThread, selectDiscussion, resolveTaskRefs, resolveThreadRefs, openMemberSession, putAttachment,
-    loadProjects, readThread, loadThreadHistory, threadObservations,
+    loadProjects, readThread, readTaskArtifacts, loadThreadHistory, threadObservations,
     subscribeChanges, loadMembers, drafts, getAttachment, reply, changeAttention, transferTask, changeTask, promoteThread, resolveMessageRefs, t,
   } = props
   const threadRequest = { threadRef, ...(taskRef === undefined ? {} : { taskRef }) }
@@ -88,6 +89,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   // the shared `pending` gate, and must not retitle those buttons.
   const [mutating, setMutating] = useState<'promote' | 'accept' | undefined>()
   const [transferMenuOpen, setTransferMenuOpen] = useState(false)
+  const [artifacts, setArtifacts] = useState<readonly import('@contexera/dsh-agent-team/types').AgentTeamArtifact[]>([])
+  const [reviewCandidate, setReviewCandidate] = useState<number>()
   const mountedRef = useRef(false)
   const supplementalRef = useRef<Promise<void>>()
   const supplementalPendingRef = useRef(false)
@@ -163,6 +166,21 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   useEffect(() => {
     if (confirmingAccept && task?.resolution === 'accepted') setConfirmingAccept(false)
   }, [confirmingAccept, task?.resolution])
+
+  useEffect(() => {
+    setArtifacts([])
+    setReviewCandidate(undefined)
+  }, [workspaceId, taskRef])
+
+  useEffect(() => {
+    if (taskRef === undefined) return
+    let active = true
+    void readTaskArtifacts({ workspaceId, taskRef }).then(result => {
+      if (!active || !result.ok) return
+      setArtifacts(result.value.context.artifacts)
+    })
+    return () => { active = false }
+  }, [workspaceId, taskRef, readTaskArtifacts])
 
   useEffect(() => {
     mountedRef.current = true
@@ -669,6 +687,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
         replyTo,
         onCancelReply: () => { setReplyTarget(undefined) },
       })}
+      {...(reviewCandidate === undefined ? {} : { reviewCandidate, onCancelReview: () => { setReviewCandidate(undefined) } })}
       t={t}
     />
     ) : <div />}
@@ -681,6 +700,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
          <div data-task-detail-accountable><dt>{t('boardAccountable', { name: memberName(task.accountable) })}</dt><dd>{memberName(task.accountable)}</dd></div>
          <div data-task-detail-executor><dt>{t('boardExecutorRole')}</dt><dd>{activeTaskClaims.length === 0 ? t('claims') : claimersLabel(activeTaskClaims.map(claim => ({ name: memberName(claim.owner).replace(/^@/, '') })), t)}</dd></div>
        </dl>
+       {artifacts.length > 0 && <section className={threadCss.taskCandidates} data-task-detail-review-list aria-label="候选"><h2>候选</h2><ol>{artifacts.map(artifact => <li key={artifact.artifactId} data-task-candidate={artifact.candidateRevision}><span>候选 #{artifact.candidateRevision} · {artifact.ref}</span><button type="button" onClick={() => { setReviewCandidate(artifact.candidateRevision) }}>复核</button></li>)}</ol></section>}
      </aside>}
    </main>
 }

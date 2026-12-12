@@ -2601,6 +2601,11 @@ export class AgentTeamLedger {
     return this.state.taskContexts.get(taskRef)
   }
 
+  taskContextFor(workspaceId: WorkspaceId, taskRef: AgentTeamTaskRef): AgentTeamTaskContextResult {
+    const task = this.requireTask(workspaceId, taskRef)
+    return this.taskContextResult(task.taskRef)
+  }
+
   recordTaskCheckpoint(request: AgentTeamAuthorizedRecordTaskCheckpointRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskContextResult>> {
     return this.enqueue(async () => {
       if (request.actor.kind !== 'host' || request.actor.handle !== 'agent-team') throw new Error('Task Context recording requires Host authority')
