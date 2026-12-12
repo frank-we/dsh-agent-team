@@ -1,7 +1,7 @@
 import { originSessionFor } from './helpers/member-session.ts'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { aroundEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
@@ -11,17 +11,9 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../src/index.ts'
 import { mountMemberSkillProvider } from '../src/member-skills.ts'
 import type { AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
+import { runInDshHome, currentDshHomeCleanups } from './helpers/dsh-home-context.ts'
 import { mountTeamMemberHost, provideQuietTokenMeter } from './helpers/team-host-fixture.ts'
-
-const cleanups: Array<() => Promise<void>> = []
-const originalDshHome = process.env.DSH_HOME
 const requestId = (value: string): AgentTeamRequestId => value as AgentTeamRequestId
-
-afterEach(async () => {
-  await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
-  if (originalDshHome === undefined) delete process.env.DSH_HOME
-  else process.env.DSH_HOME = originalDshHome
-})
 
 class EmptyAdapter extends LlmAdapter {
   override resolveModel(provider: string, model: string) { return Promise.resolve({ provider, id: model, name: model }) }
@@ -29,8 +21,9 @@ class EmptyAdapter extends LlmAdapter {
 }
 
 /** Boots the shared Host fixture with the skills tool row the catalog reads through. */
-function memberSkillsHarness() {
-  return mountTeamMemberHost({
+async function memberSkillsHarness() {
+  const cleanups = currentDshHomeCleanups() ?? []
+  const host = await mountTeamMemberHost({
     cleanups,
     // No turn runs here, but the route must resolve rather than reject.
     prepare: ctx => {
@@ -43,6 +36,7 @@ function memberSkillsHarness() {
       { id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill' },
     ],
   })
+  return { ...host }
 }
 
 async function addMember(ctx: Context, workspaceId: WorkspaceId, handle: string): Promise<{ memberId: AgentTeamMemberId; sessionId: SessionId; privateMemoryPath: string }> {
@@ -73,6 +67,7 @@ const SKILL_MD = (name: string, description: string, body: string): string =>
   `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`
 
 describe('Agent Team member-private skills', () => {
+  aroundEach(async runTest => runInDshHome(runTest))
   it('starts with the bundled core skills and self-installs into only the owning Member catalog', async () => {
     const { ctx, workspaceId } = await memberSkillsHarness()
     const member = await addMember(ctx, workspaceId, 'holder')
@@ -83,7 +78,7 @@ describe('Agent Team member-private skills', () => {
     // nothing.
     expect(await catalogNames(ctx, agent)).toEqual(['member-memory-manager', 'member-skill-manager', 'team-domain-model'])
     const ordinary = await ctx.agents.create({ sessionId: SessionId('ordinary-skills') })
-    cleanups.push(async () => { await ordinary.dispose() })
+    currentDshHomeCleanups()!.push(async () => { await ordinary.dispose() })
     expect(await catalogNames(ctx, ordinary.agent)).toEqual([])
 
     // Self-install: a SKILL.md written into the private directory is

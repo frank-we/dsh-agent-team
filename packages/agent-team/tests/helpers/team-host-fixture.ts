@@ -29,6 +29,7 @@ import { scopeOf } from '@deepseek-ai/dsh-scope'
 import AgentTeam from '../../src/index.ts'
 import { installToolSourceObservation } from '../../src/tool-source-observation.ts'
 import { MemoryStorageBackend } from './memory-backend.ts'
+import { currentDshHomeCleanups } from './dsh-home-context.ts'
 
 /** The repository root, the walk a preset-health resolution and a real profile install both start from. */
 const REPOSITORY_ROOT = pathToFileURL(resolve(import.meta.dirname, '../../../../')).href + '/'
@@ -83,7 +84,7 @@ export async function mountTeamMemberHost(options: TeamMemberHostOptions): Promi
   const persistence = join(root, 'sessions')
   const otherCheckouts = Array.from({ length: options.otherCheckouts ?? 0 }, (_, index) => join(root, `other-checkout-${index + 1}`))
   await Promise.all([mkdir(checkout), mkdir(persistence), ...otherCheckouts.map(directory => mkdir(directory))])
-  process.env.DSH_HOME = join(root, 'dsh-home')
+  // DSH_HOME is owned by the setup file and resolved through its async context.
 
   const ctx = new Context()
   ctx.baseUrl = REPOSITORY_ROOT
@@ -131,7 +132,7 @@ export async function mountTeamMemberHost(options: TeamMemberHostOptions): Promi
     archiveSession: async () => {},
   })
   const teamFiber = await ctx.plugin(AgentTeam)
-  options.cleanups.push(async () => { await ctx.fiber.dispose(); await facility.closeAll(); await rm(root, { recursive: true, force: true }) })
+  ;(currentDshHomeCleanups() ?? options.cleanups).push(async () => { await ctx.fiber.dispose(); await facility.closeAll(); await rm(root, { recursive: true, force: true }) })
   return { ctx, root, workspaceId, teamFiber, otherCheckouts }
 }
 

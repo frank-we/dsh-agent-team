@@ -1,6 +1,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { installDshHomeContext } from '../packages/agent-team/tests/helpers/dsh-home-context.ts'
 
 // Each test file gets its own throwaway DSH home: the real plugin activation and
 // removal act on Member directories resolved from DSH_HOME, and the harness session
@@ -15,4 +16,5 @@ export function isolateDshHome(): string {
   return home
 }
 
+installDshHomeContext()
 isolateDshHome()
