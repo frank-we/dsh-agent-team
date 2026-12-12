@@ -341,3 +341,38 @@ describe('help lives behind the question mark', () => {
     await waitFor(() => { expect(view.getByRole('tooltip').textContent).toBe(zh.profileHelpPersona) })
   })
 })
+
+describe('the left list is a selector, not a label', () => {
+  const secondProfile: AgentTeamAgentProfile = { ...profile, profileId: 'profile-2' as never, headVersion: 1, name: '另一个' }
+  const secondRevision: AgentTeamProfileRevision = { ...revision, revisionId: 'rev-2' as never, profileId: 'profile-2' as never, version: 1, name: '另一个' }
+
+  const twoProfiles = (): ProfileAuthoringRemote => ({
+    ...remote(),
+    agentProfiles: async () => ok({ profiles: [profile, secondProfile] }),
+    agentProfileRevisions: async request => ok({
+      kind: 'found',
+      profile: request.profileId === secondProfile.profileId ? secondProfile : profile,
+      revisions: request.profileId === secondProfile.profileId ? [secondRevision] : [revision],
+    }),
+  })
+
+  it('loads the clicked Profile into the right column and moves the selection to the second one', async () => {
+    const service = new ProfileAuthoringService(twoProfiles(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.container.querySelectorAll('[data-profile-row]').length).toBe(2) })
+    const rows = () => Array.from(view.container.querySelectorAll('[data-profile-row]')) as HTMLElement[]
+    const nameField = (): HTMLInputElement => view.container.querySelector('form input') as HTMLInputElement
+
+    // A row is a target: clicking its body opens that Profile's form, not only its Edit button.
+    fireEvent.click(rows()[0]!.querySelector('span')!)
+    await waitFor(() => { expect(nameField()?.value).toBe('审阅者') })
+    expect(rows()[0]!.getAttribute('aria-selected')).toBe('true')
+    expect(rows()[1]!.getAttribute('aria-selected')).toBe('false')
+
+    // The second row must swap the object: a test that only proves "a click did something" would pass on a no-op.
+    fireEvent.click(rows()[1]!.querySelector('span')!)
+    await waitFor(() => { expect(nameField()?.value).toBe('另一个') })
+    expect(rows()[1]!.getAttribute('aria-selected')).toBe('true')
+    expect(rows()[0]!.getAttribute('aria-selected')).toBe('false')
+  })
+})

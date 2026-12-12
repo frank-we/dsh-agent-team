@@ -200,6 +200,29 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.profileRow[aria-selected='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.page .rowSelect {
+  align-items: center;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex: 1;
+  font: inherit;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+}
+
+.page .rowSelect:hover .rowName {
+  text-decoration: underline;
+}
+
 .profileColumns {
   align-items: start;
   display: grid;
@@ -336,8 +359,8 @@
   min-width: 0;
 }
 
-/* The panel is the container and hands over 524px at desktop: two columns from 521px, one below — every phone. */
-@container (max-width: 520px) {
+/* The panel is the container and hands over 524px at desktop: the collapse stays far under it, at 470px. */
+@container (max-width: 470px) {
   .profileColumns {
     grid-template-columns: minmax(0, 1fr);
   }
