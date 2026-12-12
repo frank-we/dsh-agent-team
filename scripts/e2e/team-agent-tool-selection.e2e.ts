@@ -21,7 +21,7 @@ async function openEditor(): Promise<ReturnType<Page['getByRole']>> {
   await row.hover()
   await row.getByRole('button', { name: 'parity 的操作' }).click()
   await page!.getByRole('menuitem', { name: '编辑 Agent' }).click()
-  const editor = page!.getByRole('dialog', { name: '编辑 Agent' })
+  const editor = page!.getByRole('dialog', { name: '成员详情' })
   await editor.waitFor()
   return editor
 }
@@ -84,7 +84,7 @@ it('drives the tool-catalog counterexamples through real pointers at both viewpo
 
   // Reopen: the saved set the Host carries is what the dialog projects.
   await editor.getByRole('button', { name: '取消', exact: true }).click()
-  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+  await expect.poll(() => page.getByRole('dialog', { name: '成员详情' }).count()).toBe(0)
   const reopened = await openEditor()
   await rowCheckbox(reopened, 'todo_write').waitFor({ timeout: 20_000 })
   await expect.poll(async () => rowCheckbox(reopened, 'todo_write').isChecked()).toBe(true)
@@ -107,7 +107,7 @@ it('drives the tool-catalog counterexamples through real pointers at both viewpo
   await settleAnimationsSafe(page)
   await page.screenshot({ path: join(SHOTS, 'c4-checked-mobile.png'), fullPage: true })
   await narrow.getByRole('button', { name: '取消', exact: true }).click()
-  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+  await expect.poll(() => page.getByRole('dialog', { name: '成员详情' }).count()).toBe(0)
 
   expect(consoleWatch).toEqual({ warnings: [], pageErrors: [] })
 }, 240_000)

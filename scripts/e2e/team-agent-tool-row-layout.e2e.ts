@@ -35,7 +35,7 @@ async function openEditor(): Promise<ReturnType<Page['getByRole']>> {
   await row.hover({ force: true })
   await row.getByRole('button', { name: 'parity 的操作' }).click()
   await page!.getByRole('menuitem', { name: '编辑 Agent' }).click()
-  const editor = page!.getByRole('dialog', { name: '编辑 Agent' })
+  const editor = page!.getByRole('dialog', { name: '成员详情' })
   await editor.waitFor()
   return editor
 }
@@ -163,7 +163,7 @@ it('lays every tool row on its own lines at both viewports, with the cap scrolli
 
   // 390×844: the same dialog reopens through the collapsed sidebar, and its own narrow cap (260px) is measured too.
   await editor.getByRole('button', { name: '取消', exact: true }).click()
-  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+  await expect.poll(() => page.getByRole('dialog', { name: '成员详情' }).count()).toBe(0)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.locator('[data-sidebar-collapsed="true"]').waitFor()
   await page.getByRole('button', { name: '打开侧边栏' }).click()

@@ -21,7 +21,7 @@ async function openEditor(): Promise<ReturnType<Page['getByRole']>> {
   await row.hover()
   await row.getByRole('button', { name: 'parity-clean 的操作' }).click()
   await page!.getByRole('menuitem', { name: '编辑 Agent' }).click()
-  const editor = page!.getByRole('dialog', { name: '编辑 Agent' })
+  const editor = page!.getByRole('dialog', { name: '成员详情' })
   await editor.waitFor()
   return editor
 }
@@ -136,7 +136,7 @@ it('saves a clean current authority on the 390×844 dialog with an enabled save 
 
   // Reopen: the Host's own re-read carries the saved grant.
   await editor.getByRole('button', { name: '取消', exact: true }).click()
-  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+  await expect.poll(() => page.getByRole('dialog', { name: '成员详情' }).count()).toBe(0)
   const reopened = await openEditor()
   await rowCheckbox(reopened, 'todo_write').waitFor({ timeout: 20_000 })
   await expect.poll(async () => rowCheckbox(reopened, 'todo_write').isChecked()).toBe(true)

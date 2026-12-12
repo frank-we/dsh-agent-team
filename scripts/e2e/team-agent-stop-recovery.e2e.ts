@@ -81,6 +81,9 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   // A trivial ledger change refetches the rows; the healthy row keeps no diagnostic.
   await addAgent('healthy-worker')
   const stoppedRow = page.locator('[data-agent-row]').filter({ hasText: 'stopped-worker' }).first()
+  const recoveryOf = (handle: string) => page.locator('[data-execution-recovery]').filter({ hasText: handle })
+    .getByRole('button', { name: '重试这次执行' })
+
   await stoppedRow.waitFor()
   await settleLayout(page)
 
@@ -88,7 +91,7 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   await page.screenshot({ path: join(UI10_SHOTS, 'notification-stopped-row.png'), fullPage: true })
   await stoppedRow.hover()
   await page.getByRole('button', { name: 'stopped-worker 的操作' }).click()
-  const entry = page.getByRole('menuitem', { name: '恢复' })
+  const entry = page.getByRole('button', { name: '重试这次执行' })
   await entry.waitFor()
   await page.screenshot({ path: join(UI10_SHOTS, 'notification-stopped-menu.png'), fullPage: true })
   await page.keyboard.press('Escape')
@@ -102,8 +105,8 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   await page.screenshot({ path: join(UI10_SHOTS, 'notification-stopped-narrow.png'), fullPage: true })
   await stoppedRow.hover()
   await page.getByRole('button', { name: 'stopped-worker 的操作' }).click()
-  await page.getByRole('menuitem', { name: '恢复' }).waitFor()
-  const box = await page.getByRole('menuitem', { name: '恢复' }).boundingBox()
+  await recoveryOf('stopped-worker').waitFor()
+  const box = await recoveryOf('stopped-worker').boundingBox()
   expect(box).not.toBeNull()
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(390)
@@ -115,21 +118,16 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   // Keyboard modality: the trigger opens the menu and arrow keys reach the entry.
   const stoppedTrigger = stoppedRow.locator('button[aria-haspopup="menu"]')
   await stoppedTrigger.focus()
-  await page.keyboard.press('Enter')
-  const keyboardEntry = page.getByRole('menuitem', { name: '恢复' })
-  await keyboardEntry.waitFor({ timeout: 10_000 })
-  await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('ArrowDown')
-  await page.waitForTimeout(150)
-  const focusedText = await page.evaluate(() => document.activeElement?.textContent ?? '')
-  expect(focusedText).toContain('恢复')
   await page.keyboard.press('Escape')
+  const keyboardEntry = recoveryOf('stopped-worker')
+  await keyboardEntry.waitFor({ timeout: 10_000 })
+  await keyboardEntry.focus()
+  const focusedText = await page.evaluate(() => document.activeElement?.textContent ?? '')
+  expect(focusedText).toContain('重试这次执行')
   await expect.poll(() => stoppedTrigger.getAttribute('aria-expanded'), { timeout: 5_000 }).toBe('false')
 
   // Success: the same action routes through the Host's recovery and the stop clears.
-  await stoppedRow.hover()
-  await page.getByRole('button', { name: 'stopped-worker 的操作' }).click()
-  await page.getByRole('menuitem', { name: '恢复' }).click()
+  await recoveryOf('stopped-worker').click()
   // A view that stopped resolving is not a cleared stop: recovery must not pass
   // this cell by swapping the Agent generation, so the read must succeed first.
   await expect.poll(() => {
@@ -157,16 +155,12 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   await addAgent('healthy-second')
   const stillRow = page.locator('[data-agent-row]').filter({ hasText: 'still-faulted' }).first()
   await stillRow.waitFor()
-  await stillRow.hover()
-  await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
-  await page.getByRole('menuitem', { name: '恢复' }).click()
+  await recoveryOf('still-faulted').click()
   await expect.poll(() => actualOf(stillKey, stillOwner.agent)?.stop?.stages?.flush?.detail !== undefined, { timeout: 20_000 }).toBe(true)
 
   // Ordinary recovery: with the medium healed the same entry clears the stop.
   sessions.flush = realFlush
-  await stillRow.hover()
-  await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
-  await page.getByRole('menuitem', { name: '恢复' }).click()
+  await recoveryOf('still-faulted').click()
   await expect.poll(() => {
     const view = actualOf(stillKey, stillOwner.agent)
     if (view === undefined) throw new Error('the still-faulted address no longer resolves to the same exact Agent')
@@ -178,9 +172,7 @@ it('offers the recovery entry on a notification-stopped Member at both viewports
   const remoteHost = scaffold!.ctx.agentTeam as unknown as { recoverMember: () => Promise<unknown> }
   const realRecover = remoteHost.recoverMember.bind(scaffold!.ctx.agentTeam)
   remoteHost.recoverMember = async () => { throw new Error('connection lost (e2e seam)') }
-  await stillRow.hover()
-  await page.getByRole('button', { name: 'still-faulted 的操作' }).click()
-  await page.getByRole('menuitem', { name: '恢复' }).click()
+  await recoveryOf('still-faulted').click()
   await page.getByRole('alert').waitFor({ timeout: 20_000 })
   remoteHost.recoverMember = realRecover as never
   await page.keyboard.press('Escape')

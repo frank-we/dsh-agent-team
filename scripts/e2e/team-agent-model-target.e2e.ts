@@ -27,7 +27,7 @@ it('edits an Agent model target through the narrow submission at both viewports'
     await row.hover()
     await row.getByRole('button', { name: 'targets 的操作' }).click()
     await page.getByRole('menuitem', { name: '编辑 Agent' }).click()
-    const editor = page.getByRole('dialog', { name: '编辑 Agent' })
+    const editor = page.getByRole('dialog', { name: '成员详情' })
     await editor.waitFor()
     return editor
   }
@@ -37,12 +37,12 @@ it('edits an Agent model target through the narrow submission at both viewports'
   await targetRegion.waitFor()
 
   // — Dialog accessibility: a labelled dialog with a reachable close control, and the Escape key belongs to the dialog. —
-  expect(await editor.getAttribute('aria-label')).toBe('编辑 Agent')
+  expect(await editor.getAttribute('aria-label')).toBe('成员详情')
   const closeControl = editor.getByRole('button', { name: '关闭', exact: true })
   await closeControl.waitFor()
   await expect.poll(async () => (await page.evaluate(() => document.activeElement?.tagName ?? ''))).toBe('INPUT')
   await page.keyboard.press('Escape')
-  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+  await expect.poll(() => page.getByRole('dialog', { name: '成员详情' }).count()).toBe(0)
 
   // — Keyboard/focus on the picker: Enter opens the menu, the arrow walk enters the rows from the trigger, and
   //   Escape closes it and hands the keyboard back to the trigger it belongs to. —
@@ -92,7 +92,7 @@ it('edits an Agent model target through the narrow submission at both viewports'
   // The dialog stays open on the states the save produced: saved, echoed, and pending application are three sentences.
   expect(await targetRegion.textContent()).toContain('已保存，尚未实际应用')
   expect(await targetRegion.textContent()).toContain('会话回显')
-  expect(await page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(1)
+  expect(await page.getByRole('dialog', { name: '成员详情' }).count()).toBe(1)
   await settleLayout(page)
   await page.screenshot({ path: join(UI04_SHOTS, 'model-target-saved-desktop.png'), fullPage: true })
   await reopened.getByRole('button', { name: '关闭', exact: true }).click()
