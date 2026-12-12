@@ -1,0 +1,100 @@
+/**
+ * The real Host side of card 202's fixture: one web Profile booted in this process through the
+ * public `runProfile` entry, over a throwaway `DSH_HOME`, on an OS-assigned port.
+ *
+ * Why `runProfile`: the Harness assembles a whole Host in its own e2e scaffold, and that recipe
+ * (`composeProfile` + `initProfile` + `PluginPackages` + `provideCmdline` + `appReady` + shutdown) is
+ * exactly what `apps/cli/src/profile-boot.ts` already ships behind the package's `./profile-boot`
+ * export. Copying the scaffold would copy the very code that drifts; calling the public entry does
+ * not. `cordis.patch.yml` in this repository is already a top-level entry list, so it is handed to
+ * the same `--patch` overlay channel unchanged.
+ *
+ * Two shapes are easy to get wrong and are pinned here:
+ * - `runProfile` takes a frozen `LaunchEnvironmentSnapshot`, not `process.env`; the snapshot is built
+ *   with this fixture's own `DSH_HOME` so no operator home and no other instance's profile is read.
+ * - `webServer.getOrigin()` throws before `listen` binds and `port` reads `undefined`, so the boot is
+ *   awaited by polling `getOrigin()`; the URL is never assembled by hand.
+ *
+ * One Host per process: `runProfile` installs process-wide concerns (proxy, fail-loud, shutdown), so
+ * the caller boots one and closes it in `afterAll`; a spec that wants two Hosts wants two processes.
+ */
+
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
+import { initializeProfileFromDefault, runProfile } from '@deepseek-ai/dsh/profile-boot'
+
+const REPO_ROOT = resolve(import.meta.dirname, '../../..')
+/** The shipped web profile: the bundles a `dsh web` Host mounts. */
+const WEB_PROFILE = 'web'
+/** The fixture's own profile name, so nothing collides with an operator's named profiles. */
+const FIXTURE_PROFILE = 'assembled-team-202'
+/** How long the bind may take before the fixture calls it a failed boot. */
+const BIND_TIMEOUT_MS = 30_000
+
+export interface FixtureHost {
+  /** The bound Host origin, e.g. `http://127.0.0.1:54321`, read from `getOrigin()`. */
+  readonly origin: string
+  /** The settled root context, for Host-side read-backs in the journey. */
+  readonly ctx: { get(name: string): unknown }
+  /** The throwaway home this Host owns; removed by {@link close}. */
+  readonly home: string
+  /** Stop the Host and delete the throwaway home. */
+  close(): Promise<void>
+}
+
+interface WebServerLike {
+  getOrigin(): string
+}
+
+/** Poll `getOrigin()` until the Host has bound, or fail with what it said. */
+async function boundOrigin(ctx: { get(name: string): unknown }): Promise<string> {
+  const deadline = Date.now() + BIND_TIMEOUT_MS
+  let last: unknown
+  while (Date.now() < deadline) {
+    const server = ctx.get('webServer') as WebServerLike | undefined
+    if (server !== undefined) {
+      try {
+        return server.getOrigin()
+      } catch (error) {
+        last = error
+      }
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, 25))
+  }
+  throw new Error(`assembled team host: webServer did not bind within ${String(BIND_TIMEOUT_MS)}ms (last: ${String(last)})`)
+}
+
+/**
+ * Boot one real web Host for this fixture over a throwaway home and an OS-assigned port.
+ * @returns the bound origin, the root context and the closer.
+ */
+export async function startFixtureHost(): Promise<FixtureHost> {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-assembled-team-home-'))
+  initializeProfileFromDefault(FIXTURE_PROFILE, WEB_PROFILE, home)
+  // `port: 0` asks the OS for a free port: the fixture must never take a port an operator instance
+  // already holds, and the overlay channel is the same one `dsh --patch` uses.
+  const portOverlay = join(home, 'port-overlay.yml')
+  await writeFile(portOverlay, '- id: webserver\n  config:\n    port: 0\n')
+  const environment = createLaunchEnvironmentSnapshot([{
+    source: 'process',
+    values: { ...process.env as Record<string, string>, DSH_HOME: home },
+  }])
+  const { ctx, shutdown } = await runProfile({
+    environment,
+    profile: FIXTURE_PROFILE,
+    patchFiles: [join(REPO_ROOT, 'cordis.patch.yml'), portOverlay],
+    args: [],
+  })
+  const origin = await boundOrigin(ctx)
+  return {
+    origin,
+    ctx,
+    home,
+    close: async () => {
+      await shutdown()
+      await rm(home, { recursive: true, force: true })
+    },
+  }
+}
