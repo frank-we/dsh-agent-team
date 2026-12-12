@@ -18,7 +18,7 @@ import type {
 import { ProfileCreateDialog } from '../ProfileCreateDialog.tsx'
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import { MemberProfileOverview } from './MemberProfileOverview.tsx'
-import type { TeamConversationProps } from '../slots.ts'
+import type { TeamConversationProps, TeamSidebarProps } from '../slots.ts'
 import { submissionOf, versionOfRevision } from './profile-actual-view.ts'
 import { desiredRecoveryOf, isSharedProfile } from './profile-authoring.ts'
 import type { MemberAddress, MemberPersonalRead, ProfileAuthoringService } from './profile-authoring-service.ts'
@@ -29,10 +29,11 @@ export interface MemberProfileSectionProps {
   readonly memberId: AgentTeamMemberId
   readonly workspaceId: WorkspaceId
   readonly workspaceNameOf?: (workspaceId: string) => string | undefined
+  readonly loadModels?: TeamSidebarProps['loadModels']
   readonly t: TeamConversationProps['t']
 }
 
-export function MemberProfileSection({ service, memberId, workspaceId, workspaceNameOf, t }: MemberProfileSectionProps) {
+export function MemberProfileSection({ service, memberId, workspaceId, workspaceNameOf, t, loadModels }: MemberProfileSectionProps) {
   const snapshot = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
   /** Which profile's revision history is expanded; the rows themselves always come from the Host read. */
   const [openProfileId, setOpenProfileId] = useState<string>()
@@ -257,6 +258,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
       open={createOpen}
       onClose={() => { setCreateOpen(false) }}
       service={service}
+      {...(loadModels === undefined ? {} : { loadModels })}
       onCreated={async () => { await service.loadProfiles() }}
       t={t}
     />
