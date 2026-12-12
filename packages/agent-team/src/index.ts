@@ -214,6 +214,7 @@ import type {
   AgentTeamRecordTaskAttemptRequest,
   AgentTeamRecordTaskCheckpointRequest,
   AgentTeamRecordTaskRejectionRequest,
+  AgentTeamReadTaskArtifactsRequest,
   AgentTeamRecoverMemberRequest,
   AgentTeamRecoverMemberResult,
   AgentTeamDmRequest,
@@ -3417,6 +3418,12 @@ export default class AgentTeam extends TypertRemoteService {
       artifact: request.artifact,
     })
     return result.value
+  }
+
+  @Remote('readTaskArtifacts')
+  readTaskArtifacts(request: AgentTeamReadTaskArtifactsRequest): AgentTeamTaskContextResult {
+    this.requireWorkspace(request.workspaceId)
+    return this.requireLedger().taskContextFor(request.workspaceId, request.taskRef)
   }
 
   @Remote('recordTaskAttempt')

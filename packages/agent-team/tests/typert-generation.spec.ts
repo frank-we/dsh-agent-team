@@ -52,6 +52,7 @@ const EXPECTED_REMOTE_METHODS = [
   'putHumanAvatar',
   'readMainStream',
   'readMessage',
+  'readTaskArtifacts',
   'readThread',
   'recordTaskArtifact',
   'recordTaskAttempt',

@@ -203,6 +203,11 @@ export interface AgentTeamRecordTaskArtifactRequest {
   readonly artifact: import('./task-context.ts').AgentTeamArtifact
 }
 
+export interface AgentTeamReadTaskArtifactsRequest {
+  readonly workspaceId: WorkspaceId
+  readonly taskRef: AgentTeamTaskRef
+}
+
 export interface AgentTeamRecordTaskAttemptRequest {
   readonly requestId: AgentTeamRequestId
   readonly workspaceId: WorkspaceId

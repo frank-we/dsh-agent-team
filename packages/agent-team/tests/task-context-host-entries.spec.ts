@@ -28,6 +28,7 @@ const host = agentTeamHostActor()
 type HostEntries = {
   recordTaskCheckpoint(request: unknown): Promise<unknown>
   recordTaskArtifact(request: unknown): Promise<unknown>
+  readTaskArtifacts(request: unknown): unknown
   recordTaskRejection(request: unknown): Promise<unknown>
 }
 
@@ -172,6 +173,34 @@ describe('Task Context Host write entries', () => {
 
       // One artifact, one refusal: the two guards did not swallow the lawful write.
       expect(ledger.taskContext(taskRef)?.artifacts.map(entry => entry.artifactId)).toEqual(['artifact:1'])
+    } finally {
+      await test.fiber.dispose()
+      await test.facility.closeAll()
+    }
+  })
+
+  it('reads the complete Task artifact projection in commit order without accepting another Workspace', async () => {
+    const { test, ledger, taskRef, threadRef, team } = await boot()
+    try {
+      committed(await ledger.recordTaskCheckpoint({
+        requestId: requestId('read-artifacts-checkpoint'), workspaceId: alpha, taskRef, actor: host, checkpoint: checkpoint(threadRef),
+      }))
+      committed(await ledger.recordTaskAttempt({
+        requestId: requestId('read-artifacts-attempt'), workspaceId: alpha, taskRef, actor: host,
+        attempt: attempt('attempt:read-artifacts', 'member:implementer'),
+      }))
+      committed(await ledger.recordTaskArtifact({
+        requestId: requestId('read-artifacts-first'), workspaceId: alpha, taskRef, actor: host,
+        artifact: { artifactId: 'artifact:first', attemptId: 'attempt:read-artifacts', candidateRevision: 1, kind: 'code', ref: 'index.html' },
+      }))
+      committed(await ledger.recordTaskArtifact({
+        requestId: requestId('read-artifacts-second'), workspaceId: alpha, taskRef, actor: host,
+        artifact: { artifactId: 'artifact:second', attemptId: 'attempt:read-artifacts', candidateRevision: 1, kind: 'report', ref: 'report.md' },
+      }))
+
+      const read = team.readTaskArtifacts({ workspaceId: alpha, taskRef }) as { readonly context: { readonly artifacts: readonly { readonly artifactId: string }[] } }
+      expect(read.context.artifacts.map(artifact => artifact.artifactId)).toEqual(['artifact:first', 'artifact:second'])
+      expect(() => team.readTaskArtifacts({ workspaceId: 'workspace:other', taskRef })).toThrow(/unknown Workspace|does not belong to Workspace/)
     } finally {
       await test.fiber.dispose()
       await test.facility.closeAll()
