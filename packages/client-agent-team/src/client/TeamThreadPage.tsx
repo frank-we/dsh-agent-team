@@ -341,6 +341,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
         body={fact.message.body}
         attachments={fact.message.attachments}
         loadAttachment={getAttachment}
+        t={t}
         occurredAt={fact.message.occurredAt}
         mentionNames={stableMentionNames(fact.mentions, mentionHandlesMap, humanName)}
         onOpenRef={openRef}
