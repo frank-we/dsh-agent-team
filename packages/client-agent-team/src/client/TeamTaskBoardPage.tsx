@@ -37,6 +37,7 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
   const [rosters, setRosters] = useState<ReadonlyMap<string, readonly { readonly memberId: AgentTeamMemberId; readonly handle: string }[]>>(new Map())
   const [dispatching, setDispatching] = useState<AgentTeamThreadRef>()
   const [revisions, setRevisions] = useState<ReadonlyMap<AgentTeamThreadRef, number>>(new Map())
+  const [sending, setSending] = useState<ReadonlySet<AgentTeamThreadRef>>(new Set())
   const [mentions, setMentions] = useState<ReadonlyMap<AgentTeamThreadRef, TeamLastMention>>(new Map())
   const [error, setError] = useState<string>()
   const nameOf = useCallback((memberId: AgentTeamMemberId): string => memberId === humanMemberId ? humanName : (memberNames.get(memberId) ?? memberId), [humanMemberId, humanName, memberNames])
@@ -74,6 +75,7 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
   }, [items, loadThreadHistory, nameOf])
   const open = (item: AgentTeamTaskBoardItem): void => { selectWorkspace(item.workspaceId); selectThread(item.threadRef, item.projectRef, item.task.taskRef, item.taskNumber) }
   const send = (item: AgentTeamTaskBoardItem, key: 'nudgeDraft' | 'remindDraft' | 'dispatchDraft', chosen?: string): void => {
+    if (sending.has(item.threadRef)) return
     const revision = revisions.get(item.threadRef)
     if (revision === undefined) {
       setError(t('boardSendUnavailable'))
@@ -83,9 +85,33 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
     const name = chosen ?? (target === undefined || target === 'unreadable' ? undefined : target.names[0])
     const body = name === undefined ? t(key).replace('@{name} ', '') : t(key, { name: name.replace(/^@/, '') })
     setError(undefined)
+    setSending(current => new Set(current).add(item.threadRef))
     void reply({ requestId: mintRequestId(), workspaceId: item.workspaceId, threadRef: item.threadRef, body, baseRevision: revision }).then(result => {
-      if (!result.ok) setError(result.error.message)
-    }, (cause: unknown) => { setError(cause instanceof Error ? cause.message : String(cause)) })
+      setSending(current => { const next = new Set(current); next.delete(item.threadRef); return next })
+      if (!result.ok) {
+        setError(t('boardSendFailed'))
+        return
+      }
+      const value = result.value
+      if (value.kind === 'committed') {
+        setRevisions(current => new Map(current).set(item.threadRef, value.thread.revision))
+        return
+      }
+      if (value.kind === 'stale_revision') {
+        setRevisions(current => new Map(current).set(item.threadRef, value.revision))
+        setError(t('boardSendStale'))
+        return
+      }
+      if (value.kind === 'unread_required') {
+        setRevisions(current => new Map(current).set(item.threadRef, value.revision))
+        setError(t('boardSendUnread', { count: value.unreadCount }))
+        return
+      }
+      setError(t('boardSendFailed'))
+    }, (cause: unknown) => {
+      setSending(current => { const next = new Set(current); next.delete(item.threadRef); return next })
+      setError(t('boardSendFailed'))
+    })
     setDispatching(undefined)
   }
   return <main className={css.surface} data-team-task-board>
@@ -100,10 +126,10 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
           const mention = mentions.get(item.threadRef)
           return <div key={item.task.taskRef} className={projectCss.boardCardStack}>
             <button type="button" className={projectCss.boardCard} onClick={() => open(item)}><span className={projectCss.boardCardNum}><TeamStateDot size={8} state={taskStatusDot(item.task.status)} />{t('taskLabel', { number: item.taskNumber })}{item.needsAcceptance && <span className={projectCss.boardAcceptBadge}>{t('boardNeedsAcceptance')}</span>}</span><span className={projectCss.boardCardTitle}>{item.projectName}: {plainGist(item.subject)}</span>{mention !== undefined && <span className={projectCss.boardCardMention} data-last-mention>{mention === 'unreadable' ? t('boardLastMentionUnreadable') : <time dateTime={mention.occurredAt} title={formatAbsoluteTime(mention.occurredAt)}>{t('boardLastMention', { names: mention.names.join('、'), time: formatInboxTime(mention.occurredAt, t) })}</time>}</span>}<BoardCardFoot item={item} human={undefined} humanMemberId={humanMemberId} t={t} /></button>
-            <div className={projectCss.boardCardActions}><button type="button" className={projectCss.boardCardAction} onClick={() => { setDispatching(item.threadRef) }}>{t('boardDispatch')}</button>
+            <div className={projectCss.boardCardActions}><button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { setDispatching(item.threadRef) }}>{t('boardDispatch')}</button>
             {dispatching === item.threadRef && <div role="group" aria-label={t('boardDispatchPick')} data-board-dispatch-picker="">
               {(rosters.get(String(item.workspaceId)) ?? []).map(member => <button key={member.memberId} type="button" className={projectCss.boardCardAction} onClick={() => { send(item, 'dispatchDraft', member.handle) }}>{member.handle.replace(/^@/, '')}</button>)}
-            </div>}<button type="button" className={projectCss.boardCardAction} onClick={() => { send(item, 'nudgeDraft') }}>{t('boardNudge')}</button><button type="button" className={projectCss.boardCardAction} onClick={() => { send(item, 'remindDraft') }}>{t('boardRemind')}</button></div>
+            </div>}<button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { send(item, 'nudgeDraft') }}>{t('boardNudge')}</button><button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { send(item, 'remindDraft') }}>{t('boardRemind')}</button></div>
           </div>
         })}</div>
       })}</div>}

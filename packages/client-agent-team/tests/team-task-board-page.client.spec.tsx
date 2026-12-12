@@ -185,3 +185,61 @@ describe('the board card dispatches a Task to a Member', () => {
     expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
   })
 })
+
+describe('the board card always tells the Human what the Host decided', () => {
+  const openBoard = async (b: Awaited<ReturnType<typeof runtimeWithTeam>>) => {
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    return await waitFor(() => {
+      const surface = b.view.container.querySelector('[data-team-task-board]')
+      expect(surface).toBeTruthy()
+      return surface as HTMLElement
+    })
+  }
+  const seed = { mode: 'team' as const, workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo' as const, seededMessages: [
+    { body: '这个谁接', occurredAt: '2026-10-14T09:00:00.000Z' },
+  ] }
+
+  it('sends the second message with the revision the first one returned', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openBoard(b)
+    let expected = 2
+    b.reply.mockImplementation((async (request: { baseRevision: number; body: string }) => {
+      if (request.baseRevision !== expected) {
+        return { ok: true as const, value: { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: expected, revision: expected } }
+      }
+      expected += 1
+      return { ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: expected }, attention: [], directMarkers: [] } }
+    }) as never)
+
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    fireEvent.click(within(surface).getByRole('button', { name: '提醒' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
+    const revisions = b.reply.mock.calls.map(call => (call[0] as { baseRevision: number }).baseRevision)
+    expect(revisions).toEqual([2, 3])
+    expect(within(surface).queryByRole('alert')).toBeNull()
+  })
+
+  it('shows the Host sentence for a stale revision and never reports the send as done', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openBoard(b)
+    b.reply.mockImplementation((async () => ({ ok: true as const, value: { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: 2, revision: 5 } })) as never)
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    const alert = await within(surface).findByRole('alert')
+    expect(alert.textContent).toContain('任务刚更新过')
+    expect(b.runtime.ctx.teamDrafts.getSnapshot('thread:thread:1' as never)).toEqual({ draft: '' })
+    expect(b.view.queryByText('已发出')).toBeNull()
+  })
+
+  it('shows the unread sentence and the transport failure, each in its own words', async () => {
+    const b = await runtimeWithTeam(seed)
+    const surface = await openBoard(b)
+    b.reply.mockImplementation((async () => ({ ok: true as const, value: { kind: 'unread_required', threadRef: 'thread:1', revision: 4, unreadCount: 2, directCount: 1 } })) as never)
+    fireEvent.click(within(surface).getByRole('button', { name: '提醒' }))
+    expect((await within(surface).findByRole('alert')).textContent).toContain('先读这个任务最新的 2 条更新')
+
+    b.reply.mockImplementation((async () => { throw new Error('carrier closed') }) as never)
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    await waitFor(async () => { expect((await within(surface).findByRole('alert')).textContent).toContain('没连上 Host') })
+  })
+})
