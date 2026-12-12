@@ -1,3 +1,17 @@
+/**
+ * The client composition card 202 needs, rebuilt from the assembly symbols both packages publish
+ * (`@deepseek-ai/dsh-app-boot`: `bundlePatchPaths`/`loadOverlayPatches`/`composeEntries`;
+ * `@deepseek-ai/dsh-client-modules`: `orderByModuleGraph`/`bootInjections`).
+ *
+ * Why a copy at all: the Harness owns an equivalent assembly in
+ * `../deepseek-harness/apps/web/tests/assembled-boot.ts`, but that module is rooted at the Harness
+ * checkout's own package directories and exposes no hook for an external plugin, so this
+ * repository's built `lib/client.js` cannot ride it. No test file, no `lib/` internal and no
+ * unexported symbol is imported here - that is the condition the card puts on this copy.
+ *
+ * The composition proves itself rather than merely not throwing: `describeRows` prints every row it
+ * composed and `assertTeamRowPresent` fails when the Team plugin is not one of them.
+ */
 import { globSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
