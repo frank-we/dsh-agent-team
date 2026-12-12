@@ -123,15 +123,13 @@ describe('Team task board page', () => {
     expect(await within(card).findByText('最近一次点名：取不到')).toBeTruthy()
   })
 
-  it('offers dispatch, nudge and remind per card, and a nudge only fills the composer', async () => {
+  it('offers dispatch, nudge and remind per card, and each one sends its message', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
       { body: '这个谁接', occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'] },
     ] })
-    // The board asks with a wider window; the fixture answers with the one Message that names a Member.
     const mentionFact = { kind: 'message' as const, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'],
       message: { messageRef: 'message:1', projectRef: 'project:1', threadRef: 'thread:1', sender: 'member:human', body: '这个谁接', topLevel: true, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z' } }
     const answerWithMention = b.loadThreadHistory.getMockImplementation()!
-    // The fixture's own history carries no facts, so widen it only for this cell.
     b.loadThreadHistory.mockImplementation((async (request: { taskRef?: string; threadRef?: string }) => {
       const result = await answerWithMention(request)
       return result.ok ? { ok: true as const, value: { ...result.value, facts: [mentionFact] } } : result
@@ -144,9 +142,46 @@ describe('Team task board page', () => {
     })
     expect(await within(surface).findByRole('button', { name: '派发' })).toBeTruthy()
     expect(within(surface).getByRole('button', { name: '提醒' })).toBeTruthy()
+
+    // A nudge is a Message now, not a draft the Human still has to send.
     fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
-    const composer = await b.view.findByPlaceholderText('回复此 Thread…')
-    expect((composer as HTMLTextAreaElement).value, 'the draft names the last-mentioned member and says nothing was sent')
-      .toBe('@builder 这个任务等你推进：现在到哪一步？卡在哪就直说。')
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    expect(b.reply.mock.calls[0]![0]).toMatchObject({ threadRef: 'thread:1', body: '@builder 这个任务等你推进：现在到哪一步？卡在哪就直说。' })
+    expect(b.runtime.ctx.teamDrafts.getSnapshot('thread:thread:1' as never)).toEqual({ draft: '' })
+
+    fireEvent.click(within(surface).getByRole('button', { name: '提醒' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
+    expect(b.reply.mock.calls[1]![0]).toMatchObject({ body: '@builder 提醒一下：这条任务还挂在「待处理」，该接手了。' })
+  })
+})
+
+describe('the board card dispatches a Task to a Member', () => {
+  it('opens a Member picker instead of the Task, then sends the dispatch template to the picked Member', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '实现 API 网关', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    const surface = await waitFor(() => {
+      const element = b.view.container.querySelector('[data-team-task-board]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+
+    // `open(item)` was the whole implementation: the board left and no Member was ever asked for.
+    fireEvent.click(await within(surface).findByRole('button', { name: '派发' }))
+    expect(b.view.container.querySelector('[data-team-task-board]')).toBe(surface)
+    expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
+
+    const picker = await within(surface).findByRole('group', { name: '派给谁' })
+    fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    const request = b.reply.mock.calls[0]![0] as { threadRef?: string; body?: string }
+    expect(request.threadRef).toBe('thread:1')
+    expect(request.body).toContain('@builder')
+    expect(request.body).toContain('还没人接手')
+    expect(b.runtime.ctx.teamDrafts.getSnapshot('thread:thread:1' as never)).toEqual({ draft: '' })
+    // The Human ruled the state line out: the Message is the record, not a chip on the card.
+    expect(within(surface).queryByText(/已派给/)).toBeNull()
+    expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
   })
 })
