@@ -20,7 +20,7 @@
 
 <div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
   <b>哪块是新的、哪块换了地方</b>（卡上的徽标就是机器可读那份 status.json 的条目）：<span class="badge-state new">新增</span>「参与的工作区」「容量与排队」「紧急撤销」——今天没有这三块的界面入口，这里是设计；<span class="badge-state change">改现有</span>「私有记忆」——今天挂在成员行下面、点不开，搬到这里成为可点开的一块；左栏「人设」由一行变多行、说明收进问号，也是<b>改现有</b>。成员行上的「详情」是<b>新增</b>入口；<b>点行本身仍打开会话</b>，那条主路径不改。
-  <br><b>预览的正文今天读不到</b>：现在的成员记忆只给目录结构（名字、路径、类型、大小、改动时间、链接目标），没有正文。要按 11 页做到「点开看到内容」，得补一次正文读取；不补，预览只能显示这些元信息。这条需要原型作者裁定后写进 status.json（补读，或把预览降级成元信息），本篇先按「点开看到内容」画。
+  <br><b>点开看什么，待定（不写死）</b>：Host 的记忆契约是「不读、不出正文」，而 11 页原来画的是<b>正文预览</b>——两者冲突，已交 Human 选择。右栏现在按「今天读得到的元信息」画：名字、路径、类型、大小、改动时间，软链另显示目标，并写明不显示正文。<b>正文是否要读、要不要另做安全设计与授权，等 Human 定；别把「元信息替代正文」当成已批准的方案。</b>
   <br><b>390 本轮不验</b>：沿用总览里「390 不是缩小桌面」的口径，本页只画桌面 1440 × 880。
 </div>
 
@@ -126,19 +126,42 @@
                         <div class="preview">
                                                     <div class="mem-preview" data-file="memory">
                           <div class="card-sub" style="margin-bottom:4px">预览：memory.md</div>
-                            <div class="composer-box" style="min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap"># Member memory
-
-（这块私有记忆还是空的：这个成员第一次工作后才会写下东西。）</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
+      <span style="color:var(--ink-3)">类型</span><span>文件</span>
+      <span style="color:var(--ink-3)">大小</span><span>0 B</span>
+      <span style="color:var(--ink-3)">改动</span><span>今天 09:02</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。这个成员的记忆还是空的：第一次工作后才会写东西。</div>
+                          </div>
                           </div>
                           <div class="mem-preview" data-file="notes">
                           <div class="card-sub" style="margin-bottom:4px">预览：prototype-workflow-2026-12.md</div>
-                            <div class="composer-box" style="min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap">notes/ 里还没有文件。</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">notes/</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">notes/</span>
+      <span style="color:var(--ink-3)">类型</span><span>目录</span>
+      <span style="color:var(--ink-3)">大小</span><span>0 项</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">空目录：这个成员还没有写下任何笔记。</div>
+                          </div>
                           </div>
                           <div class="mem-preview" data-file="browser">
                           <div class="card-sub" style="margin-bottom:4px">预览：browser-product-verification.md</div>
-                            <div class="composer-box" style="min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap">notes/ 里还没有文件。</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">notes/</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">notes/</span>
+      <span style="color:var(--ink-3)">类型</span><span>目录</span>
+      <span style="color:var(--ink-3)">大小</span><span>0 项</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">空目录：这个成员还没有写下任何笔记。</div>
                           </div>
-                          <div class="card-sub" style="margin-top:6px">只读浏览；改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
+                          </div>
+                          <div class="card-sub" style="margin-top:6px">只读浏览（只有元信息，没有正文）；改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
                         </div>
                       </div>
                     </div>
@@ -254,32 +277,45 @@
                         <div class="preview">
                                                     <div class="mem-preview" data-file="memory">
                           <div class="card-sub" style="margin-bottom:4px">预览：memory.md</div>
-                            <div class="composer-box" style="min-height:190px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap"># Member memory
-
-## Identity and role
-- 资深前端…
-
-## Durable rules
-- 占位与出手：不占常设环…
-
-## In hand
-- 3191 as-of 2026-12-11：master 现取…</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
+      <span style="color:var(--ink-3)">类型</span><span>文件</span>
+      <span style="color:var(--ink-3)">大小</span><span>1.4 KB</span>
+      <span style="color:var(--ink-3)">改动</span><span>今天 09:14</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。</div>
+                          </div>
                           </div>
                           <div class="mem-preview" data-file="notes">
                           <div class="card-sub" style="margin-bottom:4px">预览：prototype-workflow-2026-12.md</div>
-                            <div class="composer-box" style="min-height:190px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap">软链 → ../shared/prototype-workflow-2026-12.md
-
-（链到本文件夹之外：这里只标目标，不跟进去。）</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">prototype-workflow-2026-12.md</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">prototype-workflow-2026-12.md</span>
+      <span style="color:var(--ink-3)">类型</span><span>软链</span>
+      <span style="color:var(--ink-3)">目标</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">../shared/prototype-workflow-2026-12.md</span>
+      <span style="color:var(--ink-3)">大小</span><span>1.4 KB</span>
+      <span style="color:var(--ink-3)">改动</span><span>12-11 18:03</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">软链只显示目标，不跟进去（避免死循环与越权）；正文预览待定。</div>
+                          </div>
                           </div>
                           <div class="mem-preview" data-file="browser">
                           <div class="card-sub" style="margin-bottom:4px">预览：browser-product-verification.md</div>
-                            <div class="composer-box" style="min-height:190px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap"># 浏览器产品核验
-
-- 实际页面动作与可见后果优先。
-- 键盘进入／退出与可读性分开证。
-- 脚本错误、登录、部署与产品缺陷分开记。</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">browser-product-verification.md</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">browser-product-verification.md</span>
+      <span style="color:var(--ink-3)">类型</span><span>文件</span>
+      <span style="color:var(--ink-3)">大小</span><span>2.1 KB</span>
+      <span style="color:var(--ink-3)">改动</span><span>12-11 22:40</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。</div>
                           </div>
-                          <div class="card-sub" style="margin-top:6px">只读浏览；改动仍由成员自己的记忆工具做（Human 不直接改文件）。软链显示成「文件名 + 目标路径」，不递归进本文件夹外的目标。</div>
+                          </div>
+                          <div class="card-sub" style="margin-top:6px">只读浏览（只有元信息，没有正文）；改动仍由成员自己的记忆工具做（Human 不直接改文件）。软链显示成「文件名 + 目标路径」，不递归进本文件夹外的目标。</div>
                         </div>
                       </div>
                     </div>
@@ -394,27 +430,45 @@
                         <div class="preview">
                                                     <div class="mem-preview" data-file="memory">
                           <div class="card-sub" style="margin-bottom:4px">预览：memory.md</div>
-                            <div class="composer-box" style="min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap"># Member memory
-
-## Identity and role
-- 资深前端…
-
-## In hand
-- 3191 as-of 2026-12-11：master 现取…</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
+      <span style="color:var(--ink-3)">类型</span><span>文件</span>
+      <span style="color:var(--ink-3)">大小</span><span>1.4 KB</span>
+      <span style="color:var(--ink-3)">改动</span><span>昨天 18:20</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。</div>
+                          </div>
                           </div>
                           <div class="mem-preview" data-file="notes">
                           <div class="card-sub" style="margin-bottom:4px">预览：prototype-workflow-2026-12.md</div>
-                            <div class="composer-box" style="min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap">软链 → ../shared/prototype-workflow-2026-12.md
-
-（链到本文件夹之外：这里只标目标，不跟进去。）</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">prototype-workflow-2026-12.md</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">prototype-workflow-2026-12.md</span>
+      <span style="color:var(--ink-3)">类型</span><span>软链</span>
+      <span style="color:var(--ink-3)">目标</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">../shared/prototype-workflow-2026-12.md</span>
+      <span style="color:var(--ink-3)">大小</span><span>1.4 KB</span>
+      <span style="color:var(--ink-3)">改动</span><span>12-11 18:03</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">软链只显示目标，不跟进去；正文预览待定。</div>
+                          </div>
                           </div>
                           <div class="mem-preview" data-file="browser">
                           <div class="card-sub" style="margin-bottom:4px">预览：browser-product-verification.md</div>
-                            <div class="composer-box" style="min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap"># 浏览器产品核验
-
-- 实际页面动作与可见后果优先。</div>
+                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
+                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
+      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">browser-product-verification.md</span>
+      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">browser-product-verification.md</span>
+      <span style="color:var(--ink-3)">类型</span><span>文件</span>
+      <span style="color:var(--ink-3)">大小</span><span>2.1 KB</span>
+      <span style="color:var(--ink-3)">改动</span><span>12-11 22:40</span>
+                            </div>
+                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。</div>
                           </div>
-                          <div class="card-sub" style="margin-top:6px">只读浏览；改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
+                          </div>
+                          <div class="card-sub" style="margin-top:6px">只读浏览（只有元信息，没有正文）；改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
                         </div>
                       </div>
                     </div>
