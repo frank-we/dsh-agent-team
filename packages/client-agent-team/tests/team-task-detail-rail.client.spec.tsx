@@ -8,9 +8,10 @@ usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
 beforeEach(() => { localStorage.clear() })
 
-async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progress' | 'in_review'; readonly artifacts?: readonly { readonly artifactId: string; readonly attemptId: string; readonly candidateRevision: number; readonly kind: 'code' | 'report' | 'data' | 'diff'; readonly ref: string }[] }) {
-  const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, ...(options?.artifacts === undefined ? {} : { taskArtifacts: options.artifacts }), ...(options?.seedTaskStatus === undefined ? {} : { seedTaskStatus: options.seedTaskStatus }), seededMessages: [
+async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progress' | 'in_review'; readonly attachments?: readonly (readonly string[])[] }) {
+  const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, ...(options?.seedTaskStatus === undefined ? {} : { seedTaskStatus: options.seedTaskStatus }), seededMessages: [
     { body: '任务详情右栏', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ...(options?.attachments ?? []).map((ids, index) => ({ body: `提交 ${index + 1}`, occurredAt: `2026-10-14T09:0${index + 1}:00.000Z`, sender: 'agent' as const, attachments: ids })),
   ] })
   fireEvent.click(await b.view.findByRole('button', { name: '# engineering' }))
   fireEvent.click(await b.view.findByRole('button', { name: /任务详情右栏/ }))
@@ -31,20 +32,41 @@ describe('Task detail status rail', () => {
     await b.runtime.dispose()
   })
 
-  it('shows Host-ordered candidates by candidateRevision and quotes the selected candidate in the composer', async () => {
-    const b = await openTask({ artifacts: [
-      { artifactId: 'artifact:zeta', attemptId: 'attempt:zeta', candidateRevision: 7, kind: 'code', ref: 'index.html' },
-      { artifactId: 'artifact:alpha', attemptId: 'attempt:alpha', candidateRevision: 3, kind: 'report', ref: 'review.md' },
-    ] })
+  it('lists the Thread messages that carry attachments and quotes the reviewed message', async () => {
+    const b = await openTask({ attachments: [['index'], ['report', 'diff']] })
     const rail = b.view.getByTestId('task-detail-rail')
-    const candidates = [...rail.querySelectorAll('[data-task-candidate]')]
-    expect(candidates.map(row => row.getAttribute('data-task-candidate'))).toEqual(['7', '3'])
-    expect(candidates.map(row => row.textContent)).toEqual(expect.arrayContaining(['候选 #7 · index.html复核', '候选 #3 · review.md复核']))
+    const rows = [...rail.querySelectorAll('[data-task-candidate-message]')]
+    expect(rows).toHaveLength(2)
+    // One Message is one row however many files it carries: the first row names both of its attachments.
+    expect(rows[0]!.textContent).toContain('report.png')
+    expect(rows[0]!.textContent).toContain('diff.png')
+    expect(rows[1]!.textContent).toContain('index.png')
+    expect(rows[1]!.textContent).not.toContain('report.png')
+    expect(rail.textContent).not.toContain('候选 #')
+
+    // The quote carries that Message's own identity: its body is the excerpt the composer shows.
+    const reviewed = rows[0]!.getAttribute('data-task-candidate-message')
     fireEvent.click(b.view.getAllByRole('button', { name: '复核' })[0]!)
-    await waitFor(() => expect(b.view.getByText('复核 · 候选 #7')).toBeTruthy())
+    const banner = await waitFor(() => {
+      const element = b.view.container.querySelector('[class*="replyBanner"]')
+      expect(element).not.toBeNull()
+      return element as HTMLElement
+    })
+    expect(banner.textContent).toContain('提交 2')
+    expect(banner.getAttribute('data-reply-to')).toBe(reviewed)
     expect((b.view.getByLabelText('消息内容') as HTMLTextAreaElement).value).toBe('')
     await b.runtime.dispose()
   })
+
+  it('says nobody has submitted an attachment instead of drawing an empty table', async () => {
+    const b = await openTask()
+    const rail = b.view.getByTestId('task-detail-rail')
+    expect(rail.querySelector('[data-task-candidate-message]')).toBeNull()
+    expect(rail.querySelector('[data-task-candidates-empty]')?.textContent).toBe('还没有人提交附件')
+    expect(rail.querySelector('[data-task-detail-review-list]')).toBeNull()
+    await b.runtime.dispose()
+  })
+
   it('keeps the rail and timeline after close while the composer is absent', async () => {
     const b = await openTask()
     fireEvent.click(await b.view.findByRole('button', { name: '关闭任务' }))

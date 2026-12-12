@@ -147,6 +147,7 @@ interface SeededMessage {
   readonly occurredAt: string
   readonly sender?: 'human' | 'agent'
   readonly mentions?: readonly string[]
+  readonly attachments?: readonly string[]
 }
 
 export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: string; workspaceId?: string; initialProjects?: boolean; remainingUnreadCounts?: readonly number[]; seededMessages?: readonly SeededMessage[]; seedTaskRef?: string; seedThreadRef?: string; seedTaskless?: boolean; seedsAsMainMessages?: boolean; seedTaskStatus?: AgentTeamTask['status']; seedFollowers?: readonly string[]; taskArtifacts?: readonly { readonly artifactId: string; readonly attemptId: string; readonly candidateRevision: number; readonly kind: 'code' | 'report' | 'data' | 'diff'; readonly ref: string }[]; humanProfile?: HumanProfileSeed; humanProfileFailure?: string; mainStreamEntries?: readonly MainStreamSeedEntry[]; mainStreamUnread?: number; environment?: EnvironmentSeed; environmentFailure?: string }) {
@@ -355,7 +356,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // stays unchanged.
   const taskless = options?.seedTaskless === true
   let viewItems: Array<Record<string, unknown>> = (options?.seededMessages ?? []).map((seed, index) => ({
-    message: { messageRef: `message:seed-${index}`, projectRef: 'project:engineering', threadRef: seedThreadRef, ...(taskless ? {} : { taskRef: seedTaskRef }), sender: seed.sender === 'agent' ? 'member:builder' : 'member:human', body: seed.body, topLevel: true, sequence: index + 1, occurredAt: seed.occurredAt },
+    message: { messageRef: `message:seed-${index}`, projectRef: 'project:engineering', threadRef: seedThreadRef, ...(taskless ? {} : { taskRef: seedTaskRef }), sender: seed.sender === 'agent' ? 'member:builder' : 'member:human', body: seed.body, topLevel: true, sequence: index + 1, occurredAt: seed.occurredAt, ...((seed.attachments ?? []).length === 0 ? {} : { attachments: (seed.attachments ?? []).map(id => ({ attachmentId: id, name: `${id}.png`, byteSize: 8, mediaType: 'image/png' })) }) },
     mentions: seed.mentions ?? [],
     ...(taskless ? {} : { task: { taskRef: seedTaskRef, projectRef: 'project:engineering', threadRef: seedThreadRef,
       status: options?.seedTaskStatus ?? 'todo', resolution: 'open', accountable: 'member:human', sourceThreadRefs: [] }, taskNumber: 1 }),

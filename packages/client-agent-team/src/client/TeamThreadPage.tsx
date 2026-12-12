@@ -75,7 +75,7 @@ function readMeta(facts: readonly AgentTeamThreadReadFact[]): ReadonlyMap<Thread
 export function TeamThreadPage(props: TeamThreadPageProps) {
   const {
     workspaceId, humanName, humanAvatarUrl, projectRef, taskRef, threadRef, taskNumber, backToWorkspace, selectProject, selectThread, selectDiscussion, resolveTaskRefs, resolveThreadRefs, openMemberSession, putAttachment,
-    loadProjects, readThread, readTaskArtifacts, loadThreadHistory, threadObservations,
+    loadProjects, readThread, loadThreadHistory, threadObservations,
     subscribeChanges, loadMembers, drafts, getAttachment, reply, changeAttention, transferTask, changeTask, promoteThread, resolveMessageRefs, t,
   } = props
   const threadRequest = { threadRef, ...(taskRef === undefined ? {} : { taskRef }) }
@@ -89,8 +89,6 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   // the shared `pending` gate, and must not retitle those buttons.
   const [mutating, setMutating] = useState<'promote' | 'accept' | undefined>()
   const [transferMenuOpen, setTransferMenuOpen] = useState(false)
-  const [artifacts, setArtifacts] = useState<readonly import('@contexera/dsh-agent-team/types').AgentTeamArtifact[]>([])
-  const [reviewCandidate, setReviewCandidate] = useState<number>()
   const mountedRef = useRef(false)
   const supplementalRef = useRef<Promise<void>>()
   const supplementalPendingRef = useRef(false)
@@ -167,20 +165,18 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
     if (confirmingAccept && task?.resolution === 'accepted') setConfirmingAccept(false)
   }, [confirmingAccept, task?.resolution])
 
-  useEffect(() => {
-    setArtifacts([])
-    setReviewCandidate(undefined)
-  }, [workspaceId, taskRef])
-
-  useEffect(() => {
-    if (taskRef === undefined) return
-    let active = true
-    void readTaskArtifacts({ workspaceId, taskRef }).then(result => {
-      if (!active || !result.ok) return
-      setArtifacts(result.value.context.artifacts)
-    })
-    return () => { active = false }
-  }, [workspaceId, taskRef, readTaskArtifacts])
+  const submitted = useMemo(() => {
+    const seen = new Set<string>()
+    const rows: { messageRef: AgentTeamMessageRef; names: string[] }[] = []
+    for (const fact of [...olderFacts, ...currentFacts]) {
+      if (fact.kind !== 'message') continue
+      const attachments = fact.message.attachments ?? []
+      if (attachments.length === 0 || seen.has(fact.message.messageRef)) continue
+      seen.add(fact.message.messageRef)
+      rows.push({ messageRef: fact.message.messageRef, names: attachments.map(attachment => attachment.name) })
+    }
+    return rows.reverse()
+  }, [currentFacts, olderFacts])
 
   useEffect(() => {
     mountedRef.current = true
@@ -688,7 +684,6 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
         replyTo,
         onCancelReply: () => { setReplyTarget(undefined) },
       })}
-      {...(reviewCandidate === undefined ? {} : { reviewCandidate, onCancelReview: () => { setReviewCandidate(undefined) } })}
       t={t}
     />
     ) : <div />}
@@ -701,7 +696,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
          <div data-task-detail-accountable><dt>{t('boardAccountable', { name: memberName(task.accountable) })}</dt><dd>{memberName(task.accountable)}</dd></div>
          <div data-task-detail-executor><dt>{t('boardExecutorRole')}</dt><dd>{activeTaskClaims.length === 0 ? t('claims') : claimersLabel(activeTaskClaims.map(claim => ({ name: memberName(claim.owner).replace(/^@/, '') })), t)}</dd></div>
        </dl>
-       {artifacts.length > 0 && <section className={threadCss.taskCandidates} data-task-detail-review-list aria-label="候选"><h2>候选</h2><ol>{artifacts.map(artifact => <li key={artifact.artifactId} data-task-candidate={artifact.candidateRevision}><span>候选 #{artifact.candidateRevision} · {artifact.ref}</span><button type="button" onClick={() => { setReviewCandidate(artifact.candidateRevision) }}>复核</button></li>)}</ol></section>}
+       {submitted.length > 0 && <section className={threadCss.taskCandidates} data-task-detail-review-list aria-label={t('taskCandidates')}><h2>{t('taskCandidates')}</h2><ol>{submitted.map(row => <li key={row.messageRef} data-task-candidate-message={row.messageRef}><span>{row.names.join('、')}</span><button type="button" onClick={() => { setReplyTarget(row.messageRef) }}>{t('taskCandidateReview')}</button></li>)}</ol></section>}
+       {task !== undefined && submitted.length === 0 && <p className={threadCss.taskCandidatesEmpty} data-task-candidates-empty>{t('taskCandidatesEmpty')}</p>}
      </aside>}
    </main>
 }
