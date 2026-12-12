@@ -37,7 +37,6 @@ import type {
   AgentTeamPutAttachmentRequest,
   AgentTeamRecoverMemberRequest,
   AgentTeamDiscardExecutionRequest,
-  AgentTeamDiscardExecutionResult,
   AgentTeamManagementGrantsRequest,
   AgentTeamManagementGrantsResult,
   AgentTeamGrantMemberManagementRequest,
