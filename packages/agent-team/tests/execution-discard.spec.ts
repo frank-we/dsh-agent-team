@@ -91,6 +91,7 @@ it('⒜ a discarded address is no longer an execution to recover, and its neighb
   const before = w.rowAt(w.beta)
   expect(before.execution?.availability, 'the premise: B is a started execution').toBe('active')
 
+  const inboxBefore = w.team.inbox({ workspaceId: w.beta })
   const outcome = await discard(w, 'projection')
   expect(outcome.kind, 'the discard committed').toBe('discarded')
 
@@ -101,6 +102,10 @@ it('⒜ a discarded address is no longer an execution to recover, and its neighb
   expect(after.execution?.presence, 'with no failure presence to recover from').toBe('unavailable')
   expect(after.member.state, 'the Member itself is still an enabled Member').toBe('enabled')
 
+  // The Human's page 13 rule: an execution's end is not an Inbox event, so the set
+  // does not move at all — stated as equality, because "nothing came back" is not
+  // the same claim as "nothing was ever added".
+  expect(w.team.inbox({ workspaceId: w.beta }), 'the address Inbox is the same set before and after').toEqual(inboxBefore)
   const originRow = w.rowAt(w.harness.workspaceId)
   expect(originRow.execution?.availability, 'the origin address still runs').toBe('active')
   expect(w.ledger.executionBindingOf(w.memberId, w.harness.workspaceId)?.state,
