@@ -18,6 +18,8 @@ import type {
   AgentTeamInboxRequest,
   AgentTeamTaskBoard,
   AgentTeamTaskBoardRequest,
+  AgentTeamReadTaskArtifactsRequest,
+  AgentTeamTaskContextResult,
   AgentTeamJoinWorkspaceRequest,
   AgentTeamJoinWorkspaceResult,
   AgentTeamLeaveWorkspaceRequest,
@@ -220,6 +222,7 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   /** Human direct-only Inbox slice; the Inbox page merges one call per visible Workspace. */
   loadInbox: (request: AgentTeamInboxRequest) => Promise<RemoteResult<AgentTeamInbox>>
   loadTaskBoard: (request: AgentTeamTaskBoardRequest) => Promise<RemoteResult<AgentTeamTaskBoard>>
+  readTaskArtifacts: (request: AgentTeamReadTaskArtifactsRequest) => Promise<RemoteResult<AgentTeamTaskContextResult>>
   /** Human-only Thread Attention observations; the Thread composer ranks the returned followers first. */
   threadObservations: (request: AgentTeamThreadObservationsRequest) => Promise<RemoteResult<AgentTeamThreadObservations>>
   /** Latest Threads navigation: one fixed-order snapshot page per call; without a cursor the Host opens a new snapshot. */
