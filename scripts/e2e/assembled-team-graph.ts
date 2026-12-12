@@ -1,0 +1,155 @@
+import { globSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { bundlePatchPaths, composeEntries, loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
+import { bootInjections, orderByModuleGraph } from '@deepseek-ai/dsh-client-modules'
+import type { ClientModuleLoaderTarget, WebBootEntry, WebBootGraph } from '@deepseek-ai/dsh-client-modules/client'
+import { harnessDir } from '../harness-dir.mjs'
+
+export const TEAM_PLUGIN_ID = '@contexera/dsh-agent-team'
+
+export interface ComposedClientRow extends WebBootEntry {
+  readonly bundlePath: string
+}
+
+export interface ComposedTeamClient {
+  readonly rows: readonly ComposedClientRow[]
+  readonly graph: WebBootGraph
+  readonly bundles: ReadonlyMap<string, string>
+}
+
+interface PackageManifest {
+  name?: string
+  exports?: Record<string, string | { default?: string }>
+  dsh?: { client?: { platform?: string; inject?: string[]; external?: string[]; immediately?: boolean } }
+}
+
+interface ComposedEntry {
+  name?: unknown
+  disabled?: unknown
+}
+
+const comboReference = (ids: readonly string[], rev: string): string =>
+  `plugins/??${ids.map(id => `${id}/client.js`).join(',')}&rev=${rev}`
+
+const REPO_ROOT = resolve(import.meta.dirname, '../..')
+const BUNDLE_LAYERS = ['packages/bundle/base', 'packages/bundle/web-app'].map(dir => ({
+  dir: join(harnessDir, dir),
+  manifest: join(harnessDir, dir, 'package.json'),
+}))
+
+const harnessManifests = new Map(globSync('packages/*/*/package.json', { cwd: harnessDir }).map((relative) => {
+  const path = join(harnessDir, relative)
+  const pkg = JSON.parse(readFileSync(path, 'utf8')) as PackageManifest
+  if (pkg.name === undefined) throw new Error(`assembled team graph: workspace package has no name: ${path}`)
+  return [pkg.name, path]
+}))
+
+const readManifest = (path: string): PackageManifest => JSON.parse(readFileSync(path, 'utf8')) as PackageManifest
+
+function clientBundle(manifestPath: string, pkg: PackageManifest): string {
+  const declared = pkg.exports?.['./client']
+  const relative = typeof declared === 'string' ? declared : declared?.default
+  if (relative === undefined) throw new Error(`assembled team graph: ${pkg.name ?? manifestPath} declares no ./client export`)
+  return resolve(dirname(manifestPath), relative)
+}
+
+function rowOf(pkg: PackageManifest, manifestPath: string): ComposedClientRow {
+  const declaration = pkg.dsh?.client
+  const name = pkg.name
+  if (name === undefined || declaration === undefined) throw new Error(`assembled team graph: incomplete row at ${manifestPath}`)
+  return {
+    id: name,
+    url: comboReference([name], 'fx'),
+    rev: 'fx',
+    bundlePath: clientBundle(manifestPath, pkg),
+    ...(declaration.inject === undefined ? {} : { inject: declaration.inject }),
+    ...(declaration.external === undefined ? {} : { external: declaration.external }),
+    ...(declaration.immediately === true ? { immediately: true } : {}),
+  }
+}
+
+function harnessRows(): ComposedClientRow[] {
+  const entries = composeEntries(BUNDLE_LAYERS.map((layer) => {
+    const declared = (readManifest(layer.manifest) as { dsh: { bundle: { patch: string | string[] } } }).dsh.bundle
+    return bundlePatchPaths(layer.dir, declared)
+      .flatMap(patch => loadOverlayPatches('assembled team graph', patch))
+  })) as ComposedEntry[]
+  const rows: ComposedClientRow[] = []
+  for (const entry of entries) {
+    if (entry.disabled === true || typeof entry.name !== 'string') continue
+    const manifestPath = harnessManifests.get(entry.name)
+    if (manifestPath === undefined) continue
+    const pkg = readManifest(manifestPath)
+    if (pkg.dsh?.client?.platform !== 'web') continue
+    if (pkg.name !== entry.name) {
+      throw new Error(`assembled team graph: ${entry.name} resolved package ${pkg.name ?? '<unnamed>'}`)
+    }
+    rows.push(rowOf(pkg, manifestPath))
+  }
+  return rows
+}
+
+function teamRow(): ComposedClientRow {
+  const manifestPath = join(REPO_ROOT, 'package.json')
+  const pkg = readManifest(manifestPath)
+  if (pkg.name !== TEAM_PLUGIN_ID) throw new Error(`assembled team graph: ${manifestPath} names ${pkg.name ?? '<unnamed>'}`)
+  return rowOf(pkg, manifestPath)
+}
+
+function bootGraph(rows: readonly ComposedClientRow[]): WebBootGraph {
+  return {
+    rev: 'fx',
+    entries: rows.map(({ bundlePath: _bundlePath, ...entry }) => entry),
+    batches: [{
+      phase: 'application' as const,
+      url: comboReference(rows.map(row => row.id), 'fx'),
+      rev: 'fx',
+      entries: rows.map(row => row.id),
+    }],
+  }
+}
+
+export function composeTeamClientGraph(): ComposedTeamClient {
+  const rows = orderByModuleGraph([...harnessRows(), teamRow()]) as ComposedClientRow[]
+  const graph = bootGraph(rows)
+  const bundles = new Map(rows.map(row => [row.url, readFileSync(row.bundlePath, 'utf8')]))
+  bundles.set(graph.batches[0]?.url ?? '', rows.map(row => bundles.get(row.url) ?? '').join('\n;\n'))
+  return { rows: [...rows], graph, bundles }
+}
+
+export function describeRows(client: ComposedTeamClient): string[] {
+  return client.rows.map((row) => {
+    const injects = row.inject === undefined ? '' : ` inject:${row.inject.join(',')}`
+    return `  ${row.id}${injects} → ${row.bundlePath}`
+  })
+}
+
+export function assertTeamRowPresent(client: ComposedTeamClient): void {
+  const team = client.rows.find(row => row.id === TEAM_PLUGIN_ID)
+  if (team === undefined) {
+    throw new Error(`assembled team graph: ${TEAM_PLUGIN_ID} is absent from the composed graph (${client.rows.length} rows)`)
+  }
+  if (!client.graph.batches.some(batch => batch.entries.includes(TEAM_PLUGIN_ID))) {
+    throw new Error(`assembled team graph: ${TEAM_PLUGIN_ID} has a row but no batch entry`)
+  }
+  if (!client.bundles.has(team.url)) {
+    throw new Error(`assembled team graph: ${TEAM_PLUGIN_ID} declares ${team.bundlePath} but no bundle text was read`)
+  }
+}
+
+export function moduleLoaderFacade(client: ComposedTeamClient): string {
+  const [facade] = bootInjections(client.graph)
+  if (facade?.kind !== 'script') throw new Error('assembled team graph: injected ModuleLoader facade row missing')
+  return facade.text
+}
+
+export function bootstrapBatch(client: ComposedTeamClient): string {
+  const url = client.graph.batches.find(batch => batch.phase === 'bootstrap')?.url
+  const text = url === undefined ? undefined : client.bundles.get(url)
+  if (text === undefined) throw new Error('assembled team graph: parser-preloaded bootstrap batch missing')
+  return text
+}
+
+export type FixtureModuleLoader = ClientModuleLoaderTarget
+export { pathToFileURL }
