@@ -101,14 +101,16 @@ describe('the Member detail face is reachable and its memory shows metadata only
 
     const row = b.view.container.querySelector('[data-agent-row]') as HTMLElement
     expect(row).not.toBeNull()
-    const detail = row.querySelector('button') as HTMLButtonElement
     const entry = Array.from(row.querySelectorAll('button')).find(button => button.textContent === '详情')
     expect(entry, 'the row carries a 详情 entry').toBeTruthy()
+    // It stands beside the Session action, never inside it: a nested control would open the Session first.
+    expect(entry!.closest('button')).toBe(entry)
+
     fireEvent.click(entry!)
     const dialog = await b.view.findByRole('dialog', { name: '成员详情' })
     expect(dialog).toBeTruthy()
+    expect(b.openSession).not.toHaveBeenCalled()
     expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(1)
-    void detail
   })
 
   it('shows name, path, kind, size, mtime and a link target, never file contents', async () => {
@@ -132,5 +134,23 @@ describe('the Member detail face is reachable and its memory shows metadata only
     expect(meta.textContent).toContain('文件')
     expect(meta.textContent).not.toContain('# Member memory')
     expect(file.getAttribute('aria-selected')).toBe('true')
+  })
+})
+
+describe('the row keeps both actions apart', () => {
+  it('opens the Session from the member button and the detail face from 详情', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    await b.view.findByText('builder')
+    const row = b.view.container.querySelector('[data-agent-row]') as HTMLElement
+    const detail = Array.from(row.querySelectorAll('button')).find(button => button.textContent === '详情')!
+    fireEvent.click(detail)
+    expect(await b.view.findByRole('dialog', { name: '成员详情' })).toBeTruthy()
+    expect(b.openSession).not.toHaveBeenCalled()
+    fireEvent.click(within(b.view.getByRole('dialog', { name: '成员详情' })).getByRole('button', { name: '关闭' }))
+    await waitFor(() => { expect(b.view.queryByRole('dialog', { name: '成员详情' })).toBeNull() })
+
+    fireEvent.click(b.view.getByRole('button', { name: /打开 builder 的会话/ }))
+    await waitFor(() => { expect(b.openSession).toHaveBeenCalledTimes(1) })
+    expect(b.view.queryByRole('dialog', { name: '成员详情' })).toBeNull()
   })
 })
