@@ -38,6 +38,8 @@ import type {
   AgentTeamRevokeMemberManagementRequest,
   AgentTeamRevokeMemberManagementResult,
   AgentTeamRecoverMemberResult,
+  AgentTeamDiscardExecutionRequest,
+  AgentTeamDiscardExecutionResult,
   AgentTeamMembersRequest,
   AgentTeamReplyRequest,
   AgentTeamThreadAttentionRequest,
@@ -177,6 +179,7 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     revokeMemberManagement: (request: AgentTeamRevokeMemberManagementRequest) => Promise<RemoteResult<AgentTeamRevokeMemberManagementResult>>
     memberMemory: (request: AgentTeamMemberMemoryRequest) => Promise<RemoteResult<AgentTeamMemberMemoryTree>>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
+    discardExecution: (request: AgentTeamDiscardExecutionRequest) => Promise<RemoteResult<AgentTeamDiscardExecutionResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>
     leaveWorkspace: (request: AgentTeamLeaveWorkspaceRequest) => Promise<RemoteResult<AgentTeamLeaveWorkspaceResult>>

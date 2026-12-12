@@ -1,5 +1,5 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   AgentTeamAddMemberFromProfileRequest,
   AgentTeamAddMemberRequest,
@@ -57,6 +57,7 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly grantMemberManagement: TeamSidebarProps['grantMemberManagement']
   readonly revokeMemberManagement: TeamSidebarProps['revokeMemberManagement']
   readonly recoverMember: TeamSidebarProps['recoverMember']
+  readonly discardExecution: TeamSidebarProps['discardExecution']
   readonly archiveMember: TeamSidebarProps['archiveMember']
   readonly joinWorkspace: TeamSidebarProps['joinWorkspace']
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
@@ -92,6 +93,13 @@ function failureLocationNote(status: AgentTeamClientMemberStatus, view: MemberEx
   const holder = status.sessions.find(session => session.sessionId === failedSessionId)
   return holder === undefined || holder.workspaceId === workspaceId ? undefined : t('diagnosticOtherWorkspaceSession')
 }
+
+const DISCARD_REJECTION_KEYS = {
+  running: 'executionDiscardRunning',
+  'not-in-recovery': 'executionDiscardNotInRecovery',
+  'no-binding': 'executionDiscardNoBinding',
+  'member-not-enabled': 'executionDiscardMemberDisabled',
+} as const
 
 /** Both departure Remotes answer a `RemoteResult`; a failure always carries its message. */
 type AggregateDepartureResult = Awaited<ReturnType<TeamSidebarProps['archiveMember']>> | Awaited<ReturnType<TeamSidebarProps['leaveWorkspace']>>
@@ -154,7 +162,7 @@ function useMemberSessionFollow(
   }, [])
 }
 
-export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, subscribeChanges, addMember, addMemberFromProfile, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
+export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, subscribeChanges, addMember, addMemberFromProfile, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, discardExecution, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
@@ -576,7 +584,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         <div className={css.agentList} data-agent-list="">
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberProfiles={memberProfiles} memberToolOptions={memberToolOptions} memberMemory={memberMemory} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} refreshedRoster={() => installedRoster.current} t={t} />
+              <AgentRow workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberProfiles={memberProfiles} memberToolOptions={memberToolOptions} memberMemory={memberMemory} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} discardExecution={discardExecution} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} refreshedRoster={() => installedRoster.current} t={t} />
             </SortableRow>
           ))}
         </div>
@@ -592,7 +600,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   )
 }
 
-function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoster, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
+function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoster, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, discardExecution, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly status: AgentTeamClientMemberStatus
@@ -612,6 +620,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   readonly memberStatuses: readonly AgentTeamClientMemberStatus[]
   readonly subscribeChanges: TeamSidebarProps['subscribeChanges']
   readonly recoverMember: TeamSidebarProps['recoverMember']
+  readonly discardExecution: TeamSidebarProps['discardExecution']
   readonly archiveMember: TeamSidebarProps['archiveMember']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly openMemberSession: TeamSidebarProps['openMemberSession']
@@ -719,6 +728,23 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
       setRowAlert(t(wording.failed, { message: cause instanceof Error ? cause.message : String(cause) }))
     }
   }
+  const discard = async (): Promise<void> => {
+    try {
+      const result = await discardExecution({ requestId: mintRequestId(), memberId: status.member.memberId, workspaceId })
+      if (!result.ok) {
+        setRowAlert(t('discardExecutionFailed', { message: result.error.message }))
+        return
+      }
+      if (result.value.kind === 'rejected') {
+        setRowAlert(t(DISCARD_REJECTION_KEYS[result.value.reason]))
+        return
+      }
+      setRowAlert(undefined)
+      await onUpdated()
+    } catch (cause) {
+      setRowAlert(t('discardExecutionFailed', { message: cause instanceof Error ? cause.message : String(cause) }))
+    }
+  }
   /**
    * Submit one confirmation and report its outcome to the window that is still looking.
    * @param requestId - the identity this confirmation window owns.
@@ -778,7 +804,6 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     ...(locationNote === undefined ? [] : [locationNote]),
     ...(sessionId === undefined ? [t('agentNotStartedHere')] : []),
   ]
-  const recoveryNoteId = useId()
   const recoveryState = view.presence === 'error'
     || view.diagnostic?.class === 'notification-stopped'
     || (view.availability === 'unavailable' && restartOffered(view))
@@ -838,8 +863,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
         <p className={css.executionRecoveryProgress} data-recovery-progress>{`${t('executionProgress')}：${stoppedAt}`}</p>
         <div className={css.executionRecoveryActions}>
           <Button variant="outline" size="sm" onClick={() => { void recover('restart') }}>{t('executionRetry')}</Button>
-          <Button variant="outline" size="sm" disabled aria-describedby={recoveryNoteId}>{t('executionDiscard')}</Button>
-          <span id={recoveryNoteId} className={css.executionRecoveryNote}>{t('executionDiscardUnimplemented')}</span>
+          <Button variant="outline" size="sm" onClick={() => { void discard() }}>{t('executionDiscard')}</Button>
         </div>
       </div>}
       {!archiving && rowAlert !== undefined && <div className={css.rowAlert} role="alert">{rowAlert}</div>}

@@ -8,7 +8,7 @@ export interface AgentTeamWorkspaceExecutionBinding {
   readonly workspaceId: WorkspaceId
   readonly currentSessionId: SessionId
   readonly generation: number
-  readonly state: 'active' | 'suspended' | 'retired'
+  readonly state: 'active' | 'suspended' | 'retired' | 'discarded'
 }
 
 export interface AgentTeamAuthorizedCreateExecutionBindingRequest {
@@ -41,6 +41,14 @@ export interface AgentTeamAuthorizedRetireExecutionBindingRequest {
   readonly workspaceId: WorkspaceId
   readonly expectedSessionId: SessionId
   readonly expectedGeneration: number
+}
+
+/** Discard the execution held at one address: a terminal fact the address cannot activate from again. */
+export interface AgentTeamAuthorizedDiscardExecutionRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly actor: AgentTeamHostActor
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
 }
 
 export interface AgentTeamAuthorizedSetExecutionBindingStateRequest {

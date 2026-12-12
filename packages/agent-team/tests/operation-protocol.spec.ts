@@ -317,6 +317,17 @@ const memberBindingRetired: Op<'team/member-binding-retired'> = {
   },
 }
 
+const memberExecutionDiscarded: Op<'team/member-execution-discarded'> = {
+  ...opBase('operation:protocol-execution-discarded', 'request:protocol-execution-discarded', 52, hostActor),
+  previousOperationId,
+  kind: 'team/member-execution-discarded',
+  data: {
+    binding: { memberId, workspaceId: alpha, currentSessionId: 'session:protocol-binding-next' as SessionId, generation: 2, state: 'discarded' },
+    previousSessionId: 'session:protocol-binding-next' as SessionId,
+    previousGeneration: 2,
+  },
+}
+
 const memberBindingSuspended: Op<'team/member-binding-suspended'> = {
   ...opBase('operation:protocol-binding-suspended', 'request:protocol-member-binding-suspended', 50, hostActor),
   previousOperationId,
@@ -1891,6 +1902,31 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         workspaceId: memberBindingRetired.data.binding.workspaceId,
         expectedSessionId: memberBindingRetired.data.binding.currentSessionId,
         expectedGeneration: memberBindingRetired.data.previousGeneration - 1,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/member-execution-discarded': {
+    stored: memberExecutionDiscarded,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.discardExecutionBinding({
+          requestId: memberExecutionDiscarded.requestId,
+          actor: hostActor,
+          memberId: memberExecutionDiscarded.data.binding.memberId,
+          workspaceId: memberExecutionDiscarded.data.binding.workspaceId,
+        })
+        if ('refused' in out) throw new Error(`expected the stored record, received the refusal '${out.refused}'`)
+        expect(out.value.binding, 'the discard mapper answers with the stored record').toEqual(memberExecutionDiscarded.data.binding)
+        return out
+      },
+      changed: () => ledger.discardExecutionBinding({
+        requestId: memberExecutionDiscarded.requestId,
+        actor: hostActor,
+        memberId: memberExecutionDiscarded.data.binding.memberId,
+        workspaceId: beta,
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

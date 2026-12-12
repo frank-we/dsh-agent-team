@@ -574,6 +574,12 @@ const retiredBindingDataSchema = z.object({
   previousGeneration: bindingGenerationSchema,
 }).strict().refine(data => data.binding.currentSessionId === data.previousSessionId && data.binding.generation === data.previousGeneration, 'retirement must keep the Session and generation of the previous Binding')
 
+const discardedBindingDataSchema = z.object({
+  binding: retiredBindingSchema.extend({ state: z.literal('discarded') }),
+  previousSessionId: sessionIdSchema,
+  previousGeneration: bindingGenerationSchema,
+}).strict().refine(data => data.binding.currentSessionId === data.previousSessionId && data.binding.generation === data.previousGeneration, 'discard must keep the Session and generation of the previous Binding')
+
 const recycledBindingDataSchema = z.object({
   binding: replacedBindingSchema,
   member: memberSchema,
@@ -840,6 +846,12 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
     previousOperationId: operationIdSchema.nullable(),
     kind: z.literal('team/member-binding-retired'),
     data: retiredBindingDataSchema,
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/member-execution-discarded'),
+    data: discardedBindingDataSchema,
   }).strict(),
   z.object({
     ...operationBase,

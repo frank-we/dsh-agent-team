@@ -507,6 +507,20 @@ export interface AgentTeamRecoverMemberResult {
   readonly status: AgentTeamAgentMemberStatus
 }
 
+/** Human intent to end one address's execution; the Member and every other address stay. */
+export interface AgentTeamDiscardExecutionRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly memberId: AgentTeamMemberId
+  readonly workspaceId: WorkspaceId
+}
+
+/** Why a discard was refused: evidence for the record, never interface text. */
+export type AgentTeamDiscardExecutionRejection = 'running' | 'not-in-recovery' | 'no-binding' | 'member-not-enabled'
+
+export type AgentTeamDiscardExecutionResult =
+  | { readonly kind: 'discarded'; readonly receipt: AgentTeamOperationReceipt; readonly status: AgentTeamAgentMemberStatus }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamDiscardExecutionRejection }
+
 /** Human intent to remove one Agent Member from one Project. */
 export interface AgentTeamRemoveProjectMemberRequest {
   readonly requestId: AgentTeamRequestId

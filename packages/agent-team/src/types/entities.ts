@@ -232,7 +232,7 @@ export type AgentTeamClientMember = Omit<AgentTeamAgentMember, 'privateMemoryPat
 export interface AgentTeamClientMemberSession {
   readonly workspaceId: WorkspaceId
   readonly sessionId?: SessionId
-  readonly state: 'active' | 'suspended' | 'retired'
+  readonly state: 'active' | 'suspended' | 'retired' | 'discarded'
   readonly started: boolean
 }
 
@@ -240,7 +240,7 @@ export interface AgentTeamClientMemberSession {
 export interface AgentTeamClientExecutionStatus {
   readonly workspaceId: WorkspaceId
   readonly started: boolean
-  readonly availability: 'not-started' | 'active' | 'suspended' | 'retired' | 'unavailable'
+  readonly availability: 'not-started' | 'active' | 'suspended' | 'retired' | 'discarded' | 'unavailable'
   readonly presence: 'available' | 'working' | 'error' | 'unavailable'
   readonly diagnostic?: AgentTeamMemberDiagnostic
 }

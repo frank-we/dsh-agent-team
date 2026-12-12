@@ -130,6 +130,12 @@ export interface AgentTeamMemberBindingRetiredOperation extends AgentTeamOperati
   readonly data: AgentTeamMemberBindingTransitionData
 }
 
+/** Terminal end of the execution one address held: the address cannot activate from it again. */
+export interface AgentTeamMemberExecutionDiscardedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/member-execution-discarded'
+  readonly data: AgentTeamMemberBindingTransitionData
+}
+
 export interface AgentTeamMemberBindingSuspendedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/member-binding-suspended'
   readonly data: AgentTeamMemberBindingTransitionData
@@ -862,6 +868,7 @@ export type AgentTeamOperation =
   | AgentTeamMemberBindingCreatedOperation
   | AgentTeamMemberBindingReplacedOperation
   | AgentTeamMemberBindingRetiredOperation
+  | AgentTeamMemberExecutionDiscardedOperation
   | AgentTeamMemberBindingSuspendedOperation
   | AgentTeamMemberBindingResumedOperation
   | AgentTeamMemberBindingRecycledOperation

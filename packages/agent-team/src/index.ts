@@ -217,6 +217,9 @@ import type {
   AgentTeamReadTaskArtifactsRequest,
   AgentTeamRecoverMemberRequest,
   AgentTeamRecoverMemberResult,
+  AgentTeamDiscardExecutionRequest,
+  AgentTeamDiscardExecutionResult,
+  AgentTeamDiscardExecutionRejection,
   AgentTeamDmRequest,
   AgentTeamDmResult,
   AgentTeamOperationId,
@@ -2159,6 +2162,11 @@ export default class AgentTeam extends TypertRemoteService {
     // Member's origin execution. `member` below is the durable row, which names
     // only that origin address.
     const address = Object.freeze({ memberId: request.memberId, workspaceId: request.workspaceId })
+    // A discarded address is terminal: a recovery there could only write a diagnostic nothing can clear.
+    if (this.requireLedger().executionBindingOf(request.memberId, request.workspaceId)?.state === 'discarded') {
+      this.ctx.logger.info(`agent-team: operator recovery for ${this.memberScope(request.memberId)} is a no-op: the execution at that address was discarded`)
+      return Object.freeze({ status: this.memberStatus(member) })
+    }
     // The manual stop ends the address this request resolves to; `member` is the durable row read above.
     this.recovery.stopTracking(address, 'manual')
     const handle = this.executionOwners.lookup(address)?.handle
@@ -2345,6 +2353,68 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.info(`agent-team: operator recovery for member '${this.memberLabel(request.memberId)}' ended without a continuation: the re-verification did not apply (superseded by unload, suspension, a newer verification, or a generation that moved on); the successor's own activation rederives the durable facts`)
     }
     return Object.freeze({ status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
+  }
+
+  /** End the execution one address holds: that address alone, so archive and leave stay the larger, separate intents. */
+  @Remote('discardExecution')
+  async discardExecution(request: AgentTeamDiscardExecutionRequest): Promise<AgentTeamDiscardExecutionResult> {
+    this.requireAccepting()
+    const rejected = (reason: AgentTeamDiscardExecutionRejection): AgentTeamDiscardExecutionResult => Object.freeze({ kind: 'rejected' as const, reason })
+    const ledger = this.requireLedger()
+    const member = ledger.getMember(request.memberId)
+    if (member === undefined || !ledger.participatesIn(request.memberId, request.workspaceId)) throw new Error(`unknown Member '${request.memberId}' in workspace '${request.workspaceId}'`)
+    const address = Object.freeze({ memberId: request.memberId, workspaceId: request.workspaceId })
+    // "Still running" is the address's own live owner's answer, never the projection:
+    // presence reports an error beside an Agent that is working.
+    const fresh = ledger.operationCommittedBy(request.requestId) === undefined
+    if (fresh) {
+      if (member.state !== 'enabled') return rejected('member-not-enabled')
+      if (this.executionRunningAt(address)) return rejected('running')
+    }
+    return this.enqueueLifecycle(request.memberId, async (): Promise<AgentTeamDiscardExecutionResult> => {
+      // Read inside the chain that really runs: a handle that moved while this round queued is not this round's.
+      const current = this.requireLedger().getMember(request.memberId)
+      if (current === undefined) throw new Error(`unknown Member '${request.memberId}'`)
+      const handle = this.executionHandleAt(address)
+      if (this.requireLedger().operationCommittedBy(request.requestId) === undefined && this.executionRunningAt(address)) return rejected('running')
+      const discarded = await this.requireLedger().discardExecutionBinding({
+        requestId: request.requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
+      })
+      if ('refused' in discarded) return rejected(discarded.refused)
+      if (discarded.committed) this.emitCommitted(discarded.value.receipt)
+      // Disposal runs even on a replay: it is the effect that keeps the fact from hiding a live execution.
+      if (handle !== undefined) await this.disposeDiscardedExecution(address, handle)
+      return Object.freeze({
+        kind: 'discarded' as const,
+        receipt: discarded.value.receipt,
+        status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? current),
+      })
+    })
+  }
+
+  /** Whether this exact address owns an Agent with a turn in flight; the live status is read too, because a status edge can be missed. */
+  private executionRunningAt(address: WorkspaceExecutionKey): boolean {
+    const agent = this.executionHandleAt(address)?.agent
+    return agent !== undefined && (this.runningAgents.has(agent.id) || agent.status === 'running')
+  }
+
+  /** Release one discarded address's live Agent and its bookkeeping slots; the Session log stays as the record of what ended. */
+  private async disposeDiscardedExecution(address: WorkspaceExecutionKey, handle: AgentHandle): Promise<void> {
+    const installedPolicyScope = scopeOf(handle.agent.ctx)
+    this.recovery.stopTracking(address, 'session-disposed')
+    await this.waitLogged('wait-external', { label: this.memberLabel(address.memberId), sessionId: handle.agent.id },
+      'for the discarded Agent to release its Session write path',
+      () => this.disposeWithWakeGuard(handle))
+    this.removeExecutionHandleExact(address, handle)
+    this.executionModels.forgetExact(address, handle.agent)
+    this.notifications.releaseExact(address, handle.agent)
+    const profileCapture = this.profileCaptureFor(address, handle.agent)
+    if (profileCapture !== undefined) this.profileApplications.releaseExact(profileCapture)
+    await this.optionalTools.releaseExact(this.optionalToolOwnerOf(address, handle.agent))
+    this.memberRuntime.forgetToolPolicyInstalledIn(address, installedPolicyScope)
+    this.diagnostics.clear(address, 'activation')
+    this.invalidateMemberCoverage(address.memberId)
+    this.ordinaryScheduler.forget(address)
   }
 
   /**

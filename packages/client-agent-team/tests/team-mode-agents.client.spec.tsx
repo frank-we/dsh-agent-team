@@ -1126,13 +1126,13 @@ describe('Team create dialog route pre-check', () => {
     expect(progress).toContain(detail)
     expect(progress).toContain('2026-12-11T07:30:00.000Z')
     expect(progress).toContain(zh.riskClassRouteAdmissionPaused)
-    // Two named actions and no third; the unimplemented one says so instead of disappearing.
+    // Two named actions and no third; both are real now that 208 built the discard operation, so neither hides
+    // behind a "not implemented" line.
     const discard = within(block).getByRole('button', { name: zh.executionDiscard }) as HTMLButtonElement
-    expect(discard.disabled).toBe(true)
-    expect(block.textContent).toContain(zh.executionDiscardUnimplemented)
+    expect(discard.disabled).toBe(false)
     const buttons = within(block).getAllByRole('button')
     expect(buttons).toHaveLength(2)
-    expect(buttons.filter(button => !(button as HTMLButtonElement).disabled)).toHaveLength(1)
+    expect(buttons.filter(button => !(button as HTMLButtonElement).disabled)).toHaveLength(2)
 
     // The failure path first: a refused attempt names itself, and the entry stays where it was.
     b.recoverMember.mockResolvedValueOnce({ ok: false, error: { message: 'carrier closed' } } as never)
@@ -1147,6 +1147,47 @@ describe('Team create dialog route pre-check', () => {
     const readsBefore = b.members.mock.calls.length
     b.recoverMember.mockResolvedValueOnce({ ok: true, value: { status: b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail, occurredAt: '2026-12-11T07:30:00.000Z' }) } } as never)
     fireEvent.click(within(b.view.container.querySelector('[data-execution-recovery]')!).getByRole('button', { name: zh.executionRetry }))
+    await waitFor(() => { expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore) })
+    expect(b.view.container.querySelector('[data-execution-recovery]')).toBeTruthy()
+    await b.runtime.dispose()
+  })
+
+  it('discards one address execution: every refusal speaks its own reason, and the row follows the refreshed projection', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    const detail = 'the cancelled turn\'s request had already reached the adapter and its outcome cannot be proven'
+    b.members.mockImplementation(async () => ({ ok: true, value: [
+      b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail }),
+    ] }))
+    b.publishWorkspaceUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('paused')
+    const discardButton = (): HTMLElement => {
+      const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+      return within(block).getByRole('button', { name: zh.executionDiscard })
+    }
+    // The address pair is the request: a discard never names a Member alone.
+    b.discardExecution.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason: 'running' } } as never)
+    fireEvent.click(discardButton())
+    await waitFor(() => { expect(b.view.container.textContent).toContain(zh.executionDiscardRunning) })
+    expect(b.discardExecution).toHaveBeenCalledWith(expect.objectContaining({ memberId: 'member:paused', workspaceId: 'w1' }))
+    // Each remaining code has a sentence of its own: none of them is "something went wrong".
+    for (const [reason, sentence] of [
+      ['not-in-recovery', zh.executionDiscardNotInRecovery],
+      ['no-binding', zh.executionDiscardNoBinding],
+      ['member-not-enabled', zh.executionDiscardMemberDisabled],
+    ] as const) {
+      b.discardExecution.mockResolvedValueOnce({ ok: true, value: { kind: 'rejected', reason } } as never)
+      fireEvent.click(discardButton())
+      await waitFor(() => { expect(b.view.container.textContent).toContain(sentence) })
+    }
+    // A transport failure is an answer of a different kind, so it keeps its own wording.
+    b.discardExecution.mockResolvedValueOnce({ ok: false, error: { message: 'carrier closed' } } as never)
+    fireEvent.click(discardButton())
+    await waitFor(() => { expect(b.view.container.textContent).toContain(zh.discardExecutionFailed.replace('{message}', 'carrier closed')) })
+    // The success variant confirms the request only: the row keeps the entry until a re-read says the address ended.
+    const readsBefore = b.members.mock.calls.length
+    b.discardExecution.mockResolvedValueOnce({ ok: true, value: { kind: 'discarded', receipt: {}, status: b.status('member:paused', 'w1', 'paused', 'error', { class: 'route-admission-paused', detail }) } } as never)
+    fireEvent.click(discardButton())
     await waitFor(() => { expect(b.members.mock.calls.length).toBeGreaterThan(readsBefore) })
     expect(b.view.container.querySelector('[data-execution-recovery]')).toBeTruthy()
     await b.runtime.dispose()

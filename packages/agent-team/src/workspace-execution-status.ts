@@ -33,6 +33,10 @@ export function projectWorkspaceExecution(facts: WorkspaceExecutionFacts): Agent
       ? Object.freeze({ workspaceId: facts.workspaceId, started: false, availability: 'not-started' as const, presence: 'unavailable' as const })
       : Object.freeze({ workspaceId: facts.workspaceId, started: false, availability: 'not-started' as const, presence: 'error' as const, diagnostic: failure })
   }
+  // A discarded execution is a terminal fact about this address, not a failure: no retry brings it back.
+  if (binding.state === 'discarded') {
+    return Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'discarded' as const, presence: 'unavailable' as const })
+  }
   if (binding.state === 'retired') {
     return Object.freeze({ workspaceId: facts.workspaceId, started, availability: 'retired' as const, presence: 'unavailable' as const })
   }
