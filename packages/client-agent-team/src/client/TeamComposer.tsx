@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChangeEvent, ClipboardEvent, KeyboardEvent, ReactNode } from 'react'
-import type { AgentTeamClientMemberStatus, AgentTeamMemberId } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamClientMemberStatus, AgentTeamMemberId, AgentTeamMessageRef } from '@contexera/dsh-agent-team/types'
 import { IconPaperclipOutlineMedium, IconSendOutlineRegular, Tooltip, useAnchoredMaxHeight, useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamConversationProps } from './slots.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -35,6 +35,8 @@ export interface ReplyTarget {
   readonly memberId?: AgentTeamMemberId
   readonly senderName: string
   readonly excerpt: string
+  /** The Message this quote answers, carried verbatim so the banner can be read as that identity. */
+  readonly messageRef?: AgentTeamMessageRef
 }
 
 /** One object URL per draft file; revoked when the draft file is removed. */
@@ -256,7 +258,7 @@ export function TeamComposer({ workspaceId, members, followerMemberIds, projectM
   }}>
     <div className={css.card} data-team-composer>
       {notice !== undefined && <p className={css.notice} role="status">{notice}</p>}
-      {replyTo !== undefined && <div className={css.replyBanner} data-reply-banner="">
+      {replyTo !== undefined && <div className={css.replyBanner} data-reply-banner="" data-reply-to={replyTo.messageRef ?? ''}>
         <span className={css.replyBannerBody}>
           <span className={css.replyBannerAuthor}>{t('replyingTo', { name: replyTo.senderName })}</span>
           <span className={css.replyBannerText}>{plainGist(replyTo.excerpt)}</span>

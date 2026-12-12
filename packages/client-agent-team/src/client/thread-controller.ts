@@ -402,8 +402,8 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
     const target = cachedResolvedMessageRef(replyTarget)
     // The member id lets the author join the composer's "will notify" row; an unresolved parent cannot name one, and the Host still delivers.
     return target === undefined
-      ? { senderName: t('memberUnknown'), excerpt: '' }
-      : { memberId: target.sender, senderName: options.memberName(target.sender), excerpt: target.excerpt }
+      ? { senderName: t('memberUnknown'), excerpt: '', messageRef: replyTarget }
+      : { memberId: target.sender, senderName: options.memberName(target.sender), excerpt: target.excerpt, messageRef: replyTarget }
   }, [replyTarget, messageRefVersion, options.memberName, t])
 
   const refreshAfterFence = async (): Promise<void> => {

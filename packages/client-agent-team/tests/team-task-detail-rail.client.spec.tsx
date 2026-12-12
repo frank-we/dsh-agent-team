@@ -37,12 +37,23 @@ describe('Task detail status rail', () => {
     const rail = b.view.getByTestId('task-detail-rail')
     const rows = [...rail.querySelectorAll('[data-task-candidate-message]')]
     expect(rows).toHaveLength(2)
+    // One Message is one row however many files it carries: the first row names both of its attachments.
     expect(rows[0]!.textContent).toContain('report.png')
+    expect(rows[0]!.textContent).toContain('diff.png')
     expect(rows[1]!.textContent).toContain('index.png')
+    expect(rows[1]!.textContent).not.toContain('report.png')
     expect(rail.textContent).not.toContain('候选 #')
 
+    // The quote carries that Message's own identity: its body is the excerpt the composer shows.
+    const reviewed = rows[0]!.getAttribute('data-task-candidate-message')
     fireEvent.click(b.view.getAllByRole('button', { name: '复核' })[0]!)
-    await waitFor(() => expect(b.view.container.querySelector('[class*="replyBanner"]')).not.toBeNull())
+    const banner = await waitFor(() => {
+      const element = b.view.container.querySelector('[class*="replyBanner"]')
+      expect(element).not.toBeNull()
+      return element as HTMLElement
+    })
+    expect(banner.textContent).toContain('提交 2')
+    expect(banner.getAttribute('data-reply-to')).toBe(reviewed)
     expect((b.view.getByLabelText('消息内容') as HTMLTextAreaElement).value).toBe('')
     await b.runtime.dispose()
   })
