@@ -14,6 +14,7 @@ import type {
   AgentTeamThread,
   AgentTeamThreadFact,
   AgentTeamThreadReadFact,
+  AgentTeamThreadHistory,
   AgentTeamThreadReadResult,
   AgentTeamThreadRef,
   AgentTeamThreadTaskCard,
@@ -73,6 +74,13 @@ export interface CommittedTaskWrite {
   readonly task: AgentTeamTask
   readonly thread: AgentTeamThread
   readonly claims?: readonly AgentTeamClaim[] | undefined
+}
+
+/** One payload's projection generation: the Thread revision it was read at, with the claims and Task it carried. */
+interface ProjectionPayload {
+  readonly thread: AgentTeamThread
+  readonly claims?: readonly AgentTeamClaim[] | undefined
+  readonly task?: AgentTeamTask | undefined
 }
 
 export interface TeamThreadController {
@@ -153,8 +161,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   // The Message this opening lands on, held until its row exists: the jump is
   // decided from the first read, and rows render a paint later.
   const [pendingJump, setPendingJump] = useState<AgentTeamMessageRef>()
-  // The target whose opening pulse has already started; released with the pulse. This effect also re-runs while the
-  // timeline settles, and a state write on each of those commits would keep re-centring a reader who has already arrived.
+  // The target whose opening pulse already started, released with the pulse; a state write per settle would re-centre a reader who has arrived.
   const pulsedRef = useRef<AgentTeamMessageRef>()
   const [pending, setPending] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -165,14 +172,37 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   const sequenceRef = useRef(0)
   const readRequestIdRef = useRef<AgentTeamRequestId>(mintRequestId())
   const projectionRef = useRef<AgentTeamThreadReadResult>()
+  const newestGenerationRef = useRef<ProjectionPayload>() // the newest generation seen, even while nothing is on screen
   const mutationRequests = useRef(new Map<string, AgentTeamRequestId>())
   const threadLastFact = currentFacts[currentFacts.length - 1]
   const timeline = useTimelineScroll(`${currentFacts.length}:${olderFacts.length}:${threadLastFact === undefined ? '' : factKey(threadLastFact)}`)
-  // The hook returns a fresh object per render, but this callback is stable: the
-  // opening jump depends on it without re-running on every render.
+  // The hook returns a fresh object per render, but this callback is stable: the opening jump depends on it without re-running per render.
   const timelineOnScroll = timeline.onScroll
 
+  // An older Thread revision loses to the projection on screen: such a read was issued before a newer one committed.
+  const olderThanProjection = (current: AgentTeamThreadReadResult | undefined, incoming: AgentTeamThread): boolean =>
+    current !== undefined && incoming.revision < current.thread.revision
+
+  // A payload's generation is its Thread revision, not the call that carried it; one arriving before any projection exists is remembered, not dropped.
+  const rememberGeneration = (incoming: ProjectionPayload): boolean => {
+    const known = newestGenerationRef.current
+    if (known !== undefined && incoming.thread.revision < known.thread.revision) return false
+    newestGenerationRef.current = incoming
+    return true
+  }
+
+  const applyProjection = (incoming: ProjectionPayload): void => {
+    if (!rememberGeneration(incoming)) return
+    const shown = projectionRef.current // accepted at receipt, not at commit: React may still hold the earlier payload
+    if (shown === undefined) return
+    const next = { ...shown, ...(incoming.task === undefined ? {} : { task: incoming.task }), thread: incoming.thread, claims: incoming.claims ?? shown.claims }
+    projectionRef.current = next
+    setProjection(next)
+  }
+
   const updateProjection = (next: AgentTeamThreadReadResult): void => {
+    if (olderThanProjection(projectionRef.current, next.thread)) return
+    rememberGeneration({ thread: next.thread, claims: next.claims, task: next.task })
     projectionRef.current = next
     setProjection(next)
     setReadFacts(next.facts)
@@ -185,8 +215,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
     })
   }
 
-  // Each round mints a fresh requestId (the Host replays a repeated id from its idempotency cache). Terminates on a zero
-  // remainder, a failed read, a superseding sequence, or the round cap.
+  // Each round mints a fresh requestId (the Host replays a repeated id); it ends on a zero remainder, a failed read, a superseded sequence, or the cap.
   const drainUnread = async (): Promise<void> => {
     for (let round = 1; round <= MAX_AUTO_READ_ROUNDS; round += 1) {
       const snapshot = projectionRef.current
@@ -228,6 +257,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
       const result = await loadThreadHistory({ workspaceId, ...request, limit: 100 })
       if (!mountedRef.current || !result.ok) return
       setTaskCards(result.value.taskCards ?? [])
+      applyProjection(result.value) // even before anything is on screen this payload owns a generation
       const incoming = result.value.facts
       const shown = currentFactsRef.current
       if (shown.length === 0) return
@@ -239,11 +269,6 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
         const merged = mergeFacts(current, incoming)
         currentFactsRef.current = merged
         return merged
-      })
-      setProjection(current => {
-        const next = current === undefined ? current : { ...current, ...(result.value.task === undefined ? {} : { task: result.value.task }), thread: result.value.thread, claims: result.value.claims }
-        if (next !== undefined) projectionRef.current = next
-        return next
       })
       if (additions.length === 0) return
       // Every arrival while the Thread is open is acknowledged durably. The count only feeds the
@@ -270,6 +295,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   useEffect(() => {
     mountedRef.current = true
     projectionRef.current = undefined
+    newestGenerationRef.current = undefined
     setProjection(undefined)
     setFollowerIds(new Set())
     setCurrentFacts([])
@@ -301,6 +327,8 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
         return
       }
       updateProjection(read.value)
+      const remembered = newestGenerationRef.current // a wake's newer generation could only be remembered before this paint
+      if (remembered !== undefined && remembered.thread.revision > read.value.thread.revision) applyProjection(remembered)
       options.onRead?.()
       // Open on the Message the surface says this Thread opens on, decided from this first read before
       // the acknowledgement clears the flags; no answer opens at the latest fact.
@@ -308,6 +336,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
       if (addressed === undefined) timeline.scrollToBottom()
       else setPendingJump(addressed)
       if (history !== undefined && history.ok) {
+        applyProjection(history.value)
         setCurrentFacts(current => {
           const merged = mergeFacts(current, history.value.facts)
           currentFactsRef.current = merged
@@ -441,8 +470,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   }
 
   const applyTaskCommit = async (committed: CommittedTaskWrite): Promise<void> => {
-    setProjection(current => current === undefined ? current
-      : { ...current, task: committed.task, thread: committed.thread, ...(committed.claims === undefined ? {} : { claims: committed.claims }) })
+    applyProjection({ thread: committed.thread, claims: committed.claims, task: committed.task })
     // The Host's own activity row, merged exactly as an accept or close merges its own.
     setCurrentFacts(current => {
       const merged = mergeFacts(current, [{ kind: 'activity', sequence: committed.activity.sequence, activity: committed.activity, occurredAt: committed.receipt.occurredAt }])
@@ -491,7 +519,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
           currentFactsRef.current = merged
           return merged
         })
-        setProjection(current => current === undefined ? current : { ...current, ...(committed.task === undefined ? {} : { task: committed.task }), thread: committed.thread })
+        applyProjection({ thread: committed.thread, ...(committed.task === undefined ? {} : { task: committed.task }) })
         drafts.clear(draftKey)
         setReplyTarget(undefined)
         setPendingFiles([])
