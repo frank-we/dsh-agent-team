@@ -14,16 +14,23 @@
  */
 import { afterEach, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import FsLocal from '@deepseek-ai/dsh-fs-local'
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type { AgentTeamLedger } from '../src/ledger.ts'
+import { memberMemoryDirectoryName } from '../src/member-runtime.ts'
+import type { AgentTeamMemberMemoryNode } from '../src/types.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse } from './helpers/member-boot.ts'
 import type { MemberBootResult } from './helpers/member-boot.ts'
+import { cleanups, realHarness } from './helpers/member-harness.ts'
 import { originExecutionFixture } from './helpers/origin-execution-fixture.ts'
 
 const boots: MemberBootResult[] = []
 
 afterEach(async () => {
   for (const harness of boots.splice(0).reverse()) await harness.dispose()
+  await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
 })
 
 const signal = () => new AbortController().signal
@@ -132,19 +139,51 @@ const DECLARATION_FILE = new URL('../src/types/requests-results.ts', import.meta
 /** The file that declares the Remote methods themselves. */
 const REMOTE_FILE = new URL('../src/index.ts', import.meta.url)
 
-it('cell F④: the Remote declaration surface carries no private-memory entrance', () => {
-  // Two readings, one predicate. The word scan answers "does the declaration surface speak of private
-  // memory at all"; the method-name scan answers the same question one level up, at the `@Remote`
-  // declarations. Neither asserts a count: a count would break for a reason that has nothing to do with
-  // this cell every time an unrelated method is declared.
+it('cell F④: the private-memory entrance is a read-only tree — no content, no host path', async () => {
+  // Two readings, one predicate, and the second one is the shape the card ships instead of the
+  // "no entrance" world #107 measured: what a node may say, and what it may not. The word scan
+  // still answers "does the declaration surface speak of the forbidden identifiers"; the runtime
+  // reading answers "does the thing the entrance returns carry content, or a path off the host".
   const declarations = withoutComments(readFileSync(DECLARATION_FILE, 'utf8'))
   const hits = declarations.match(/privateMemory|teamMemory/g) ?? []
   expect(hits, 'F④: no private-memory identifier is declared on the request/result surface').toEqual([])
 
-  const remotes = [...readFileSync(REMOTE_FILE, 'utf8').matchAll(/@Remote\('([^']+)'\)/g)]
-  const named = remotes.filter(match => /memory/i.test(match[1] as string)).map(match => match[1])
-  expect(remotes.length, 'F④: the scan really found the Remote declarations it claims to judge').toBeGreaterThan(0)
-  expect(named, 'F④: no Remote method is named for private memory').toEqual([])
+  // The declared shape is the safety reading this card ships: a node may say name, path, kind, size,
+  // mtime and (for a directory) children or (for a link) target; the snapshot adds memberId, entries
+  // and truncated. A `content`-like field, or an absolute-host field, is a shape change and reds here.
+  const declared = declarations.slice(
+    declarations.indexOf('export type AgentTeamMemberMemoryNode'),
+    declarations.indexOf('export interface AgentTeamMemberMemoryTree')) +
+    declarations.slice(declarations.indexOf('export interface AgentTeamMemberMemoryTree'))
+  const declaredFields = [...declared.matchAll(/readonly (\w+)\??:/g)].map(match => match[1] as string)
+  expect(declaredFields.length, 'F④: the shape scan really read the memory declarations').toBeGreaterThan(5)
+  expect([...new Set(declaredFields)].sort(), 'F④: the declared shape carries no content or host path')
+    .toEqual(['children', 'entries', 'kind', 'memberId', 'mtime', 'name', 'path', 'size', 'target', 'truncated'])
+
+  const { ctx, workspaceId } = await realHarness()
+  const project = await ctx.agentTeam.createProject({
+    requestId: requestId('f4-project'), workspaceId, name: 'Shape', description: 'F4 shape reading',
+  })
+  const member = await ctx.agentTeam.addMember({
+    requestId: requestId('f4-member'), workspaceId, handle: 'shape-reader', description: '',
+    presetId: 'team-member', projectRefs: [project.project.projectRef],
+  })
+  const memberId = member.status.member.memberId
+  const root = dshHomePath('agent-team', 'members', memberMemoryDirectoryName(memberId))
+  await mkdir(join(root, 'notes'), { recursive: true })
+  await writeFile(join(root, 'memory.md'), '# index\n')
+  await writeFile(join(root, 'notes', 'entry.md'), 'a note that must never travel as content\n')
+
+  const tree = await ctx.agentTeam.memberMemory({ workspaceId, memberId })
+  const nodes = [...tree.entries].flatMap(function walk(node): AgentTeamMemberMemoryNode[] {
+    return [node, ...('children' in node ? node.children.flatMap(walk) : [])]
+  })
+  expect(nodes.length, 'F④: the entrance answered with the tree it claims to publish').toBeGreaterThan(1)
+  for (const node of nodes) {
+    expect(Object.keys(node).filter(key => /content|bytes|body|data/i.test(key)),
+      `F④: node '${node.path}' carries no content field`).toEqual([])
+    expect(node.path.startsWith('/'), `F④: node '${node.path}' is relative to the Member root`).toBe(false)
+  }
 })
 
 it('cell G: a note that landed before its index commit lost the CAS is still discovered by path', async () => {
