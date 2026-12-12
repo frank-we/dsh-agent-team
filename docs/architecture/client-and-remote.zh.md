@@ -76,6 +76,8 @@ UI work 的边界如下：
 
   Agent Inbox 仍由 Host 持有，并通过 `team_inbox` 提供。
 - Member 工具编辑器通过生成的 Remote 直接调用 `memberToolOptions` 和 `submitMemberToolSelection`，不进入 query 缓存：选择 token 属于当前 Host 实例。Workspace 变更通知触发重读；token 与再确认意图只留在对话框草稿，不进浏览器持久存储。授权见 [Host authority](host-authority.zh.md#member-capabilities-与-skills)，交互见[组件合同](../frontend-design/components.zh.md#member-工具编辑器)。
+
+  私有记忆树是一次生成 Remote 读（`memberMemory`），客户端只保留展示态：折叠／展开与最近一次快照。它不进 query 缓存、不留行副本、**也从不拼文件系统路径**——client 侧既没有 `privateMemoryPath`、也没有宿主 home 的任何片段（两条 grep 必须为 0），因为 Host 只答相对成员根的路径。
 - Agent 创建对话框的初始配置有两个来源，选择本身是表单自己的状态：手工表单保留原有请求、model route 预检与重试身份，
   选择共享 Profile revision 则提交 `addMemberFromProfile`，只带身份、Projects 与 revision id。正因为只有这一个来源，
   第二种模式下手工 model 控件是**语义 disabled**（不是隐藏）；也只有共享 Profile 进列表——别的成员的个人 Profile 是配置，不是模板。

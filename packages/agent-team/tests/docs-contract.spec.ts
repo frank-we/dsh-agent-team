@@ -135,6 +135,7 @@ describe('maintained documents match the shipped memory contract', () => {
     expect(text).toContain('no ledger in the plugin, no file version in the Host')
     // The unshipped half stays unshipped in prose: claiming it would be the document
     // promising more than the code delivers.
-    expect(text).toContain('Cross-Workspace memory sharing is not part of this slice')
+    expect(text).toContain('Working-copy sharing across addresses is not part of this slice')
+    expect(text).not.toContain('Cross-Workspace memory sharing')
   })
 })

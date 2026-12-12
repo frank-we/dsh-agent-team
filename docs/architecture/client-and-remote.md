@@ -57,6 +57,8 @@ A successful refresh swaps the whole snapshot and returns to the first page; lat
 
 The Member tool editor calls `memberToolOptions` and `submitMemberToolSelection` directly through generated Remote, outside the query cache: tokens belong to this Host instance. Workspace changes trigger rereads; tokens and re-confirmation stay in the dialog draft, never browser storage. See [Host authority](host-authority.md#member-capabilities-and-skills) for authorization and [the component](../frontend-design/components.md#member-tool-editor) for interaction.
 
+The private-memory tree is one generated-Remote read (`memberMemory`) with presentation state only: the collapsed/expanded flag and the last snapshot. It never joins the query cache, keeps no shadow copy of rows, and never assembles a filesystem path — the client holds neither `privateMemoryPath` nor any portion of the Host home (both greps stay at zero), because the Host answers paths relative to the Member root.
+
 The Agent creation dialog has two sources for the initial configuration, and the choice is the form's own state:
 the manual form keeps its request, its model route pre-check and its retry identity, while choosing a shared
 Profile revision submits `addMemberFromProfile` with identity, Projects and the revision id alone.

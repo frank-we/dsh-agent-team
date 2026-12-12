@@ -184,7 +184,10 @@ Member 当前的失败原因以 `diagnostic` 挂在 status 上并由 Client 渲�
 - Member preset 根据当前 Host facts 与当前 Session surface 派生身份、Project ownership、Workspace 参与及私有记忆上下文。分类和记忆更新规则见 [Member 上下文注入](../team-collaboration/memory-and-context.zh.md#member-上下文注入)，不建立第二份持久状态。
 - `$DSH_HOME/agent-team/members/` 下的 private-memory directories 是 Member identity 的 Host-owned effects，不是第二权威。Member activation 确保 private-memory directory、`notes/` 和缺失的 `memory.md` 存在。startup 不会清理 ledger 不知道的 `member:` directories。显式 Member removal 会归档这个 Member 的 Session，并移除这个 Member 的 private-memory directory。Team removal path 之外的 entries 保持不动。
 - 这项删除，以及 activation 时对旧式 colon 目录的改名，都限定在当前进程自己的 members root 之内。记录里的 `privateMemoryPath` 是一条 durable 绝对事实，指向「当初添加这个 Member 的那个 DSH home」里的目录。因此解析到另一个 home 的进程会拒绝搬移或删除这个目录（并告警），而不是把 Member 的真实私有记忆搬出 Member 自己的 home。
-- 私有记忆子插件拥有文件实例、工作副本及其寿命；Host 拥有资格与生命周期。Host 把 exact Agent 解析到它的 Member、Workspace、Session 与 Binding generation，在 Member activation 时把这个 target 交给插件，在 execution dispose 时释放；插件捕获该 target，在这个 Agent 自己的 scope 上安装写入拒绝，并在 scope 结束时排空自己的副本——即使没有任何人调用 release。两侧都不保留对方事实的第二份：插件不持有 ledger，Host 不持有文件版本。受控提交与写入拒绝同片接入；把一个 Member 的记忆在它所属的多个 Workspace 之间共享，不属本片。
+- 私有记忆子插件拥有文件实例、工作副本及其寿命；Host 拥有资格与生命周期。Host 把 exact Agent 解析到它的 Member、Workspace、Session 与 Binding generation，在 Member activation 时把这个 target 交给插件，在 execution dispose 时释放；插件捕获该 target，在这个 Agent 自己的 scope 上安装写入拒绝，并在 scope 结束时排空自己的副本——即使没有任何人调用 release。两侧都不保留对方事实的第二份：插件不持有 ledger，Host 不持有文件版本。受控提交与写入拒绝同片接入；工作副本在各地址之间的共享，不属本片。
+- `memberMemory` 把成员私有记忆目录投影成一份只读快照：三类公开顶层（`memory.md`、`notes`、`skills`），以及每个节点的相对路径、类型、大小与 mtime。
+- 边界由形状承载：`symlink` 节点只公开记录里的 `target`、**没有 `children`**，越界链接因此只被指名、不会被跟随；从不读取文件内容；任何路径都不出成员根，宿主 home 前缀不过线。列举有固定节点上限，**只有真的丢掉一个存在的节点时才报 `truncated`**。
+- 授权判据是「参与」而不是「主地址」：成员参与某个 Workspace，就在那个 Workspace 里读同一份成员级目录——与名册同一个谓词。归档成员以**明确的 archived 措辞**拒绝，与其它 ref-addressed 读一致，绝不伪装成 unknown-ref。
 - Member 与 Project 的归档是介于 suspend 与 remove 之间的可逆第三态。`archiveMember` 提交 `team/member-archived`。dispose live session，私有 memory 与 Session log 留在磁盘，并把 Session 从分组 surface 归档。`archiveMember` 再以公开 `claims_released` Activity 加上 Attention/marker 清理，释放这个 Member 的 active Claims。被隐藏的 Member 不得让 Task 卡在 in progress，也不得留下幻影 unread 计数。`archiveProject` 提交 `team/project-archived`，对 Project 上所有 Thread 的 owner 施加同样的释放形态。两种归档形态下 Membership 都保留（隐藏态，非退出）。
 
   Archived 实体从所有 Team API surface 消失：
