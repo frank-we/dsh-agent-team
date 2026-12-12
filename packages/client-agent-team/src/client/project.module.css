@@ -183,6 +183,10 @@
   line-height: 18px;
   padding: 2px 8px;
 }
+.boardCardAction:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-accent);
+  outline-offset: 2px;
+}
 
 .boardCardAction:hover { background: var(--dsw-alias-interactive-bg-hover); }
 
