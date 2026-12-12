@@ -16,6 +16,7 @@
 <div class="states-head">
   <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态（还没有 Profile）</label>
   <input type="radio" name="st" id="st-data"><label for="st-data">有数据</label>
+  <input type="radio" name="st" id="st-dupe"><label for="st-dupe">改名撞名</label>
   <input type="radio" name="st" id="st-fail"><label for="st-fail">失败／不可用</label>
 </div>
 
@@ -98,6 +99,7 @@
               <div class="two-pane">
                 <div class="pane-left">
                   <div class="side-group-head" style="padding-left:0">Profile 列表</div>
+                  <div class="card-sub" style="margin:0 0 8px">名字在团队内唯一：新建或改名撞上已有的名字会被拦下。</div>
                   <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">孩子英语</div><div class="s">4 个版本</div></span><span class="chip">v4</span></div>
                   <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">默认配置</div><div class="s">2 个版本</div></span><span class="chip">v2</span></div>
                   <div style="margin:8px 0 14px"><span class="btn primary">新建 Profile</span></div>
@@ -131,7 +133,7 @@
                   </div>
 
                   <div class="card">
-                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>版本历史</b><span class="card-sub">「设为目标版本」只改目标，等它应用才生效</span></div>
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>版本历史</b><span class="card-sub">这是这个 Profile 保存过的每一版；「设为目标版本」只改目标，等它应用才生效</span></div>
                     <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">v4 · 孩子英语</div><div class="s">昨天 · 由你保存</div></span><span class="btn small">设为目标版本</span></div>
                     <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">v3 · 初版</div><div class="s">12-09 · 由你保存</div></span><span class="btn small">设为目标版本</span></div>
                     <div class="row" style="margin:0"><span class="grow"><div class="t">v2 · 默认配置</div><div class="s">12-08</div></span><span class="chip ok">已设为目标</span></div>
@@ -178,11 +180,80 @@
               </div>
 
               <div class="card" style="margin-top:12px">
-                <div style="font-weight:600;margin-bottom:8px">点「设为目标版本」后的四种回执（每一种都要有字）</div>
-                <div class="note ok">已更新为 v5；尚未生效，需应用。</div>
-                <div class="note" style="margin-top:6px">已被另一次提交改动，请重读后再提交</div>
-                <div class="note danger" style="margin-top:6px">提交被拒绝</div>
-                <div class="note" style="margin-top:6px">这个成员的目标是历史配置，没有版本号，暂时不能改；先在下面为它选定一个版本。</div>
+                <div style="font-weight:600;margin-bottom:8px">点「设为目标版本」之后会看到什么（四种，每一种都有字）</div>
+                <div class="note ok">已记下目标 v5：这个工作区还没换过来，它下一轮开始时才用 v5。</div>
+                <div class="note" style="margin-top:6px">这个成员的目标刚被别人改过：先看新的，再决定还要不要改。</div>
+                <div class="note danger" style="margin-top:6px">没改成：请求被拒了，原因见下。</div>
+                <div class="note" style="margin-top:6px">这个成员的目标是历史配置（没有版本号），暂时不能改：先在「Profile 与版本」里给它选一个版本，或先建一个版本。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 撞名 -->
+  <section class="state" data-state="dupe">
+    <p class="state-caption"><b>撞名那句话：</b>「已经有同名 Profile『默认配置』。换一个名字，或打开那一个去改。」——<b>不创建、不保存</b>，两个按钮都不动。</p>
+    <div class="frames">
+      <div>
+        <p class="frame-label">改名撞名：字段下一行说清，保存变灰</p>
+        <div class="frame">
+          <div class="settings">
+            <div class="settings-nav"><div class="h">设置</div><div class="item">通用设置</div><div class="item on">团队</div><div class="item">模型</div></div>
+            <div class="settings-body">
+              <div class="tabs2"><label class="t" for="st-empty" style="cursor:pointer">主设置</label><label class="t on" for="st-dupe" style="cursor:pointer">Profile</label></div>
+
+              <div class="two-pane">
+                <div class="pane-left">
+                  <div class="side-group-head" style="padding-left:0">Profile 列表</div>
+                  <div class="card-sub" style="margin:0 0 8px">名字在团队内唯一：新建或改名撞上已有的名字会被拦下。</div>
+                  <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">孩子英语</div><div class="s">4 个版本</div></span><span class="chip">v4</span></div>
+                  <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">默认配置</div><div class="s">2 个版本</div></span><span class="chip">v2</span></div>
+                  <div style="margin:8px 0 14px"><span class="btn primary">新建 Profile</span></div>
+                </div>
+
+                <div class="pane-right">
+                  <div class="card">
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><b>编辑版本</b><span class="card-sub">保存会生成新版本，不覆盖旧版</span></div>
+                    <div class="field"><span class="lab">名称</span><div class="input" style="border-color:#f3c9c6">默认配置</div>
+                      <div class="card-sub" style="margin-top:6px;color:#8c1d18">已经有同名 Profile「默认配置」。换一个名字，或打开那一个去改。</div>
+                    </div>
+                    <div class="field" style="margin-top:10px"><span class="lab">人设</span><div class="input area">例如：回答用短句，先给结论再给理由</div></div>
+                    <div style="display:flex;gap:10px;margin-top:16px;align-items:center"><span class="btn primary" style="opacity:.5">保存为新版本</span><span class="btn">取消编辑</span><span class="card-sub">名称已被占用</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p class="frame-label">规则生效前就有的同名：不拆散，只从此不许再撞</p>
+        <div class="frame">
+          <div class="settings">
+            <div class="settings-nav"><div class="h">设置</div><div class="item">通用设置</div><div class="item on">团队</div><div class="item">模型</div></div>
+            <div class="settings-body">
+              <div class="tabs2"><label class="t" for="st-empty" style="cursor:pointer">主设置</label><label class="t on" for="st-dupe" style="cursor:pointer">Profile</label></div>
+
+              <div class="two-pane">
+                <div class="pane-left">
+                  <div class="side-group-head" style="padding-left:0">Profile 列表</div>
+                  <div class="card-sub" style="margin:0 0 8px">名字在团队内唯一：新建或改名撞上已有的名字会被拦下。</div>
+                  <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">worker</div><div class="s">2 个版本 · 规则生效前就有</div></span><span class="chip warn">同名</span></div>
+                  <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">worker</div><div class="s">1 个版本 · 规则生效前就有</div></span><span class="chip warn">同名</span></div>
+                  <div style="margin:8px 0 14px"><span class="btn primary">新建 Profile</span></div>
+                  <div class="note">这两个是规则生效前就有的同名：不自动改名、不合并、不删；只是从今天起，新建或改名不许再撞。</div>
+                </div>
+
+                <div class="pane-right">
+                  <div class="card">
+                    <div style="font-weight:600;margin-bottom:8px">要区分它们</div>
+                    <div class="card-sub">两个都能点开看各自的版本（左栏点名字换对象）；哪个该改，就趁着下次保存各给一个不撞的名字——改完这一对从列表里就能分开。</div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
