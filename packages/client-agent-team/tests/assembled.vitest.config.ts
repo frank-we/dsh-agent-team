@@ -14,6 +14,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     include: ['packages/client-agent-team/tests/assembled-team-journey.ts'],
+    globalSetup: ['packages/client-agent-team/tests/assembled.global-setup.ts'],
     testTimeout: 120_000,
     hookTimeout: 120_000,
     env: { TZ: 'Asia/Shanghai' },

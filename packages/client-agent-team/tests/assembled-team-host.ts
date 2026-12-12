@@ -19,7 +19,7 @@
  * the caller boots one and closes it in `afterAll`; a spec that wants two Hosts wants two processes.
  */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
@@ -72,11 +72,24 @@ async function boundOrigin(ctx: { get(name: string): unknown }): Promise<string>
  */
 export async function startFixtureHost(): Promise<FixtureHost> {
   const home = await mkdtemp(join(tmpdir(), 'dsh-assembled-team-home-'))
+  // The profile tools resolve `DSH_HOME` from the process environment when they run, so the fixture
+  // pins it for the whole boot and restores what the operator had afterwards.
+  const previousHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  const restoreHome = (): void => {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+  }
   initializeProfileFromDefault(FIXTURE_PROFILE, WEB_PROFILE, home)
   // `port: 0` asks the OS for a free port: the fixture must never take a port an operator instance
   // already holds, and the overlay channel is the same one `dsh --patch` uses.
   const portOverlay = join(home, 'port-overlay.yml')
-  await writeFile(portOverlay, '- id: webserver\n  config:\n    port: 0\n')
+  await writeFile(portOverlay, '- id: webserver\n  config:\n    host: 127.0.0.1\n    port: 0\n')
+  // The profile tree resolves plugin names from its own directory, so the repository under test is
+  // linked in the way `dsh plugin add` would leave it.
+  const profileNodeModules = join(home, 'profiles', FIXTURE_PROFILE, 'node_modules', '@contexera')
+  await mkdir(profileNodeModules, { recursive: true })
+  await symlink(REPO_ROOT, join(profileNodeModules, 'dsh-agent-team'), 'junction')
   const environment = createLaunchEnvironmentSnapshot([{
     source: 'process',
     values: { ...process.env as Record<string, string>, DSH_HOME: home },
@@ -93,7 +106,8 @@ export async function startFixtureHost(): Promise<FixtureHost> {
     ctx,
     home,
     close: async () => {
-      await shutdown()
+      await shutdown.shutdown(0)
+      restoreHome()
       await rm(home, { recursive: true, force: true })
     },
   }

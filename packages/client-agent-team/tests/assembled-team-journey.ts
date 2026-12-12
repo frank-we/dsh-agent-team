@@ -1,17 +1,13 @@
-import { afterAll, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 import { assertTeamRowPresent, composeTeamClientGraph, describeRows } from './assembled-team-graph.ts'
-import { startFixtureHost, type FixtureHost } from './assembled-team-host.ts'
 
-let host: FixtureHost | undefined
-afterAll(async () => { await host?.close() })
-
-it('boots the shipped web profile in-process and composes the Team plugin into the client graph', async () => {
+it('composes the Team plugin into the client graph and receives the Host origin from the setup', () => {
   const client = composeTeamClientGraph()
   // eslint-disable-next-line no-console
   console.log(describeRows(client).join('\n'))
   assertTeamRowPresent(client)
-  host = await startFixtureHost()
+  const origin = process.env.ASSEMBLED_TEAM_ORIGIN
   // eslint-disable-next-line no-console
-  console.log(`REFUSED/OK host origin: ${host.origin}`)
-  expect(host.origin.startsWith('http://127.0.0.1:'), 'the Host bound a loopback origin').toBe(true)
+  console.log(`fixture host origin: ${String(origin)} home: ${String(process.env.ASSEMBLED_TEAM_HOME)}`)
+  expect(origin?.startsWith('http://127.0.0.1:'), 'the setup booted the Host and published its origin').toBe(true)
 })
