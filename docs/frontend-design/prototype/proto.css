@@ -66,6 +66,7 @@ a { color: var(--accent); text-decoration: none; }
 body:has(#st-empty:checked) .state[data-state="empty"],
 body:has(#st-data:checked) .state[data-state="data"],
 body:has(#st-fail:checked) .state[data-state="fail"] { display: block; }
+body:has(#st-dupe:checked) .state[data-state="dupe"] { display: block; }
 
 /* ── 设备框 ─────────────────────────────────────────────────── */
 .frame {
