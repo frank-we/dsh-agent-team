@@ -4,7 +4,7 @@
  * under test, drive the build-a-team path in the real GUI, read the five ledger
  * categories, archive every reading, then tear the instance down. No product
  * code is touched; the instance home is one-shot and deleted on exit by default.
- * The Chinese UI is the verified first-run venue: match the sidebar Team entry bilingually (Team/团队); data-team-entry count 3 only proves we landed on the Team home, while the five entry selectors are logged for diagnosis.
+ * The Chinese UI is the verified first-run venue: match the sidebar Team entry bilingually (Team/团队); required data-team-entry ids prove we landed on the Team home, while the five entry selectors are logged for diagnosis.
  *
  * Usage:
  *   node scripts/e2e/team-usability-journey.mjs --port <n>                  # spawn + full journey + teardown
@@ -169,6 +169,21 @@ const ledger = async () => {
 }
 const baselineLedger = await ledger()
 await logLine(JSON.stringify({ step: 'ledger-baseline', ...baselineLedger, at: new Date().toISOString() }))
+const waitForLedgerDelta = async (stepId, kind, task = false) => {
+  const deadline = Date.now() + 15_000
+  let current
+  let kindDelta = 0
+  let taskDelta = 0
+  while (Date.now() < deadline) {
+    current = await ledger()
+    if (!current.captured) throw new Error(`${stepId} ledger unavailable: ${current.reason ?? 'unknown reason'}`)
+    kindDelta = (current.kinds?.[kind] ?? 0) - (baselineLedger.kinds?.[kind] ?? 0)
+    taskDelta = (current.tasks ?? 0) - (baselineLedger.tasks ?? 0)
+    if (kindDelta > 0 && (!task || taskDelta > 0)) return { kindDelta, ...(task ? { taskDelta } : {}) }
+    await page.waitForTimeout(500)
+  }
+  throw new Error(`${stepId} expected ${kind}${task ? ' with data.kind=task' : ''} delta > 0, found ${kindDelta}${task ? ` (task delta=${taskDelta})` : ''}`)
+}
 
 let browser
 try {
@@ -236,11 +251,14 @@ ok = ok && await step(page, '2-enter-team', async () => {
   if (selectorCounts.sidebarTeam === 0) throw new Error('sidebar Team/团队 button not found; supported UI labels were not present')
   await teamRail().first().click()
   await page.waitForSelector('[data-team-workspace-trigger]', { timeout: 20_000 })
-  selectorCounts.teamHomeEntries = await page.locator('[data-team-entry]').count()
-  if (selectorCounts.teamHomeEntries !== 3) throw new Error(`expected 3 Team-home data-team-entry controls, found ${selectorCounts.teamHomeEntries}`)
+  const entryIds = await page.locator('[data-team-entry]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-team-entry')))
+  selectorCounts.teamHomeEntries = entryIds.length
+  const requiredEntryIds = ['new-project', 'my-tasks', 'acceptance-queue']
+  const missingEntryIds = requiredEntryIds.filter(id => !entryIds.includes(id))
+  if (missingEntryIds.length > 0) throw new Error(`missing Team-home data-team-entry controls: ${missingEntryIds.join(', ')}`)
   const seen = await survey(page)
   await shot(page, '2-team.png')
-  return { buttons: seen.buttons.slice(0, 30), inputs: seen.inputs, selectorCounts: { sidebarTeam: selectorCounts.sidebarTeam, teamHomeEntries: selectorCounts.teamHomeEntries } }
+  return { buttons: seen.buttons.slice(0, 30), inputs: seen.inputs, selectorCounts: { sidebarTeam: selectorCounts.sidebarTeam, teamHomeEntries: selectorCounts.teamHomeEntries, entryIds } }
 })
 
 if (!probe && ok) {
@@ -259,9 +277,9 @@ if (!probe && ok) {
     projectName = `usability-${Date.now().toString(36)}`
     await nameInput.fill(projectName)
     await dialog.getByRole('button', { name: /Create|Add|Save|OK|确定|创建/ }).first().click()
-    await page.waitForTimeout(1500)
+    const projectLedger = attach ? undefined : await waitForLedgerDelta('3-create-project', 'team/project-created')
     await shot(page, '3-project.png')
-    return { dialogInputs: seenDialog.inputs, dialogText: (await dialog.textContent().catch(() => '')).slice(0, 200), selectorCounts: { newProject: selectorCounts.newProject } }
+    return { dialogInputs: seenDialog.inputs, dialogText: (await dialog.textContent().catch(() => '')).slice(0, 200), ...(projectLedger === undefined ? {} : { projectCreatedDelta: projectLedger.kindDelta }), selectorCounts: { newProject: selectorCounts.newProject } }
   })
   ok = ok && await step(page, '4-add-member', async () => {
     const add = page.getByRole('button', { name: bilingualName('添加 Agent', 'Add Agent') })
@@ -278,9 +296,9 @@ if (!probe && ok) {
     memberHandle = `e2e-${Date.now().toString(36)}`
     await fields.first().fill(memberHandle)
     await dialog.getByRole('button', { name: /Create|Add|Save|OK|确定|创建|添加/ }).first().click()
-    await page.waitForTimeout(1500)
+    const memberLedger = attach ? undefined : await waitForLedgerDelta('4-add-member', 'team/member-added')
     await shot(page, '4-member.png')
-    return { dialogInputs: seenDialog.inputs, selectorCounts: { addAgent: selectorCounts.addAgent } }
+    return { dialogInputs: seenDialog.inputs, ...(memberLedger === undefined ? {} : { memberAddedDelta: memberLedger.kindDelta }), selectorCounts: { addAgent: selectorCounts.addAgent } }
   })
   ok = ok && await step(page, '5-open-project', async () => {
     const row = page.getByRole('button', { name: `# ${projectName}`, exact: true }).first()
@@ -314,9 +332,9 @@ if (!probe && ok) {
     if (!await asTask.first().isChecked()) throw new Error('As task checkbox did not stay checked')
     await composer.fill(`@${memberHandle} 请回复「收到」确认任务已建立`)
     await page.keyboard.press('Enter')
-    await page.waitForTimeout(1200)
+    const threadLedger = attach ? undefined : await waitForLedgerDelta('6-dispatch', 'team/thread-started', true)
     await shot(page, '6-dispatch.png')
-    return { selectorCounts: { threadKindToggle: selectorCounts.threadKindToggle, asTask: selectorCounts.asTask } }
+    return { ...(threadLedger === undefined ? {} : { threadStartedDelta: threadLedger.kindDelta, taskThreadStartedDelta: threadLedger.taskDelta }), selectorCounts: { threadKindToggle: selectorCounts.threadKindToggle, asTask: selectorCounts.asTask } }
   })
   ok = ok && await step(page, '7-receipt', async () => {
     const threadCard = page.getByRole('button', { name: /^(?:Open Task #\d+|打开 Task #\d+)/ })
