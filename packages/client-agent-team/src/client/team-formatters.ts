@@ -148,13 +148,7 @@ export interface MentionSegment {
   readonly name?: string
 }
 
-/**
- * The Human's durable Member id. It is the ledger's own identity for the
- * reader (`AGENT_TEAM_HUMAN_MEMBER_ID` on the Host), spelled here because a
- * client package must not import a Host package. The same literal is already
- * the reference for the historic handle below and for draft mention
- * resolution, so there is one spelling in this package, not three.
- */
+/** The Human's durable Member id: the ledger's own identity for the reader, spelled here because a client package must not import a Host package. Same literal as the historic handle below and draft resolution, so one spelling, not three. */
 export const HUMAN_MEMBER_ID = 'member:human' as AgentTeamMemberId
 
 export const HUMAN_HISTORIC_HANDLE = 'human'
@@ -248,6 +242,33 @@ export function mentionedMemberIds(body: string, members: readonly AgentTeamClie
   // own author: resolving with that sender drops a self-call exactly where
   // delivery would.
   return resolveBodyMentions(body, candidates, HUMAN_MEMBER_ID).memberIds
+}
+
+const AUTHORED_AT = /(?<![\p{L}\p{N}_@])@([\p{L}\p{N}_][\p{L}\p{N}_-]*)/gu
+
+/**
+* Handles a draft spells as a call that no roster name answers, in the order written.
+* Built from `scanBodyHandles` twice, so a position counts only where delivery would read a
+* call (`@` inside a word or inside quoted code stays silent) and only when no Member answers
+* it. A name still being typed is a prefix of a roster name at the draft's end, so it waits.
+*/
+export function unknownMentionHandles(body: string, members: readonly AgentTeamClientMemberStatus[], humanName?: string): readonly string[] {
+  const known = members
+    .filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived')
+    .map(status => status.member.handle.trim())
+    .filter(handle => handle !== '')
+  if (humanName !== undefined && humanName.trim() !== '') known.push(humanName.trim(), HUMAN_HISTORIC_HANDLE)
+  const answered = scanBodyHandles(body, known)
+  const unknown: string[] = []
+  for (const match of body.matchAll(AUTHORED_AT)) {
+    const written = match[1]!
+    if (answered.some(hit => hit.start === match.index)) continue
+    if (scanBodyHandles(body, [written]).length === 0) continue
+    const tail = body.slice((match.index ?? 0) + match[0].length)
+    if (tail === '' && known.some(handle => handle.toLowerCase().startsWith(written.toLowerCase()))) continue
+    if (!unknown.includes(written)) unknown.push(written)
+  }
+  return Object.freeze(unknown)
 }
 
 /**

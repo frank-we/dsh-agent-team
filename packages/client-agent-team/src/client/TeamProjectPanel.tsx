@@ -312,6 +312,7 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
     </section>
     {projection !== undefined && thread !== undefined && <TeamComposer
       workspaceId={workspaceId}
+      humanName={humanName}
       key={draftKey}
       members={members}
       followerMemberIds={followerIds}
