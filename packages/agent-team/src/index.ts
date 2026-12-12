@@ -62,7 +62,7 @@ import { ExecutionDiagnostics, type ExecutionDiagnosticSlots } from './execution
 import { projectWorkspaceExecution } from './workspace-execution-status.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
 import { HostMemoryDelegation, createHostMemoryQualification } from './memory-host/delegation.ts'
-import { readMemberMemoryTree } from './memory/member-memory-tree.ts'
+import { readMemberMemoryTree } from './member-memory-tree.ts'
 import TeamMemoryPlugin from './memory/plugin/index.ts'
 import type { TeamMemoryRequest, TeamMemoryResult } from './memory/plugin/interface.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'

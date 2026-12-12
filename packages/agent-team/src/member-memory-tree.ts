@@ -1,6 +1,6 @@
 import { lstat, readdir, readlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AgentTeamMemberMemoryNode } from '../types.ts'
+import type { AgentTeamMemberMemoryNode } from './types.ts'
 
 /**
  * The three top-level categories a Member's private memory publishes. Anything else under the root stays

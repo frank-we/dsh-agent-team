@@ -39,6 +39,7 @@ const EXPECTED_REMOTE_METHODS = [
   'mainStreamHistory',
   'managementGrants',
   'memberDesiredProfile',
+  'memberMemory',
   'memberModelTarget',
   'memberProfileActual',
   'memberToolOptions',

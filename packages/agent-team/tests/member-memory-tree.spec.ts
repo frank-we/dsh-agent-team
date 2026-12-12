@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readMemberMemoryTree } from '../src/memory/member-memory-tree.ts'
+import { readMemberMemoryTree } from '../src/member-memory-tree.ts'
 import type { AgentTeamMemberMemoryNode } from '../src/types.ts'
 
 async function fixture(): Promise<{ root: string; outside: string }> {
