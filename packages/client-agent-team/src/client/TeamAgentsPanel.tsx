@@ -14,7 +14,6 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlayOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { memberExecutionView, type MemberExecutionView } from './memberExecution.ts'
-import { MemberMemoryTree } from './MemberMemoryTree.tsx'
 import { TeamMemberIdentity } from './TeamMemberRow.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
 import { moveSidebarItem, useSidebarOrder } from './sidebar-order.ts'
@@ -842,7 +841,6 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           <span id={recoveryNoteId} className={css.executionRecoveryNote}>{t('executionDiscardUnimplemented')}</span>
         </div>
       </div>}
-      <MemberMemoryTree workspaceId={workspaceId} memberId={status.member.memberId} memberMemory={memberMemory} t={t} />
       {!archiving && rowAlert !== undefined && <div className={css.rowAlert} role="alert">{rowAlert}</div>}
       {archiving && (
         <Modal
@@ -869,6 +867,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           memberModelTarget={memberModelTarget}
           submitMemberModelTarget={submitMemberModelTarget}
           memberProfiles={memberProfiles}
+          memberMemory={memberMemory}
           {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })}
           memberToolOptions={memberToolOptions}
           submitMemberToolSelection={submitMemberToolSelection}

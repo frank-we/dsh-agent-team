@@ -298,11 +298,12 @@
   width: min(880px, 100%);
 }
 
-/* One column: the tools and the personal Profile follow the fields they qualify, so the editor reads top to bottom. */
+/* Two panes at every width (prototype 06): the Member on the left, its versions, grants and memory on the right. */
 .editorGrid {
+  align-items: start;
   display: grid;
   gap: 16px;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
 .modelRow {
