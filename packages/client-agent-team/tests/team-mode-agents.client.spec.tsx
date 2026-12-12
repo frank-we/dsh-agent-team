@@ -700,7 +700,7 @@ describe('Team agent surfaces', () => {
 
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑 Agent' }))
-    const editor = b.view.getByRole('dialog', { name: '编辑 Agent' })
+    const editor = b.view.getByRole('dialog', { name: '成员详情' })
     // The Host catalog arrives session-independently; the picker rides the
     // shared Menu primitive with the default entry leading each open.
     const modelTrigger = await within(editor).findByRole('button', { name: '模型' })
@@ -734,17 +734,17 @@ describe('Team agent surfaces', () => {
     const openEditor = async (): Promise<HTMLElement> => {
       fireEvent.click(menuButton)
       fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-      const editor = await b.view.findByRole('dialog', { name: '编辑 Agent' })
+      const editor = await b.view.findByRole('dialog', { name: '成员详情' })
       await waitFor(() => { expect(document.activeElement).toBe(within(editor).getByLabelText('名称')) })
       return editor
     }
     let editor = await openEditor()
     fireEvent.click(within(editor).getByRole('button', { name: '取消' }))
-    await waitFor(() => { expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull() })
+    await waitFor(() => { expect(b.view.queryByRole('dialog', { name: '成员详情' })).toBeNull() })
     expect(document.activeElement).toBe(menuButton)
     editor = await openEditor()
     fireEvent.keyDown(document, { key: 'Escape' })
-    await waitFor(() => { expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull() })
+    await waitFor(() => { expect(b.view.queryByRole('dialog', { name: '成员详情' })).toBeNull() })
     expect(document.activeElement).toBe(menuButton)
     expect(b.updateMember).not.toHaveBeenCalled()
     await b.runtime.dispose()
@@ -873,7 +873,7 @@ describe('Team agent surfaces', () => {
 
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑 Agent' }))
-    const editor = b.view.getByRole('dialog', { name: '编辑 Agent' })
+    const editor = b.view.getByRole('dialog', { name: '成员详情' })
     // Project membership is managed from the Project side: the editor carries
     // only handle, description, and model.
     expect(within(editor).queryByRole('button', { name: '添加' })).toBeNull()
@@ -885,7 +885,7 @@ describe('Team agent surfaces', () => {
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalledWith(expect.objectContaining({
       memberId: 'member:builder', handle: 'builder', description: 'Edited description',
     })) })
-    await waitFor(() => expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull())
+    await waitFor(() => expect(b.view.queryByRole('dialog', { name: '成员详情' })).toBeNull())
     await b.runtime.dispose()
   })
 
@@ -983,7 +983,7 @@ describe('Team member editor partial update payload', () => {
     await b.view.findByText('builder')
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑 Agent' }))
-    const editor = b.view.getByRole('dialog', { name: '编辑 Agent' })
+    const editor = b.view.getByRole('dialog', { name: '成员详情' })
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'architect' } })
     fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalled() })
@@ -1160,7 +1160,7 @@ describe('196 the persona cell and the creation notice', () => {
     await b.view.findByText('builder')
     fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
     fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-    const editor = await b.view.findByRole('dialog', { name: '编辑 Agent' }) as HTMLElement
+    const editor = await b.view.findByRole('dialog', { name: '成员详情' }) as HTMLElement
     expect(within(editor).getByLabelText(/人设（可选）/)).toBeTruthy()
     expect(within(editor).queryByLabelText(/说明/)).toBeNull()
     await b.runtime.dispose()

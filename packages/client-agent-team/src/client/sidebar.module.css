@@ -648,7 +648,19 @@
 }
 /* Scoped through the row: the shared roster class rides the same element and is declared later, so at equal specificity an
    unscoped `.agentCopy` never applied. No main-axis centring: a centred flex line would walk the identity off the avatar's left edge. */
-.agentSelect .agentCopy {
+.agentSelect .agentDetail {
+  background: none;
+  border: 0;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  padding: 0 4px;
+}
+.agentDetail:hover {
+  text-decoration: underline;
+}
+.agentCopy {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -899,6 +911,39 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.memoryPick {
+  align-items: center;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex: 1;
+  font: inherit;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+}
+.memoryPick[aria-selected='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-radius: 4px;
+}
+.memoryMeta {
+  display: grid;
+  gap: 2px 8px;
+  grid-template-columns: auto minmax(0, 1fr);
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+}
+.memoryMeta dt {
+  color: var(--dsw-alias-label-tertiary);
+}
+.memoryMeta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .memoryNote {
   color: var(--dsw-alias-label-tertiary);

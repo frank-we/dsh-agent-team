@@ -15,6 +15,7 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, t }: {
   const [tree, setTree] = useState<AgentTeamMemberMemoryTree | undefined>(undefined)
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [selected, setSelected] = useState<AgentTeamMemberMemoryNode>()
 
   const load = () => {
     setLoading(true)
@@ -51,29 +52,40 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, t }: {
             : tree === undefined || tree.entries.length === 0
               ? <p className={css.memoryNote}>{t('memberMemoryEmpty')}</p>
               : <ul className={css.memoryTree}>
-                {tree.entries.map(node => <MemoryNode key={node.path} node={node} t={t} />)}
+                {tree.entries.map(node => <MemoryNode key={node.path} node={node} selected={selected} onSelect={setSelected} t={t} />)}
               </ul>
       )}
       {open && tree !== undefined && tree.truncated && <p className={css.memoryNote}>{t('memberMemoryTruncated')}</p>}
+      {open && selected !== undefined && <dl className={css.memoryMeta} data-member-memory-meta="">
+        <dt>{t('memberMemoryMetaPath')}</dt><dd data-member-memory-meta-path="">{selected.path}</dd>
+        <dt>{t('memberMemoryMetaKind')}</dt><dd>{t(selected.kind === 'dir' ? 'memberMemoryKindDir' : selected.kind === 'file' ? 'memberMemoryKindFile' : 'memberMemoryKindSymlink')}</dd>
+        <dt>{t('memberMemoryMetaSize')}</dt><dd data-member-memory-meta-size="">{t('memberMemoryMetaBytes', { bytes: selected.size })}</dd>
+        <dt>{t('memberMemoryMetaModified')}</dt><dd data-member-memory-meta-mtime="">{selected.mtime}</dd>
+        {selected.kind === 'symlink' && <><dt>{t('memberMemoryMetaTarget')}</dt><dd data-member-memory-meta-target="">{selected.target}</dd></>}
+      </dl>}
     </div>
   )
 }
 
-function MemoryNode({ node, t }: { readonly node: AgentTeamMemberMemoryNode; readonly t: TeamSidebarProps['t'] }) {
+function MemoryNode({ node, selected, onSelect, t }: { readonly node: AgentTeamMemberMemoryNode; readonly selected: AgentTeamMemberMemoryNode | undefined; readonly onSelect: (node: AgentTeamMemberMemoryNode) => void; readonly t: TeamSidebarProps['t'] }) {
   if (node.kind === 'symlink') {
     return (
       <li className={css.memoryItem} data-member-memory-node="" data-member-memory-kind="symlink">
-        <span className={css.memoryGlyph} aria-hidden="true"><FileTypeIcon path={node.name} size={14} /></span>
-        <span className={css.memoryName}>{node.name}</span>
-        <span className={css.memoryTarget}>{t('memberMemoryLink', { target: node.target })}</span>
+        <button type="button" className={css.memoryPick} aria-selected={selected?.path === node.path} onClick={() => { onSelect(node) }}>
+          <span className={css.memoryGlyph} aria-hidden="true"><FileTypeIcon path={node.name} size={14} /></span>
+          <span className={css.memoryName}>{node.name}</span>
+          <span className={css.memoryTarget}>{t('memberMemoryLink', { target: node.target })}</span>
+        </button>
       </li>
     )
   }
   if (node.kind === 'file') {
     return (
       <li className={css.memoryItem} data-member-memory-node="" data-member-memory-kind="file">
-        <span className={css.memoryGlyph} aria-hidden="true"><FileTypeIcon path={node.name} size={14} /></span>
-        <span className={css.memoryName}>{node.name}</span>
+        <button type="button" className={css.memoryPick} aria-selected={selected?.path === node.path} onClick={() => { onSelect(node) }}>
+          <span className={css.memoryGlyph} aria-hidden="true"><FileTypeIcon path={node.name} size={14} /></span>
+          <span className={css.memoryName}>{node.name}</span>
+        </button>
       </li>
     )
   }
@@ -87,7 +99,7 @@ function MemoryNode({ node, t }: { readonly node: AgentTeamMemberMemoryNode; rea
             <span className={css.memoryName}>{node.name}</span>
           </summary>
           <ul className={css.memoryTree}>
-            {node.children.map(child => <MemoryNode key={child.path} node={child} t={t} />)}
+            {node.children.map(child => <MemoryNode key={child.path} node={child} selected={selected} onSelect={onSelect} t={t} />)}
           </ul>
         </details>}
       {node.children.length === 0 && <span className={css.memoryName}>{node.name}</span>}

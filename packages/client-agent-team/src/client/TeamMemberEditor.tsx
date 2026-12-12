@@ -15,6 +15,7 @@ import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { applicationLocaleKey, echoLocaleKey, pausedRouteKey, submitFeedback, type SubmitFeedback } from './member-model-target-state.ts'
 import { ToolSelectionField, useMemberToolSelection } from './TeamMemberToolSelection.tsx'
 import { ManagementField, useMemberManagement } from './TeamMemberManagement.tsx'
+import { MemberMemoryTree } from './MemberMemoryTree.tsx'
 import { MemberProfileSection } from './profile/MemberProfileSection.tsx'
 import { SingleMenuField } from './single-menu-field.tsx'
 import { mintRequestId } from './requests.ts'
@@ -211,7 +212,7 @@ type TargetProjection =
   | { readonly kind: 'ready'; readonly value: AgentTeamMemberModelTargetResult }
   | { readonly kind: 'failed'; readonly message: string }
 
-export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, loadModels, onCommitted, onClose, t }: {
+export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, loadModels, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly workspaceId: WorkspaceId
   readonly updateMember: TeamSidebarProps['updateMember']
@@ -220,6 +221,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
   readonly memberProfiles: TeamSidebarProps['memberProfiles']
   readonly workspaceNameOf?: (workspaceId: string) => string | undefined
   readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
+  readonly memberMemory: TeamSidebarProps['memberMemory']
   readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
   readonly managementGrants: TeamSidebarProps['managementGrants']
   readonly grantMemberManagement: TeamSidebarProps['grantMemberManagement']
@@ -383,7 +385,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
     <Modal
       open
       onClose={onClose}
-      title={t('editAgent')}
+      title={t('memberDetailTitle')}
       description={`@${status.member.handle}`}
       closeLabel={t('close')}
       className={createCss.editorDialog!}
@@ -391,7 +393,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
       footer={<><Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button><Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0 || targetUnavailable || toolsUnavailable}>{saving ? t('editSaving') : t('editSave')}</Button></>}
     >
       <form id="team-agent-edit-form" className={createCss.editorGrid} onSubmit={event => { void submit(event) }}>
-      <div className={createCss.editorPane} data-editor-pane="">
+      <div className={createCss.editorPane} data-editor-pane="left">
           <label className={createCss.field}>
             <span>{t('agentName')}</span>
             <Input className={createCss.input!} value={handle} onChange={event => { setHandle(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} data-modal-autofocus />
@@ -402,6 +404,15 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
           </label>
           <small className={css.editHint}>{t('agentPersonaHint')}</small>
           <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
+          {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
+          {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
+          <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
+          {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
+          <ManagementField status={status} members={memberStatuses} projection={management.projection}
+            feedback={management.feedback} busy={management.busy} grant={management.grant} revoke={management.revoke}
+            retry={management.retry} t={t} />
+        </div>
+        <div className={createCss.editorPane} data-editor-pane="right">
           <div className={createCss.field} data-team-model-target>
             {projection.kind === 'loading' && <small className={css.editHint}>{t('targetLoading')}</small>}
             {projection.kind === 'failed' && (
@@ -428,14 +439,8 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             {feedback !== undefined && feedback.severity === 'rejection' && <p role="alert" className={createCss.error}>{t(feedback.key)}</p>}
             {notice !== undefined && <p role="alert" className={createCss.error}>{notice}</p>}
           </div>
-          {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
-          {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
-          <ManagementField status={status} members={memberStatuses} projection={management.projection}
-            feedback={management.feedback} busy={management.busy} grant={management.grant} revoke={management.revoke}
-            retry={management.retry} t={t} />
-          <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
-          {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
           <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} loadModels={loadModels} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
+          <MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemory={memberMemory} t={t} />
         </div>
       </form>
     </Modal>
