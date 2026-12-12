@@ -28,6 +28,7 @@ const EXPECTED_REMOTE_METHODS = [
   'checkMemberModelRoute',
   'checkpointSpawn',
   'createProject',
+  'discardExecution',
   'environment',
   'getAttachment',
   'getHumanAvatar',
