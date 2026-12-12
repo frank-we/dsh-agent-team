@@ -8,7 +8,7 @@ import type { TeamDraftKey, TeamDraftStore } from './drafts.ts'
 import { TeamPresenceDot } from './TeamPresenceDot.tsx'
 import { memberExecutionView } from './memberExecution.ts'
 import { buildMentionGroups, enrollmentIds, mentionSurfaceOf, type MentionGroupKey } from './mention-presentation.ts'
-import { HUMAN_MEMBER_ID, mentionedMemberIds, plainGist } from './team-formatters.ts'
+import { HUMAN_MEMBER_ID, mentionedMemberIds, plainGist, unknownMentionHandles } from './team-formatters.ts'
 import css from './composer.module.css'
 import { formatByteSize } from './attachment-preview.ts'
 
@@ -67,7 +67,7 @@ function deliverableRecipients(
   ])].sort()
 }
 
-export function TeamComposer({ workspaceId, members, followerMemberIds, projectMemberIds, ownerMemberIds, drafts, draftKey, pending, notice, error, onEdit, onSubmit, placeholder, pendingFiles, onFilesChange, replyTo, onCancelReply, reviewCandidate, onCancelReview, toolbarExtra, t }: {
+export function TeamComposer({ workspaceId, members, followerMemberIds, projectMemberIds, ownerMemberIds, drafts, draftKey, pending, notice, error, onEdit, onSubmit, placeholder, pendingFiles, onFilesChange, replyTo, onCancelReply, reviewCandidate, onCancelReview, humanName, toolbarExtra, t }: {
   /** The Workspace the reader writes in: the address whose projection decides who reads as online and what the dot says. */
   readonly workspaceId: WorkspaceId
   readonly members: readonly AgentTeamClientMemberStatus[]
@@ -94,6 +94,8 @@ export function TeamComposer({ workspaceId, members, followerMemberIds, projectM
   readonly onCancelReply?: (() => void) | undefined
   readonly reviewCandidate?: number | undefined
   readonly onCancelReview?: (() => void) | undefined
+  /** The Human's own name: it addresses them by text even though `members` never carries them. */
+  readonly humanName?: string
   /** Extra controls after the attach button, for surfaces whose send has modes. */
   readonly toolbarExtra?: ReactNode
   readonly t: TeamConversationProps['t']
@@ -104,7 +106,6 @@ export function TeamComposer({ workspaceId, members, followerMemberIds, projectM
   const menuRef = useRef<HTMLDivElement>(null)
   const activeOptionRef = useRef<HTMLButtonElement>(null)
   const composingRef = useRef(false)
-  // Subscribing here, not in the hosting page, keeps a keystroke off the timeline.
   const { draft } = useSyncExternalStore(drafts.subscribe, () => drafts.getSnapshot(draftKey))
   const [mention, setMention] = useState<MentionMatch>()
   const [highlight, setHighlight] = useState(0)
@@ -161,6 +162,9 @@ export function TeamComposer({ workspaceId, members, followerMemberIds, projectM
   const notifiedIds = deliverableRecipients(draft, members, replyTo)
   // A name typed outside the Project's roster makes that Member a Project member on send; say so before the send.
   const enrollment = enrollmentIds(notifiedIds, projectMemberIds)
+  const unknownMentions = unknownMentionHandles(draft, members, humanName)
+  const allMentions = unknownMentions.filter(handle => handle.toLowerCase() === 'all')
+  const namedMentions = unknownMentions.filter(handle => handle.toLowerCase() !== 'all')
 
   const groupLabel = (key: MentionGroupKey): string =>
     key === 'owner' ? t('mentionGroupOwner')
@@ -314,6 +318,8 @@ export function TeamComposer({ workspaceId, members, followerMemberIds, projectM
           onCompositionEnd={() => { setTimeout(() => { composingRef.current = false }, 10) }}
         />
       </div>
+      {allMentions.length > 0 && <p className={css.mentionUnknown} role="status" data-team-unknown-mention-all="">{t('mentionAllPlainText', { handles: allMentions.map(handle => `@${handle}`).join(', ') })}</p>}
+      {namedMentions.length > 0 && <p className={css.mentionUnknown} role="status" data-team-unknown-mention="">{t('mentionUnknown', { handles: namedMentions.map(handle => `@${handle}`).join(', ') })}</p>}
       {notifiedIds.length > 0 && <p className={css.notifyRow} data-team-notify>{t('composerNotify', { ids: notifiedIds.map(memberId => `@${memberHandles.get(memberId) ?? memberId}`).join(', ') })}{enrollment.length > 0 && <span className={css.notifyJoin}>{' '}{t('composerNotifyJoin', { ids: enrollment.map(memberId => `@${memberHandles.get(memberId) ?? memberId}`).join(', ') })}</span>}</p>}
       {onFilesChange !== undefined && pendingFiles !== undefined && pendingFiles.length > 0 && (
         <ul className={css.fileChips} aria-label={t('attachFiles')}>
