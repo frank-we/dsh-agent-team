@@ -76,6 +76,13 @@ export interface CommittedTaskWrite {
   readonly claims?: readonly AgentTeamClaim[] | undefined
 }
 
+/** One payload's projection generation: the Thread revision it was read at, with the claims and Task it carried. */
+interface ProjectionPayload {
+  readonly thread: AgentTeamThread
+  readonly claims?: readonly AgentTeamClaim[] | undefined
+  readonly task?: AgentTeamTask | undefined
+}
+
 export interface TeamThreadController {
   readonly projection: AgentTeamThreadReadResult | undefined
   readonly task: AgentTeamTask | undefined
@@ -165,28 +172,37 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   const sequenceRef = useRef(0)
   const readRequestIdRef = useRef<AgentTeamRequestId>(mintRequestId())
   const projectionRef = useRef<AgentTeamThreadReadResult>()
+  const newestGenerationRef = useRef<ProjectionPayload>() // the newest generation seen, even while nothing is on screen
   const mutationRequests = useRef(new Map<string, AgentTeamRequestId>())
   const threadLastFact = currentFacts[currentFacts.length - 1]
   const timeline = useTimelineScroll(`${currentFacts.length}:${olderFacts.length}:${threadLastFact === undefined ? '' : factKey(threadLastFact)}`)
-  // The hook returns a fresh object per render, but this callback is stable: the
-  // opening jump depends on it without re-running on every render.
+  // The hook returns a fresh object per render, but this callback is stable: the opening jump depends on it without re-running per render.
   const timelineOnScroll = timeline.onScroll
 
   // An older Thread revision loses to the projection on screen: such a read was issued before a newer one committed.
   const olderThanProjection = (current: AgentTeamThreadReadResult | undefined, incoming: AgentTeamThread): boolean =>
     current !== undefined && incoming.revision < current.thread.revision
 
-  // A payload's generation is its Thread revision, not the call that carried it: claims and the Task follow the newest.
-  const applyProjection = (incoming: AgentTeamThreadHistory): void => {
+  // A payload's generation is its Thread revision, not the call that carried it; one arriving before any projection exists is remembered, not dropped.
+  const rememberGeneration = (incoming: ProjectionPayload): boolean => {
+    const known = newestGenerationRef.current
+    if (known !== undefined && incoming.thread.revision < known.thread.revision) return false
+    newestGenerationRef.current = incoming
+    return true
+  }
+
+  const applyProjection = (incoming: ProjectionPayload): void => {
+    if (!rememberGeneration(incoming)) return
     const shown = projectionRef.current // accepted at receipt, not at commit: React may still hold the earlier payload
-    if (shown === undefined || olderThanProjection(shown, incoming.thread)) return
-    const next = { ...shown, ...(incoming.task === undefined ? {} : { task: incoming.task }), thread: incoming.thread, claims: incoming.claims }
+    if (shown === undefined) return
+    const next = { ...shown, ...(incoming.task === undefined ? {} : { task: incoming.task }), thread: incoming.thread, claims: incoming.claims ?? shown.claims }
     projectionRef.current = next
     setProjection(next)
   }
 
   const updateProjection = (next: AgentTeamThreadReadResult): void => {
     if (olderThanProjection(projectionRef.current, next.thread)) return
+    rememberGeneration({ thread: next.thread, claims: next.claims, task: next.task })
     projectionRef.current = next
     setProjection(next)
     setReadFacts(next.facts)
@@ -279,6 +295,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   useEffect(() => {
     mountedRef.current = true
     projectionRef.current = undefined
+    newestGenerationRef.current = undefined
     setProjection(undefined)
     setFollowerIds(new Set())
     setCurrentFacts([])
@@ -310,6 +327,8 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
         return
       }
       updateProjection(read.value)
+      const remembered = newestGenerationRef.current // a wake's newer generation could only be remembered before this paint
+      if (remembered !== undefined && remembered.thread.revision > read.value.thread.revision) applyProjection(remembered)
       options.onRead?.()
       // Open on the Message the surface says this Thread opens on, decided from this first read before
       // the acknowledgement clears the flags; no answer opens at the latest fact.
@@ -451,12 +470,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
   }
 
   const applyTaskCommit = async (committed: CommittedTaskWrite): Promise<void> => {
-    const shown = projectionRef.current
-    if (shown !== undefined) {
-      const next = { ...shown, task: committed.task, thread: committed.thread, ...(committed.claims === undefined ? {} : { claims: committed.claims }) }
-      projectionRef.current = next
-      setProjection(next)
-    }
+    applyProjection({ thread: committed.thread, claims: committed.claims, task: committed.task })
     // The Host's own activity row, merged exactly as an accept or close merges its own.
     setCurrentFacts(current => {
       const merged = mergeFacts(current, [{ kind: 'activity', sequence: committed.activity.sequence, activity: committed.activity, occurredAt: committed.receipt.occurredAt }])
@@ -505,12 +519,7 @@ export function useTeamThreadController(options: TeamThreadControllerOptions): T
           currentFactsRef.current = merged
           return merged
         })
-        const shown = projectionRef.current
-        if (shown !== undefined) {
-          const next = { ...shown, ...(committed.task === undefined ? {} : { task: committed.task }), thread: committed.thread }
-          projectionRef.current = next
-          setProjection(next)
-        }
+        applyProjection({ thread: committed.thread, ...(committed.task === undefined ? {} : { task: committed.task }) })
         drafts.clear(draftKey)
         setReplyTarget(undefined)
         setPendingFiles([])

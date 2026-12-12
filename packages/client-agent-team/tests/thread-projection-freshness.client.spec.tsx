@@ -38,7 +38,7 @@ const historyResult = (revision: number, options: { readonly claims?: readonly u
   value: { thread: { threadRef: THREAD, revision }, claims: options.claims ?? [], facts: options.facts ?? [], taskCards: [], cursor: undefined, hasMore: false },
 })
 
-function mount(overrides: { readonly readThread: unknown; readonly loadThreadHistory?: unknown }) {
+function mount(overrides: { readonly readThread: unknown; readonly loadThreadHistory?: unknown; readonly reply?: unknown; readonly drafts?: unknown }) {
   return renderHook(() => useTeamThreadController({
     workspaceId: 'w1' as never,
     threadRef: THREAD as never,
@@ -47,8 +47,8 @@ function mount(overrides: { readonly readThread: unknown; readonly loadThreadHis
     threadObservations: (async () => ({ ok: true as const, value: { followers: [] } })) as never,
     subscribeChanges: (() => () => {}) as never,
     resolveMessageRefs: (async () => ({ ok: true as const, value: {} })) as never,
-    reply: (async () => ({ ok: false as const, error: { message: 'unused' } })) as never,
-    drafts: { getSnapshot: () => ({ draft: '' }), clear: () => {} } as never,
+    reply: (overrides.reply ?? (async () => ({ ok: false as const, error: { message: 'unused' } }))) as never,
+    drafts: (overrides.drafts ?? { getSnapshot: () => ({ draft: '' }), clear: () => {} }) as never,
     putAttachment: (async () => ({ ok: false as const, error: 'unused' })) as never,
     projectMembers: () => [],
     memberName: () => 'builder',
@@ -139,5 +139,65 @@ describe('Thread projection freshness', () => {
     await act(async () => { held.release?.(historyResult(13, { claims: [], facts: [] })); await pending })
     expect(hook.result.current.thread?.revision).toBe(13)
     expect(hook.result.current.projection?.claims).toHaveLength(0)
+  })
+
+  it('keeps a newer generation that arrives before the first read can be painted', async () => {
+    const held: { release?: (value: unknown) => void } = {}
+    const readThread = vi.fn(() => new Promise(resolve => { held.release = resolve }))
+    const loadThreadHistory = vi.fn(async (request: { limit?: number }) => request.limit === 100
+      ? historyResult(13, { claims: [claim('claim:1', '实现验收功能')], facts: [bareFact(1)] })
+      : historyResult(12, { facts: [bareFact(1)] }))
+    const hook = mount({ readThread, loadThreadHistory })
+    // The wake lands while the opening settlement still waits on its bounded read: nothing to paint yet.
+    await act(async () => { await hook.result.current.refreshPassiveFacts() })
+    // That read answers from the generation before the Claim; the remembered one must still own the projection.
+    await act(async () => { held.release?.(readResult(12, { claims: [], facts: [fact(1)] })) })
+    await waitFor(() => { expect(hook.result.current.projection?.thread.revision).toBe(13) })
+    expect(hook.result.current.projection?.claims).toHaveLength(1)
+  })
+
+  it('keeps the newer projection when an older Task commit answers after it', async () => {
+    // The commit's own follow-up read fails, so the commit's payload is the last thing that could touch the projection.
+    const hook = mount({
+      readThread: vi.fn()
+        .mockResolvedValueOnce(readResult(13, { claims: [claim('claim:1', '实现验收功能')], facts: [fact(1)] }))
+        .mockResolvedValue({ ok: false as const, error: { message: 'offline' } }),
+      loadThreadHistory: vi.fn(async () => historyResult(13, { claims: [claim('claim:1', '实现验收功能')], facts: [bareFact(1)] })),
+    })
+    await waitFor(() => { expect(hook.result.current.projection?.claims).toHaveLength(1) })
+    await act(async () => {
+      await hook.result.current.applyTaskCommit({
+        receipt: { occurredAt: '2026-12-13T00:00:00.000Z' },
+        activity: { activityRef: 'activity:1', taskRef: 'task:1', threadRef: THREAD, actor: 'member:builder', kind: 'claim', sequence: 4, claimRef: 'claim:1' },
+        task: { taskRef: 'task:1', status: 'in_progress' },
+        thread: { threadRef: THREAD, revision: 12 },
+        claims: [],
+      } as never)
+    })
+    expect(hook.result.current.thread?.revision).toBe(13)
+    expect(hook.result.current.projection?.claims).toHaveLength(1)
+  })
+
+  it('keeps the newer projection when an older reply commit answers after it', async () => {
+    const reply = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        kind: 'committed' as const,
+        receipt: { occurredAt: '2026-12-13T00:00:00.000Z' },
+        message: { messageRef: 'message:9', sequence: 9, sender: 'member:human', body: 'hi', occurredAt: '2026-12-13T00:00:00.000Z' },
+        thread: { threadRef: THREAD, revision: 12 },
+      },
+    }))
+    const hook = mount({
+      readThread: vi.fn(async () => readResult(13, { claims: [claim('claim:1', '实现验收功能')], facts: [fact(1)] })),
+      loadThreadHistory: vi.fn(async () => historyResult(13, { claims: [claim('claim:1', '实现验收功能')] })),
+      reply,
+      drafts: { getSnapshot: () => ({ draft: 'hi' }), clear: () => {} },
+    })
+    await waitFor(() => { expect(hook.result.current.projection?.claims).toHaveLength(1) })
+    await act(async () => { await hook.result.current.sendReply() })
+    expect(hook.result.current.thread?.revision).toBe(13)
+    expect(hook.result.current.projection?.claims).toHaveLength(1)
+    expect(hook.result.current.currentFacts.some(entry => entry.sequence === 9)).toBe(true)
   })
 })
