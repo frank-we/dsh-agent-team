@@ -427,7 +427,7 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await builderRow.hover()
   await builderRow.getByRole('button', { name: 'builder 的操作' }).click()
   await page.getByRole('menuitem', { name: '编辑 Agent' }).click()
-  const agentEditor = page.getByRole('dialog', { name: '编辑 Agent' })
+  const agentEditor = page.getByRole('dialog', { name: '成员详情' })
   await agentEditor.waitFor()
   // Drafted tools render as one removable tag per selected row; the tag list
   // exists once the tool selection projection has landed, and the removal
@@ -462,18 +462,18 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await expect.poll(() => agentEditor.getByRole('status').filter({ hasText: '工具选择已保存' }).count()).toBe(1)
   await expect.poll(() => agentEditor.locator('[data-team-tool-selection] [role="listitem"]').count()).toBeLessThan(tagTextsBefore.length)
   await agentEditor.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+  await expect.poll(() => page.getByRole('dialog', { name: '成员详情' }).count()).toBe(0)
   await builderRow.hover({ force: true })
   await builderRow.getByRole('button', { name: 'builder 的操作' }).click()
   await page.getByRole('menuitem', { name: '编辑 Agent' }).click()
-  const reopenedEditor = page.getByRole('dialog', { name: '编辑 Agent' })
+  const reopenedEditor = page.getByRole('dialog', { name: '成员详情' })
   await reopenedEditor.waitFor()
   await expect.poll(() => reopenedEditor.locator('[data-team-tool-selection] [role="list"]').count()).toBe(1)
   const tagTextsAfter = await reopenedEditor.locator('[data-team-tool-selection] [role="listitem"]').allInnerTexts()
   expect(tagTextsAfter).toHaveLength(tagTextsBefore.length - 1)
   expect([...tagTextsAfter].sort()).toEqual([...tagTextsBefore.slice(1)].sort())
   await reopenedEditor.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect.poll(() => page.getByRole('dialog', { name: '编辑 Agent' }).count()).toBe(0)
+  await expect.poll(() => page.getByRole('dialog', { name: '成员详情' }).count()).toBe(0)
 
   // Row menus omit any clear-context entry: the Host recycles generations.
   await builderRow.hover()

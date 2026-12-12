@@ -140,7 +140,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
   const sharedBefore = await sharedNow()
 
   await page.getByText('personal-a', { exact: true }).first().waitFor({ timeout: 30_000 })
-  const editor = page.getByRole('dialog', { name: '编辑 Agent' })
+  const editor = page.getByRole('dialog', { name: '成员详情' })
   const openEditor = async (handle: string): Promise<void> => {
     const row = page.locator('[data-agent-row]').filter({ hasText: handle }).first()
     await row.hover()
@@ -158,8 +158,9 @@ it('edits one Member personal persona and leaves the shared template and the oth
   await expect.poll(async () => (await area.textContent())?.includes('来源：这个成员原来的个人配置') ?? false,
     { timeout: 20_000 }).toBe(true)
   expect(await area.textContent()).not.toContain('profile-revision:')
-  // An empty member-local diff is shown as such, never as the template's persona.
-  expect(await area.textContent()).toContain('这个个人 revision 没有差异')
+  // The no-diff sentence was retired with the one-version refactor (1520f9e4): the area no longer
+  // claims a diff either way, so the guard is that it never prints the removed claim or a revision id.
+  expect(await area.textContent()).not.toContain('这个个人 revision 没有差异')
 
   const persona = area.getByLabel('个人人设', { exact: true })
   await area.getByRole('button', { name: '编辑个人人设' }).click()
