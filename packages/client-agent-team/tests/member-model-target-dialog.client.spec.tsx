@@ -21,7 +21,7 @@ async function openEditor(b: Bench): Promise<HTMLElement> {
   await b.view.findByText('builder')
   fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
   fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-  return await b.view.findByRole('dialog', { name: '编辑 Agent' }) as HTMLElement
+  return await b.view.findByRole('dialog', { name: '成员详情' }) as HTMLElement
 }
 
 async function pickModel(dialog: HTMLElement, name: string): Promise<void> {
@@ -91,7 +91,7 @@ describe('edit-Agent model target', () => {
     expect(Object.keys(request).sort()).toEqual(['expectedTargetVersion', 'memberId', 'model', 'requestId'])
     // The member write is untouched: the target never travels beside a handle or a description override.
     expect(b.updateMember).not.toHaveBeenCalled()
-    expect(b.view.getByRole('dialog', { name: '编辑 Agent' })).toBeTruthy()
+    expect(b.view.getByRole('dialog', { name: '成员详情' })).toBeTruthy()
     await waitFor(() => { expect(targetRegion(dialog).textContent).toContain('目标已保存') })
     expect(targetRegion(dialog).textContent).toContain('已保存，尚未实际应用')
     expect(targetRegion(dialog).textContent).toContain('会话回显已确认')
@@ -144,7 +144,7 @@ describe('edit-Agent model target', () => {
       expect(targetRegion(dialog).textContent).not.toContain('目标已保存')
       // The refused target holds the whole submission: no member write rides behind it, and the dialog stays open.
       expect(b.updateMember).not.toHaveBeenCalled()
-      expect(b.view.getByRole('dialog', { name: '编辑 Agent' })).toBeTruthy()
+      expect(b.view.getByRole('dialog', { name: '成员详情' })).toBeTruthy()
       await b.runtime.dispose()
     }
   })

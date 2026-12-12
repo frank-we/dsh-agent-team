@@ -385,7 +385,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
     <Modal
       open
       onClose={onClose}
-      title={t('editAgent')}
+      title={t('memberDetailTitle')}
       description={`@${status.member.handle}`}
       closeLabel={t('close')}
       className={createCss.editorDialog!}
@@ -408,6 +408,9 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
           {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}
           <ToolSelectionField projection={tools.projection} draft={tools.draft} heldRefs={tools.heldRefs} grantsByCandidate={tools.grantsByCandidate} toggleSelectable={tools.toggleSelectable} toggleRetainRow={tools.toggleRetainRow} toggleCorruptRemoval={tools.toggleCorruptRemoval} dropDraftGrant={tools.dropDraftGrant} blockedCandidates={tools.blockedCandidates} disabled={saving} feedback={tools.feedback} retry={tools.retry} restoreAvailable={tools.restoreAvailable} onRestoreDefaults={tools.restoreDefaults} vanishedGrants={tools.vanishedGrants} t={t} />
           {tools.toolSave.error !== undefined && <p className={createCss.error} role="alert">{tools.toolSave.error}</p>}
+          <ManagementField status={status} members={memberStatuses} projection={management.projection}
+            feedback={management.feedback} busy={management.busy} grant={management.grant} revoke={management.revoke}
+            retry={management.retry} t={t} />
         </div>
         <div className={createCss.editorPane} data-editor-pane="right">
           <div className={createCss.field} data-team-model-target>
@@ -436,11 +439,8 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             {feedback !== undefined && feedback.severity === 'rejection' && <p role="alert" className={createCss.error}>{t(feedback.key)}</p>}
             {notice !== undefined && <p role="alert" className={createCss.error}>{notice}</p>}
           </div>
-          <ManagementField status={status} members={memberStatuses} projection={management.projection}
-            feedback={management.feedback} busy={management.busy} grant={management.grant} revoke={management.revoke}
-            retry={management.retry} t={t} />
-          <MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemory={memberMemory} t={t} />
           <MemberProfileSection service={memberProfiles} memberId={memberId} workspaceId={workspaceId} loadModels={loadModels} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} t={t} />
+          <MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemory={memberMemory} t={t} />
         </div>
       </form>
     </Modal>

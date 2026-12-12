@@ -24,7 +24,7 @@ async function openEditor(b: Bench): Promise<HTMLElement> {
   await b.view.findByText('builder')
   fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
   fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-  return await b.view.findByRole('dialog', { name: '编辑 Agent' }) as HTMLElement
+  return await b.view.findByRole('dialog', { name: '成员详情' }) as HTMLElement
 }
 
 function panes(dialog: HTMLElement): { readonly left: HTMLElement; readonly right: HTMLElement } {
@@ -56,17 +56,19 @@ describe('edit-Agent dialog: two columns and one private-memory tree', () => {
     expect(left.querySelector('[data-team-tool-selection]')).not.toBeNull()
     expect(right.querySelector('[data-team-tool-selection]')).toBeNull()
 
-    // Right column: the target revision, the grants, then the private memory, then the Profile record.
+    // The grants belong to the Member itself: prototype 06 keeps 管理授权 in the left column.
+    const grants = left.querySelector('[data-team-member-management]') as HTMLElement | null
+    expect(grants).not.toBeNull()
+    expect(right.querySelector('[data-team-member-management]')).toBeNull()
+
+    // Right column: the target revision, then the Profile record, then the private memory last.
     expect(right.querySelector('[data-team-model-target]')).not.toBeNull()
-    const grants = right.querySelector('[data-team-member-management]') as HTMLElement | null
     const memory = right.querySelector('[data-member-memory]') as HTMLElement | null
     const profile = right.querySelector('[data-team-profile-authoring]') as HTMLElement | null
-    expect(grants).not.toBeNull()
     expect(memory).not.toBeNull()
     expect(profile).not.toBeNull()
     expect(left.querySelector('[data-member-memory]')).toBeNull()
-    expect(grants!.compareDocumentPosition(memory!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(memory!.compareDocumentPosition(profile!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(profile!.compareDocumentPosition(memory!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(1)
   })
 
@@ -88,5 +90,47 @@ describe('edit-Agent dialog: two columns and one private-memory tree', () => {
     expect(names.some(text => text.includes('notes'))).toBe(true)
     expect(names.some(text => text.includes('skills'))).toBe(true)
     expect(b.memberMemory).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the Member detail face is reachable and its memory shows metadata only', () => {
+  it('opens from the row detail entry, keeps the row opening the Session, and lists no tree in the list', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    await b.view.findByText('builder')
+    expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(0)
+
+    const row = b.view.container.querySelector('[data-agent-row]') as HTMLElement
+    expect(row).not.toBeNull()
+    const detail = row.querySelector('button') as HTMLButtonElement
+    const entry = Array.from(row.querySelectorAll('button')).find(button => button.textContent === '详情')
+    expect(entry, 'the row carries a 详情 entry').toBeTruthy()
+    fireEvent.click(entry!)
+    const dialog = await b.view.findByRole('dialog', { name: '成员详情' })
+    expect(dialog).toBeTruthy()
+    expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(1)
+    void detail
+  })
+
+  it('shows name, path, kind, size, mtime and a link target, never file contents', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    await b.view.findByText('builder')
+    fireEvent.click((await within(document.body).findAllByRole('button', { name: '详情' }))[0]!)
+    const dialog = await b.view.findByRole('dialog', { name: '成员详情' })
+    const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
+    fireEvent.click(within(memory).getByRole('button', { name: /私有记忆/ }))
+    const file = await within(memory).findByRole('button', { name: /memory\.md/ })
+    fireEvent.click(file)
+
+    const meta = await waitFor(() => {
+      const element = memory.querySelector('[data-member-memory-meta]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    expect(meta.querySelector('[data-member-memory-meta-path]')?.textContent).toBe('memory.md')
+    expect(meta.querySelector('[data-member-memory-meta-size]')?.textContent).toBe('12 字节')
+    expect(meta.querySelector('[data-member-memory-meta-mtime]')?.textContent).toBe('2026-12-11T00:00:00.000Z')
+    expect(meta.textContent).toContain('文件')
+    expect(meta.textContent).not.toContain('# Member memory')
+    expect(file.getAttribute('aria-selected')).toBe('true')
   })
 })
