@@ -19,6 +19,7 @@
  * the caller boots one and closes it in `afterAll`; a spec that wants two Hosts wants two processes.
  */
 
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -167,6 +168,9 @@ export async function startFixtureHost(): Promise<FixtureHost> {
       // refuse anything else rather than deleting a directory the caller did not own.
       if (!home.startsWith(tmpdir())) throw new Error(`assembled team host: refusing to delete ${home}`)
       await rm(home, { recursive: true, force: true })
+      // The isolation claim is checkable, so it is checked: a leftover home means the run touched a
+      // tree it did not clean up.
+      if (existsSync(home)) throw new Error(`assembled team host: the throwaway home survived cleanup: ${home}`)
     },
   }
 }

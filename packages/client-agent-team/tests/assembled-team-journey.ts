@@ -174,6 +174,9 @@ afterEach(async () => {
 
 it('creates a Member through the shipped dialog and the Host answers with the model the Human picked', async () => {
   expect(origin.startsWith('http://127.0.0.1:'), 'the setup booted the Host and published its origin').toBe(true)
+  // The readings this run is read against: one real Host on an OS-assigned port, its own home, and
+  // the Workspace the Team surfaces are scoped to.
+  console.log(`fixture host origin: ${origin} home: ${process.env.ASSEMBLED_TEAM_HOME ?? ''} workspace: ${workspaceId}`)
   installJsdomFacts()
   mountAssembledApp()
 
