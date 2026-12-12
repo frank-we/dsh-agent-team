@@ -11,7 +11,7 @@
   <div class="crumbs"><a href="index.html">原型总览</a> / 09 任务详情</div>
   <h1>09 任务详情：右栏＝这条任务的白板</h1>
   <p>点看板任一任务卡进入。中间永远是这条任务的群聊（现有会话，含输入区）；右侧是<b>任务白板</b>——这条任务的权威状态，成员在自己的环节更新它，同一 Thread 的人看到的都是这一份。<b>复核不另开区</b>：点候选上的【复核】＝引用它，接下来发的消息就是对它的复核。<b>验收也不另开页</b>：就在顶部「验收」按钮或看板的「待验收」列。桌面 1440 × 880。</p>
-  <p><b>白板分两组画（v2.3）：</b>第一组是<b>今天就能读到的现有事实</b>（任务状态与参与人、最近活动与检查点、候选与复核）；第二组是<b>今天还没有、要先补写口才能当字段的</b>（任务目标、完成门禁、执行人尝试）。第二组不许拿第一组的字段顶替——那正是「看起来很全、用起来不是白板」的来源。</p>
+  <p><b>白板按两列画（v2.4）：</b>①<b>既有来源</b>——Thread 时间线与附件消息、Task／Claim／Activity 投影、Task Context 检查点（含目标与验收契约，只读）；②<b>本次 UI 状态</b>——右栏从「三项状态」改成常驻白板是 <b>change</b>，候选与复核接附件消息、活动与检查点这两块呈现是 <b>new</b>，目标／门禁／执行人尝试三格今天没有写口，只显示「<b>未接通</b>」。<b>数据来源是现成的，不等于这块 UI 已经存在</b>——一块都不许拿「来源有」冒充「页面有」。</p>
 </div>
 
 <div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
@@ -54,32 +54,35 @@
               </div>
 
               <aside class="task-state">
-                <div class="side-group-head" style="padding-left:0">任务白板</div>
+                <div class="side-group-head" style="padding-left:0">任务白板 <span class="badge-state change">改现有</span></div>
+                <div class="note" style="margin:0 0 8px;font-size:12px"><b>既有来源</b>：Thread 时间线与附件消息｜Task／Claim／Activity 投影｜Task Context 检查点。<b>每块下面写明来源与本次 UI 状态。</b></div>
                 <div class="card-sub" style="margin:0 0 8px">这条任务的权威状态；成员在自己的环节更新，同一 Thread 的人看到同一份。</div>
 
                 <div class="card" style="margin-bottom:10px">
                   <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务状态与参与人</b><span class="badge-state same">照现有</span></div>
+                  <div class="card-sub" style="margin:2px 0 4px">这三项当前右栏已渲染；内容沿用现有，并入常驻白板属白板整体的改。</div>
                   <div class="row" style="margin:0 0 4px"><span class="grow"><div class="t">负责人：你</div><div class="s">这条任务由谁负责验收</div></span><span class="chip">待处理</span></div>
                   <div class="row" style="margin:0"><span class="grow"><div class="t">接手：还没有人</div><div class="s">接手的人在 Thread 里认领一句话方向</div></span></div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>候选与复核</b><span class="badge-state same">照现有</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>候选与复核</b><span class="badge-state change">改现有</span></div>
+                  <div class="card-sub" style="margin:2px 0 4px">候选来源由 artifacts 换成附件消息（接入由 214 交付）；复核改用引用原消息，候选身份随之变。</div>
                   <div class="card-sub">还没有候选：成员提交后，候选＝这条 Thread 里带附件的消息；复核＝引用它的那条消息。点【复核】就是引用。</div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务目标</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务目标</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">还没有。今天读得到的是开任务那条消息（检查点里若记了目标／验收契约，也是只读）；它不是一个普通成员能写的字段——要当白板字段，先定谁写、什么时候写。</div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>完成门禁</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>完成门禁</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">还没有。今天没有逐条清单：能读到的是任务状态与最终验收记录；检查点里的验收契约只读，不是成员能勾的清单。要的话：产品先定条目与勾选规则（<b>勾＝「我核过这条」的签名</b>）。</div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>执行人尝试</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>执行人尝试</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">还没有。今天只能在检查点的读模型里看到 attempt，而普通干活路径没有成员写口；要的话：执行者回合收尾写一行（做到哪、交了什么；失败也写）。</div>
                 </div>
 
@@ -126,40 +129,44 @@
               </div>
 
               <aside class="task-state">
-                <div class="side-group-head" style="padding-left:0">任务白板</div>
+                <div class="side-group-head" style="padding-left:0">任务白板 <span class="badge-state change">改现有</span></div>
+                <div class="note" style="margin:0 0 8px;font-size:12px"><b>既有来源</b>：Thread 时间线与附件消息｜Task／Claim／Activity 投影｜Task Context 检查点。<b>每块下面写明来源与本次 UI 状态。</b></div>
                 <div class="card-sub" style="margin:0 0 8px">这条任务的权威状态；成员在自己的环节更新，同一 Thread 的人看到同一份。</div>
 
                 <div class="card" style="margin-bottom:10px">
                   <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务状态与参与人</b><span class="badge-state same">照现有</span></div>
+                  <div class="card-sub" style="margin:2px 0 4px">这三项当前右栏已渲染；内容沿用现有，并入常驻白板属白板整体的改。</div>
                   <div class="row" style="margin:0 0 4px"><span class="grow"><div class="t">负责人：你</div><div class="s">这条任务由谁负责验收</div></span><span class="chip ok">进行中</span></div>
                   <div class="row" style="margin:0 0 4px"><span class="grow"><div class="t">接手：ft</div><div class="s">已接手 · 方向：页面</div></span></div>
                   <div class="row" style="margin:0"><span class="grow"><div class="t">接手：qa</div><div class="s">待接手 · 方向：复核</div></span></div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>最近活动与检查点</b><span class="badge-state same">照现有</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>最近活动与检查点</b><span class="badge-state new">新增</span></div>
+                  <div class="card-sub" style="margin:2px 0 4px">数据来源：Thread 时间线／Task Context 检查点（现有）；<b>今天右栏没有这块 UI</b>，本次新增呈现。</div>
                   <div class="row" style="margin:0 0 4px"><span class="grow"><div class="t">最近一条：qa · 19:20</div><div class="s">复核 候选 #1</div></span></div>
                   <div class="row" style="margin:0"><span class="grow"><div class="t">检查点 1 个</div><div class="s">尝试 1 失败后从这里重试</div></span></div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>候选与复核</b><span class="badge-state same">照现有</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>候选与复核</b><span class="badge-state change">改现有</span></div>
+                  <div class="card-sub" style="margin:2px 0 4px">候选来源由 artifacts 换成附件消息（接入由 214 交付）；复核改用引用原消息，候选身份随之变。</div>
                   <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1 · 演示页 v1</div><div class="s">19:05 · 带 3 个附件 · 复核：qa 19:20</div></span><span class="chip warn">待复核</span><span class="btn small">复核</span></div>
                   <div class="card-sub" style="margin-top:6px">候选＝这条 Thread 里带附件的消息；<b>不另做一份独立的候选清单</b>（等「成员怎么交候选」的规则定稿）。</div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务目标</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务目标</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">今天：读得到的是 18:12 那条消息（「三个单元，桌面可开、离线可用」），以及检查点里已有的目标／验收契约（只读）。没有「派工的人可写」的字段——要放上白板，先定这个写口。</div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>完成门禁</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>完成门禁</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">今天：没有逐条清单，验收要靠翻会话与最终状态；检查点的验收契约只读。要的话先定条目与勾选规则（<b>勾＝签名</b>）。</div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>执行人尝试</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>执行人尝试</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">今天：空着不是没人干，是普通成员没有写口（attempt 的读模型只在 Host 写的路径上有值）。要的话：执行者回合收尾写一行（做到哪、交了什么；失败也写）。</div>
                 </div>
 
@@ -202,32 +209,35 @@
               </div>
 
               <aside class="task-state">
-                <div class="side-group-head" style="padding-left:0">任务白板</div>
+                <div class="side-group-head" style="padding-left:0">任务白板 <span class="badge-state change">改现有</span></div>
+                <div class="note" style="margin:0 0 8px;font-size:12px"><b>既有来源</b>：Thread 时间线与附件消息｜Task／Claim／Activity 投影｜Task Context 检查点。<b>每块下面写明来源与本次 UI 状态。</b></div>
                 <div class="card-sub" style="margin:0 0 8px">这条任务的权威状态；关闭后只读。</div>
 
                 <div class="card" style="margin-bottom:10px">
                   <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务状态与参与人</b><span class="badge-state same">照现有</span></div>
+                  <div class="card-sub" style="margin:2px 0 4px">这三项当前右栏已渲染；内容沿用现有，并入常驻白板属白板整体的改。</div>
                   <div class="row" style="margin:0 0 4px"><span class="grow"><div class="t">负责人：你</div><div class="s">已完成 · 昨天 21:10</div></span><span class="chip ok">完成</span></div>
                   <div class="row" style="margin:0"><span class="grow"><div class="t">接手：ft</div><div class="s">方向：首屏</div></span></div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>候选与复核</b><span class="badge-state same">照现有</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>候选与复核</b><span class="badge-state change">改现有</span></div>
+                  <div class="card-sub" style="margin:2px 0 4px">候选来源由 artifacts 换成附件消息（接入由 214 交付）；复核改用引用原消息，候选身份随之变。</div>
                   <div class="row" style="margin:0"><span class="grow"><div class="t">候选 #1 · 首屏三入口 v2</div><div class="s">证据 4 张 · 复核：qa 通过</div></span><span class="chip ok">已验收</span><span class="link">看证据</span></div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务目标</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>任务目标</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">今天：只在开卡消息里（「首页三个入口，5 分钟内能建出一个项目」）与检查点的只读记录里；没有字段，回看只能翻会话。</div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>完成门禁</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>完成门禁</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">今天：没有。这条任务「做完了」只能从任务状态与「验收通过」那条消息读出来；逐条门禁与谁勾的，不落字段（检查点的验收契约只读）。</div>
                 </div>
 
                 <div class="card" style="margin-bottom:10px">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>执行人尝试</b><span class="badge-state new">要新写口</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px"><b>执行人尝试</b><span class="badge-state new">未接通 · 要新写口</span></div>
                   <div class="card-sub">今天：没有——这条历史里只能看到会话和最终验收；试了几次、每次做到哪，都没有成员可写的记录。</div>
                 </div>
 

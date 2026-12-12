@@ -142,26 +142,39 @@
       ]
     },
     "09": {
-      "title": "任务详情（右栏＝任务白板，v2.3）",
+      "title": "任务详情（右栏＝任务白板，v2.4）",
+      "sources": [
+        "Thread 时间线与附件消息（附件 messageRef 稳定；候选只从这里的附件消息来，接入由 214 交付）",
+        "Task／Claim／Activity 投影（状态、负责人、活跃 Claim 与方向句）",
+        "Task Context 检查点（含 goal／acceptanceContract，Host actor 写、只读）"
+      ],
       "blocks": [
         {
           "area": "composer（深色圆角、回形针、圆形发送）",
           "state": "same"
         },
         {
-          "area": "「复核」按钮＝引用候选",
-          "state": "new"
-        },
-        {
-          "area": "右栏改成任务白板：现有事实三块（任务状态与参与人／最近活动与检查点／候选与复核，均标 same）＋需新增写口三块（任务目标／完成门禁／执行人尝试，均标 new），每块自带标；删除独立的复核意见区",
+          "area": "复核引用候选：输入区显示「复核 · 候选 #1」；候选身份与复核目标由 candidateRevision 换成附件 Message 的 messageRef",
           "state": "change"
         },
         {
-          "area": "要新增写口的三个字段：任务目标（今天只能读开卡消息与检查点，普通成员不可写）、完成门禁（今天只有任务状态与最终验收记录，没有逐条清单）、执行人尝试（读模型在，普通成员无写口）——不许用「接手方向句／负责人／能不能点开工」顶替",
+          "area": "右栏从当前三项状态摘要改成常驻任务白板（分区、来源提示与「未接通」）；子块各自标状态，不并成一条",
+          "state": "change"
+        },
+        {
+          "area": "（白板子块）任务状态／负责人／当前 Claim 摘要：当前 TeamThreadPage 已渲染，内容沿用现有",
+          "state": "same"
+        },
+        {
+          "area": "（白板子块）最近活动与检查点：来源可复用 Thread Activity／Task Context，但当前右栏没有这个组合块",
           "state": "new"
         },
         {
-          "area": "候选＝Task Thread 里带附件的消息（读现有消息、按 Message 序列展示整条消息与附件包），复核＝用引用回那条原消息；不另做一份独立的候选清单（结构化 artifact/attempt 待写口），不把两个来源并列成两个候选列表",
+          "area": "（白板子块）候选区：来源由 artifacts 候选换成附件 Message（含引用身份），接入由 214 交付；旧 candidateRevision 列表换掉",
+          "state": "change"
+        },
+        {
+          "area": "任务目标／逐条门禁／执行人尝试的结构化字段与成员写口：397 刀 A 不实现、只标「未接通」，不填假值、不用方向句／负责人／开工态顶替",
           "state": "new"
         },
         {
