@@ -111,24 +111,46 @@ function teamRow(): ComposedClientRow {
   return rowOf(pkg, manifestPath)
 }
 
+/** The one row the Host preloads as a parser-blocking bootstrap batch, ahead of `AppWebEntry.create()`. */
+const BOOTSTRAP_IDS: readonly string[] = ['@deepseek-ai/dsh-client-modules']
+
 function bootGraph(rows: readonly ComposedClientRow[]): WebBootGraph {
+  const ids = rows.map(row => row.id)
+  const bootstrap = ids.filter(id => BOOTSTRAP_IDS.includes(id))
+  const application = ids.filter(id => !BOOTSTRAP_IDS.includes(id))
   return {
     rev: 'fx',
     entries: rows.map(({ bundlePath: _bundlePath, ...entry }) => entry),
-    batches: [{
-      phase: 'application' as const,
-      url: comboReference(rows.map(row => row.id), 'fx'),
-      rev: 'fx',
-      entries: rows.map(row => row.id),
-    }],
+    // Two phases, as the Host composes them: the module system itself must already be a
+    // registered row when `AppWebEntry.create()` asks `window.__ModuleLoader__` for it.
+    batches: [
+      ...(bootstrap.length === 0 ? [] : [{ phase: 'bootstrap' as const, url: comboReference(bootstrap, 'fx'), rev: 'fx', entries: bootstrap }]),
+      ...(application.length === 0 ? [] : [{ phase: 'application' as const, url: comboReference(application, 'fx'), rev: 'fx', entries: application }]),
+    ],
   }
 }
 
-export function composeTeamClientGraph(): ComposedTeamClient {
-  const rows = orderByModuleGraph([...harnessRows(), teamRow()]) as ComposedClientRow[]
+/**
+ * Compose the page's client rows, optionally omitting named rows.
+ * @param options - `exclude` names rows this composition leaves out; a fixture never reloads, so the
+ *   live-reload row is the one omission a snapshot-style mount needs.
+ * @returns the ordered rows, the boot graph and every bundle body the graph references.
+ */
+export function composeTeamClientGraph(options: { readonly exclude?: readonly string[] } = {}): ComposedTeamClient {
+  const omitted = new Set(options.exclude)
+  const rows = (orderByModuleGraph([...harnessRows(), teamRow()]) as ComposedClientRow[])
+    .filter(row => !omitted.has(row.id))
   const graph = bootGraph(rows)
   const bundles = new Map(rows.map(row => [row.url, readFileSync(row.bundlePath, 'utf8')]))
-  bundles.set(graph.batches[0]?.url ?? '', rows.map(row => bundles.get(row.url) ?? '').join('\n;\n'))
+  for (const batch of graph.batches) {
+    bundles.set(batch.url, batch.entries.map((id) => {
+      const row = rows.find(candidate => candidate.id === id)
+      if (row === undefined) throw new Error(`assembled team graph: batch names uncomposed row ${id}`)
+      const code = bundles.get(row.url)
+      if (code === undefined) throw new Error(`assembled team graph: missing bundle text for ${id}`)
+      return code
+    }).join('\n;\n'))
+  }
   return { rows: [...rows], graph, bundles }
 }
 

@@ -24,6 +24,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createLaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import { initializeProfileFromDefault, runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { CHOSEN_MODEL, FIXTURE_PROVIDER, TEMPLATE_MODEL } from './assembled-team-values.ts'
+import { callHost, loginCookie } from './assembled-team-wire.ts'
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..')
 /** The shipped web profile: the bundles a `dsh web` Host mounts. */
@@ -33,6 +35,55 @@ const FIXTURE_PROFILE = 'assembled-team-202'
 /** How long the bind may take before the fixture calls it a failed boot. */
 const BIND_TIMEOUT_MS = 30_000
 
+/**
+ * The provider-shaped object handed to the Host's LLM registry.
+ *
+ * Structural, not `extends LlmAdapter`: the runtime facade resolves `@deepseek-ai/dsh-llm` to the
+ * package's TypeScript source, whose experimental decorators this repository's transform does not
+ * compile - the same class of constraint that keeps `profile-boot` out of jsdom. The registry calls
+ * four methods on whatever it is given, so the fixture answers those four and nothing else.
+ */
+const fixtureAdapter = {
+  providerInfo(provider: string): { id: string; name: string } {
+    return { id: provider, name: 'Assembled fixture' }
+  },
+  providerRetryPolicy(): undefined {
+    return undefined
+  },
+  async listModels(provider: string): Promise<readonly { provider: string; id: string; name: string }[]> {
+    // Every row carries its own route: the registry rejects a model whose `provider` is not the one asked for.
+    return [
+      { provider, id: TEMPLATE_MODEL, name: 'Fixture template' },
+      { provider, id: CHOSEN_MODEL, name: 'Fixture chosen' },
+    ]
+  },
+  async resolveModel(provider: string, model: string): Promise<{ provider: string; id: string; name: string }> {
+    return { provider, id: model, name: model }
+  },
+  stream(): AsyncIterable<never> {
+    throw new Error('assembled team host: the fixture provider never streams a completion')
+  },
+}
+
+/**
+ * Register the fixture provider in the Host's LLM registry.
+ *
+ * Why in-process and not a patch row: the route set is empty in a throwaway home (no provider
+ * credentials), and a package row would have to be installed into the profile's node_modules. The
+ * registration is the same call the provider plugin makes, so the catalog, the picker and the route
+ * check all read one real registry entry.
+ * @param ctx - the settled Host context.
+ */
+export function registerFixtureProvider(ctx: { get(name: string): unknown }): void {
+  const llm = ctx.get('llm') as { registerAdapter(providers: string[], adapter: unknown): unknown } | undefined
+  if (llm === undefined) throw new Error('assembled team host: the Host exposes no llm service')
+  llm.registerAdapter([FIXTURE_PROVIDER], fixtureAdapter)
+}
+
+export { CHOSEN_MODEL, FIXTURE_PROVIDER, TEMPLATE_MODEL }
+export { callHost, loginCookie }
+export type { FixtureAnswer } from './assembled-team-wire.ts'
+
 export interface FixtureHost {
   /** The bound Host origin, e.g. `http://127.0.0.1:54321`, read from `getOrigin()`. */
   readonly origin: string
@@ -40,6 +91,8 @@ export interface FixtureHost {
   readonly ctx: { get(name: string): unknown }
   /** The throwaway home this Host owns; removed by {@link close}. */
   readonly home: string
+  /** The browser cookie the page would hold after the launch-token redirect. */
+  readonly cookie: string
   /** Stop the Host and delete the throwaway home. */
   close(): Promise<void>
 }
@@ -101,13 +154,18 @@ export async function startFixtureHost(): Promise<FixtureHost> {
     args: [],
   })
   const origin = await boundOrigin(ctx)
+  const cookie = await loginCookie(ctx, origin)
   return {
     origin,
     ctx,
     home,
+    cookie,
     close: async () => {
       await shutdown.shutdown(0)
       restoreHome()
+      // The home this call deletes is the one this fixture minted under the system temp directory;
+      // refuse anything else rather than deleting a directory the caller did not own.
+      if (!home.startsWith(tmpdir())) throw new Error(`assembled team host: refusing to delete ${home}`)
       await rm(home, { recursive: true, force: true })
     },
   }
