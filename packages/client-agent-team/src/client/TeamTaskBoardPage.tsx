@@ -38,6 +38,7 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
   const [dispatching, setDispatching] = useState<AgentTeamThreadRef>()
   const [revisions, setRevisions] = useState<ReadonlyMap<AgentTeamThreadRef, number>>(new Map())
   const [sending, setSending] = useState<ReadonlySet<AgentTeamThreadRef>>(new Set())
+  const [chosen, setChosen] = useState<ReadonlyMap<AgentTeamThreadRef, string>>(new Map())
   const [mentions, setMentions] = useState<ReadonlyMap<AgentTeamThreadRef, TeamLastMention>>(new Map())
   const [error, setError] = useState<string>()
   const nameOf = useCallback((memberId: AgentTeamMemberId): string => memberId === humanMemberId ? humanName : (memberNames.get(memberId) ?? memberId), [humanMemberId, humanName, memberNames])
@@ -95,6 +96,8 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
       const value = result.value
       if (value.kind === 'committed') {
         setRevisions(current => new Map(current).set(item.threadRef, value.thread.revision))
+        setDispatching(undefined)
+        setChosen(current => { const next = new Map(current); next.delete(item.threadRef); return next })
         return
       }
       if (value.kind === 'stale_revision') {
@@ -112,7 +115,6 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
       setSending(current => { const next = new Set(current); next.delete(item.threadRef); return next })
       setError(t('boardSendFailed'))
     })
-    setDispatching(undefined)
   }
   return <main className={css.surface} data-team-task-board>
     <div className={`${css.surfaceHeader} ${css.surfaceHeaderStacked}`}><header className={css.headerRow}><div className={css.headerCopy}><h1>{t('taskBoard')}</h1><p>{t('taskBoardHint')}</p></div></header></div>
@@ -128,7 +130,7 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
             <button type="button" className={projectCss.boardCard} onClick={() => open(item)}><span className={projectCss.boardCardNum}><TeamStateDot size={8} state={taskStatusDot(item.task.status)} />{t('taskLabel', { number: item.taskNumber })}{item.needsAcceptance && <span className={projectCss.boardAcceptBadge}>{t('boardNeedsAcceptance')}</span>}</span><span className={projectCss.boardCardTitle}>{item.projectName}: {plainGist(item.subject)}</span>{mention !== undefined && <span className={projectCss.boardCardMention} data-last-mention>{mention === 'unreadable' ? t('boardLastMentionUnreadable') : <time dateTime={mention.occurredAt} title={formatAbsoluteTime(mention.occurredAt)}>{t('boardLastMention', { names: mention.names.join('、'), time: formatInboxTime(mention.occurredAt, t) })}</time>}</span>}<BoardCardFoot item={item} human={undefined} humanMemberId={humanMemberId} t={t} /></button>
             <div className={projectCss.boardCardActions}><button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { setDispatching(item.threadRef) }}>{t('boardDispatch')}</button>
             {dispatching === item.threadRef && <div role="group" aria-label={t('boardDispatchPick')} data-board-dispatch-picker="">
-              {(rosters.get(String(item.workspaceId)) ?? []).map(member => <button key={member.memberId} type="button" className={projectCss.boardCardAction} onClick={() => { send(item, 'dispatchDraft', member.handle) }}>{member.handle.replace(/^@/, '')}</button>)}
+              {(rosters.get(String(item.workspaceId)) ?? []).map(member => <button key={member.memberId} type="button" aria-pressed={chosen.get(item.threadRef) === member.handle} className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { setChosen(current => new Map(current).set(item.threadRef, member.handle)); send(item, 'dispatchDraft', member.handle) }}>{member.handle.replace(/^@/, '')}</button>)}
             </div>}<button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { send(item, 'nudgeDraft') }}>{t('boardNudge')}</button><button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { send(item, 'remindDraft') }}>{t('boardRemind')}</button></div>
           </div>
         })}</div>

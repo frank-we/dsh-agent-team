@@ -243,3 +243,42 @@ describe('the board card always tells the Human what the Host decided', () => {
     await waitFor(async () => { expect((await within(surface).findByRole('alert')).textContent).toContain('没连上 Host') })
   })
 })
+
+describe('a refused dispatch keeps the chosen Member', () => {
+  it('keeps the picker and the selection across stale, unread and transport refusals, then sends on retry', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '派给谁', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    const surface = await waitFor(() => {
+      const element = b.view.container.querySelector('[data-team-task-board]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    fireEvent.click(within(surface).getByRole('button', { name: '派发' }))
+    const picker = await within(surface).findByRole('group', { name: '派给谁' })
+    const choice = within(picker).getByRole('button', { name: 'builder' })
+
+    const refusals = [
+      { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: 2, revision: 4 },
+      { kind: 'unread_required', threadRef: 'thread:1', revision: 4, unreadCount: 3, directCount: 0 },
+    ] as const
+    for (const refusal of refusals) {
+      b.reply.mockImplementation((async () => ({ ok: true as const, value: refusal })) as never)
+      fireEvent.click(choice)
+      await waitFor(() => { expect(within(surface).getByRole('alert')).toBeTruthy() })
+      expect(within(surface).getByRole('group', { name: '派给谁' })).toBeTruthy()
+      expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
+    }
+
+    b.reply.mockImplementation((async () => { throw new Error('carrier closed') }) as never)
+    fireEvent.click(choice)
+    await waitFor(() => { expect(within(surface).getByRole('alert').textContent).toContain('没连上 Host') })
+    expect(within(surface).getByRole('group', { name: '派给谁' })).toBeTruthy()
+    expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
+
+    b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [] } })) as never)
+    fireEvent.click(choice)
+    await waitFor(() => { expect(within(surface).queryByRole('group', { name: '派给谁' })).toBeNull() })
+  })
+})
