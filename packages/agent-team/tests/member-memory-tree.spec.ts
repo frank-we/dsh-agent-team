@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readMemberMemoryTree } from '../src/member-memory-tree.ts'
@@ -97,5 +97,15 @@ describe('memberMemory tree: the three published categories, relative paths, lin
     const tree = await readMemberMemoryTree(join(tmpdir(), 'team-memory-tree-missing-root'))
     expect(tree.entries).toEqual([])
     expect(tree.truncated).toBe(false)
+  })
+
+  it('imports only the listing effects: it may ask what is there, never what it says', async () => {
+    // The operation-step gate watches `src/memory/**`; this port deliberately lives outside it, so
+    // its own contract needs its own cell: a listing may lstat, readdir and readlink, and may never
+    // open a file body or write one. A comment beside the import is not a guard; this allowlist is.
+    const source = await readFile(new URL('../src/member-memory-tree.ts', import.meta.url), 'utf8')
+    const effects = [...source.matchAll(/^import \{([^}]+)\} from 'node:fs\/promises'/gm)]
+      .flatMap(match => (match[1] as string).split(',').map(name => name.trim()))
+    expect(effects.sort(), 'the read port imports exactly the three listing effects').toEqual(['lstat', 'readdir', 'readlink'])
   })
 })
