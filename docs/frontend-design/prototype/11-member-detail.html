@@ -3,147 +3,43 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>11 成员详情（工作区与容量）— 原型 v2.0</title>
+<title>11 成员详情 + 私有记忆（已并入 06）— 原型 v2.3</title>
 <link rel="stylesheet" href="proto.css">
 </head>
 <body>
 <div class="page-head">
-  <div class="crumbs"><a href="index.html">原型总览</a> / 11 成员详情</div>
-  <h1>11 成员详情：一个成员，多个工作区</h1>
-  <p>点左栏某个 Agent 进入。一个成员身份参与多个工作区，每个工作区各有自己的会话与状态；容量与排队、紧急撤销都按工作区显示影响面。桌面 1440 × 880。</p>
+  <div class="crumbs"><a href="index.html">原型总览</a> / 11 成员详情（已并入 06）</div>
+  <h1>11 成员详情＋私有记忆：已并入 06 的同一个面</h1>
+  <p>Human 22:57 定了：<b>用「编辑 Agent」那个弹窗承载成员详情，不新造一屏</b>。所以这一页原来画的独立整页不再单独渲染——它的每一块都并进了 <a href="06-member-profile.html">06 成员详情</a>，同一个面里同时有「成员本身」和「实况」两栏。下面这张表是<b>对应关系</b>：你原来在 11 页看到的每一块，现在在 06 的哪一屏、叫什么。</p>
 </div>
 
-<div class="states-head">
-  <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态</label>
-  <input type="radio" name="st" id="st-data"><label for="st-data">多工作区</label>
-  <input type="radio" name="st" id="st-fail"><label for="st-fail">多工作区 · 一行失败</label>
+<div class="anno" style="max-width:1960px;margin:0 auto 14px;font-size:12.5px;color:var(--ink-2)">
+  <b>为什么不留两页各画一遍</b>：同一个面画两处，改一处忘一处，最后谁也说不清哪张是准的。11 页原来的<b>三态</b>没有丢——06 的三屏各接住一态：<b>空态</b>→第一屏（旧式成员·本工作区还没有会话），<b>多工作区</b>→第二屏，<b>一行失败</b>→第三屏。每块的 same／change／new 状态标在 06 的卡上，机器可读那份在 <code>status.json</code> 的 06 条目。
 </div>
 
-<div class="states">
-
-  <section class="state" data-state="empty">
-    <p class="state-caption"><b>空态那句话：</b>「这个成员还没有在任何工作区工作过：在项目里给它派一件事，或让它在某个项目里开会话。」</p>
-    <div class="frames"><div>
-      <p class="frame-label">新成员</p>
-      <div class="frame">
-        <div class="app">
-          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
-          <main class="main">
-            <div class="main-head"><h1>成员 · ft</h1><span class="sub">前端 · 前端与交互</span></div>
-            <div class="main-body">
-              <div class="card" style="margin-bottom:12px"><div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>参与的工作区</b><span class="card-sub">每个工作区各有一份会话与历史</span></div>
-                <div class="empty" style="padding:18px 0;text-align:left"><div class="big">还没有在任何工作区工作过</div><div>在项目里给它派一件事，或让它在某个项目里开会话。</div></div>
-              </div>
-              <div class="card"><div style="font-weight:600;margin-bottom:6px">容量</div><div class="card-sub">全成员共享一份并发预算，不会因为多开工作区翻倍。</div></div>
-            </div>
-          </main>
-        </div>
-      </div>
-    </div></div>
-  </section>
-
-  <section class="state" data-state="data">
-    <p class="state-caption"><b>有数据那句话：</b>「每个工作区一行：在跑什么、排着几件事；点行可看该工作区的会话。」</p>
-    <div class="frames"><div>
-      <p class="frame-label">两个工作区并发</p>
-      <div class="frame">
-        <div class="app">
-          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
-            <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
-              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区</div></span></div></div></div>
-          </aside>
-          <main class="main">
-            <div class="main-head"><h1>成员 · ft</h1><span class="sub">前端 · 前端与交互</span><span style="flex:1"></span><span class="btn small">编辑</span></div>
-            <div class="main-body">
-
-              <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>参与的工作区</b><span class="card-sub">每个工作区各一份会话与历史；一条失败只影响那一行</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">孩子英语</div><div class="s">在跑：Task #12 · 已接手（方向：页面） · 最近活动 2 分钟前</div></span><span class="chip ok">运行中</span><span class="link">看会话</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">入口引导</div><div class="s">在跑：无 · 排队 1 件 · 最近活动 昨天</div></span><span class="chip">空闲</span><span class="link">看会话</span></div>
-              </div>
-
-              <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>容量与排队</b><span class="card-sub">全成员共享；满了会排队，不会取消已开始的工作</span></div>
-                <div class="row" style="margin:0"><span class="grow"><div class="t">并发 2 / 3</div><div class="s">排队 1 件 · 队列按提交先后</div></span><span class="link">看队列</span></div>
-              </div>
-
-              <div class="card" style="margin-bottom:12px">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>私有记忆</b>
-                  <span class="card-sub">就是这个成员的记忆文件夹；目录在前、可展开折叠，全部列出来不遗漏</span>
-                  <span style="flex:1"></span>
-                  <span class="badge-state same">照现有</span><span class="card-sub">形态同 DSH 侧栏文件树（折角箭头＋文件类型图标＋目录优先）</span>
-                  <span class="badge-state new">新增</span><span class="card-sub">软链标注</span>
-                </div>
-                <div style="display:flex;gap:14px;align-items:flex-start">
-                  <div class="tree" style="width:340px;flex:none">
-                    <div class="node on"><span class="ico">📄</span><span>memory.md</span><span class="meta">索引</span></div>
-                    <details open>
-                      <summary><span class="tw">▸</span><span class="ico">📁</span><span>notes/</span><span class="meta">6</span></summary>
-                      <div class="children">
-                        <div class="node"><span class="ico">📄</span><span>durable-rules-scenario-samples-2026-12.md</span><span class="meta">107 行</span></div>
-                        <div class="node"><span class="ico">📄</span><span>prototype-workflow-2026-12.md</span><span class="meta">软链 → ../shared/</span></div>
-                        <div class="node"><span class="ico">📄</span><span>browser-product-verification.md</span><span class="meta">24 行</span></div>
-                        <div class="node"><span class="ico">📄</span><span>README.md</span><span class="meta">索引</span></div>
-                      </div>
-                    </details>
-                    <details>
-                      <summary><span class="tw">▸</span><span class="ico">📁</span><span>skills/</span><span class="meta">0</span></summary>
-                      <div class="children"><div class="node" style="color:var(--ink-3)"><span class="ico"></span><span>（空）</span></div></div>
-                    </details>
-                    <div class="card-sub" style="margin:8px 0 0 6px">软链显示成「文件名 + 目标路径」，不递归进本文件夹外的目标——避免死循环与越权。</div>
-                  </div>
-                  <div style="flex:1;min-width:0">
-                    <div class="card-sub" style="margin-bottom:4px">预览：memory.md</div>
-                    <div class="composer-box" style="min-height:190px;font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap"># Member memory
-
-## Identity and role
-- 资深前端…
-## Durable rules
-- 占位与出手：不占常设环…
-## In hand
-- 3191 as-of 2026-12-11：master 现取…
+<div class="page-head" style="padding-top:0">
+  <h2 style="font-size:15px;margin:0 0 10px">对应表：11 页的块 → 06 页的哪一块</h2>
 </div>
-                    <div class="card-sub" style="margin-top:6px">只读浏览；改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
-                  </div>
-                </div>
-              </div>
 
-              <div class="card">
-                <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b>紧急撤销</b><span class="card-sub">立即停止新的执行；已开始的按规则排空</span></div>
-                <div class="note warn">撤销会停掉这个成员在 2 个工作区的新调用；已开始的回合完成当前步骤后停止。此操作不可撤回。</div>
-                <div style="margin-top:10px"><span class="btn small">撤销工具权限</span><span class="btn small">暂停成员</span></div>
-              </div>
+<div style="max-width:1180px;margin:0 auto 18px">
+  <table style="width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:12.5px">
+    <tr style="background:var(--bg-2);text-align:left;color:var(--ink-2)"><th style="padding:9px 12px;width:34%">11 页原来画的</th><th style="padding:9px 12px;width:30%">现在在 06 的哪里</th><th style="padding:9px 12px">用户看到什么</th></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">从成员列表点某个 Agent 进入</td><td style="padding:9px 12px;border-top:1px solid var(--line)">成员行上的「详情」<b>（新增入口）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">点「详情」打开成员详情；<b>点行本身仍打开它的会话</b>——那条主路径不改。</td></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">整页的标题「成员 · ft」与右上「编辑」</td><td style="padding:9px 12px;border-top:1px solid var(--line)">弹窗标题与可及名＝「成员详情」<b>（改现有）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">打开就是一个面：改在左栏、看实况在右栏，底部「保存／取消」——不再需要一个单独的「编辑」按钮。</td></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">参与的工作区（逐工作区一行：在跑什么、排着几件、最近活动）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">右栏「参与的工作区」<b>（新增）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">每个工作区一行，点「看会话」进那一行的会话；一行失败只影响那一行。</td></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">容量与排队</td><td style="padding:9px 12px;border-top:1px solid var(--line)">右栏「容量与排队」<b>（新增）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">并发几／几、排队几件、按什么顺序；全成员共享，不会因为多开工作区翻倍。</td></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">私有记忆树（目录在前、可展开折叠、软链标注不递归）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">右栏「私有记忆」<b>（改现有：从成员行下搬进来）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">就是这个成员的记忆文件夹；目录在前、点开折叠，软链显示成「文件名 + 目标路径」，不跟进去。</td></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">文件预览（点一个文件，右边看内容）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">同一块的右半边<b>（点文件换预览）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">点哪个文件，右边就显示那个文件；按 11 页的原意这部分<b>正文今天还读不到</b>（现在的树只给目录结构），要么补一次正文读取，要么预览只显示名字／路径／大小／改动时间——这条在 status.json 里标 pending，等原型作者定。</td></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">紧急撤销（撤销工具权限／暂停成员；按工作区显示影响面）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">右栏「紧急撤销」<b>（新增）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">按钮下面先写清「会停掉几个工作区的新调用、已开始的怎么收尾、不可撤回」，再给两个按钮。</td></tr>
+  </table>
+</div>
 
-            </div>
-          </main>
-        </div>
-      </div>
-    </div></div>
-  </section>
+<div class="anno" style="max-width:1960px;margin:0 auto 14px;font-size:12.5px;color:var(--ink-2)">
+  <b>三态去哪了</b>：<b>空态</b>——06 第一屏（旧式成员·本工作区还没有会话）：新人设只有这一段字「这个成员还没有在本工作区开会话：在项目里给它派一件事，或在这里开会话。」原来的「还没有在任何工作区工作过」在弹窗里不成立（能从成员行点进来，就至少有一个工作区）。<b>多工作区</b>——06 第二屏（两个工作区并发）。<b>多工作区·一行失败</b>——06 第三屏（一行失败＋重试／移除该工作区）。
+</div>
 
-  <section class="state" data-state="fail">
-    <p class="state-caption"><b>这一态就是「多工作区」那张页，只是其中一行失败：</b>「『入口引导』这个工作区的会话启动失败：只影响这一行，另一边照常工作；可重试，或先移除该工作区（移除不删历史）。」</p>
-    <div class="frames"><div>
-      <p class="frame-label">一个工作区失败</p>
-      <div class="frame">
-        <div class="app">
-          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
-          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div></aside>
-          <main class="main">
-            <div class="main-head"><h1>成员 · ft</h1><span class="sub">2 个工作区 · 1 个失败</span></div>
-            <div class="main-body">
-              <div class="row" style="margin:0"><span class="grow"><div class="t">孩子英语</div><div class="s">在跑：Task #12</div></span><span class="chip ok">运行中</span></div>
-              <div class="row" style="margin:0"><span class="grow"><div class="t">入口引导</div><div class="s">会话启动失败：该工作区指令文件读取失败</div></span><span class="chip danger">失败</span></div>
-              <div class="note danger" style="margin-top:10px">只影响这一行：另一边照常工作。可以重试，或先移除该工作区；移除不会删除历史。</div>
-              <div style="margin-top:10px"><span class="btn small">重试</span><span class="btn small">移除该工作区</span></div>
-            </div>
-          </main>
-        </div>
-      </div>
-    </div></div>
-  </section>
+<div class="anno" style="max-width:1960px;margin:0 auto 14px;font-size:12.5px;color:var(--ink-2)">
+  <b>原来的三屏还在 git 历史里</b>（v2.0，2026-12-11）：要对照旧画法，看 <code>git log -- docs/frontend-design/prototype/11-member-detail.html</code>。这页以后只维护这张对应表——<b>画法改在 06，不在这里</b>。
 </div>
 </body>
 </html>

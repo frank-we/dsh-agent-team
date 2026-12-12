@@ -342,3 +342,18 @@ body:has(#v-d:checked) .view[data-view="d"] { display: block; }
 .editor2col .eleft .card + .card, .editor2col .eright .card + .card { margin-top: 10px; }
 .row-inline { display: flex; gap: 10px; }
 .row-inline > * { flex: 1; min-width: 0; }
+
+/* 06 成员详情（v2.3 合并 11 页）：两栏各自滚动；私有记忆树可点，预览跟着换 */
+.editor2col.split { align-items: stretch; }
+.editor2col.split .eleft, .editor2col.split .eright { max-height: 600px; overflow: auto; padding-right: 4px; }
+.memgrid { display: flex; gap: 12px; align-items: flex-start; }
+.memgrid .tree { flex: none; }
+.memgrid .preview { flex: 1; min-width: 0; }
+.tree label.node { cursor: pointer; }
+.mem-preview { display: none; }
+body:has(#mf-memory:checked) .mem-preview[data-file="memory"],
+body:has(#mf-notes:checked) .mem-preview[data-file="notes"],
+body:has(#mf-browser:checked) .mem-preview[data-file="browser"] { display: block; }
+body:has(#mf-memory:checked) .tree label[for="mf-memory"],
+body:has(#mf-notes:checked) .tree label[for="mf-notes"],
+body:has(#mf-browser:checked) .tree label[for="mf-browser"] { background: var(--bg-3); font-weight: 600; }
