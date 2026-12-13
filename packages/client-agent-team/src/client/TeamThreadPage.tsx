@@ -20,7 +20,7 @@ import { TeamComposer } from './TeamComposer.tsx'
 import { diagnosticText, TeamPresenceDot } from './TeamPresenceDot.tsx'
 import { memberExecutionView } from './memberExecution.ts'
 import { TeamMessage } from './TeamMessage.tsx'
-import { claimersLabel, firstSentence, formatActivity, formatRiskClass, formatTaskStatus, plainGist, taskStatusDot } from './team-formatters.ts'
+import { firstSentence, formatActivity, formatRiskClass, formatTaskStatus, plainGist, taskStatusDot } from './team-formatters.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
 import { TeamThreadCard } from './TeamThreadCard.tsx'
 import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
@@ -88,9 +88,10 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const threadRequest = { threadRef, ...(taskRef === undefined ? {} : { taskRef }) }
   const [projectView, setProjectView] = useState<AgentTeamView>()
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
-  // Early acceptance: the Human may accept while Claims are still open; the
-  // confirm dialog lists exactly what will be completed with the Task.
+  // Early acceptance confirms exactly which live Claims the Task will complete.
   const [confirmingAccept, setConfirmingAccept] = useState(false)
+  // The activity block is last and foldable: promises first, log on demand.
+  const [activityOpen, setActivityOpen] = useState(true)
   const [openCard, setOpenCard] = useState<AgentTeamMessageRef>()
   // A reply send also raises `pending`; that must not retitle the promote/accept buttons.
   const [mutating, setMutating] = useState<'promote' | 'accept' | undefined>()
@@ -236,6 +237,16 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const projectOwnerIds = useMemo(() => new Set((projectView?.owners ?? []).filter(item => item.projectRef === effectiveProjectRef).map(item => item.memberId)), [projectView, effectiveProjectRef])
   const projectMembers = members.filter(status => projectMemberIds.size === 0 || projectMemberIds.has(status.member.memberId))
   const mentionHandlesMap = useMemo(() => new Map(members.map(status => [status.member.memberId, status.member.handle.replace(/^@/, '')])), [members])
+  // B3: one click writes the executor's mention token into the composer; a repeat click is a no-op.
+  const insertMention = (memberId: AgentTeamMemberId): void => {
+    const handle = mentionHandlesMap.get(memberId)
+    const token = `@${handle ?? memberName(memberId).replace(/^@/, '')}`
+    const current = drafts.getSnapshot(draftKey).draft
+    if (!current.includes(token)) {
+      drafts.writeDraft(draftKey, `${current}${current === '' || /\s$/.test(current) ? '' : ' '}${token} `)
+    }
+    window.setTimeout(() => { document.querySelector<HTMLTextAreaElement>('[data-team-composer] textarea')?.focus() }, 0)
+  }
   const humanIdentity: TeamAvatarHuman | undefined = projectView?.humanMemberId === undefined
     ? undefined
     : { memberId: projectView.humanMemberId, name: humanName, ...(humanAvatarUrl === undefined ? {} : { avatarUrl: humanAvatarUrl }) }
@@ -714,34 +725,40 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
      {task !== undefined && <aside className={threadCss.taskDetailRail} data-testid="task-detail-rail" aria-label={t('taskLabel', { number: resolvedTaskNumber ?? '…' })}>
        <div className={threadCss.taskDetailRailHeader}>{t('taskLabel', { number: resolvedTaskNumber ?? '…' })}</div>
        <p className={threadCss.taskDetailSources} data-task-board-sources>{t('taskBoardSources')}</p>
-       <section className={threadCss.taskDetailBlock} aria-label={t('taskBoardStatusBlock')}>
+       <section className={threadCss.taskDetailBlock} aria-label={t('taskBoardStatusBlock')} data-task-participants>
          <h2>{t('taskBoardStatusBlock')}</h2>
-         <dl className={threadCss.taskDetailFacts}>
-           <div data-task-detail-status><dt>{t('taskStatusInProgress')}</dt><dd>{formatTaskStatus(task.status, t)}</dd></div>
-           <div data-task-detail-accountable><dt>{t('boardAccountable', { name: memberName(task.accountable) })}</dt><dd>{memberName(task.accountable)}</dd></div>
-           <div data-task-detail-executor><dt>{t('boardExecutorRole')}</dt><dd>{activeTaskClaims.length === 0 ? t('claims') : claimersLabel(activeTaskClaims.map(claim => ({ name: memberName(claim.owner).replace(/^@/, '') })), t)}</dd></div>
-         </dl>
-         <p className={threadCss.taskDetailSource} data-task-block-source="status">{t('taskBoardStatusSource')}</p>
+         <p className={threadCss.taskDetailByline} data-task-detail-accountable>{t('boardAccountable', { name: memberName(task.accountable) })}</p>
+         <div className={threadCss.taskExecutorRow} data-task-detail-executor>
+           <span className={threadCss.taskDetailByline}>{t('boardExecutorRole')}</span>
+           {activeTaskClaims.length === 0
+             ? <span className={threadCss.taskDetailEmpty}>{t('boardNoClaimer')}</span>
+             : activeTaskClaims.map(claim => <button type="button" className={threadCss.taskExecutorChip} key={claim.claimRef}
+                 onClick={() => { insertMention(claim.owner) }}>
+                 <span className={css.mention}>@{mentionHandlesMap.get(claim.owner) ?? memberName(claim.owner)}</span>
+               </button>)}
+         </div>
        </section>
-       <section className={threadCss.taskDetailBlock} aria-label={t('taskBoardRecentBlock')} data-task-activity-block>
-         <h2>{t('taskBoardRecentBlock')}</h2>
-         {recentActivity.map(fact => <p className={threadCss.taskDetailActivity} key={factKey(fact)} data-task-activity-row={factKey(fact)}>{formatActivity(fact.activity, { t, actorName: memberName, claims: taskClaims })}</p>)}
-         {checkpoints?.map(checkpoint => <p className={threadCss.taskDetailActivity} key={checkpoint.checkpointId} data-task-checkpoint={checkpoint.checkpointId}>{t('taskCheckpointRow', { revision: checkpoint.revision, goal: firstSentence(checkpoint.goal) })}</p>)}
-         {recentActivity.length === 0 && checkpoints?.length === 0 && <p className={threadCss.taskDetailEmpty} data-task-activity-empty>{t('taskActivityEmpty')}</p>}
-         <p className={threadCss.taskDetailSource} data-task-block-source="recent">{t('taskBoardRecentSource')}</p>
-       </section>
+       {TASK_WRITE_SLOTS.map(slot => <section className={threadCss.taskDetailBlock} key={slot.field} data-task-write-block aria-label={t(slot.label)}>
+         <h2>{t(slot.label)}</h2>
+         <div className={threadCss.taskWriteSlot} data-task-write-slot={slot.field} data-task-write-state="unwired" aria-disabled="true">
+           <span className={threadCss.taskWriteSlotState}>{t('taskWriteSlotUnwired')}</span>
+         </div>
+       </section>)}
        <section className={threadCss.taskDetailBlock} data-task-candidates aria-label={t('taskCandidates')}>
          <h2>{t('taskCandidates')}</h2>
          {submitted.length > 0 && <div data-task-detail-review-list><ol>{submitted.map(row => <li key={row.messageRef} data-task-candidate-message={row.messageRef}><span>{row.names.join('、')}</span><button type="button" onClick={() => { setReplyTarget(row.messageRef) }}>{t('taskCandidateReview')}</button></li>)}</ol></div>}
          {submitted.length === 0 && <p className={threadCss.taskDetailEmpty} data-task-candidates-empty>{t('taskCandidatesEmpty')}</p>}
-         <p className={threadCss.taskDetailSource} data-task-block-source="candidates">{t('taskBoardCandidatesSource')}</p>
        </section>
-       <section className={threadCss.taskDetailBlock} aria-label={t('taskBoardWriteBlock')} data-task-write-block>
-         <h2>{t('taskBoardWriteBlock')}</h2>
-         {TASK_WRITE_SLOTS.map(slot => <div className={threadCss.taskWriteSlot} key={slot.field} data-task-write-slot={slot.field} data-task-write-state="unwired" aria-disabled="true">
-           <span className={threadCss.taskWriteSlotLabel}>{t(slot.label)}</span>
-           <span className={threadCss.taskWriteSlotState}>{t('taskWriteSlotUnwired')}</span>
-         </div>)}
+       <section className={threadCss.taskDetailBlock} aria-label={t('taskBoardRecentBlock')} data-task-activity-block>
+         <button type="button" className={threadCss.taskDetailSummary} aria-expanded={activityOpen} onClick={() => { setActivityOpen(value => !value) }}>
+           <span>{t('taskBoardRecentBlock')}</span>
+           <span aria-hidden="true">{activityOpen ? '▾' : '▸'}</span>
+         </button>
+         {activityOpen && <div className={threadCss.taskDetailScroll} data-task-activity-scroll>
+           {recentActivity.map(fact => <p className={threadCss.taskDetailActivity} key={factKey(fact)} data-task-activity-row={factKey(fact)}>{formatActivity(fact.activity, { t, actorName: memberName, claims: taskClaims })}</p>)}
+           {checkpoints?.map(checkpoint => <p className={threadCss.taskDetailActivity} key={checkpoint.checkpointId} data-task-checkpoint={checkpoint.checkpointId}>{t('taskCheckpointRow', { revision: checkpoint.revision, goal: firstSentence(checkpoint.goal) })}</p>)}
+           {recentActivity.length === 0 && checkpoints?.length === 0 && <p className={threadCss.taskDetailEmpty} data-task-activity-empty>{t('taskActivityEmpty')}</p>}
+         </div>}
        </section>
      </aside>}
    </main>
