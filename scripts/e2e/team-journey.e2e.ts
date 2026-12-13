@@ -1093,7 +1093,10 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await promote.focus()
   await page.keyboard.press('Enter')
   await page.getByRole('heading', { name: /^Task #\d+$/ }).waitFor()
-  await page.getByText('Human 为此讨论创建了 Task').waitFor()
+  // Two faces now state this one activity: the Thread timeline and the Task whiteboard's
+  // recent-activity block. Each is asserted in its own scope instead of on the whole page.
+  await page.locator('[aria-label="消息时间线"]').getByText('Human 为此讨论创建了 Task').waitFor()
+  await page.getByTestId('task-detail-rail').getByText('Human 为此讨论创建了 Task').waitFor()
   expect(await page.getByRole('button', { name: '转为 Task' }).count()).toBe(0)
   await page.getByRole('button', { name: '返回项目' }).click()
   await page.getByRole('heading', { name: '# delivery' }).waitFor()
@@ -2226,7 +2229,9 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
 
   // A Claim reaches this page only as the activity line that recorded it.
   expect(await page.getByRole('button', { name: /Claims/ }).count()).toBe(0)
-  await page.getByText(/认领了「实现验收功能」/).waitFor()
+  // The whiteboard rail states the same Claim activity, so each face is asserted in its own scope.
+  await page.locator('[aria-label="消息时间线"]').getByText(/认领了「实现验收功能」/).waitFor()
+  await page.getByTestId('task-detail-rail').getByText(/认领了「实现验收功能」/).waitFor()
   await page.screenshot({ path: join(UI05_SHOTS, 'active-thread.png'), fullPage: true })
 
   const threadComposer = page.getByRole('textbox', { name: '消息内容' })
@@ -2407,10 +2412,12 @@ it('drives the complete opt-in Agent Team journey in real Web', async () => {
   await expect.poll(async () =>
     JSON.stringify(scaffold.ctx.agentTeam.view({ workspaceId: workspace.id }).tasks.find(candidate => candidate.taskRef === task.taskRef)))
     .toContain(`"accountable":"${reviewer.member.memberId}"`)
-  // Two statements, two places: the band states where the Task went, and the Host's own activity row
-  // records it in the feed. Counted together so a duplicate of either fails.
+  // Three statements, three places: the band states where the Task went, the Host's own activity row
+  // records it in the feed, and the whiteboard rail lists that row again. Each scope counts one, so a
+  // duplicate inside any single face still fails.
   await expect.poll(() => page.getByText('已转交给 @reviewer', { exact: true }).count()).toBe(1)
-  await expect.poll(() => page.getByText(/把负责人从/).count()).toBe(1)
+  await expect.poll(() => page.locator('[aria-label="消息时间线"]').getByText(/把负责人从/).count()).toBe(1)
+  await expect.poll(() => page.getByTestId('task-detail-rail').getByText(/把负责人从/).count()).toBe(1)
   // The Human is no longer the accountable, so the Task's accept authority moved
   // with it: the transfer is the one path the Human keeps for an owned Task.
   await page.getByRole('button', { name: '关闭任务' }).click()
