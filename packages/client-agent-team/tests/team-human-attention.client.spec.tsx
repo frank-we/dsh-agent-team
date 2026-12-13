@@ -120,7 +120,10 @@ describe('Team Human Attention and Task transfer controls', () => {
     expect(receipt.getAttribute('role')).toBe('status')
     // The receipt is derived from the projection, so when responsibility moves again the line
     // retires instead of claiming the Task is still where the earlier write put it.
-    expect(await b.view.findByText(/把负责人从/)).toBeTruthy()
+    const transferTimeline = within(b.view.container.querySelector('[aria-label="消息时间线"]') as HTMLElement)
+    expect(await transferTimeline.findByText(/把负责人从/)).toBeTruthy()
+    // The Task whiteboard's recent-activity block states the same row; both faces are asserted, neither is scoped away.
+    expect(within(b.view.getByTestId('task-detail-rail')).getByText(/把负责人从/)).toBeTruthy()
     await b.runtime.dispose()
   })
 
@@ -201,7 +204,10 @@ describe('Team Human Attention and Task transfer controls', () => {
     await waitFor(() => expect(b.transferTask).toHaveBeenCalledWith(expect.objectContaining({ taskRef: 'task:1', target: 'member:builder' })))
     // The Host's own transfer row lands in the feed, exactly as an accept or close lands its own.
     // The menu trigger also carries the word, so the activity row is matched by its full sentence.
-    expect(await b.view.findByText(/把负责人从/)).toBeTruthy()
+    const transferTimeline = within(b.view.container.querySelector('[aria-label="消息时间线"]') as HTMLElement)
+    expect(await transferTimeline.findByText(/把负责人从/)).toBeTruthy()
+    // The Task whiteboard's recent-activity block states the same row; both faces are asserted, neither is scoped away.
+    expect(within(b.view.getByTestId('task-detail-rail')).getByText(/把负责人从/)).toBeTruthy()
     await b.runtime.dispose()
   })
 
@@ -252,7 +258,10 @@ describe('Team Human Attention and Task transfer controls', () => {
     expect(options).toEqual(['转交给你自己'])
     fireEvent.click(within(document.body).getByRole('menuitem', { name: '转交给你自己' }))
     await waitFor(() => expect(b.transferTask).toHaveBeenCalledWith(expect.objectContaining({ taskRef: 'task:1', target: 'member:human' })))
-    expect(await b.view.findByText(/把负责人从/)).toBeTruthy()
+    const transferTimeline = within(b.view.container.querySelector('[aria-label="消息时间线"]') as HTMLElement)
+    expect(await transferTimeline.findByText(/把负责人从/)).toBeTruthy()
+    // The Task whiteboard's recent-activity block states the same row; both faces are asserted, neither is scoped away.
+    expect(within(b.view.getByTestId('task-detail-rail')).getByText(/把负责人从/)).toBeTruthy()
     await b.runtime.dispose()
   })
 

@@ -73,7 +73,9 @@ describe('Team conversation surfaces', () => {
     await waitFor(() => expect(b.readThread).toHaveBeenCalledTimes(2))
     expect(b.readThread.mock.calls[0]![0].requestId).not.toBe(b.readThread.mock.calls[1]![0].requestId)
     expect(b.view.queryByRole('button', { name: '继续阅读' })).toBeNull()
-    expect(b.view.getByText('@builder 认领了「Implement API」')).toBeTruthy()
+    expect(within(b.view.container.querySelector('[aria-label="消息时间线"]') as HTMLElement).getByText('@builder 认领了「Implement API」')).toBeTruthy()
+    // The whiteboard rail also states the newest activity, as its own block rather than a duplicate match.
+    expect(within(b.view.getByTestId('task-detail-rail')).getByText('@builder 认领了「Implement API」')).toBeTruthy()
     expect(b.view.queryByText(/member:builder/)).toBeNull()
     expect(b.view.queryByText(/claim ·/)).toBeNull()
     expect(b.view.queryByRole('button', { name: '标记完成' })).toBeNull()
