@@ -402,7 +402,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
           </label>
           <label className={createCss.field}>
             <span>{t('agentDescription')}{t('optionalSuffix')}</span>
-            <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
+            <textarea className={createCss.personaField} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
           </label>
           <p className={css.editHint}>{t('agentPersonaHint')}<ProfileFieldHelp help={t('agentPersonaHelp')} id={`${helpId}-persona-help`} /></p>
           <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />

@@ -28,6 +28,21 @@
   justify-self: start;
 }
 
+/* The persona is prose, not a name: a multi-line seat with the same md radius as the single-line fields beside it. */
+.personaField {
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  box-sizing: border-box;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  line-height: 20px;
+  min-height: 88px;
+  padding: 8px 10px;
+  resize: vertical;
+  width: 100%;
+}
+
 /* Picker lists cap their card and scroll internally so growing model
    catalogs cannot stretch the dialog. */
 .menuCap {
@@ -259,9 +274,9 @@
    `grid-column: 2` would place each one in a column that no longer exists. */
 .toolOption small {
   color: var(--dsw-alias-label-tertiary);
-  font-size: 10px;
+  font-size: 12px;
   grid-column: auto;
-  line-height: 14px;
+  line-height: 16px;
 }
 
 .dialogContent {
