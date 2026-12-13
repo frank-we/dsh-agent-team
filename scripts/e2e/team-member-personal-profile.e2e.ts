@@ -52,7 +52,6 @@ it('edits one Member personal persona and leaves the shared template and the oth
   // Each Member's own copy carries the template's name, so the shared row is the first one; the Host read proves it.
   const templateRow = (authoring: Locator): Locator => authoring.getByRole('listitem')
     .filter({ hasText: TEMPLATE })
-    .filter({ has: page.getByRole('button', { name: '编辑', exact: true }) })
     .first()
 
   const authorTemplate = async (persona: string): Promise<void> => {
@@ -68,7 +67,7 @@ it('edits one Member personal persona and leaves the shared template and the oth
   }
   const reviseTemplate = async (persona: string, version: number): Promise<void> => {
     const authoring = await openProfileSettings()
-    await templateRow(authoring).getByRole('button', { name: '编辑', exact: true }).click()
+    await templateRow(authoring).getByRole('button').first().click()
     await authoring.getByRole('heading', { name: '版本历史', exact: true }).waitFor({ timeout: 20_000 })
     const field = authoring.getByLabel('人设', { exact: true })
     await field.fill(persona)
