@@ -86,16 +86,20 @@ const actual = (fields: AgentTeamProfileActual['fields']): AgentTeamProfileActua
 
 interface RecordedCall { readonly name: string; readonly request?: unknown }
 
-function remote(options: { readonly submit?: 'rejected' | 'closed' } = {}, calls: RecordedCall[] = []): ProfileAuthoringRemote {
+function remote(options: {
+  readonly submit?: 'rejected' | 'closed'
+  readonly reject?: 'preset-unavailable' | 'name-conflict'
+  readonly profiles?: readonly AgentTeamAgentProfile[]
+} = {}, calls: RecordedCall[] = []): ProfileAuthoringRemote {
   return {
-    agentProfiles: async () => ok({ profiles: [profile] }),
+    agentProfiles: async () => ok({ profiles: options.profiles ?? [profile] }),
     agentProfileRevisions: async () => ok({ kind: 'found', profile, revisions: [revision] }),
     memberDesiredProfile: async () => ok(desired),
     memberProfileActual: async () => ok(actual([{ field: 'model', state: 'applied' }, { field: 'tools', state: 'not-enforced' }])),
     members: async () => ok([{ member: { memberId: 'm-a' as never, sessionId: 's-1' as never, workspaceId, handle: '@worker', description: '', presetId: 'team-member', state: 'enabled' }, availability: 'active', presence: 'available', capabilityState: 'applied', workspaceIds: [workspaceId], sessions: [] }] as never),
     submitAgentProfile: async (request) => { calls.push({ name: 'submitAgentProfile', request }); return options.submit === 'closed'
       ? ({ ok: false, error: { message: 'carrier closed' } } as never)
-      : ok({ kind: 'rejected', reason: 'preset-unavailable' }) },
+      : ok({ kind: 'rejected', reason: options.reject ?? 'preset-unavailable' }) },
     submitMemberProfile: async () => ok({ kind: 'rejected', reason: 'member-unavailable' }),
     setMemberDesiredProfile: async (request) => { calls.push({ name: 'setMemberDesiredProfile', request }); return ok({ kind: 'unchanged', desired: { memberId: 'm-a' as never, revisionId: 'rev-4' as never, version: 4, updatedAt: '2026-11-29T01:00:00.000Z' } }) },
     updateMember: async request => { calls.push({ name: 'updateMember', request }); return ok({ receipt: {} as never, status: {} as never }) },
@@ -374,5 +378,85 @@ describe('the left list is a selector, not a label', () => {
     await waitFor(() => { expect(nameField()?.value).toBe('另一个') })
     expect(rows()[1]!.getAttribute('aria-selected')).toBe('true')
     expect(rows()[0]!.getAttribute('aria-selected')).toBe('false')
+  })
+})
+
+describe('a name another shared Profile already carries', () => {
+  const sibling: AgentTeamAgentProfile = { ...profile, profileId: 'profile-2' as never, headRevisionId: 'rev-9' as never, headVersion: 1, name: '第二位' }
+  const duplicate: AgentTeamAgentProfile = { ...profile, profileId: 'profile-3' as never, headRevisionId: 'rev-8' as never, headVersion: 1, name: '审阅者' }
+  const takenBy = (name: string): string => t('profileAuthoringNameTaken', { name })
+
+  it('shows the sentence under the field once the field is left, and greys a new Profile save', async () => {
+    const service = new ProfileAuthoringService(remote({ profiles: [profile, sibling] }), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
+    const name = view.getByLabelText(zh.profileAuthoringName)
+    fireEvent.change(name, { target: { value: '第二位' } })
+    // Nothing is said while the Human is still typing the name.
+    expect(view.container.querySelector('[data-profile-name-taken]')).toBeNull()
+    fireEvent.blur(name, { target: { value: '第二位' } })
+    await waitFor(() => { expect(view.getByText(takenBy('第二位'))).toBeTruthy() })
+    expect(view.queryByText(zh.profileAuthoringSaveBlockedByTakenName)).toBeTruthy()
+    expect(view.getByRole('button', { name: zh.profileAuthoringSave }).hasAttribute('disabled')).toBe(true)
+  })
+
+  it('greys a rename onto a taken name, and lets the same edit save under its own name again', async () => {
+    const service = new ProfileAuthoringService(remote({ profiles: [profile, sibling] }), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringEdit })[0]!)
+    await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringName)).toBeTruthy() })
+    const name = view.getByLabelText(zh.profileAuthoringName)
+    fireEvent.change(name, { target: { value: '第二位' } })
+    fireEvent.blur(name, { target: { value: '第二位' } })
+    await waitFor(() => { expect(view.getByText(takenBy('第二位'))).toBeTruthy() })
+    expect(view.getByRole('button', { name: zh.profileAuthoringSave }).hasAttribute('disabled')).toBe(true)
+
+    // Back to the name its own head revision carries: not a rename, so the save is offered again.
+    fireEvent.change(name, { target: { value: '审阅者' } })
+    fireEvent.blur(name, { target: { value: '审阅者' } })
+    await waitFor(() => { expect(view.getByRole('button', { name: zh.profileAuthoringSave }).hasAttribute('disabled')).toBe(false) })
+    expect(view.container.querySelector('[data-profile-name-taken]')).toBeNull()
+  })
+
+  it('keeps two Profiles that already share a name editable under that name', async () => {
+    const service = new ProfileAuthoringService(remote({ profiles: [profile, duplicate] }), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getAllByText('审阅者').length).toBe(2) })
+    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringEdit })[0]!)
+    await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringName)).toBeTruthy() })
+    const name = view.getByLabelText(zh.profileAuthoringName)
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringPersona), { target: { value: 'still editable' } })
+    fireEvent.blur(name, { target: { value: '审阅者' } })
+    expect(view.container.querySelector('[data-profile-name-taken]')).toBeNull()
+    expect(view.getByRole('button', { name: zh.profileAuthoringSave }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('does not count a Member-local copy as occupying the shared name', async () => {
+    const personal: AgentTeamAgentProfile = { ...profile, profileId: 'profile:member:m-a' as never, name: '本地副本' }
+    const service = new ProfileAuthoringService(remote({ profiles: [profile, personal] }), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
+    const name = view.getByLabelText(zh.profileAuthoringName)
+    fireEvent.change(name, { target: { value: '本地副本' } })
+    fireEvent.blur(name, { target: { value: '本地副本' } })
+    expect(view.container.querySelector('[data-profile-name-taken]')).toBeNull()
+    expect(view.getByRole('button', { name: zh.profileAuthoringSave }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('carries the Host refusal into the same sentence, never as a save', async () => {
+    const service = new ProfileAuthoringService(remote({ reject: 'name-conflict' }), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringName), { target: { value: '占用的名字' } })
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringPersona), { target: { value: '人设' } })
+    fireEvent.change(view.getByLabelText(zh.profileAuthoringPreset), { target: { value: 'team-member' } })
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringSave }))
+    await waitFor(() => { expect(view.getByText(takenBy('占用的名字'))).toBeTruthy() })
+    expect(view.getByText(zh.profileAuthoringSaveBlockedByTakenName)).toBeTruthy()
+    expect(view.getByText(zh.profileRejected)).toBeTruthy()
+    expect(view.queryByText(zh.profileSavedNotApplied)).toBeNull()
   })
 })

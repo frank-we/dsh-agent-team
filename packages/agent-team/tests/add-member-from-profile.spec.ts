@@ -78,9 +78,10 @@ async function boot() {
     harness.ctx.typertGateway.invoke({ peer, namespace: 'agentTeam', method, args: { request } }) as Promise<T>
   const team = harness.ctx.agentTeam
   const ledger = team['ledger'] as AgentTeamLedger
+  let templates = 0
   const template = async (config: ReturnType<typeof templateConfig>) =>
     invoke<AgentTeamSubmitAgentProfileResult>('submitAgentProfile', {
-      requestId: requestId(`template-${Math.random()}`), expectedVersion: 0, name: 'Template', config,
+      requestId: requestId(`template-${Math.random()}`), expectedVersion: 0, name: `Template ${templates += 1}`, config,
     })
   const add = (request: AgentTeamAddMemberFromProfileRequest) =>
     invoke<AgentTeamAddMemberFromProfileResult>('addMemberFromProfile', request)
@@ -238,7 +239,7 @@ it('C2: a later source revision and an edit of A move neither B’s config nor e
 
   const revised = await w.invoke<AgentTeamSubmitAgentProfileResult>('submitAgentProfile', {
     requestId: requestId('template-revised'), profileId: authored.profile.profileId, expectedVersion: 1,
-    name: 'Template', config: templateConfig(['team_task', 'working_directory'], undefined),
+    name: 'Template explicit', config: templateConfig(['team_task', 'working_directory'], undefined),
   })
   expect(revised.kind, 'the source Profile gained a revision').toBe('accepted')
 

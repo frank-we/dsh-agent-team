@@ -58,6 +58,16 @@ export function isSharedProfile(profileId: string): boolean {
 const INHERIT: AgentTeamAgentProfileModel = { kind: 'inherit-host-default' }
 const UNSET = { kind: 'unset' } as const
 
+/** The same-name rule the Host enforces: trimmed and lower-cased, full/half-width kept apart, shared Profiles only. */
+const profileNameKey = (name: string): string => name.trim().toLowerCase()
+
+export function nameConflictOf(base: ProfileDraftBase, draft: ProfileDraft, profiles: readonly AgentTeamAgentProfile[]): AgentTeamAgentProfile | undefined {
+  const key = profileNameKey(draft.name)
+  if (base.kind === 'revision' && profileNameKey(base.revision.name) === key) return undefined
+  return profiles.find(profile => profile.profileId !== (base.kind === 'revision' ? base.profile.profileId : undefined)
+    && isSharedProfile(profile.profileId) && profileNameKey(profile.name) === key)
+}
+
 /** The draft an edit starts from. It reads the revision the Host froze; a new profile starts on stated defaults. */
 export function draftOf(base: ProfileDraftBase): ProfileDraft {
   if (base.kind === 'new') return { name: '', persona: '', preset: '', model: INHERIT }
@@ -208,6 +218,8 @@ export type ProfileAuthoringKey =
   | 'profileAuthoringSaving'
   | 'profileAuthoringCancel'
   | 'profileAuthoringName'
+  | 'profileAuthoringNameTaken'
+  | 'profileAuthoringSaveBlockedByTakenName'
   | 'profileAuthoringPersona'
   | 'profileAuthoringPreset'
   | 'profileAuthoringModelInherit'
@@ -242,6 +254,7 @@ const REJECTION_KEYS: Record<AgentTeamAgentProfileRejection | AgentTeamMemberPro
   'profile-unavailable': 'profileRecoveryProfileUnavailable',
   'preset-unavailable': 'profileRecoveryPresetUnavailable',
   'reserved-profile': 'profileRecoveryReserved',
+  'name-conflict': 'profileAuthoringSaveBlockedByTakenName',
   'member-unavailable': 'profileRecoveryMemberUnavailable',
   'revision-unavailable': 'profileRecoveryRevisionUnavailable',
 }
