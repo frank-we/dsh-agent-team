@@ -94,19 +94,18 @@ describe('edit-Agent dialog: two columns and one private-memory tree', () => {
 })
 
 describe('the Member detail face is reachable and its memory shows metadata only', () => {
-  it('opens from the row detail entry, keeps the row opening the Session, and lists no tree in the list', async () => {
+  it('opens from the row menu, keeps the row opening the Session, and lists no tree in the list', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     await b.view.findByText('builder')
     expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(0)
 
+    // The row carries no second entry: the edit command is the detail face's only door.
     const row = b.view.container.querySelector('[data-agent-row]') as HTMLElement
     expect(row).not.toBeNull()
-    const entry = Array.from(row.querySelectorAll('button')).find(button => button.textContent === '详情')
-    expect(entry, 'the row carries a 详情 entry').toBeTruthy()
-    // It stands beside the Session action, never inside it: a nested control would open the Session first.
-    expect(entry!.closest('button')).toBe(entry)
+    expect(Array.from(row.querySelectorAll('button')).some(button => button.textContent === '详情')).toBe(false)
 
-    fireEvent.click(entry!)
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
     const dialog = await b.view.findByRole('dialog', { name: '成员详情' })
     expect(dialog).toBeTruthy()
     expect(b.openSession).not.toHaveBeenCalled()
@@ -116,7 +115,8 @@ describe('the Member detail face is reachable and its memory shows metadata only
   it('shows name, path, kind, size, mtime and a link target, never file contents', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     await b.view.findByText('builder')
-    fireEvent.click((await within(document.body).findAllByRole('button', { name: '详情' }))[0]!)
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
     const dialog = await b.view.findByRole('dialog', { name: '成员详情' })
     const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
     fireEvent.click(within(memory).getByRole('button', { name: /私有记忆/ }))
@@ -138,12 +138,13 @@ describe('the Member detail face is reachable and its memory shows metadata only
 })
 
 describe('the row keeps both actions apart', () => {
-  it('opens the Session from the member button and the detail face from 详情', async () => {
+  it('opens the Session from the member button and the detail face from the row menu', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     await b.view.findByText('builder')
     const row = b.view.container.querySelector('[data-agent-row]') as HTMLElement
-    const detail = Array.from(row.querySelectorAll('button')).find(button => button.textContent === '详情')!
-    fireEvent.click(detail)
+    expect(Array.from(row.querySelectorAll('button')).some(button => button.textContent === '详情')).toBe(false)
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
     expect(await b.view.findByRole('dialog', { name: '成员详情' })).toBeTruthy()
     expect(b.openSession).not.toHaveBeenCalled()
     fireEvent.click(within(b.view.getByRole('dialog', { name: '成员详情' })).getByRole('button', { name: '关闭' }))

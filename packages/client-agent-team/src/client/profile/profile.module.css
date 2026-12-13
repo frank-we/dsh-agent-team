@@ -177,7 +177,10 @@
   margin-left: 4px;
 }
 
+/* The page fills the settings panel so its two columns own their own overflow; each column then scrolls alone. */
 .page {
+  flex: 1;
+  min-height: 0;
   min-width: 0;
 }
 
@@ -224,18 +227,23 @@
 }
 
 .profileColumns {
-  align-items: start;
+  align-items: stretch;
   display: grid;
+  flex: 1;
   gap: 24px;
   grid-template-columns: 200px minmax(0, 1fr);
+  min-height: 0;
 }
 
+/* The two columns are separate scroll surfaces: scrolling one must not move the other, so each owns its overflow. */
 .profileList,
 .profileForm {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
   min-width: 0;
+  overflow-y: auto;
 }
 
 /* The block separator is 主设置's own (team-settings.module.css .row): one hairline between blocks, none above the first. */

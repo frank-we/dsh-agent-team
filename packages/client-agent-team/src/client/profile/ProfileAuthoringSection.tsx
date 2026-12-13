@@ -1,24 +1,20 @@
 import { useEffect, useId, useSyncExternalStore, useState } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   AgentTeamAgentProfile,
   AgentTeamProfileRevision,
-  AgentTeamMemberId,
-  AgentTeamProfileRevisionId,
 } from '@contexera/dsh-agent-team/types'
-import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import { ProfileFieldHelp, ProfileModelFields } from './ProfileModelFields.tsx'
 import type { TeamNavigationSource } from '../slots.ts'
-import { recoveryOf, desiredRecoveryOf, draftOf, nameConflictOf, type ProfileDraft, type ProfileDraftBase } from './profile-authoring.ts'
-import { submissionOf, versionOfRevision } from './profile-actual-view.ts'
-import type { MemberAddress, ProfileAuthoringService, ProfileAuthoringSnapshot } from './profile-authoring-service.ts'
+import { recoveryOf, draftOf, nameConflictOf, type ProfileDraft, type ProfileDraftBase } from './profile-authoring.ts'
+import { submissionOf } from './profile-actual-view.ts'
+import type { ProfileAuthoringService, ProfileAuthoringSnapshot } from './profile-authoring-service.ts'
 import css from './profile.module.css'
 
 /**
  * The Profile authoring surface: the list paints the left column, the selected Profile's form the right one, and a
- * failed save leaves the list, the revision history and the desired selection exactly as the last read reported them.
+ * failed save leaves the list and the revision history exactly as the last read reported them.
  */
 export interface ProfileAuthoringInjected {
   readonly service: ProfileAuthoringService
@@ -42,19 +38,14 @@ const latestRevision = (revisions: readonly AgentTeamProfileRevision[]): AgentTe
     undefined,
   )
 
-/** The address a Member read answers for; a Member picker without a Workspace has no applied state to read. */
-function addressOf(memberId: AgentTeamMemberId, workspaceId: WorkspaceId | undefined): MemberAddress | undefined {
-  return workspaceId === undefined ? undefined : { memberId, workspaceId }
-}
+/** Newest first: the list is a history, and the version the Host just made current belongs at the top. */
+const newestFirst = (revisions: readonly AgentTeamProfileRevision[]): readonly AgentTeamProfileRevision[] =>
+  [...revisions].sort((left, right) => right.version - left.version)
 
-export function ProfileAuthoringSection({ service, navigation, loadModels, workspaceNameOf, t }: ProfileAuthoringProps) {
+export function ProfileAuthoringSection({ service, loadModels, t }: ProfileAuthoringProps) {
   const snapshot = useSnapshot(service)
-  // The selector returns the id itself: a snapshot object rebuilt per call would make every render a new value.
-  const readWorkspace = (): WorkspaceId | undefined => navigation.getSnapshot().workspaceId
-  const workspaceId = useSyncExternalStore(navigation.subscribe, readWorkspace, readWorkspace)
   const [base, setBase] = useState<ProfileDraftBase>()
   const [draft, setDraft] = useState<ProfileDraft>()
-  const [memberId, setMemberId] = useState<AgentTeamMemberId>()
   const [selectedProfileId, setSelectedProfileId] = useState<string>()
   const [nameSettled, setNameSettled] = useState<string>()
   const baseId = useId()
@@ -63,15 +54,6 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   const presetId = `${baseId}-preset`
 
   useEffect(() => { void service.loadProfiles() }, [service])
-  useEffect(() => {
-    if (workspaceId === undefined) return
-    void service.loadMembers(workspaceId)
-  }, [service, workspaceId])
-  useEffect(() => {
-    const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
-    if (address === undefined) return
-    void service.loadMember(address)
-  }, [service, memberId, workspaceId])
 
   const startNew = (): void => {
     setSelectedProfileId(undefined)
@@ -96,12 +78,7 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   const submission = snapshot.submission
   const outcome = submission.kind === 'settled' ? submission.outcome : undefined
   const recovery = outcome === undefined ? undefined : recoveryOf(outcome)
-  const selection = submission.kind === 'selected' ? submission.outcome : undefined
-  const selectionRecovery = selection === undefined ? undefined : desiredRecoveryOf(selection)
   const saved = outcome === undefined ? undefined : submissionOf(outcome)
-  const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
-  const workspaceName = workspaceId === undefined ? undefined : workspaceNameOf(String(workspaceId))
-  const noFence = snapshot.member.kind === 'ready' && snapshot.member.desired.version === undefined
   const editingTitle = base === undefined ? undefined : base.kind === 'new' ? t('profileAuthoringNew') : base.profile.name
   const nameTaken = base === undefined || draft === undefined ? undefined
     : nameConflictOf(base, draft, snapshot.profiles.kind === 'ready' ? snapshot.profiles.profiles : [])
@@ -110,10 +87,8 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   const selectedId = base?.kind === 'revision' ? base.profile.profileId : undefined
 
   return <section className={`${css.section} ${css.page}`} aria-label={t('profileAuthoringTitle')}>
-    <h2 className={css.heading}>{t('profileAuthoringTitle')}</h2>
     <div className={css.profileColumns}>
       <div className={css.profileList} data-profile-list>
-        <h3 className={css.groupHeading}>{t('profileAuthoringProfiles')}</h3>
         {snapshot.profiles.kind === 'loading' && <p className={css.notice}>{t('profileAuthoringLoading')}</p>}
         {snapshot.profiles.kind === 'failed' && <p className={css.failure}>{t('profileAuthoringReadFailed')}: {snapshot.profiles.detail}</p>}
         {snapshot.profiles.kind === 'ready' && (snapshot.profiles.profiles.length === 0
@@ -130,7 +105,6 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
                 <span className={css.rowName}>{profile.name}</span>
                 <span className={css.rowMeta}>{`v${profile.headVersion}`}</span>
               </button>
-              <Button variant="outline" size="sm" onClick={() => { void startEdit(profile) }}>{t('profileAuthoringEdit')}</Button>
             </li>)}
           </ul>)}
         <div className={css.actions}>
@@ -197,7 +171,6 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
               {submission.kind === 'submitting' ? t('profileAuthoringSaving') : t('profileAuthoringSave')}
             </Button>
             {nameTaken !== undefined && <span className={css.notice} data-profile-save-blocked>{t('profileAuthoringSaveBlockedByTakenName')}</span>}
-            <Button variant="outline" onClick={() => { setBase(undefined); setDraft(undefined) }}>{t('profileAuthoringCancel')}</Button>
           </div>
           {saved !== undefined && <p className={css.notice}>{t(saved.kind === 'rejected' ? 'profileRejected' : saved.kind === 'conflict' ? 'profileConflict' : saved.kind === 'unchanged' ? 'profileUnchanged' : 'profileSavedNotApplied')}</p>}
           {recovery !== undefined && <p className={css.failure}>{t(recovery)}</p>}
@@ -208,66 +181,12 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
           {snapshot.revisions.revisions.length === 0
             ? <p className={css.notice}>{t('profileAuthoringEmptyRevisions')}</p>
             : <ul className={css.list}>
-              {snapshot.revisions.revisions.map(revision => <li key={revision.revisionId} className={css.row}>
+              {newestFirst(snapshot.revisions.revisions).map(revision => <li key={revision.revisionId} className={css.row}>
                 <span>{`v${revision.version}`}</span>
                 <span className={css.rowMeta}>{revision.name}</span>
-                <Button
-                  variant="outline"
-                  disabled={address === undefined || submission.kind === 'submitting' || noFence}
-                  onClick={() => {
-                    if (address === undefined) return
-                    void service.selectDesired(address, revision.revisionId as AgentTeamProfileRevisionId)
-                  }}
-                >{t('profileAuthoringSelect')}</Button>
               </li>)}
             </ul>}
-          {noFence && <p className={css.notice}>{t('profileSelectNoFence')}</p>}
-          {selection !== undefined && (selection.kind === 'accepted' || selection.kind === 'unchanged') && <p className={css.notice} data-selected-version={selection.desired.version}>
-            {t('profileAuthoringSelected')}
-            {' '}
-            {selection.desired.version === undefined
-              ? null
-              : t('profileSelectedAtVersion', { version: selection.desired.version })}
-          </p>}
-          {selectionRecovery !== undefined && <p className={css.failure}>{t(selectionRecovery)}</p>}
         </div>}
-
-        <div className={css.block}>
-          <h3 className={css.groupHeading}>{t('profileAuthoringMembers')}</h3>
-          <p className={css.notice}>{t('profileAuthoringMembersPurpose')}</p>
-          {workspaceId === undefined
-            ? <p className={css.notice}>{t('profileAuthoringWorkspaceUnselected')}</p>
-            : workspaceName === undefined ? null : <p className={css.notice} data-profile-workspace-name={workspaceId}>
-              {t('profileAuthoringWorkspace', { name: workspaceName })}
-            </p>}
-          {snapshot.members.kind === 'ready' && (snapshot.members.members.length === 0
-            ? <p className={css.notice}>{t('profileAuthoringEmptyMembers')}</p>
-            : <ul className={css.list}>
-              {snapshot.members.members.map(member => <li key={member.member.memberId} className={css.row}>
-                <Button
-                  variant="outline"
-                  aria-pressed={memberId === member.member.memberId}
-                  onClick={() => { setMemberId(member.member.memberId) }}
-                >{member.member.handle}</Button>
-              </li>)}
-            </ul>)}
-          {snapshot.member.kind === 'ready' && <div className={css.detail}>
-            <p className={css.notice}>
-              {`${t('profileAuthoringDesired')}: ${snapshot.member.desired.version === undefined
-                ? t('profileDesiredNoNumber')
-                : t('profileOverviewVersion', { version: snapshot.member.desired.version })}`}
-            </p>
-            {snapshot.member.desired.version === undefined && <p className={css.notice}>{t('profileAuthoringNoVersion')}</p>}
-            <ProfileSurfacePanel
-              workspaceId={String(snapshot.member.address.workspaceId)}
-              desired={snapshot.member.desired}
-              actual={snapshot.member.actual}
-              {...(snapshot.revisions.kind === 'ready' ? { versionOf: versionOfRevision(snapshot.revisions.revisions) } : {})}
-              t={t}
-            />
-          </div>}
-          {snapshot.member.kind === 'failed' && <p className={css.failure}>{t('profileAuthoringReadFailed')}: {snapshot.member.detail}</p>}
-        </div>
       </div>
     </div>
   </section>

@@ -16,3 +16,16 @@
   gap: 12px;
   min-width: 0;
 }
+
+/* The Profile tab owns the options column's height so its two panes can scroll on their own; every other tab keeps
+   the content-sized page. The section fills the panel, and each pane then owns its own overflow. */
+.page[data-team-settings-tab='profile'] {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+}
+
+.page[data-team-settings-tab='profile'] .panel {
+  flex: 1;
+  min-height: 0;
+}
