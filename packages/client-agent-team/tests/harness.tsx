@@ -9,6 +9,7 @@ import type {
   AgentTeamMemberToolOptionsContract,
   AgentTeamMemberToolOptionsRequest,
   AgentTeamMemberToolSelectionSubmission,
+  AgentTeamResearchCheckpoint,
   AgentTeamSavedToolSelection,
   AgentTeamSubmitMemberToolSelectionResult,
   AgentTeamToolApplication,
@@ -150,7 +151,7 @@ interface SeededMessage {
   readonly attachments?: readonly string[]
 }
 
-export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: string; workspaceId?: string; initialProjects?: boolean; remainingUnreadCounts?: readonly number[]; seededMessages?: readonly SeededMessage[]; seedTaskRef?: string; seedThreadRef?: string; seedTaskless?: boolean; seedsAsMainMessages?: boolean; seedTaskStatus?: AgentTeamTask['status']; seedFollowers?: readonly string[]; taskArtifacts?: readonly { readonly artifactId: string; readonly attemptId: string; readonly candidateRevision: number; readonly kind: 'code' | 'report' | 'data' | 'diff'; readonly ref: string }[]; humanProfile?: HumanProfileSeed; humanProfileFailure?: string; mainStreamEntries?: readonly MainStreamSeedEntry[]; mainStreamUnread?: number; environment?: EnvironmentSeed; environmentFailure?: string }) {
+export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: string; workspaceId?: string; initialProjects?: boolean; remainingUnreadCounts?: readonly number[]; seededMessages?: readonly SeededMessage[]; seedTaskRef?: string; seedThreadRef?: string; seedTaskless?: boolean; seedsAsMainMessages?: boolean; seedTaskStatus?: AgentTeamTask['status']; seedFollowers?: readonly string[]; taskArtifacts?: readonly { readonly artifactId: string; readonly attemptId: string; readonly candidateRevision: number; readonly kind: 'code' | 'report' | 'data' | 'diff'; readonly ref: string }[]; taskCheckpoints?: readonly AgentTeamResearchCheckpoint[]; humanProfile?: HumanProfileSeed; humanProfileFailure?: string; mainStreamEntries?: readonly MainStreamSeedEntry[]; mainStreamUnread?: number; environment?: EnvironmentSeed; environmentFailure?: string }) {
   if (options?.mode !== undefined) {
     localStorage.setItem('dsh.agent-team.navigation', JSON.stringify({ mode: options.mode, ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }) }))
   }
@@ -1114,7 +1115,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   }
   const readTaskArtifacts = vi.fn(async ({ taskRef }: { workspaceId: string; taskRef: string }) => ({
     ok: true as const,
-    value: { context: { taskRef, checkpoints: [], attempts: [], artifacts: options?.taskArtifacts ?? [], rejections: [], manifests: [] } },
+    value: { context: { taskRef, checkpoints: options?.taskCheckpoints ?? [], attempts: [], artifacts: options?.taskArtifacts ?? [], rejections: [], manifests: [] } },
   }))
   const loadTaskBoard = vi.fn(async ({ workspaceId, projectRef, finishedLimit }: { workspaceId: string; projectRef?: string; finishedLimit?: number }) => {
     // One card per Task, like the Host projection: a feed window may hold

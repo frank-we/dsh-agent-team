@@ -2,17 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
+import type { AgentTeamResearchCheckpoint } from '@contexera/dsh-agent-team/types'
 import { runtimeWithTeam } from './harness.tsx'
 
 usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
 beforeEach(() => { localStorage.clear() })
 
-async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progress' | 'in_review'; readonly attachments?: readonly (readonly string[])[] }) {
-  const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, ...(options?.seedTaskStatus === undefined ? {} : { seedTaskStatus: options.seedTaskStatus }), seededMessages: [
+async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progress' | 'in_review'; readonly attachments?: readonly (readonly string[])[]; readonly checkpoints?: readonly AgentTeamResearchCheckpoint[]; readonly claimedFirst?: boolean }) {
+  const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, ...(options?.seedTaskStatus === undefined ? {} : { seedTaskStatus: options.seedTaskStatus }), ...(options?.checkpoints === undefined ? {} : { taskCheckpoints: options.checkpoints }), seededMessages: [
     { body: '任务详情右栏', occurredAt: '2026-10-14T09:00:00.000Z' },
     ...(options?.attachments ?? []).map((ids, index) => ({ body: `提交 ${index + 1}`, occurredAt: `2026-10-14T09:0${index + 1}:00.000Z`, sender: 'agent' as const, attachments: ids })),
   ] })
+  // A Claim recorded before the page opens arrives on its first read, the way a reader joining later sees it.
+  if (options?.claimedFirst === true) b.publishAgentReply()
   fireEvent.click(await b.view.findByRole('button', { name: '# engineering' }))
   fireEvent.click(await b.view.findByRole('button', { name: /任务详情右栏/ }))
   await b.view.findByRole('heading', { name: 'Task #1' })
@@ -74,6 +77,65 @@ describe('Task detail status rail', () => {
     expect(b.view.getByTestId('task-detail-rail')).toBeTruthy()
     expect(b.view.container.querySelector('[aria-label="消息时间线"]')).toBeTruthy()
     expect(b.view.container.querySelector('[data-team-composer]')).toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('labels each whiteboard block with its own data source and UI state', async () => {
+    const b = await openTask()
+    const rail = b.view.getByTestId('task-detail-rail')
+    expect(rail.querySelector('[data-task-board-sources]')?.textContent).toContain('既有来源')
+    // One generic sentence for the whole page would leave every block reading as the same claim.
+    expect(rail.querySelector('[data-task-block-source="status"]')?.textContent).toBe('数据来源：Task／Claim／Activity 投影；本次 UI 状态：照现有')
+    expect(rail.querySelector('[data-task-block-source="recent"]')?.textContent).toBe('数据来源：Task Context 检查点 ＋ Thread 时间线；本次 UI 状态：新增')
+    expect(rail.querySelector('[data-task-block-source="candidates"]')?.textContent).toBe('数据来源：本 Task 的 Thread 里带附件的消息；本次 UI 状态：改现有')
+    await b.runtime.dispose()
+  })
+
+  it('lists the Host checkpoint and the timeline claim activity it was handed', async () => {
+    const b = await openTask({
+      seedTaskStatus: 'in_progress',
+      checkpoints: [{ checkpointId: 'checkpoint:1', revision: 2, goal: '把右栏做成白板。再补一句。', acceptanceContract: '三块可读', facts: [] }],
+      claimedFirst: true,
+    })
+    const rail = b.view.getByTestId('task-detail-rail')
+    await waitFor(() => expect(rail.querySelector('[data-task-activity-row]')).not.toBeNull())
+    // The row shows the sentence, not the checkpoint's whole contract.
+    expect(rail.querySelector('[data-task-checkpoint="checkpoint:1"]')?.textContent).toBe('检查点 #2：把右栏做成白板。')
+    expect(rail.querySelector('[data-task-activity-row]')?.textContent).toContain('@builder 认领了「Implement API」')
+    expect(rail.querySelector('[data-task-activity-empty]')).toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('says there is no activity or checkpoint yet instead of drawing an empty table', async () => {
+    const b = await openTask()
+    const rail = b.view.getByTestId('task-detail-rail')
+    await waitFor(() => expect(rail.querySelector('[data-task-activity-empty]')).not.toBeNull())
+    expect(rail.querySelector('[data-task-activity-empty]')?.textContent).toContain('还没有活动或检查点')
+    expect(rail.querySelector('[data-task-activity-row]')).toBeNull()
+    expect(rail.querySelector('[data-task-checkpoint]')).toBeNull()
+    expect(rail.querySelector('[data-task-activity-block] table')).toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('writes the three write slots as unwired words instead of fake values or fake buttons', async () => {
+    const b = await openTask({ seedTaskStatus: 'in_progress' })
+    const rail = b.view.getByTestId('task-detail-rail')
+    const slots = [...rail.querySelectorAll('[data-task-write-slot]')]
+    expect(slots.map(slot => slot.getAttribute('data-task-write-slot'))).toEqual(['goal', 'gate', 'attempts'])
+    for (const slot of slots) {
+      // The words are text on screen: a disabled attribute alone would tell a reader nothing.
+      expect(slot.textContent).toContain('未接通 · 要新写口')
+      expect(slot.getAttribute('title')).toBeNull()
+      expect(slot.getAttribute('data-task-write-state')).toBe('unwired')
+      expect(slot.getAttribute('aria-disabled')).toBe('true')
+      expect(slot.querySelector('button, a, input, textarea, [role="button"]')).toBeNull()
+      expect(slot.hasAttribute('tabindex')).toBe(false)
+    }
+    expect(rail.querySelector('[data-task-write-block] button, [data-task-write-block] [role="button"]')).toBeNull()
+    fireEvent.click(slots[0]!)
+    // Nothing is wired: a click must not quote a message, open a form, or replace the composer.
+    expect(b.view.container.querySelector('[class*="replyBanner"]')).toBeNull()
+    expect(b.view.container.querySelector('[data-team-composer]')).toBeTruthy()
     await b.runtime.dispose()
   })
 })

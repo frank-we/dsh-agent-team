@@ -6,6 +6,7 @@ import type {
   AgentTeamMemberId,
   AgentTeamMessageRef,
   AgentTeamTaskRef,
+  AgentTeamResearchCheckpoint,
   AgentTeamThreadFact,
   AgentTeamThreadReadFact,
   AgentTeamThreadRef,
@@ -68,6 +69,12 @@ interface TeamThreadPageProps {
   readonly t: TeamConversationProps['t']
 }
 
+const TASK_WRITE_SLOTS = [
+  { field: 'goal', label: 'taskBoardGoal' },
+  { field: 'gate', label: 'taskBoardGate' },
+  { field: 'attempts', label: 'taskBoardAttempts' },
+] as const
+
 function readMeta(facts: readonly AgentTeamThreadReadFact[]): ReadonlyMap<ThreadFactKey, AgentTeamThreadReadFact> {
   return new Map(facts.map(fact => [factKey(fact.fact), fact]))
 }
@@ -75,7 +82,7 @@ function readMeta(facts: readonly AgentTeamThreadReadFact[]): ReadonlyMap<Thread
 export function TeamThreadPage(props: TeamThreadPageProps) {
   const {
     workspaceId, humanName, humanAvatarUrl, projectRef, taskRef, threadRef, taskNumber, backToWorkspace, selectProject, selectThread, selectDiscussion, resolveTaskRefs, resolveThreadRefs, openMemberSession, putAttachment,
-    loadProjects, readThread, loadThreadHistory, threadObservations,
+    loadProjects, readThread, readTaskArtifacts, loadThreadHistory, threadObservations,
     subscribeChanges, loadMembers, drafts, getAttachment, reply, changeAttention, transferTask, changeTask, promoteThread, resolveMessageRefs, t,
   } = props
   const threadRequest = { threadRef, ...(taskRef === undefined ? {} : { taskRef }) }
@@ -85,8 +92,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   // confirm dialog lists exactly what will be completed with the Task.
   const [confirmingAccept, setConfirmingAccept] = useState(false)
   const [openCard, setOpenCard] = useState<AgentTeamMessageRef>()
-  // Label source for the promote/accept buttons only: a reply send also raises
-  // the shared `pending` gate, and must not retitle those buttons.
+  // A reply send also raises `pending`; that must not retitle the promote/accept buttons.
   const [mutating, setMutating] = useState<'promote' | 'accept' | undefined>()
   const [transferMenuOpen, setTransferMenuOpen] = useState(false)
   const mountedRef = useRef(false)
@@ -176,6 +182,23 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
       rows.push({ messageRef: fact.message.messageRef, names: attachments.map(attachment => attachment.name) })
     }
     return rows.reverse()
+  }, [currentFacts, olderFacts])
+
+  // Checkpoints come from a Host read, not Thread facts, so this block joins both sources.
+  const [checkpoints, setCheckpoints] = useState<readonly AgentTeamResearchCheckpoint[]>()
+  useEffect(() => {
+    if (taskRef === undefined) return
+    let live = true
+    void readTaskArtifacts({ workspaceId, taskRef }).then(result => {
+      if (live && result.ok) setCheckpoints(result.value.context.checkpoints)
+    }, () => {})
+    return () => { live = false }
+  }, [readTaskArtifacts, taskRef, workspaceId])
+
+  const recentActivity = useMemo(() => {
+    const rows: Extract<AgentTeamThreadFact, { kind: 'activity' }>[] = []
+    for (const fact of [...olderFacts, ...currentFacts]) if (fact.kind === 'activity') rows.push(fact)
+    return rows.slice(-3).reverse()
   }, [currentFacts, olderFacts])
 
   useEffect(() => {
@@ -302,7 +325,6 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   }, [rosterKey, humanName, workspaceId])
 
   const messageRefVersion = useResolvedMessageRefVersion()
-  // One stable object per row: TeamMessage is memoized and an object literal per render would undo it.
   const replyContexts = useMemo(() => {
     const contexts = new Map<AgentTeamMessageRef, { readonly senderName: string; readonly excerpt: string; readonly messageRef: AgentTeamMessageRef }>()
     const nameOf = (memberId: AgentTeamMemberId): string => {
@@ -691,13 +713,36 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
 
      {task !== undefined && <aside className={threadCss.taskDetailRail} data-testid="task-detail-rail" aria-label={t('taskLabel', { number: resolvedTaskNumber ?? '…' })}>
        <div className={threadCss.taskDetailRailHeader}>{t('taskLabel', { number: resolvedTaskNumber ?? '…' })}</div>
-       <dl className={threadCss.taskDetailFacts}>
-         <div data-task-detail-status><dt>{t('taskStatusInProgress')}</dt><dd>{formatTaskStatus(task.status, t)}</dd></div>
-         <div data-task-detail-accountable><dt>{t('boardAccountable', { name: memberName(task.accountable) })}</dt><dd>{memberName(task.accountable)}</dd></div>
-         <div data-task-detail-executor><dt>{t('boardExecutorRole')}</dt><dd>{activeTaskClaims.length === 0 ? t('claims') : claimersLabel(activeTaskClaims.map(claim => ({ name: memberName(claim.owner).replace(/^@/, '') })), t)}</dd></div>
-       </dl>
-       {submitted.length > 0 && <section className={threadCss.taskCandidates} data-task-detail-review-list aria-label={t('taskCandidates')}><h2>{t('taskCandidates')}</h2><ol>{submitted.map(row => <li key={row.messageRef} data-task-candidate-message={row.messageRef}><span>{row.names.join('、')}</span><button type="button" onClick={() => { setReplyTarget(row.messageRef) }}>{t('taskCandidateReview')}</button></li>)}</ol></section>}
-       {task !== undefined && submitted.length === 0 && <p className={threadCss.taskCandidatesEmpty} data-task-candidates-empty>{t('taskCandidatesEmpty')}</p>}
+       <p className={threadCss.taskDetailSources} data-task-board-sources>{t('taskBoardSources')}</p>
+       <section className={threadCss.taskDetailBlock} aria-label={t('taskBoardStatusBlock')}>
+         <h2>{t('taskBoardStatusBlock')}</h2>
+         <dl className={threadCss.taskDetailFacts}>
+           <div data-task-detail-status><dt>{t('taskStatusInProgress')}</dt><dd>{formatTaskStatus(task.status, t)}</dd></div>
+           <div data-task-detail-accountable><dt>{t('boardAccountable', { name: memberName(task.accountable) })}</dt><dd>{memberName(task.accountable)}</dd></div>
+           <div data-task-detail-executor><dt>{t('boardExecutorRole')}</dt><dd>{activeTaskClaims.length === 0 ? t('claims') : claimersLabel(activeTaskClaims.map(claim => ({ name: memberName(claim.owner).replace(/^@/, '') })), t)}</dd></div>
+         </dl>
+         <p className={threadCss.taskDetailSource} data-task-block-source="status">{t('taskBoardStatusSource')}</p>
+       </section>
+       <section className={threadCss.taskDetailBlock} aria-label={t('taskBoardRecentBlock')} data-task-activity-block>
+         <h2>{t('taskBoardRecentBlock')}</h2>
+         {recentActivity.map(fact => <p className={threadCss.taskDetailActivity} key={factKey(fact)} data-task-activity-row={factKey(fact)}>{formatActivity(fact.activity, { t, actorName: memberName, claims: taskClaims })}</p>)}
+         {checkpoints?.map(checkpoint => <p className={threadCss.taskDetailActivity} key={checkpoint.checkpointId} data-task-checkpoint={checkpoint.checkpointId}>{t('taskCheckpointRow', { revision: checkpoint.revision, goal: firstSentence(checkpoint.goal) })}</p>)}
+         {recentActivity.length === 0 && checkpoints?.length === 0 && <p className={threadCss.taskDetailEmpty} data-task-activity-empty>{t('taskActivityEmpty')}</p>}
+         <p className={threadCss.taskDetailSource} data-task-block-source="recent">{t('taskBoardRecentSource')}</p>
+       </section>
+       <section className={threadCss.taskDetailBlock} data-task-candidates aria-label={t('taskCandidates')}>
+         <h2>{t('taskCandidates')}</h2>
+         {submitted.length > 0 && <div data-task-detail-review-list><ol>{submitted.map(row => <li key={row.messageRef} data-task-candidate-message={row.messageRef}><span>{row.names.join('、')}</span><button type="button" onClick={() => { setReplyTarget(row.messageRef) }}>{t('taskCandidateReview')}</button></li>)}</ol></div>}
+         {submitted.length === 0 && <p className={threadCss.taskDetailEmpty} data-task-candidates-empty>{t('taskCandidatesEmpty')}</p>}
+         <p className={threadCss.taskDetailSource} data-task-block-source="candidates">{t('taskBoardCandidatesSource')}</p>
+       </section>
+       <section className={threadCss.taskDetailBlock} aria-label={t('taskBoardWriteBlock')} data-task-write-block>
+         <h2>{t('taskBoardWriteBlock')}</h2>
+         {TASK_WRITE_SLOTS.map(slot => <div className={threadCss.taskWriteSlot} key={slot.field} data-task-write-slot={slot.field} data-task-write-state="unwired" aria-disabled="true">
+           <span className={threadCss.taskWriteSlotLabel}>{t(slot.label)}</span>
+           <span className={threadCss.taskWriteSlotState}>{t('taskWriteSlotUnwired')}</span>
+         </div>)}
+       </section>
      </aside>}
    </main>
 }
