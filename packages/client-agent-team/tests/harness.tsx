@@ -151,7 +151,7 @@ interface SeededMessage {
   readonly attachments?: readonly string[]
 }
 
-export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: string; workspaceId?: string; initialProjects?: boolean; remainingUnreadCounts?: readonly number[]; seededMessages?: readonly SeededMessage[]; seedTaskRef?: string; seedThreadRef?: string; seedTaskless?: boolean; seedsAsMainMessages?: boolean; seedTaskStatus?: AgentTeamTask['status']; seedFollowers?: readonly string[]; taskArtifacts?: readonly { readonly artifactId: string; readonly attemptId: string; readonly candidateRevision: number; readonly kind: 'code' | 'report' | 'data' | 'diff'; readonly ref: string }[]; taskCheckpoints?: readonly AgentTeamResearchCheckpoint[]; humanProfile?: HumanProfileSeed; humanProfileFailure?: string; mainStreamEntries?: readonly MainStreamSeedEntry[]; mainStreamUnread?: number; environment?: EnvironmentSeed; environmentFailure?: string }) {
+export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: string; workspaceId?: string; initialProjects?: boolean; remainingUnreadCounts?: readonly number[]; seededMessages?: readonly SeededMessage[]; seedTaskRef?: string; seedThreadRef?: string; seedTaskless?: boolean; seedsAsMainMessages?: boolean; seedTaskStatus?: AgentTeamTask['status']; seedWhiteboard?: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[] }; seedFollowers?: readonly string[]; taskArtifacts?: readonly { readonly artifactId: string; readonly attemptId: string; readonly candidateRevision: number; readonly kind: 'code' | 'report' | 'data' | 'diff'; readonly ref: string }[]; taskCheckpoints?: readonly AgentTeamResearchCheckpoint[]; humanProfile?: HumanProfileSeed; humanProfileFailure?: string; mainStreamEntries?: readonly MainStreamSeedEntry[]; mainStreamUnread?: number; environment?: EnvironmentSeed; environmentFailure?: string }) {
   if (options?.mode !== undefined) {
     localStorage.setItem('dsh.agent-team.navigation', JSON.stringify({ mode: options.mode, ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }) }))
   }
@@ -369,6 +369,16 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     // Message's own: the feed reads that equality as "no follow-up yet".
     lastActivityAt: seed.occurredAt,
   }))
+  /** The whiteboard the fake Host projects: absent until the dispatcher writes it, like the real seam. */
+  let whiteboard: { goal?: { text: string; author: string; at: string }; gates: Array<{ gateId: string; label: string; signedBy?: string; signedAt?: string }> } | undefined = undefined
+  const seedWhiteboard = (seed: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[] } | undefined): void => {
+    whiteboard = seed === undefined ? undefined : {
+      ...(seed.goal === undefined ? {} : { goal: { text: seed.goal, author: 'member:human', at: '2026-10-14T08:00:00.000Z' } }),
+      gates: (seed.gates ?? []).map((label, index) => ({ gateId: `gate-${index + 1}`, label,
+        ...((seed.signed ?? []).includes(index + 1) ? { signedBy: 'member:human', signedAt: '2026-10-14T08:05:00.000Z' } : {}) })),
+    }
+  }
+  seedWhiteboard(options?.seedWhiteboard)
   let viewClaims: Array<Record<string, unknown>> = []
   let viewActivities: Array<Record<string, unknown>> = []
   const viewProjects = vi.fn(async (request: { threadRef?: string; topLevelOnly?: boolean }) => ({ ok: true, value: {
@@ -988,6 +998,27 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     viewItems = viewItems.map(item => ({ ...item, task, thread, liveClaimOwners: [] }))
     return { ok: true as const, value: { kind: 'committed', receipt: {}, activity: { activityRef: `activity:${request.action}`, taskRef: 'task:1', threadRef: 'thread:1', actor: 'member:human', kind: request.action, sequence: (thread.revision as number) + 10 }, task, thread, claims: viewClaims } }
   })
+  // One seeded outcome per call drives the committed, refused, stale and failed branches of the
+  // whiteboard write without a second Host double.
+  let whiteboardOutcome: 'committed' | 'rejected-writer' | 'rejected-timing' | 'stale' | 'failure' = 'committed'
+  const seedWhiteboardOutcome = (next: typeof whiteboardOutcome): void => { whiteboardOutcome = next }
+  const writeTaskWhiteboard = vi.fn(async (request: { requestId: string; taskRef: string; baseRevision: number; write:
+    { kind: 'define'; goal: string; gates: readonly string[] } | { kind: 'tick'; gateId: string; checked: boolean } }) => {
+    if (whiteboardOutcome === 'failure') return { ok: false as const, error: { message: 'whiteboard unavailable (spec)' } }
+    if (whiteboardOutcome === 'rejected-writer') return { ok: true as const, value: { kind: 'rejected' as const, reason: 'whiteboard-writer' } }
+    if (whiteboardOutcome === 'rejected-timing') return { ok: true as const, value: { kind: 'rejected' as const, reason: 'whiteboard-timing' } }
+    if (whiteboardOutcome === 'stale') return { ok: true as const, value: { kind: 'stale_revision' as const, expectedRevision: request.baseRevision, revision: request.baseRevision + 3 } }
+    const write = request.write
+    const at = '2026-10-14T10:00:00.000Z'
+    whiteboard = write.kind === 'define'
+      ? { goal: { text: write.goal.trim(), author: 'member:human', at }, gates: write.gates.map((label, index) => ({ gateId: `gate-${index + 1}`, label })) }
+      : { ...(whiteboard?.goal === undefined ? {} : { goal: whiteboard.goal }), gates: (whiteboard?.gates ?? []).map(gate => gate.gateId === write.gateId
+        ? (write.checked ? { ...gate, signedBy: 'member:human', signedAt: at } : { gateId: gate.gateId, label: gate.label }) : gate) }
+    const thread = { ...(viewItems[0]?.thread as object), revision: request.baseRevision + 1 }
+    viewItems = viewItems.map(item => ({ ...item, thread }))
+    wakeAll()
+    return { ok: true as const, value: { kind: 'committed' as const, receipt: {}, whiteboard, thread } }
+  })
   // Each read consumes the queue head as its remainingUnreadCount: the page's
   // auto-drain loop keeps issuing fresh-requestId reads until a zero, so the
   // queue supplies every round the way the Host's bounded batches would.
@@ -1003,7 +1034,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
     const readThreadRef = (top.thread as { threadRef?: string }).threadRef
     inboxRows = inboxRows.filter(row => ((row.item as { thread?: { threadRef?: string } }).thread?.threadRef) !== readThreadRef)
     return { ok: true as const, value: {
-      receipt: {}, task: top.task, thread: top.thread, claims: viewClaims,
+      receipt: {}, task: top.task, ...(whiteboard === undefined ? {} : { whiteboard }), thread: top.thread, claims: viewClaims,
       anchor: top.message, anchorMentions: [], facts: [...viewItems.map(item => ({ fact: { kind: 'message' as const, sequence: (item.message as { sequence: number }).sequence, message: item.message, mentions: (item as { mentions?: string[] }).mentions ?? [] }, unread: false, direct: false })), ...viewActivities.map(activity => ({ fact: { kind: 'activity' as const, sequence: activity.sequence as number, activity }, unread: false, direct: false }))],
       readThroughSequence: (top.thread as { revision: number }).revision, remainingUnreadCount, consumedDirectMarkers: [], reminders: [],
     } }
@@ -1367,7 +1398,7 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   // refuses by contract.
   runtime.remote.provideNamespaces({
     session: { modelCatalog },
-    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, addMemberFromProfile, view: viewProjects, inbox, taskBoard: loadTaskBoard, readTaskArtifacts, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, discardExecution, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, checkMemberModelRoute, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberMemory, projectLatestThreads, projectLatestThreadsState, agentProfiles, agentProfileRevisions, memberDesiredProfile, memberProfileActual, submitAgentProfile, submitMemberProfile, setMemberDesiredProfile },
+    agentTeam: { members, joinWorkspace, leaveWorkspace, addMember, addMemberFromProfile, view: viewProjects, inbox, taskBoard: loadTaskBoard, readTaskArtifacts, readThread, threadHistory: loadThreadHistory, threadObservations, putAttachment, getAttachment, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, updateMember, recoverMember, discardExecution, archiveMember, postMainMessage, startThread, readMainStream, mainStreamHistory, reply, changeTask, writeTaskWhiteboard, promoteThread, changeAttention, transferTask, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, changes, environment, humanProfile, setHumanProfile, putHumanAvatar, getHumanAvatar, removeHumanAvatar, memberModelTarget, submitMemberModelTarget, checkMemberModelRoute, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberMemory, projectLatestThreads, projectLatestThreadsState, agentProfiles, agentProfileRevisions, memberDesiredProfile, memberProfileActual, submitAgentProfile, submitMemberProfile, setMemberDesiredProfile },
   })
   Object.assign(runtime.remote, {
     $stream: <T,>(options: ConstructorParameters<typeof RemoteStream<T>>[1]) => new RemoteStream(connection, options),
@@ -1411,5 +1442,5 @@ export async function runtimeWithTeam(options?: { mode?: 'team'; mainPanelId?: s
   const view = runtime.renderRoot()
   const failThreadHistory = (message?: string): void => { threadHistoryFailure = message }
   const failTaskBoard = (message?: string): void => { taskBoardFailure = message }
-  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, addMemberFromProfile, agentProfiles, agentProfileRevisions, submitAgentProfile, memberDesiredProfile, memberProfileActual, setMemberDesiredProfile, seedAgentProfiles, failAgentProfiles, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, discardExecution, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, publishToolCatalogUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, seedRouteCheck, checkMemberModelRoute, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberMemory, seedToolOptions, seedToolOptionsSnapshot, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, toolSavedGrants, failMember }
+  return { runtime, team, view, seedMainInbox, loadTaskBoard, failTaskBoard, seedLatestThreads, seedLatestNewThreads, seedLatestRemovedThreads, failLatestThreads, rejectLatestThreads, projectLatestThreads, projectLatestThreadsState, panelInfo: runtime.panelInfo, selectPanel, disposeWorkspace, disposeSettings, members, humanProfile, setHumanProfile, getHumanAvatar, putHumanAvatar, removeHumanAvatar, seedHumanProfile, failHumanProfile, failHumanProfileWrite, environment, seedEnvironment, failEnvironment, joinWorkspace, leaveWorkspace, addMember, addMemberFromProfile, agentProfiles, agentProfileRevisions, submitAgentProfile, memberDesiredProfile, memberProfileActual, setMemberDesiredProfile, seedAgentProfiles, failAgentProfiles, status, viewProjects, createProject, updateProject, archiveProject, addProjectOwner, removeProjectOwner, failProjectOwnerWrite, putAttachment, getAttachment, updateMember, recoverMember, discardExecution, archiveMember, modelCatalog, postMainMessage, startThread, readMainStream, mainStreamHistory, requireMainRead, reply, changeTask, promoteThread, changeAttention, transferTask, writeTaskWhiteboard, seedWhiteboard, seedWhiteboardOutcome, failAttention, seedTransferOutcome, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, publishAgentReply, publishPresence, publishWorkspaceUpdate, publishGlobalUpdate, publishToolCatalogUpdate, seedProject, publishProjectUpdate, failChanges, recoverChanges, readThread, loadThreadHistory, threadObservations, changes, inbox, seedInbox, openSession, failThreadHistory, changeSubscriptionsReady, seedModelProjection, failModelTarget, failModelSubmit, rejectModelSubmit, memberModelTarget, seedRouteCheck, checkMemberModelRoute, submitMemberModelTarget, memberToolOptions, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberMemory, seedToolOptions, seedToolOptionsSnapshot, seedToolState, failToolOptions, failToolSubmit, rejectToolSubmit, rotateToolTokens, toolSavedGrants, failMember }
 }

@@ -11,6 +11,7 @@ import type {
   AgentTeamThreadReadFact,
   AgentTeamThreadRef,
   AgentTeamView,
+  AgentTeamWhiteboardWrite,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { Button, IconChevronLeftOutlineRegular, Menu, Modal, Pill, Tooltip, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -20,7 +21,7 @@ import { TeamComposer } from './TeamComposer.tsx'
 import { diagnosticText, TeamPresenceDot } from './TeamPresenceDot.tsx'
 import { memberExecutionView } from './memberExecution.ts'
 import { TeamMessage } from './TeamMessage.tsx'
-import { firstSentence, formatActivity, formatRiskClass, formatTaskStatus, plainGist, taskStatusDot } from './team-formatters.ts'
+import { firstSentence, formatAbsoluteTime, formatActivity, formatRiskClass, formatTaskStatus, plainGist, taskStatusDot } from './team-formatters.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
 import { TeamThreadCard } from './TeamThreadCard.tsx'
 import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
@@ -29,6 +30,7 @@ import { useTaskTransfer, useThreadFollow } from './thread-actions.ts'
 import { useTeamThreadController } from './thread-controller.ts'
 import { cachedResolvedMessageRef, useResolvedMessageRefVersion } from './refs.ts'
 import { factKey, firstUnreadMention, mergeFacts, messageFact, stableMentionNames, type ThreadFactKey } from './thread-facts.ts'
+import { mintRequestId } from './requests.ts'
 import { hostTaskRefLookup, jumpToTaskThread } from './refs.ts'
 import { hostThreadRefLookup, jumpToThread, resolvedThreadDestination } from './refs.ts'
 import { rosterAddressKey, rosterProjectName, rosterMember } from './refs.ts'
@@ -57,6 +59,7 @@ interface TeamThreadPageProps {
   readonly changeAttention: TeamConversationProps['changeAttention']
   readonly transferTask: TeamConversationProps['transferTask']
   readonly changeTask: TeamConversationProps['changeTask']
+  readonly writeTaskWhiteboard: TeamConversationProps['writeTaskWhiteboard']
   readonly promoteThread: TeamConversationProps['promoteThread']
   readonly putAttachment: TeamConversationProps['putAttachment']
   readonly selectProject: TeamConversationProps['selectProject']
@@ -69,12 +72,6 @@ interface TeamThreadPageProps {
   readonly t: TeamConversationProps['t']
 }
 
-const TASK_WRITE_SLOTS = [
-  { field: 'goal', label: 'taskBoardGoal' },
-  { field: 'gate', label: 'taskBoardGate' },
-  { field: 'attempts', label: 'taskBoardAttempts' },
-] as const
-
 function readMeta(facts: readonly AgentTeamThreadReadFact[]): ReadonlyMap<ThreadFactKey, AgentTeamThreadReadFact> {
   return new Map(facts.map(fact => [factKey(fact.fact), fact]))
 }
@@ -83,7 +80,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const {
     workspaceId, humanName, humanAvatarUrl, projectRef, taskRef, threadRef, taskNumber, backToWorkspace, selectProject, selectThread, selectDiscussion, resolveTaskRefs, resolveThreadRefs, openMemberSession, putAttachment,
     loadProjects, readThread, readTaskArtifacts, loadThreadHistory, threadObservations,
-    subscribeChanges, loadMembers, drafts, getAttachment, reply, changeAttention, transferTask, changeTask, promoteThread, resolveMessageRefs, t,
+    subscribeChanges, loadMembers, drafts, getAttachment, reply, changeAttention, transferTask, changeTask, writeTaskWhiteboard, promoteThread, resolveMessageRefs, t,
   } = props
   const threadRequest = { threadRef, ...(taskRef === undefined ? {} : { taskRef }) }
   const [projectView, setProjectView] = useState<AgentTeamView>()
@@ -247,6 +244,56 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
     }
     window.setTimeout(() => { document.querySelector<HTMLTextAreaElement>('[data-team-composer] textarea')?.focus() }, 0)
   }
+  const [whiteboardNotice, setWhiteboardNotice] = useState<string>()
+  const [whiteboardPending, setWhiteboardPending] = useState(false)
+  const [whiteboardEditing, setWhiteboardEditing] = useState(false)
+  const [goalDraft, setGoalDraft] = useState('')
+  const [gatesDraft, setGatesDraft] = useState('')
+  const whiteboardRequest = useRef<{ readonly key: string; readonly requestId: ReturnType<typeof mintRequestId> }>()
+
+  const writeWhiteboard = async (write: AgentTeamWhiteboardWrite): Promise<void> => {
+    if (task === undefined || thread === undefined || whiteboardPending) return
+    const key = JSON.stringify(write)
+    const retained = whiteboardRequest.current?.key === key ? whiteboardRequest.current.requestId : mintRequestId()
+    whiteboardRequest.current = { key, requestId: retained }
+    setWhiteboardPending(true)
+    setWhiteboardNotice(undefined)
+    try {
+      const result = await writeTaskWhiteboard({ requestId: retained, workspaceId, taskRef: task.taskRef, baseRevision: thread.revision, write })
+      if (!result.ok) {
+        setWhiteboardNotice(t('whiteboardUnknown'))
+        return
+      }
+      const value = result.value
+      if (value.kind === 'committed') {
+        whiteboardRequest.current = undefined
+        await readCurrent(true)
+        setWhiteboardEditing(false)
+      } else if (value.kind === 'stale_revision') {
+        whiteboardRequest.current = undefined
+        setWhiteboardNotice(t('whiteboardConflict', { revision: value.revision }))
+        await refreshPassiveFacts()
+      } else if (value.kind === 'unread_required') {
+        whiteboardRequest.current = undefined
+        setWhiteboardNotice(t('whiteboardUnreadRequired', { count: value.unreadCount }))
+        await refreshAfterFence()
+      } else {
+        whiteboardRequest.current = undefined
+        setWhiteboardNotice(value.reason === 'whiteboard-writer'
+          ? (write.kind === 'tick' ? t('whiteboardRejectedWriterTick') : t('whiteboardRejectedWriterDraft'))
+          : value.reason === 'whiteboard-timing' ? t('whiteboardRejectedTiming') : t('whiteboardRejectedShape'))
+      }
+    } catch {
+      setWhiteboardNotice(t('whiteboardUnknown'))
+    } finally {
+      setWhiteboardPending(false)
+    }
+  }
+
+  const submitWhiteboardDraft = async (): Promise<void> => {
+    await writeWhiteboard({ kind: 'define', goal: goalDraft, gates: gatesDraft.split('\n').map(line => line.trim()).filter(line => line !== '') })
+  }
+
   const humanIdentity: TeamAvatarHuman | undefined = projectView?.humanMemberId === undefined
     ? undefined
     : { memberId: projectView.humanMemberId, name: humanName, ...(humanAvatarUrl === undefined ? {} : { avatarUrl: humanAvatarUrl }) }
@@ -550,6 +597,12 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   // the ledger, so there is nothing to confirm and no Claims to list.
   const earlyAccept = task?.resolution === 'open' && task.status === 'in_progress' && activeClaimCount > 0
   const canAccept = task?.resolution === 'open' && (task.status === 'in_review' || task.status === 'todo' || earlyAccept)
+  const whiteboard = activeProjection?.whiteboard
+  const whiteboardGates = whiteboard?.gates ?? []
+  const unsignedGates = whiteboardGates.filter(gate => gate.signedBy === undefined)
+  const signedGates = whiteboardGates.filter(gate => gate.signedBy !== undefined)
+  const everClaimed = taskClaims.some(claim => claim.taskRef === task?.taskRef)
+  const canDefine = task?.resolution === 'open' && task?.accountable === projectView?.humanMemberId && !everClaimed
   const showLifecycleGroup = task === undefined || task.resolution !== 'closed'
   // The transfer receipt stands only while the Host still shows the Task where the write put it, so a later
   // move — this band's or anyone else's — retires the line instead of contradicting the Task on screen.
@@ -663,6 +716,14 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
               <li key={claim.claimRef}>{memberName(claim.owner)} · {claim.direction}</li>
             ))}
           </ul>
+          {whiteboardGates.length > 0 && <div data-accept-gates>
+            <p className={css.confirmBody}>{t('acceptGatesSummary', { signed: signedGates.length, unsigned: unsignedGates.length })}</p>
+            <ul className={css.confirmList}>
+              {whiteboardGates.map(gate => <li key={gate.gateId} data-accept-gate={gate.gateId} data-signed={gate.signedBy === undefined ? 'no' : 'yes'}>
+                {gate.signedBy === undefined ? t('acceptGateUnsigned', { label: gate.label }) : t('acceptGateSigned', { label: gate.label })}
+              </li>)}
+            </ul>
+          </div>}
         </Modal>
       })()}
     </div>
@@ -738,12 +799,60 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
                </button>)}
          </div>
        </section>
-       {TASK_WRITE_SLOTS.map(slot => <section className={threadCss.taskDetailBlock} key={slot.field} data-task-write-block aria-label={t(slot.label)}>
-         <h2>{t(slot.label)}</h2>
-         <div className={threadCss.taskWriteSlot} data-task-write-slot={slot.field} data-task-write-state="unwired" aria-disabled="true">
+       {whiteboardNotice !== undefined && <p className={threadCss.taskWhiteboardNotice} role="alert" data-whiteboard-notice>{whiteboardNotice}</p>}
+       <section className={threadCss.taskDetailBlock} data-task-write-block aria-label={t('taskBoardGoal')}>
+         <h2>{t('taskBoardGoal')}</h2>
+         <div className={threadCss.taskWriteSlot} data-task-write-slot="goal" data-task-write-state={whiteboard?.goal === undefined ? 'empty' : 'written'}>
+           {whiteboard?.goal === undefined
+             ? <p className={threadCss.taskWriteSlotState}>{t('whiteboardGoalEmpty')}</p>
+             : <>
+                 <p className={threadCss.taskWhiteboardValue} data-whiteboard-goal>{whiteboard.goal.text}</p>
+                 <p className={threadCss.taskWhiteboardByline}>{t('whiteboardWrittenBy', { name: memberName(whiteboard.goal.author), at: formatAbsoluteTime(whiteboard.goal.at) })}</p>
+               </>}
+         </div>
+         {canDefine && !whiteboardEditing && <button type="button" className={threadCss.taskWhiteboardAction} onClick={() => {
+           setGoalDraft(whiteboard?.goal?.text ?? '')
+           setGatesDraft((whiteboard?.gates ?? []).map(gate => gate.label).join('\n'))
+           setWhiteboardEditing(true)
+         }}>{t('whiteboardEdit')}</button>}
+         {whiteboardEditing && <form className={threadCss.taskWhiteboardEditor} onSubmit={event => { event.preventDefault(); void submitWhiteboardDraft() }}>
+           <label className={threadCss.taskWhiteboardField}>{t('taskBoardGoal')}
+             <textarea aria-label={t('whiteboardGoalField')} value={goalDraft} onChange={event => { setGoalDraft(event.target.value) }} />
+           </label>
+           <label className={threadCss.taskWhiteboardField}>{t('whiteboardGatesField')}
+             <textarea aria-label={t('whiteboardGatesField')} value={gatesDraft} onChange={event => { setGatesDraft(event.target.value) }} />
+           </label>
+           <div className={threadCss.taskWhiteboardActions}>
+             <button type="submit" className={threadCss.taskWhiteboardAction} disabled={whiteboardPending}>{t('whiteboardSave')}</button>
+             <button type="button" className={threadCss.taskWhiteboardAction} disabled={whiteboardPending} onClick={() => { setWhiteboardEditing(false) }}>{t('cancel')}</button>
+           </div>
+         </form>}
+       </section>
+       <section className={threadCss.taskDetailBlock} data-task-write-block aria-label={t('taskBoardGate')}>
+         <h2>{t('taskBoardGate')}</h2>
+         <div className={threadCss.taskWriteSlot} data-task-write-slot="gate" data-task-write-state={whiteboardGates.length === 0 ? 'empty' : 'written'}>
+           {whiteboardGates.length === 0
+             ? <p className={threadCss.taskWriteSlotState}>{t('whiteboardGateEmpty')}</p>
+             : <ul className={threadCss.taskGateList}>
+                 {whiteboardGates.map(gate => <li key={gate.gateId} data-whiteboard-gate={gate.gateId}>
+                   <span className={threadCss.taskGateLabel}>{gate.label}</span>
+                   {gate.signedBy === undefined
+                     ? canAccept ? <button type="button" className={threadCss.taskWhiteboardAction} disabled={whiteboardPending}
+                         onClick={() => { void writeWhiteboard({ kind: 'tick', gateId: gate.gateId, checked: true }) }}>{t('whiteboardSign')}</button> : null
+                     : <span className={threadCss.taskGateSignature} data-whiteboard-signature>{t('whiteboardSigned', { name: memberName(gate.signedBy), at: formatAbsoluteTime(gate.signedAt ?? '') })}</span>}
+                   {gate.signedBy !== undefined && gate.signedBy === projectView?.humanMemberId && task.resolution === 'open' && <button type="button" className={threadCss.taskWhiteboardAction} disabled={whiteboardPending}
+                     onClick={() => { void writeWhiteboard({ kind: 'tick', gateId: gate.gateId, checked: false }) }}>{t('whiteboardUnsign')}</button>}
+                 </li>)}
+               </ul>}
+         </div>
+         {task.resolution === 'accepted' && unsignedGates.length > 0 && <p className={threadCss.taskWriteSlotState} data-whiteboard-unchecked>{t('whiteboardUncheckedAfterAccept', { count: unsignedGates.length })}</p>}
+       </section>
+       <section className={threadCss.taskDetailBlock} data-task-write-block aria-label={t('taskBoardAttempts')}>
+         <h2>{t('taskBoardAttempts')}</h2>
+         <div className={threadCss.taskWriteSlot} data-task-write-slot="attempts" data-task-write-state="unwired" aria-disabled="true">
            <span className={threadCss.taskWriteSlotState}>{t('taskWriteSlotUnwired')}</span>
          </div>
-       </section>)}
+       </section>
        <section className={threadCss.taskDetailBlock} data-task-candidates aria-label={t('taskCandidates')}>
          <h2>{t('taskCandidates')}</h2>
          {submitted.length > 0 && <div data-task-detail-review-list><ol>{submitted.map(row => <li key={row.messageRef} data-task-candidate-message={row.messageRef}><span>{row.names.join('、')}</span><button type="button" onClick={() => { setReplyTarget(row.messageRef) }}>{t('taskCandidateReview')}</button></li>)}</ol></div>}

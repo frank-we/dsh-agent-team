@@ -248,6 +248,19 @@
 .taskWriteSlot { display: grid; gap: 2px; margin-bottom: 10px; }
 .taskWriteSlot:last-child { margin-bottom: 0; }
 .taskWriteSlotState { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
+.taskWhiteboardValue { color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 19px; margin: 0 0 4px; overflow-wrap: anywhere; }
+.taskWhiteboardByline { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; margin: 0; }
+.taskWhiteboardNotice { border-left: 2px solid var(--dsw-alias-state-warn-primary); color: var(--dsw-alias-state-warn-primary); font-size: 12px; line-height: 18px; margin: 12px 0 0; overflow-wrap: anywhere; padding-left: 8px; }
+.taskWhiteboardAction { background: none; border: 0; color: var(--dsw-alias-state-business-primary); cursor: pointer; font: inherit; font-size: 11px; padding: 0; }
+.taskWhiteboardAction:disabled { cursor: default; opacity: 0.5; }
+.taskWhiteboardEditor { display: grid; gap: 8px; margin-top: 10px; }
+.taskWhiteboardField { color: var(--dsw-alias-label-tertiary); display: grid; font-size: 11px; gap: 4px; }
+.taskWhiteboardField textarea { border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; box-sizing: border-box; font: inherit; font-size: 12px; min-height: 56px; padding: 6px 8px; resize: vertical; width: 100%; }
+.taskWhiteboardActions { display: flex; gap: 10px; }
+.taskGateList { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.taskGateList li { align-items: baseline; display: flex; flex-wrap: wrap; font-size: 12px; gap: 6px; }
+.taskGateLabel { color: var(--dsw-alias-label-secondary); min-width: 0; overflow-wrap: anywhere; }
+.taskGateSignature { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
 @media (max-width: 600px) {
   .taskDetailSurface { display: flex; flex-direction: column; overflow: auto; }
   .taskDetailHeader { flex: none; }

@@ -52,6 +52,8 @@ import type {
   AgentTeamTask,
   AgentTeamTaskActivity,
   AgentTeamTaskRef,
+  AgentTeamTaskWhiteboard,
+  AgentTeamWhiteboardWrite,
   AgentTeamThread,
   AgentTeamThreadAttention,
   AgentTeamMainAttention,
@@ -1020,6 +1022,27 @@ export type AgentTeamTaskResult =
   | AgentTeamUnreadRequired
   | AgentTeamStaleRevision
 
+export interface AgentTeamWriteTaskWhiteboardRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  readonly taskRef: AgentTeamTaskRef
+  readonly baseRevision: number
+  readonly write: AgentTeamWhiteboardWrite
+}
+
+export type AgentTeamWhiteboardRejection = 'whiteboard-writer' | 'whiteboard-timing' | 'whiteboard-shape'
+
+export type AgentTeamWriteTaskWhiteboardResult =
+  | {
+      readonly kind: 'committed'
+      readonly receipt: AgentTeamOperationReceipt
+      readonly whiteboard: AgentTeamTaskWhiteboard
+      readonly thread: AgentTeamThread
+    }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamWhiteboardRejection }
+  | AgentTeamUnreadRequired
+  | AgentTeamStaleRevision
+
 /** Human or current-accountable Task responsibility transfer. */
 export interface AgentTeamTransferTaskRequest {
   readonly requestId: AgentTeamRequestId
@@ -1345,6 +1368,7 @@ export interface AgentTeamThreadReadResult {
   /** Receipt of the durable read this response committed; absent when the read made no progress (watermark did not move), since no operation was appended. */
   readonly receipt?: AgentTeamOperationReceipt
   readonly task?: AgentTeamTask
+  readonly whiteboard?: AgentTeamTaskWhiteboard
   readonly thread: AgentTeamThread
   readonly claims: readonly AgentTeamClaim[]
   /** The same Message, with what it answers attached when it is a reply. */

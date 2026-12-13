@@ -81,6 +81,7 @@ const EXPECTED_REMOTE_METHODS = [
   'updateMember',
   'updateProject',
   'view',
+  'writeTaskWhiteboard',
 ]
 
 describe('Agent Team generated Typert boundary', () => {

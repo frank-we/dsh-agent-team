@@ -255,6 +255,13 @@ import type {
   AgentTeamBindingTransitionResult,
   AgentTeamExecutionTransition,
   AgentTeamOriginBootstrapIntent,
+  AgentTeamTaskGate,
+  AgentTeamTaskWhiteboard,
+  AgentTeamTaskWhiteboardChangedOperation,
+  AgentTeamWhiteboardWrite,
+  AgentTeamWhiteboardRejection,
+  AgentTeamWriteTaskWhiteboardRequest,
+  AgentTeamWriteTaskWhiteboardResult,
 } from './types.ts'
 import { projectMember, storedMember, type StoredAgentTeamMember } from './types/entities.ts'
 import type { ZodType } from 'zod'
@@ -425,6 +432,11 @@ export interface AgentTeamAuthorizedTaskRequest extends AgentTeamTaskRequest {
   readonly call?: AgentTeamLedgerCall | undefined
 }
 
+export interface AgentTeamAuthorizedWriteTaskWhiteboardRequest extends AgentTeamWriteTaskWhiteboardRequest {
+  readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
+  readonly call?: AgentTeamLedgerCall | undefined
+}
+
 export interface AgentTeamAuthorizedTransferTaskRequest extends AgentTeamTransferTaskRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
   readonly call?: AgentTeamLedgerCall | undefined
@@ -577,6 +589,7 @@ interface PreparedReadReceipt {
 }
 
 interface PreparedRead extends PreparedReadReceipt {
+  readonly whiteboard?: AgentTeamTaskWhiteboard | undefined
   readonly claims: readonly AgentTeamClaim[]
   readonly anchor: AgentTeamMessage
   readonly anchorMentions: readonly AgentTeamMemberId[]
@@ -611,6 +624,7 @@ interface Projection {
   /** Complete reminder episodes, including consumed markers, for durable deduplication. */
   readonly reminderEpisodes: Map<string, AgentTeamReminderRaisedOperation>
   readonly taskContexts: Map<AgentTeamTaskRef, AgentTeamTaskContext>
+  readonly taskWhiteboards: Map<AgentTeamTaskRef, AgentTeamTaskWhiteboard>
   /** Current Task status and the operation that entered it; ordinary replies do not move this baseline. */
   readonly taskStatusBaselines: Map<AgentTeamTaskRef, { readonly status: AgentTeamTask['status']; readonly sequence: number }>
   /** Derived read indexes; rebuilt by replay, never a second durable authority. */
@@ -762,7 +776,7 @@ function emptyProjection(): Projection {
   return { byRequest: new Map(), byOperation: new Map(), ordered: [], occurredAtBySequence: new Map(), projects: new Map(), members: new Map(), participations: new Map(), memberships: new Map(),
     claims: new Map(), tasks: new Map(), threads: new Map(), attention: new Map(), directMarkers: new Map(), activityMarkers: new Map(),
     executionBindings: new Map(), bindingRecycles: new Map(),
-    reminderMarkers: new Map(), reminderEpisodes: new Map(), taskStatusBaselines: new Map(), orderedFacts: [], claimsByTask: new Map(), claimCreatedSequenceByRef: new Map(), taskContexts: new Map(), factsByThread: new Map(), projectRefByThread: new Map(), mentionsByMessage: new Map(), messageCountByThread: new Map(),
+    reminderMarkers: new Map(), reminderEpisodes: new Map(), taskStatusBaselines: new Map(), orderedFacts: [], claimsByTask: new Map(), claimCreatedSequenceByRef: new Map(), taskContexts: new Map(), taskWhiteboards: new Map(), factsByThread: new Map(), projectRefByThread: new Map(), mentionsByMessage: new Map(), messageCountByThread: new Map(),
     messagesByRef: new Map(),
     attentionByThread: new Map(), sessionTransitions: new Map(),
     anchorByThread: new Map(), taskNumberByTask: new Map(), taskCountByProject: new Map(), attentionThreadsByMember: new Map(),
@@ -778,6 +792,18 @@ function emptyProjection(): Projection {
 function assertUnhandledKind(operation: never): never {
   throw new Error(`agent-team ledger does not handle operation kind '${(operation as AgentTeamOperation).kind}'`)
 }
+
+// Bounds the schema cannot enforce: the ledger is where a hand-edited record is refused.
+const WHITEBOARD_GOAL_MAX_CHARS = 600
+const WHITEBOARD_GATE_MAX_ROWS = 20
+const WHITEBOARD_GATE_MAX_CHARS = 200
+
+function freezeWhiteboardWrite(write: AgentTeamWhiteboardWrite): AgentTeamWhiteboardWrite {
+  return write.kind === 'define'
+    ? Object.freeze({ kind: 'define' as const, goal: write.goal.trim(), gates: Object.freeze(write.gates.map(label => label.trim())) })
+    : Object.freeze({ kind: 'tick' as const, gateId: write.gateId, checked: write.checked })
+}
+
 
 /**
  * Opening-line gist: the first non-empty line, trimmed, then bounded as a wire
@@ -3806,6 +3832,34 @@ export class AgentTeamLedger {
     }, request.call)
   }
 
+  writeTaskWhiteboard(request: AgentTeamAuthorizedWriteTaskWhiteboardRequest): Promise<AgentTeamLedgerResult<AgentTeamWriteTaskWhiteboardResult>> {
+    return this.enqueue(async () => {
+      const existing = this.state.byRequest.get(request.requestId)
+      if (existing !== undefined) {
+        this.assertSameWhiteboard(existing, request)
+        return this.resolved(this.whiteboardResult(existing))
+      }
+      this.assertActorForWorkspace(request.actor, request.workspaceId)
+      const { task, thread } = this.threadForActor(request.actor, request.workspaceId, request.taskRef)
+      const deferred = this.deferredThreadWrite(request.actor.memberId, task, thread, request.baseRevision, request.call)
+      if (deferred !== undefined) return this.resolved(deferred)
+      const sequence = this.nextSequence()
+      const envelope = this.operationBase(request, sequence)
+      const transition = this.whiteboardTransitionFrom(this.state, request.actor.memberId, task,
+        this.state.taskWhiteboards.get(task.taskRef), request.write, envelope.occurredAt)
+      if (transition.kind === 'rejected') return this.resolved(transition)
+      const operation: AgentTeamTaskWhiteboardChangedOperation = Object.freeze({
+        ...envelope, kind: 'team/task-whiteboard-changed',
+        data: Object.freeze({ workspaceId: request.workspaceId, baseRevision: request.baseRevision,
+          command: freezeWhiteboardWrite(request.write), taskRef: task.taskRef, thread: Object.freeze({ ...thread, revision: sequence }),
+          whiteboard: transition.whiteboard, inbox: this.inboxDelta() }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.whiteboardResult(operation))
+    }, request.call)
+  }
+
   removeMember(request: AgentTeamAuthorizedRemoveMemberRequest): Promise<AgentTeamLedgerResult<AgentTeamRemoveMemberResult>> {
     return this.enqueue(async () => {
       const existing = this.state.byRequest.get(request.requestId)
@@ -5193,6 +5247,12 @@ export class AgentTeamLedger {
         return [{ kind: 'project', projectRef: operation.data.task.projectRef }, { kind: 'thread', threadRef: operation.data.thread.threadRef }]
       case 'team/thread-attention-changed':
         return [{ kind: 'thread', threadRef: operation.data.thread.threadRef }]
+      case 'team/task-whiteboard-changed': {
+        const task = this.state.tasks.get(operation.data.taskRef)
+        return task === undefined
+          ? [{ kind: 'thread', threadRef: operation.data.thread.threadRef }]
+          : [{ kind: 'project', projectRef: task.projectRef }, { kind: 'thread', threadRef: operation.data.thread.threadRef }]
+      }
       case 'team/main-attention-changed':
         return [{ kind: 'project', projectRef: operation.data.project.projectRef }]
       case 'team/reminder-raised': {
@@ -5322,6 +5382,7 @@ export class AgentTeamLedger {
       case 'team/claim-released':
       case 'team/task-changed':
       case 'team/task-accountable-changed':
+      case 'team/task-whiteboard-changed':
       case 'team/thread-attention-changed':
         return [operation.data.thread.threadRef]
       case 'team/main-attention-changed':
@@ -6228,6 +6289,24 @@ export class AgentTeamLedger {
             activity.acceptedClaimRefs !== undefined ? activity.acceptedClaimRefs : expectedCompletedClaimRefs), projection, thread.threadRef)
       if (!this.sameStoredInbox(operation.data.inbox, expectedInbox)) throw new Error('invalid Task inbox projection')
       this.validateInboxDelta(operation.data.inbox, projection, refs, [], [], [activity])
+      return
+    }
+    if (operation.kind === 'team/task-whiteboard-changed') {
+      if (operation.actor.kind === 'member') assertMember(); else assertHuman()
+      const { taskRef, thread } = operation.data
+      const priorTask = projection.tasks.get(taskRef)
+      const priorThread = priorTask === undefined ? undefined : projection.threads.get(priorTask.threadRef)
+      if (priorTask === undefined || priorThread === undefined || priorThread.revision !== operation.data.baseRevision
+        || operation.data.thread.threadRef !== priorTask.threadRef
+        || !this.sameThread(thread, { ...priorThread, revision: operation.sequence })) throw new Error('invalid Task whiteboard write')
+      // The judgement is re-run against the projection as it stood before this record.
+      const transition = this.whiteboardTransitionFrom(projection, actorMemberId(), priorTask,
+        projection.taskWhiteboards.get(taskRef), operation.data.command, operation.occurredAt)
+      if (transition.kind === 'rejected' || !isDeepStrictEqual(transition.whiteboard, operation.data.whiteboard)) {
+        throw new Error('invalid Task whiteboard projection')
+      }
+      if (!this.sameStoredInbox(operation.data.inbox, this.inboxDelta())) throw new Error('invalid Task whiteboard inbox projection')
+      this.validateInboxDelta(operation.data.inbox, projection, refs, [], [], [])
       return
     }
     if (operation.kind === 'team/reminder-raised') {
@@ -7139,6 +7218,14 @@ export class AgentTeamLedger {
       this.applyInboxDelta(target, operation.data.inbox)
       return
     }
+    if (operation.kind === 'team/task-whiteboard-changed') {
+      // A whiteboard write appends no Activity fact: it changes a cell, not the Task's story.
+      target.taskWhiteboards.set(operation.data.taskRef, operation.data.whiteboard)
+      target.threads.set(operation.data.thread.threadRef, operation.data.thread)
+      this.recordAttentionObservations(target, operation, operation.data.inbox)
+      this.applyInboxDelta(target, operation.data.inbox)
+      return
+    }
     if (operation.kind === 'team/reminder-raised') {
       const key = reminderEpisodeKey(operation.data.taskRef, operation.data.kind, operation.data.recipient, operation.data.baselineSequence)
       target.reminderEpisodes.set(key, operation)
@@ -7644,9 +7731,15 @@ export class AgentTeamLedger {
     // the same number.
     const earlierFactCount = this.threadFactsFrom(projection, thread.threadRef)
       .filter(fact => fact.sequence < receipt.readThroughSequence).length
-    return Object.freeze({ ...receipt, claims: task === undefined ? Object.freeze([]) : this.claimsForTaskFrom(projection, task.taskRef), anchor,
+    return Object.freeze({ ...receipt, claims: task === undefined ? Object.freeze([]) : this.claimsForTaskFrom(projection, task.taskRef),
+      ...(task === undefined ? {} : this.whiteboardFieldOf(projection, task.taskRef)), anchor,
       anchorMentions: projection.mentionsByMessage.get(anchor.messageRef) ?? [],
       facts: Object.freeze(combined), remainingUnreadCount, earlierFactCount })
+  }
+
+  private whiteboardFieldOf(projection: Projection, taskRef: AgentTeamTaskRef): { readonly whiteboard?: AgentTeamTaskWhiteboard } {
+    const whiteboard = projection.taskWhiteboards.get(taskRef)
+    return whiteboard === undefined ? {} : { whiteboard }
   }
 
   private readFactFrom(projection: Projection, memberId: AgentTeamMemberId, fact: AgentTeamThreadFact, unread: boolean): AgentTeamThreadReadFact {
@@ -9500,6 +9593,13 @@ export class AgentTeamLedger {
       || operation.data.baseRevision !== request.baseRevision || operation.data.activity.kind !== request.action) this.throwRequestCollision(request.requestId)
   }
 
+  private assertSameWhiteboard(operation: AgentTeamOperation, request: AgentTeamAuthorizedWriteTaskWhiteboardRequest): asserts operation is AgentTeamTaskWhiteboardChangedOperation {
+    if (operation.kind !== 'team/task-whiteboard-changed' || !this.sameActor(operation.actor, request.actor)
+      || operation.data.workspaceId !== request.workspaceId || operation.data.taskRef !== request.taskRef
+      || operation.data.baseRevision !== request.baseRevision
+      || !isDeepStrictEqual(operation.data.command, freezeWhiteboardWrite(request.write))) this.throwRequestCollision(request.requestId)
+  }
+
   private assertSameRemoval(operation: AgentTeamOperation, request: AgentTeamAuthorizedRemoveMemberRequest): asserts operation is AgentTeamMemberRemovedOperation {
     if (operation.kind !== 'team/member-removed' || !this.sameActor(operation.actor, request.actor)
       || operation.data.member.memberId !== request.memberId) this.throwRequestCollision(request.requestId)
@@ -9731,6 +9831,48 @@ export class AgentTeamLedger {
       task: operation.data.task, thread: operation.data.thread, claims: operation.data.claims })
   }
 
+  private whiteboardResult(operation: AgentTeamTaskWhiteboardChangedOperation): Extract<AgentTeamWriteTaskWhiteboardResult, { kind: 'committed' }> {
+    return Object.freeze({ kind: 'committed', receipt: this.receipt(operation), whiteboard: operation.data.whiteboard, thread: operation.data.thread })
+  }
+
+  private whiteboardTransitionFrom(projection: Projection, actor: AgentTeamMemberId, task: AgentTeamTask,
+    prior: AgentTeamTaskWhiteboard | undefined, write: AgentTeamWhiteboardWrite, occurredAt: string):
+    | { readonly kind: 'accepted'; readonly whiteboard: AgentTeamTaskWhiteboard }
+    | { readonly kind: 'rejected'; readonly reason: AgentTeamWhiteboardRejection } {
+    if (task.resolution !== 'open') return { kind: 'rejected', reason: 'whiteboard-timing' }
+    if (write.kind === 'define') {
+      if (task.accountable !== actor) return { kind: 'rejected', reason: 'whiteboard-writer' }
+      // 「接手」 is history, not current state: a done Claim still means a member worked against these targets.
+      const claimed = (projection.claimsByTask.get(task.taskRef) ?? []).length > 0
+      if (claimed) return { kind: 'rejected', reason: 'whiteboard-timing' }
+      const goal = write.goal.trim()
+      const labels = write.gates.map(label => label.trim())
+      if (goal === '' || goal.length > WHITEBOARD_GOAL_MAX_CHARS) return { kind: 'rejected', reason: 'whiteboard-shape' }
+      if (labels.length > WHITEBOARD_GATE_MAX_ROWS
+        || labels.some(label => label === '' || label.length > WHITEBOARD_GATE_MAX_CHARS)
+        || new Set(labels).size !== labels.length) return { kind: 'rejected', reason: 'whiteboard-shape' }
+      if ((prior?.gates ?? []).some(gate => gate.signedBy !== undefined)) return { kind: 'rejected', reason: 'whiteboard-timing' }
+      return { kind: 'accepted', whiteboard: Object.freeze({
+        goal: Object.freeze({ text: goal, author: actor, at: occurredAt }),
+        gates: Object.freeze(labels.map((label, index) => Object.freeze({ gateId: `gate-${index + 1}`, label }))),
+      }) }
+    }
+    const isHuman = actor === AGENT_TEAM_HUMAN_MEMBER_ID
+    if (!isHuman && (!this.isProjectOwnerFrom(projection, task.projectRef, actor) || this.heldTaskClaimFrom(projection, task.taskRef, actor))) {
+      return { kind: 'rejected', reason: 'whiteboard-writer' }
+    }
+    const gate = (prior?.gates ?? []).find(candidate => candidate.gateId === write.gateId)
+    if (gate === undefined) return { kind: 'rejected', reason: 'whiteboard-shape' }
+    if (gate.signedBy !== undefined && gate.signedBy !== actor) return { kind: 'rejected', reason: 'whiteboard-writer' }
+    const signed = write.checked
+      ? gate.signedBy === actor ? gate : Object.freeze({ ...gate, signedBy: actor, signedAt: occurredAt })
+      : Object.freeze({ gateId: gate.gateId, label: gate.label })
+    return { kind: 'accepted', whiteboard: Object.freeze({
+      ...(prior?.goal === undefined ? {} : { goal: prior.goal }),
+      gates: Object.freeze((prior?.gates ?? []).map(candidate => candidate.gateId === gate.gateId ? signed : candidate)),
+    }) }
+  }
+
   private transferTaskResult(operation: AgentTeamTaskAccountableChangedOperation): AgentTeamTransferTaskResult {
     return Object.freeze({ kind: 'committed', receipt: this.receipt(operation), activity: operation.data.activity,
       task: operation.data.task, thread: operation.data.thread })
@@ -9851,7 +9993,8 @@ export class AgentTeamLedger {
    * Attention, facts, watermark and unread count a committed one would.
    */
   private readPicture(prepared: PreparedRead): Omit<AgentTeamThreadReadResult, 'receipt'> {
-    return Object.freeze({ ...(prepared.task === undefined ? {} : { task: prepared.task }), thread: prepared.thread,
+    return Object.freeze({ ...(prepared.task === undefined ? {} : { task: prepared.task }),
+      ...(prepared.whiteboard === undefined ? {} : { whiteboard: prepared.whiteboard }), thread: prepared.thread,
       claims: prepared.claims, anchor: prepared.anchor, anchorMentions: prepared.anchorMentions, facts: prepared.facts,
       readThroughSequence: prepared.readThroughSequence, remainingUnreadCount: prepared.remainingUnreadCount,
       earlierFactCount: prepared.earlierFactCount,

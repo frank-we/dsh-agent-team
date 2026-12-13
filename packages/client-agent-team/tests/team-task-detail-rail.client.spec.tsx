@@ -135,20 +135,20 @@ describe('Task detail status rail', () => {
     expect(order[0]).toBe('参与人')
     expect(order.slice(1, 4)).toEqual(['任务目标', '完成门禁', '执行人尝试'])
     expect(order.at(-1)).toBe('最近活动与检查点')
-    for (const slot of slots) {
-      // The words are text on screen: a disabled attribute alone would tell a reader nothing.
-      expect(slot.textContent).toContain('未接通 · 要新写口')
-      expect(slot.getAttribute('title')).toBeNull()
-      expect(slot.getAttribute('data-task-write-state')).toBe('unwired')
-      expect(slot.getAttribute('aria-disabled')).toBe('true')
-      expect(slot.querySelector('button, a, input, textarea, [role="button"]')).toBeNull()
-      expect(slot.hasAttribute('tabindex')).toBe(false)
+    for (const slot of slots.slice(0, 2)) {
+      // Goal and gate are wired, but an empty cell still says who fills it and when; it must not
+      // pretend a value exists or hide the fact that nobody has written it.
+      expect(slot.textContent).toContain('还没有。')
+      expect(slot.getAttribute('data-task-write-state')).toBe('empty')
     }
-    expect(rail.querySelector('[data-task-write-block] button, [data-task-write-block] [role="button"]')).toBeNull()
-    fireEvent.click(slots[0]!)
-    // Nothing is wired: a click must not quote a message, open a form, or replace the composer.
-    expect(b.view.container.querySelector('[class*="replyBanner"]')).toBeNull()
-    expect(b.view.container.querySelector('[data-team-composer]')).toBeTruthy()
+    const attempts = slots[2]!
+    // The executor-attempt cell is the one still out of slice 1: words, not a fake button.
+    expect(attempts.textContent).toContain('未接通 · 要新写口')
+    expect(attempts.getAttribute('data-task-write-state')).toBe('unwired')
+    expect(attempts.getAttribute('aria-disabled')).toBe('true')
+    expect(attempts.querySelector('button, a, input, textarea, [role="button"]')).toBeNull()
+    expect(attempts.hasAttribute('tabindex')).toBe(false)
+    expect(rail.querySelector('[aria-label="执行人尝试"] button')).toBeNull()
     await b.runtime.dispose()
   })
 })

@@ -621,6 +621,24 @@ const taskAccountableChanged: Op<'team/task-accountable-changed'> = {
   },
 }
 
+const taskWhiteboardChanged: Op<'team/task-whiteboard-changed'> = {
+  ...opBase('operation:protocol-whiteboard', 'request:protocol-whiteboard', 52),
+  previousOperationId,
+  kind: 'team/task-whiteboard-changed',
+  data: {
+    workspaceId: alpha,
+    baseRevision: taskfulThread.revision,
+    command: { kind: 'define', goal: 'Ship the whiteboard', gates: ['the rail shows the goal', 'the acceptor can tick a row'] },
+    taskRef: fixtureTask.taskRef,
+    thread: { ...taskfulThread, revision: 52 },
+    whiteboard: {
+      goal: { text: 'Ship the whiteboard', author: AGENT_TEAM_HUMAN_MEMBER_ID, at: instant },
+      gates: [{ gateId: 'gate-1', label: 'the rail shows the goal' }, { gateId: 'gate-2', label: 'the acceptor can tick a row' }],
+    },
+    inbox: emptyInbox,
+  },
+}
+
 const threadAttentionChanged: Op<'team/thread-attention-changed'> = {
   ...opBase('operation:protocol-25', 'request:protocol-thread-attention-changed', 25),
   previousOperationId,
@@ -2242,6 +2260,28 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
       changed: () => ledger.transferTask({
         requestId: taskAccountableChanged.requestId, actor: human, workspaceId: alpha,
         taskRef: fixtureTask.taskRef, target: memberId, baseRevision: 4,
+      }),
+    },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'delta' },
+  },
+  'team/task-whiteboard-changed': {
+    stored: taskWhiteboardChanged,
+    legacyShapes: [],
+    retry: {
+      same: async () => {
+        const out = await ledger.writeTaskWhiteboard({
+          requestId: taskWhiteboardChanged.requestId, actor: human, workspaceId: alpha,
+          taskRef: taskWhiteboardChanged.data.taskRef, baseRevision: taskWhiteboardChanged.data.baseRevision,
+          write: taskWhiteboardChanged.data.command,
+        })
+        expect(mappedCommitted(out.value).whiteboard, 'the whiteboard mapper answers with the stored cells').toEqual(taskWhiteboardChanged.data.whiteboard)
+        return out
+      },
+      changed: () => ledger.writeTaskWhiteboard({
+        requestId: taskWhiteboardChanged.requestId, actor: human, workspaceId: alpha,
+        taskRef: taskWhiteboardChanged.data.taskRef, baseRevision: taskWhiteboardChanged.data.baseRevision,
+        write: { kind: 'define', goal: 'A different promise', gates: [] },
       }),
     },
     legacy: { normalize: 'none', repair: 'none' },

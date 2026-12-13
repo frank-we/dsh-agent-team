@@ -21,6 +21,8 @@ import type {
   AgentTeamTask,
   AgentTeamTaskActivity,
   AgentTeamTaskRef,
+  AgentTeamTaskWhiteboard,
+  AgentTeamWhiteboardWrite,
   AgentTeamThread,
   AgentTeamThreadAttention,
   AgentTeamThreadRef,
@@ -656,6 +658,19 @@ export interface AgentTeamTaskChangedOperation extends AgentTeamOperationBase {
   }
 }
 
+export interface AgentTeamTaskWhiteboardChangedOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/task-whiteboard-changed'
+  readonly data: {
+    readonly workspaceId: WorkspaceId
+    readonly baseRevision: number
+    readonly command: AgentTeamWhiteboardWrite
+    readonly taskRef: AgentTeamTaskRef
+    readonly thread: AgentTeamThread
+    readonly whiteboard: AgentTeamTaskWhiteboard
+    readonly inbox: AgentTeamInboxDelta
+  }
+}
+
 /** Durable transfer of Task responsibility; execution Claims are unchanged. */
 export interface AgentTeamTaskAccountableChangedOperation extends AgentTeamOperationBase {
   readonly kind: 'team/task-accountable-changed'
@@ -917,6 +932,7 @@ export type AgentTeamOperation =
   | AgentTeamClaimDoneOperation
   | AgentTeamClaimReleasedOperation
   | AgentTeamTaskChangedOperation
+  | AgentTeamTaskWhiteboardChangedOperation
   | AgentTeamTaskAccountableChangedOperation
   | AgentTeamThreadAttentionChangedOperation
   | AgentTeamMainAttentionChangedOperation
