@@ -131,7 +131,7 @@ export function TeamTaskBoardPage({ useWorkspaces, loadTaskBoard, loadThreadHist
             <div className={projectCss.boardCardActions}><button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { setDispatching(item.threadRef) }}>{t('boardDispatch')}</button>
             {dispatching === item.threadRef && <div role="group" aria-label={t('boardDispatchPick')} data-board-dispatch-picker="">
               {(rosters.get(String(item.workspaceId)) ?? []).map(member => <button key={member.memberId} type="button" aria-pressed={chosen.get(item.threadRef) === member.handle} className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { setChosen(current => new Map(current).set(item.threadRef, member.handle)); send(item, 'dispatchDraft', member.handle) }}>{member.handle.replace(/^@/, '')}</button>)}
-            </div>}<button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { send(item, 'nudgeDraft') }}>{t('boardNudge')}</button><button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { send(item, 'remindDraft') }}>{t('boardRemind')}</button></div>
+            </div>}<button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { send(item, 'nudgeDraft') }}>{t('boardNudge')}</button>{item.task.accountable === humanMemberId ? null : <button type="button" className={projectCss.boardCardAction} disabled={sending.has(item.threadRef)} onClick={() => { send(item, 'remindDraft') }}>{t('boardRemind')}</button>}</div>
           </div>
         })}</div>
       })}</div>}
