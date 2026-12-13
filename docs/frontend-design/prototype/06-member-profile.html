@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>06 成员详情（编辑 Agent 弹窗）— 原型 v2.3</title>
+<title>06 成员详情（编辑 Agent 弹窗）— 原型 v2.4</title>
 <link rel="stylesheet" href="proto.css">
 </head>
 <body>
@@ -22,6 +22,23 @@
   <b>哪块是新的、哪块换了地方</b>（卡上的徽标就是机器可读那份 status.json 的条目）：<span class="badge-state new">新增</span>「参与的工作区」「容量与排队」「紧急撤销」——今天没有这三块的界面入口，这里是设计；<span class="badge-state change">改现有</span>「私有记忆」——今天挂在成员行下面、点不开，搬到这里成为可点开的一块；左栏「人设」由一行变多行、说明收进问号，也是<b>改现有</b>。成员行上的「详情」是<b>新增</b>入口；<b>点行本身仍打开会话</b>，那条主路径不改。
   <br><b>点开看什么，待定（不写死）</b>：Host 的记忆契约是「不读、不出正文」，而 11 页原来画的是<b>正文预览</b>——两者冲突，已交 Human 选择。右栏现在按「今天读得到的元信息」画：名字、路径、类型、大小、改动时间，软链另显示目标，并写明不显示正文。<b>正文是否要读、要不要另做安全设计与授权，等 Human 定；别把「元信息替代正文」当成已批准的方案。</b>
   <br><b>390 本轮不验</b>：沿用总览里「390 不是缩小桌面」的口径，本页只画桌面 1440 × 880。
+</div>
+
+<div class="anno" id="ui-standard" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
+  <b>v2.4 新增：一套控件标准 ＋ 人设只留一个编辑位（画帧本轮不动，这是待实现的数值口径）</b>
+  <br><b>为什么加这节</b>：Human 00:37 在 3191 上看本面，原话是「字体大小、样式、按钮、布局很难看」「左边栏能直接编辑，为什么还需要这一块」。我按 3191 实机 DOM 量了一遍（2026-12-14 00:49，对话窗 880×800），下面每个数都是量出来的，不是估的。
+  <table style="width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:12.5px;margin-top:6px">
+    <tr style="background:#f7f8f9;text-align:left;color:var(--ink)"><th style="padding:8px 10px;font-weight:600">控件</th><th style="padding:8px 10px;font-weight:600">3191 现在的实测</th><th style="padding:8px 10px;font-weight:600">本面口径（待实现）</th></tr>
+    <tr style="border-top:1px solid var(--line)"><td style="padding:8px 10px;vertical-align:top">输入框（名称／人设／搜索）</td><td style="padding:8px 10px;vertical-align:top">390×<b>24</b>，字 14，<b>圆角 0</b>，padding 1px 2px</td><td style="padding:8px 10px;vertical-align:top">高 <b>32</b>、圆角 <b>8</b>、padding 0 10px；方角框在整个产品里只有这一处，必须回到 8</td></tr>
+    <tr style="border-top:1px solid var(--line)"><td style="padding:8px 10px;vertical-align:top">人设（左栏）</td><td style="padding:8px 10px;vertical-align:top">单行输入框（24 高）；下面 11px 长句说明</td><td style="padding:8px 10px;vertical-align:top"><b>多行文本域</b>：min-height <b>88</b>、圆角 8、行高 22；说明收进问号，主句只留「会进模型」</td></tr>
+    <tr style="border-top:1px solid var(--line)"><td style="padding:8px 10px;vertical-align:top">按钮（同屏五套）</td><td style="padding:8px 10px;vertical-align:top">高 <b>28／32／36</b>，字 <b>11／12／14</b>，圆角 <b>8／12</b>；「私有记忆」是 60×36 里塞 11px 字，「授予」是 408 宽整行</td><td style="padding:8px 10px;vertical-align:top">只许两档：<b>36</b>（主／次，字 14）与 <b>28</b>（行内，字 12）；圆角随档 12／8；行内按钮不用整行宽（靠右自适应）</td></tr>
+    <tr style="border-top:1px solid var(--line)"><td style="padding:8px 10px;vertical-align:top">标题与正文</td><td style="padding:8px 10px;vertical-align:top">对话标题 16，栏内 h3 14；提示行 <b>11px</b></td><td style="padding:8px 10px;vertical-align:top">16／14／12 三级；正文 14/22；提示 <b>12/18</b>（11px 只能用于内存 / 版本号这类元信息）</td></tr>
+    <tr style="border-top:1px solid var(--line)"><td style="padding:8px 10px;vertical-align:top">间距节奏</td><td style="padding:8px 10px;vertical-align:top">左栏字段 gap 6、标题下 4；右栏块与块之间靠 h3 自身 margin</td><td style="padding:8px 10px;vertical-align:top">字段间 <b>16</b>，块间 <b>24</b>，块内 <b>8</b>；右栏加左侧分隔线，让两栏读起来是两块不是一锅</td></tr>
+  </table>
+  <br><b>「为什么还需要那一块」的回答</b>：右栏那块是<b>这个成员自己那份 Profile 版本的记录</b>（版本号／来源／有没有本地差异），<b>不是第二个人设编辑器</b>——这个决定本页 v2.3 就写了。实装多长了一个「编辑个人人设」入口（`MemberProfileSection` 里的 `profilePersonalEdit`＋textarea＋保存，用的是裸 `&lt;button&gt;`：padding 4px 12px、圆角 6、字随继承），既推翻了这个决定，也正好是「按钮很难看」的来源：那三个按钮不在设计系统里。
+  <br>⇒ <b>本面口径</b>：右栏那块<b>只读</b>（版本号＋来源＋一句差异说明），要改人设回左栏；<b>左栏人设改成多行</b>；三个裸按钮随入口一起删。这样一屏只有一个能改人设的框，用户不用先猜「改哪个才算数」。
+  <br><b>必须删的句子（实现时一起删，别留「解释为什么有两个框」的长句）</b>：左栏那条 11px 的「这是成员人设……改不回写 Profile」长句（改成问号）、`profileHelpPersona` 那段、`profilePersonalDesiredNote`；「私有记忆」按钮的 11px 字号；「授予」的整行宽度。
+  <br><b>一条次序建议</b>：先统一控件（不改变任何行为，改完立刻看得出），再收人设编辑位（带行为变化，单独一格判），最后调两栏比例（右栏内容密度是左栏两倍多，建议 45／55）。三件事别塞进一张卡。
 </div>
 
 <div class="states-head">
