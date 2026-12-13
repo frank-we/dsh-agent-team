@@ -41,6 +41,10 @@
   <br><b>已知未修（不在上面这张表的口径内，另卡）</b>：工具区的 `.toolTag`／`.toolTagRemove` 是 `border-radius: 999px` 却没配 `corner-shape: round`——平台超椭圆会把胶囊两端切平，而且 `.toolTag` 仍是 11px；侧栏成员行 `.agentSelect .agentCopy` 被弹窗的共享 `.copy` 按源序盖掉密度。`node scripts/audit-ui-parity.mjs` 在 master 上就把这三条判红（与任何一张在做的卡无关）——修它是另一张卡（#419）的事：**形状保持胶囊、补 `corner-shape: round`**（本包已有 21 处这种写法），**不要为过 audit 改成 8／12 档**；`.toolTag` 字号 11→12。别以为本面口径覆盖了它。<br><b>一条次序建议</b>：先统一控件（不改变任何行为，改完立刻看得出），再收人设编辑位（带行为变化，单独一格判）。<b>两栏比例本轮不动</b>：我量了两个人，两栏各 408 宽时左栏 scrollHeight <b>1140</b>（正文 3852 字）、右栏 <b>723</b>（298 字）——<b>挤的是左栏</b>，不是右栏（我先前说反了）。而且控件统一本身会改高度，等它落完再量一次才有意义。三件事别塞进一张卡。
 </div>
 
+<div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
+  <b>已合流，画帧未重绘</b>：v2.4（2026-12-14）：#416 已合流——<b>画帧里成员行还画着「详情」按钮</b>，实机入口已改成行的「…」菜单里的「编辑 Agent」；左栏「人设」在 #420 落地后是多行文本域（min-height 88／md 档圆角）。以 <code>status.json</code> 与 3191 实机为准。
+</div>
+
 <div class="states-head">
   <input type="radio" name="st" id="st-empty" checked><label for="st-empty">旧式成员 · 本工作区还没有会话</label>
   <input type="radio" name="st" id="st-data"><label for="st-data">有正式版本 · 两个工作区</label>
