@@ -3,11 +3,40 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 30_000 })
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
+import type { AgentTeamMemberId, AgentTeamTaskBoard, AgentTeamTaskBoardItem } from '@contexera/dsh-agent-team/types'
 import { runtimeWithTeam } from './harness.tsx'
 
 usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
 beforeEach(() => { localStorage.clear() })
+
+type Bench = Awaited<ReturnType<typeof runtimeWithTeam>>
+type BoardAnswer = (request: { workspaceId: string; projectRef?: string; finishedLimit?: number }) =>
+  Promise<{ ok: true; value: AgentTeamTaskBoard } | { ok: false; error: { message: string } }>
+
+const boardSeed = { mode: 'team' as const, workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo' as const, seededMessages: [
+  { body: '这个谁接', occurredAt: '2026-10-14T09:00:00.000Z' },
+] }
+
+const openTheBoard = async (b: Bench): Promise<HTMLElement> => {
+  fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+  return await waitFor(() => {
+    const surface = b.view.container.querySelector('[data-team-task-board]')
+    expect(surface).toBeTruthy()
+    return surface as HTMLElement
+  })
+}
+
+/** Answer the next board read with a different accountable owner, keeping every other projected fact. */
+const setAccountable = (b: Bench, base: BoardAnswer, memberId: AgentTeamMemberId): void => {
+  b.loadTaskBoard.mockImplementation((async (request: { workspaceId: string; projectRef?: string; finishedLimit?: number }) => {
+    const result = await base(request)
+    if (!result.ok) return result
+    const owned = (item: AgentTeamTaskBoardItem): AgentTeamTaskBoardItem => ({ ...item, task: { ...item.task, accountable: memberId } })
+    const value: AgentTeamTaskBoard = { ...result.value, open: result.value.open.map(owned), finished: result.value.finished.map(owned) }
+    return { ok: true as const, value }
+  }) as never)
+}
 
 describe('Team task board page', () => {
   it('groups every Workspace\'s open Tasks by state, marks itself current, and opens a card at the Thread level', async () => {
@@ -123,10 +152,11 @@ describe('Team task board page', () => {
     expect(await within(card).findByText('最近一次点名：取不到')).toBeTruthy()
   })
 
-  it('offers dispatch, nudge and remind per card, and each one sends its message', async () => {
+  it('offers dispatch, nudge and remind on an Agent-owned card, and each one sends its message', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
       { body: '这个谁接', occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'] },
     ] })
+    setAccountable(b, b.loadTaskBoard.getMockImplementation()! as BoardAnswer, 'member:builder' as AgentTeamMemberId)
     const mentionFact = { kind: 'message' as const, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z', mentions: ['member:builder'],
       message: { messageRef: 'message:1', projectRef: 'project:1', threadRef: 'thread:1', sender: 'member:human', body: '这个谁接', topLevel: true, sequence: 1, occurredAt: '2026-10-14T09:00:00.000Z' } }
     const answerWithMention = b.loadThreadHistory.getMockImplementation()!
@@ -213,7 +243,7 @@ describe('the board card always tells the Human what the Host decided', () => {
 
     fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
-    fireEvent.click(within(surface).getByRole('button', { name: '提醒' }))
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
     const revisions = b.reply.mock.calls.map(call => (call[0] as { baseRevision: number }).baseRevision)
     expect(revisions).toEqual([2, 3])
@@ -235,7 +265,7 @@ describe('the board card always tells the Human what the Host decided', () => {
     const b = await runtimeWithTeam(seed)
     const surface = await openBoard(b)
     b.reply.mockImplementation((async () => ({ ok: true as const, value: { kind: 'unread_required', threadRef: 'thread:1', revision: 4, unreadCount: 2, directCount: 1 } })) as never)
-    fireEvent.click(within(surface).getByRole('button', { name: '提醒' }))
+    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
     expect((await within(surface).findByRole('alert')).textContent).toContain('先读这个任务最新的 2 条更新')
 
     b.reply.mockImplementation((async () => { throw new Error('carrier closed') }) as never)
@@ -280,5 +310,42 @@ describe('a refused dispatch keeps the chosen Member', () => {
     b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [] } })) as never)
     fireEvent.click(choice)
     await waitFor(() => { expect(within(surface).queryByRole('group', { name: '派给谁' })).toBeNull() })
+  })
+})
+
+describe('the remind control follows who is accountable', () => {
+  it('hides the remind control when the Human is accountable', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    const surface = await openTheBoard(b)
+    await within(surface).findByRole('button', { name: /Task #1/ })
+    expect(within(surface).queryByRole('button', { name: '提醒' })).toBeNull()
+    // Positive control: the other two commands remain, so the zero is the reminder alone.
+    expect(within(surface).getByRole('button', { name: '派发' })).toBeTruthy()
+    expect(within(surface).getByRole('button', { name: '催一下' })).toBeTruthy()
+  })
+
+  it('offers the remind control when an Agent is accountable', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    setAccountable(b, b.loadTaskBoard.getMockImplementation()! as BoardAnswer, 'member:builder' as AgentTeamMemberId)
+    const surface = await openTheBoard(b)
+    await within(surface).findByRole('button', { name: /Task #1/ })
+    expect(within(surface).getByRole('button', { name: '提醒' })).toBeTruthy()
+  })
+
+  it('follows the accountable on the next refresh instead of only at creation', async () => {
+    const b = await runtimeWithTeam(boardSeed)
+    const base = b.loadTaskBoard.getMockImplementation()! as BoardAnswer
+    const surface = await openTheBoard(b)
+    await within(surface).findByRole('button', { name: /Task #1/ })
+    expect(within(surface).queryByRole('button', { name: '提醒' })).toBeNull()
+
+    // A transfer commits in the Host; the next projection read says so and the control follows it.
+    setAccountable(b, base, 'member:builder' as AgentTeamMemberId)
+    b.publishGlobalUpdate()
+    await waitFor(() => { expect(within(surface).getByRole('button', { name: '提醒' })).toBeTruthy() })
+
+    setAccountable(b, base, 'member:human' as AgentTeamMemberId)
+    b.publishGlobalUpdate()
+    await waitFor(() => { expect(within(surface).queryByRole('button', { name: '提醒' })).toBeNull() })
   })
 })
