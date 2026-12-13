@@ -3,7 +3,7 @@
  * The authoring surface as the Human sees it, driven by Host answers only.
  *
  * What is asserted here is the separation the card exists for: a refused save shows the next action and never the
- * saved line, and the applied area describes this Workspace's own reported fields rather than borrowing a green.
+ * saved line, and the two columns are separate surfaces whose own state is the only state they paint.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
@@ -126,53 +126,17 @@ const navigationOf = (snapshot: TeamNavigationSnapshot) => ({
   subscribe: () => () => {},
 })
 
+/** The left column's row buttons, in Host order. */
+const rowsOf = (view: { readonly container: HTMLElement }): HTMLElement[] =>
+  Array.from(view.container.querySelectorAll('[data-profile-row]')) as HTMLElement[]
+const openRow = (row: HTMLElement): void => { fireEvent.click(row.querySelector('span')!) }
+
 describe('the surface renders Host answers', () => {
   it('lists the profiles the read returned', async () => {
     const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
     expect(view.getByText('v4')).toBeTruthy()
-  })
-
-  it('gives an unenforced field its own line while the target sentence reads the application record', async () => {
-    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
-    const view = mount(service)
-    await waitFor(() => { expect(view.getByRole('button', { name: '@worker' })).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: '@worker' }))
-    await waitFor(() => { expect(view.getByText(zh.profileAxisNotEnforced)).toBeTruthy() })
-    // The field keeps its own word, and the record — applied at this target — still says so: one unenforced field is
-    // not a veto over the Host's application record (#135 §4).
-    expect(view.getByText(zh.profileAxisApplied)).toBeTruthy()
-    expect(view.getByText(zh.profileTargetApplied)).toBeTruthy()
-    expect(view.getByText(zh.profileActualApplied)).toBeTruthy()
-  })
-
-  it('names the desired version, never the revision id or the source enum', async () => {
-    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
-    const view = mount(service)
-    await waitFor(() => { expect(view.getByRole('button', { name: '@worker' })).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: '@worker' }))
-    await waitFor(() => {
-      expect(view.container.textContent).toContain(`${zh.profileAuthoringDesired}: ${t('profileOverviewVersion', { version: desired.version })}`)
-    })
-    const text = view.container.textContent ?? ''
-    expect(text).not.toContain('profile-revision:')
-    expect(text).not.toContain('durable')
-    expect(text).not.toContain('legacy-synthesis')
-  })
-
-  it('reports the selection the Host answered with, not the click', async () => {
-    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
-    const view = mount(service)
-    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: /编辑/ }))
-    await waitFor(() => { expect(view.getByText(zh.profileAuthoringRevisions)).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: '@worker' }))
-    await waitFor(() => { expect(view.getAllByRole('button', { name: zh.profileAuthoringSelect }).length).toBeGreaterThan(0) })
-    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringSelect })[0]!)
-    // The accepted answer names the version it wrote and says it is not in effect yet; the click itself proves nothing.
-    await waitFor(() => { expect(view.container.textContent).toContain(zh.profileAuthoringSelected) })
-    await waitFor(() => { expect(view.container.textContent).toContain('已更新为 v4') })
   })
 })
 
@@ -209,7 +173,7 @@ describe('the page calls the Host with the fence the read reported', () => {
     const service = new ProfileAuthoringService(remote({}, calls), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: /编辑/ }))
+    openRow(rowsOf(view)[0]!)
     await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringPersona)).toBeTruthy() })
     fireEvent.change(view.getByLabelText(zh.profileAuthoringPersona), { target: { value: '改过的人设' } })
     fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringSave }))
@@ -219,84 +183,6 @@ describe('the page calls the Host with the fence the read reported', () => {
     expect(request.profileId).toBe('profile-1')
     expect(request.config.persona).toBe('改过的人设')
   })
-
-  it('selects a revision through the Host with the desired version from the read', async () => {
-    const calls: RecordedCall[] = []
-    const service = new ProfileAuthoringService(remote({}, calls), () => 'req-1' as AgentTeamRequestId)
-    const view = mount(service)
-    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: /编辑/ }))
-    await waitFor(() => { expect(view.getByText(zh.profileAuthoringRevisions)).toBeTruthy() })
-    fireEvent.click(view.getByRole('button', { name: '@worker' }))
-    await waitFor(() => { expect(view.getAllByRole('button', { name: zh.profileAuthoringSelect }).length).toBeGreaterThan(0) })
-    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringSelect })[0]!)
-    await waitFor(() => { expect(calls.some(call => call.name === 'setMemberDesiredProfile')).toBe(true) })
-    const request = calls.find(call => call.name === 'setMemberDesiredProfile')!.request as { expectedDesiredVersion: number; revisionId: string }
-    expect(request.expectedDesiredVersion).toBe(4)
-    expect(request.revisionId).toBe('rev-4')
-  })
-})
-
-describe('the members group names the address the page has, or says how to get one', () => {
-  // The "name unknown" line this bench used to read is gone from the dictionary (#194), so the ban is written out.
-  const retiredUnknownRow = '当前工作区：名称未知'
-  // The card freezes this sentence word for word, so the bench keeps its own copy instead of borrowing the key's.
-  const unselectedCopy = '还没选中工作区：先在团队面选一个工作区，成员和「设为目标版本」才会出现在这里；上面的 Profile 是团队级的，现在就能改。'
-
-  it('names the Workspace the page is addressed to', () => {
-    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
-    const view = mount(service, { navigation: navigationOf({ mode: 'team', workspaceId }) })
-    expect(view.getByText(t('profileAuthoringWorkspace', { name: 'Alpha' }))).toBeTruthy()
-    expect(view.container.querySelector('[data-profile-workspace-name]')?.getAttribute('data-profile-workspace-name')).toBe('ws-a')
-    // Having an address is not the same state as having none: the "pick one" sentence must stay out.
-    expect(view.container.textContent ?? '').not.toContain(unselectedCopy)
-  })
-
-  it('prints no row when the Workspace title is not known, rather than claiming a name', () => {
-    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
-    const view = mount(service, { navigation: navigationOf({ mode: 'team', workspaceId }), workspaceNameOf: () => undefined })
-    // The row is the only place either sentence could come from; the group itself is still on screen.
-    const text = view.container.textContent ?? ''
-    expect(view.getByText(zh.profileAuthoringMembersPurpose)).toBeTruthy()
-    // An address without a title says nothing at all: neither the retired word, the overview fallback, nor "pick one".
-    expect(text).not.toContain(retiredUnknownRow)
-    expect(text).not.toContain(zh.profileWorkspaceNameUnknown)
-    expect(text).not.toContain(unselectedCopy)
-    expect(view.container.querySelector('[data-profile-workspace-name]')).toBeNull()
-  })
-
-  it('says how to get an address when the Team navigation has selected no Workspace', () => {
-    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
-    const view = mount(service, { navigation: navigationOf({ mode: 'team' }) })
-    const text = view.container.textContent ?? ''
-    expect(view.getByText(unselectedCopy)).toBeTruthy()
-    expect(zh.profileAuthoringWorkspaceUnselected).toBe(unselectedCopy)
-    expect(text).not.toContain(retiredUnknownRow)
-    expect(text).not.toContain(zh.profileWorkspaceNameUnknown)
-    // No label without a name: the row's prefix is the whole sentence minus the name it would claim.
-    expect(text).not.toContain('当前工作区：')
-    expect(view.container.querySelector('[data-profile-workspace-name]')).toBeNull()
-  })
-
-describe('the preset field says it has to be typed by hand', () => {
-  it('keeps both sentences on screen and offers no list it cannot fill', () => {
-    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
-    const view = mount(service)
-    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
-    // The deployment exposes no installed-preset list, so the field is a text box: both halves of the honest
-    // sentence stand beside it, and the pointer half is a conditional ("when Settings has that page").
-    const preset = view.getByLabelText(zh.profileAuthoringPreset)
-    expect(preset.tagName).toBe('INPUT')
-    const manual = view.container.querySelector('[data-preset-entry-manual]')
-    expect(manual).not.toBeNull()
-    expect(manual!.textContent).toContain(zh.presetEntryManual)
-    expect(manual!.textContent).toContain(zh.presetEntryManualWhere)
-    // No dropdown this field cannot populate, and the old half that promised one is gone.
-    expect(view.queryAllByRole('menuitem')).toEqual([])
-    expect(view.container.textContent).not.toContain('离线填写')
-    expect(zh.profileHelpPreset).not.toContain('Agent 预设')
-  })
-})
 })
 
 describe('the page puts the Profile list beside the selected Profile form', () => {
@@ -312,7 +198,7 @@ describe('the page puts the Profile list beside the selected Profile form', () =
     expect(list!.contains(editor)).toBe(false)
     expect(editor!.contains(list)).toBe(false)
     expect(list!.querySelectorAll('[aria-current="true"]')).toHaveLength(0)
-    fireEvent.click(view.getByRole('button', { name: /编辑/ }))
+    openRow(rowsOf(view)[0]!)
     await waitFor(() => { expect(list!.querySelectorAll('[aria-current="true"]')).toHaveLength(1) })
     // One Profile on both sides: the selected row's name is the editor's title, not a second lookup.
     expect(list!.querySelector('[aria-current="true"]')!.textContent).toContain('审阅者')
@@ -348,7 +234,7 @@ describe('help lives behind the question mark', () => {
 
 describe('the left list is a selector, not a label', () => {
   const secondProfile: AgentTeamAgentProfile = { ...profile, profileId: 'profile-2' as never, headVersion: 1, name: '另一个' }
-  const secondRevision: AgentTeamProfileRevision = { ...revision, revisionId: 'rev-2' as never, profileId: 'profile-2' as never, version: 1, name: '另一个' }
+  const secondRevision: AgentTeamProfileRevision = { ...revision, revisionId: 'rev-2' as never, profileId: 'profile-2' as never, version: 1, name: '另一个', config: { ...revision.config, persona: 'p2' } }
 
   const twoProfiles = (): ProfileAuthoringRemote => ({
     ...remote(),
@@ -364,20 +250,115 @@ describe('the left list is a selector, not a label', () => {
     const service = new ProfileAuthoringService(twoProfiles(), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.container.querySelectorAll('[data-profile-row]').length).toBe(2) })
-    const rows = () => Array.from(view.container.querySelectorAll('[data-profile-row]')) as HTMLElement[]
+    const rows = rowsOf(view)
     const nameField = (): HTMLInputElement => view.container.querySelector('form input') as HTMLInputElement
 
     // A row is a target: clicking its body opens that Profile's form, not only its Edit button.
-    fireEvent.click(rows()[0]!.querySelector('span')!)
+    openRow(rows[0]!)
     await waitFor(() => { expect(nameField()?.value).toBe('审阅者') })
-    expect(rows()[0]!.getAttribute('aria-selected')).toBe('true')
-    expect(rows()[1]!.getAttribute('aria-selected')).toBe('false')
+    expect(rows[0]!.getAttribute('aria-selected')).toBe('true')
+    expect(rows[1]!.getAttribute('aria-selected')).toBe('false')
 
     // The second row must swap the object: a test that only proves "a click did something" would pass on a no-op.
-    fireEvent.click(rows()[1]!.querySelector('span')!)
+    openRow(rows[1]!)
     await waitFor(() => { expect(nameField()?.value).toBe('另一个') })
-    expect(rows()[1]!.getAttribute('aria-selected')).toBe('true')
-    expect(rows()[0]!.getAttribute('aria-selected')).toBe('false')
+    expect(rows[1]!.getAttribute('aria-selected')).toBe('true')
+    expect(rows[0]!.getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('drops a dirty draft to the Host value when the row is switched away and back', async () => {
+    const service = new ProfileAuthoringService(twoProfiles(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.container.querySelectorAll('[data-profile-row]').length).toBe(2) })
+    const rows = rowsOf(view)
+    const persona = (): HTMLTextAreaElement => view.getByLabelText(zh.profileAuthoringPersona) as HTMLTextAreaElement
+
+    openRow(rows[0]!)
+    await waitFor(() => { expect(persona().value).toBe('p') })
+    fireEvent.change(persona(), { target: { value: '脏改' } })
+    expect(persona().value).toBe('脏改')
+
+    // The only exit is the next row: it re-reads the Host revision and rebuilds the draft from it.
+    openRow(rows[1]!)
+    await waitFor(() => { expect(persona().value).toBe('p2') })
+
+    // Back on the same row, the field holds the Host value again — not the dirty local one.
+    openRow(rows[0]!)
+    await waitFor(() => { expect(persona().value).toBe('p') })
+  })
+})
+
+describe('the card removes the duplicate entries without taking the capability', () => {
+  const twoRevisionRemote = (): ProfileAuthoringRemote => ({
+    ...remote(),
+    agentProfileRevisions: async () => ok({
+      kind: 'found',
+      profile,
+      revisions: [
+        { ...revision, revisionId: 'rev-1' as never, version: 1, name: '审阅者' },
+        { ...revision, revisionId: 'rev-3' as never, version: 3, name: '审阅者' },
+      ],
+    }),
+  })
+
+  it('drops the row edit button; the row itself is the edit entry', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    expect(view.queryByRole('button', { name: zh.profileAuthoringEdit })).toBeNull()
+    // Positive control: the row still opens the form, so the removal did not take the edit path with it.
+    openRow(rowsOf(view)[0]!)
+    await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringName)).toBeTruthy() })
+  })
+
+  it('drops the two column titles', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    expect(view.queryByRole('heading', { name: zh.profileAuthoringTitle })).toBeNull()
+    expect(view.queryByRole('heading', { name: zh.profileAuthoringProfiles })).toBeNull()
+    // Positive control: the section keeps its own accessible name, so the page is still named for assistive tech.
+    expect(view.getByRole('region', { name: zh.profileAuthoringTitle })).toBeTruthy()
+  })
+
+  it('drops the cancel-edit button', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    openRow(rowsOf(view)[0]!)
+    await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringPersona)).toBeTruthy() })
+    expect(view.queryByRole('button', { name: zh.profileAuthoringCancel })).toBeNull()
+    // Positive control: the save button is still the form's one submission door.
+    expect(view.getByRole('button', { name: zh.profileAuthoringSave })).toBeTruthy()
+  })
+
+  it('lists the revision history newest first', async () => {
+    const service = new ProfileAuthoringService(twoRevisionRemote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    openRow(rowsOf(view)[0]!)
+    await waitFor(() => { expect(view.getByText(zh.profileAuthoringRevisions)).toBeTruthy() })
+    const items = Array.from(view.container.querySelector('[data-profile-editor]')!.querySelectorAll('li'))
+    await waitFor(() => { expect(items.length).toBe(2) })
+    expect(items[0]!.textContent).toContain('v3')
+    expect(items[1]!.textContent).toContain('v1')
+  })
+
+  it('drops the members block from the Profile page', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    expect(view.queryByText(zh.profileAuthoringMembersPurpose)).toBeNull()
+    expect(view.queryByRole('button', { name: '@worker' })).toBeNull()
+  })
+
+  it('drops the set-as-target-version entry from the Profile page', async () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
+    openRow(rowsOf(view)[0]!)
+    await waitFor(() => { expect(view.getByText(zh.profileAuthoringRevisions)).toBeTruthy() })
+    expect(view.queryByRole('button', { name: zh.profileAuthoringSelect })).toBeNull()
   })
 })
 
@@ -405,7 +386,7 @@ describe('a name another shared Profile already carries', () => {
     const service = new ProfileAuthoringService(remote({ profiles: [profile, sibling] }), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.getByText('审阅者')).toBeTruthy() })
-    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringEdit })[0]!)
+    openRow(rowsOf(view)[0]!)
     await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringName)).toBeTruthy() })
     const name = view.getByLabelText(zh.profileAuthoringName)
     fireEvent.change(name, { target: { value: '第二位' } })
@@ -424,7 +405,7 @@ describe('a name another shared Profile already carries', () => {
     const service = new ProfileAuthoringService(remote({ profiles: [profile, duplicate] }), () => 'req-1' as AgentTeamRequestId)
     const view = mount(service)
     await waitFor(() => { expect(view.getAllByText('审阅者').length).toBe(2) })
-    fireEvent.click(view.getAllByRole('button', { name: zh.profileAuthoringEdit })[0]!)
+    openRow(rowsOf(view)[0]!)
     await waitFor(() => { expect(view.getByLabelText(zh.profileAuthoringName)).toBeTruthy() })
     const name = view.getByLabelText(zh.profileAuthoringName)
     fireEvent.change(view.getByLabelText(zh.profileAuthoringPersona), { target: { value: 'still editable' } })
@@ -458,5 +439,25 @@ describe('a name another shared Profile already carries', () => {
     expect(view.getByText(zh.profileAuthoringSaveBlockedByTakenName)).toBeTruthy()
     expect(view.getByText(zh.profileRejected)).toBeTruthy()
     expect(view.queryByText(zh.profileSavedNotApplied)).toBeNull()
+  })
+})
+
+describe('the preset field says it has to be typed by hand', () => {
+  it('keeps both sentences on screen and offers no list it cannot fill', () => {
+    const service = new ProfileAuthoringService(remote(), () => 'req-1' as AgentTeamRequestId)
+    const view = mount(service)
+    fireEvent.click(view.getByRole('button', { name: zh.profileAuthoringNew }))
+    // The deployment exposes no installed-preset list, so the field is a text box: both halves of the honest
+    // sentence stand beside it, and the pointer half is a conditional ("when Settings has that page").
+    const preset = view.getByLabelText(zh.profileAuthoringPreset)
+    expect(preset.tagName).toBe('INPUT')
+    const manual = view.container.querySelector('[data-preset-entry-manual]')
+    expect(manual).not.toBeNull()
+    expect(manual!.textContent).toContain(zh.presetEntryManual)
+    expect(manual!.textContent).toContain(zh.presetEntryManualWhere)
+    // No dropdown this field cannot populate, and the old half that promised one is gone.
+    expect(view.queryAllByRole('menuitem')).toEqual([])
+    expect(view.container.textContent).not.toContain('离线填写')
+    expect(zh.profileHelpPreset).not.toContain('Agent 预设')
   })
 })

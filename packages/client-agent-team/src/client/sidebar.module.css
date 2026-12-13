@@ -648,18 +648,6 @@
 }
 /* Scoped through the row: the shared roster class rides the same element and is declared later, so at equal specificity an
    unscoped `.agentCopy` never applied. No main-axis centring: a centred flex line would walk the identity off the avatar's left edge. */
-.agentSelect .agentDetail {
-  background: none;
-  border: 0;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  padding: 0 4px;
-}
-.agentDetail:hover {
-  text-decoration: underline;
-}
 .agentCopy {
   display: flex;
   flex-direction: column;

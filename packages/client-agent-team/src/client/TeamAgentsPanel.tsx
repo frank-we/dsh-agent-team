@@ -825,7 +825,6 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           }}>
             <TeamMemberIdentity status={status} presence={view} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} {...(notes.length === 0 ? {} : { note: notes })} t={t} />
           </button>}
-        <button type="button" className={css.agentDetail} onClick={() => { setEditing(true) }}>{t('memberDetailEntry')}</button>
         <span ref={menuAnchor} className={css.rowMenu}>
           <TeamRowMenu
             label={t('actionsAgent', { name: status.member.handle })}
