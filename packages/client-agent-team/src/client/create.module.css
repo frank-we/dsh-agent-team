@@ -366,8 +366,9 @@
   background: var(--dsw-alias-bg-layer-1);
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 999px;
+  corner-shape: round;
   display: inline-flex;
-  font-size: 11px;
+  font-size: 12px;
   gap: 2px;
   line-height: 16px;
   max-width: 100%;
@@ -385,6 +386,7 @@
   background: transparent;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   display: inline-flex;
