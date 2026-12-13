@@ -40,7 +40,7 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, t }: {
   const label = count === undefined ? t('memberMemorySection') : t('memberMemoryCount', { count })
   return (
     <div className={css.memoryBlock} data-member-memory="">
-      <Button variant="ghost" className={css.memoryToggle} aria-expanded={open} onClick={toggle}>
+      <Button variant="ghost" size="sm" className={css.memoryToggle} aria-expanded={open} onClick={toggle}>
         <IconChevronDownOutlineRegular size={12} className={open ? css.memoryChevronOpen : css.memoryChevron} />
         <span>{label}</span>
       </Button>

@@ -814,8 +814,8 @@
 
 .editHint {
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 12px;
+  line-height: 18px;
   margin: 0;
 }
 
@@ -841,7 +841,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--dsw-alias-label-tertiary);
   padding: 2px 0;
   min-width: 0;

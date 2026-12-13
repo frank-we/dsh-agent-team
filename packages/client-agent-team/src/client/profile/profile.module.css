@@ -148,30 +148,16 @@
 .personalDraft {
   display: block;
   width: 100%;
-  min-height: 72px;
+  min-height: 88px;
   margin-top: 4px;
   padding: 8px;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-l1);
   color: inherit;
   font: inherit;
 }
 
-.personalButton {
-  padding: 4px 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-l1);
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.personalButton:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
 .overviewVersion {
   color: var(--dsh-color-text-secondary);
   margin-left: 4px;
@@ -345,12 +331,12 @@
 .personaInput {
   background: var(--dsw-alias-bg-layer-1);
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm, 8px);
+  border-radius: var(--dsw-radius-md);
   box-sizing: border-box;
   color: var(--dsw-alias-label-primary);
   font: inherit;
   line-height: 20px;
-  min-height: 76px;
+  min-height: 88px;
   padding: 8px 10px;
   resize: vertical;
   width: 100%;

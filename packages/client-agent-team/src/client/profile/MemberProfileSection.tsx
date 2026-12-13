@@ -149,10 +149,10 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
             />
           </label>}
           {showEditor && editing && <>
-            <button type="button" className={css.personalButton} disabled={submission.kind === 'submitting'} onClick={() => { void save() }}>{t('profilePersonalSave')}</button>
-            <button type="button" className={css.personalButton} onClick={cancel}>{t('profileAuthoringCancel')}</button>
+            <Button size="sm" variant="outline" disabled={submission.kind === 'submitting'} onClick={() => { void save() }}>{t('profilePersonalSave')}</Button>
+            <Button size="sm" variant="outline" onClick={cancel}>{t('profileAuthoringCancel')}</Button>
           </>}
-          {(!showEditor || !editing) && <button type="button" className={css.personalButton} onClick={startEdit}>{t('profilePersonalEdit')}</button>}
+          {(!showEditor || !editing) && <Button size="sm" variant="outline" onClick={startEdit}>{t('profilePersonalEdit')}</Button>}
         </div>
         : memberLocal === undefined
           ? <>
@@ -213,7 +213,7 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
           <p className={css.notice}>{t('profilePersonalMissingHarmless')}</p>
           <p className={css.notice}>{t('profilePersonalMissingRetry')}</p>
           <div className={css.actions}>
-            <button type="button" className={css.personalButton} onClick={() => { void service.loadMemberPersonal(address) }}>{t('profilePersonalReread')}</button>
+            <Button size="sm" variant="outline" onClick={() => { void service.loadMemberPersonal(address) }}>{t('profilePersonalReread')}</Button>
           </div>
         </>)}
       {personal.kind === 'ready' && personalArea(personal)}
@@ -259,14 +259,14 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
     {personaSync.kind === 'stale' && <div className={css.failure} role="alert">
        <p>{t('personaSyncStale')}</p>
        <div className={css.actions}>
-         <button type="button" className={css.personalButton} onClick={() => { void service.retryPersonaSync() }}>{t('retry')}</button>
+         <Button size="sm" variant="outline" onClick={() => { void service.retryPersonaSync() }}>{t('retry')}</Button>
        </div>
      </div>}
      {personaSync.kind === 'conflict' && <div className={css.notice} role="alert">
        <p>{t('personaSyncConflict')}</p>
        <div className={css.actions}>
-         <button type="button" className={css.personalButton} onClick={() => { void service.overwritePersona() }}>{t('personaSyncOverwrite')}</button>
-         <button type="button" className={css.personalButton} onClick={() => { service.keepPersona() }}>{t('personaSyncKeep')}</button>
+         <Button size="sm" variant="outline" onClick={() => { void service.overwritePersona() }}>{t('personaSyncOverwrite')}</Button>
+         <Button size="sm" variant="outline" onClick={() => { service.keepPersona() }}>{t('personaSyncKeep')}</Button>
        </div>
      </div>}
     <ProfileCreateDialog
