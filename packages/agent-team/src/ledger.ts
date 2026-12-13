@@ -1532,6 +1532,10 @@ export class AgentTeamLedger {
       if (head !== undefined && head.name === request.name && isDeepStrictEqual(head.config, normalized)) {
         return this.committed({ kind: 'unchanged' as const, profile: prior!, revision: head })
       }
+      const renaming = head === undefined || this.profileNameKey(head.name) !== this.profileNameKey(request.name)
+      if (renaming && this.sharedProfileNameTaken(this.profileNameKey(request.name), prior?.profileId)) {
+        return this.committed({ kind: 'rejected' as const, reason: 'name-conflict' as const })
+      }
       const revision = this.mintProfileRevision(prior?.profileId ?? `profile:${randomUUID()}` as AgentTeamProfileId,
         (prior?.headVersion ?? 0) + 1, request.name, normalized, { kind: 'authored' })
       const profile = this.mintProfileHead(revision, prior)
@@ -9904,6 +9908,17 @@ export class AgentTeamLedger {
       }),
       revision: synthesized,
     })
+  }
+
+  /** The "same name" rule: both sides trimmed and lower-cased; a Member-local copy never occupies a shared name. */
+  private profileNameKey(name: string): string { return name.trim().toLowerCase() }
+
+  private sharedProfileNameTaken(name: string, ownProfileId: AgentTeamProfileId | undefined): boolean {
+    for (const profile of this.state.agentProfiles.values()) {
+      if (profile.profileId === ownProfileId || profile.profileId.startsWith('profile:member:')) continue
+      if (this.profileNameKey(this.state.agentProfileRevisions.get(profile.headRevisionId)?.name ?? '') === name) return true
+    }
+    return false
   }
 
   private profileReplayOutcome(existing: AgentTeamOperation, request: AgentTeamAuthorizedSubmitAgentProfileRequest): AgentTeamSubmitAgentProfileResult {

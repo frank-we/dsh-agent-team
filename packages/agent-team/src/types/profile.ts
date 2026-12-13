@@ -143,7 +143,7 @@ export interface AgentTeamSubmitAgentProfileRequest {
 
 export type AgentTeamAgentProfileRejection =
   | 'unauthorized' | 'host-not-ready' | 'invalid-request'
-  | 'profile-unavailable' | 'preset-unavailable' | 'reserved-profile'
+  | 'profile-unavailable' | 'preset-unavailable' | 'reserved-profile' | 'name-conflict'
 
 export type AgentTeamSubmitAgentProfileResult =
   | { readonly kind: 'accepted'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision; readonly receipt: AgentTeamOperationReceipt }

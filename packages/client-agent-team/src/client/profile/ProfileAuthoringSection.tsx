@@ -11,7 +11,7 @@ import type {
 import { ProfileSurfacePanel } from '../ProfileSurfacePanel.tsx'
 import { ProfileFieldHelp, ProfileModelFields } from './ProfileModelFields.tsx'
 import type { TeamNavigationSource } from '../slots.ts'
-import { recoveryOf, desiredRecoveryOf, draftOf, type ProfileDraft, type ProfileDraftBase } from './profile-authoring.ts'
+import { recoveryOf, desiredRecoveryOf, draftOf, nameConflictOf, type ProfileDraft, type ProfileDraftBase } from './profile-authoring.ts'
 import { submissionOf, versionOfRevision } from './profile-actual-view.ts'
 import type { MemberAddress, ProfileAuthoringService, ProfileAuthoringSnapshot } from './profile-authoring-service.ts'
 import css from './profile.module.css'
@@ -56,6 +56,7 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   const [draft, setDraft] = useState<ProfileDraft>()
   const [memberId, setMemberId] = useState<AgentTeamMemberId>()
   const [selectedProfileId, setSelectedProfileId] = useState<string>()
+  const [nameSettled, setNameSettled] = useState<string>()
   const baseId = useId()
   const nameId = `${baseId}-name`
   const personaId = `${baseId}-persona`
@@ -74,6 +75,7 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
 
   const startNew = (): void => {
     setSelectedProfileId(undefined)
+    setNameSettled(undefined)
     const next: ProfileDraftBase = { kind: 'new' }
     setBase(next)
     setDraft(draftOf(next))
@@ -81,6 +83,7 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
 
   const startEdit = async (profile: AgentTeamAgentProfile): Promise<void> => {
     setSelectedProfileId(profile.profileId)
+    setNameSettled(undefined)
     await service.loadRevisions(profile.profileId)
     const read = service.getSnapshot().revisions
     const revision = read.kind === 'ready' ? latestRevision(read.revisions) : undefined
@@ -97,10 +100,13 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
   const selectionRecovery = selection === undefined ? undefined : desiredRecoveryOf(selection)
   const saved = outcome === undefined ? undefined : submissionOf(outcome)
   const address = memberId === undefined ? undefined : addressOf(memberId, workspaceId)
-  // The members group names this page's own address; without one it says how to get one and never invents a name.
   const workspaceName = workspaceId === undefined ? undefined : workspaceNameOf(String(workspaceId))
   const noFence = snapshot.member.kind === 'ready' && snapshot.member.desired.version === undefined
   const editingTitle = base === undefined ? undefined : base.kind === 'new' ? t('profileAuthoringNew') : base.profile.name
+  const nameTaken = base === undefined || draft === undefined ? undefined
+    : nameConflictOf(base, draft, snapshot.profiles.kind === 'ready' ? snapshot.profiles.profiles : [])
+  const showNameTaken = draft !== undefined && ((nameTaken !== undefined && nameSettled === draft.name)
+    || (outcome?.kind === 'rejected' && outcome.reason === 'name-conflict'))
   const selectedId = base?.kind === 'revision' ? base.profile.profileId : undefined
 
   return <section className={`${css.section} ${css.page}`} aria-label={t('profileAuthoringTitle')}>
@@ -140,7 +146,16 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
           <h3 className={css.editorTitle} data-profile-editor-title={editingTitle}>{editingTitle}</h3>
           <div className={css.field}>
             <div className={css.labelRow}><label className={css.label} htmlFor={nameId}>{t('profileAuthoringName')}</label></div>
-            <Input id={nameId} value={draft.name} onChange={event => { setDraft({ ...draft, name: event.target.value }) }} />
+            <Input
+              id={nameId}
+              value={draft.name}
+              aria-describedby={showNameTaken ? `${baseId}-name-taken` : undefined}
+              onChange={event => { setNameSettled(undefined); setDraft({ ...draft, name: event.target.value }) }}
+              onBlur={event => { setNameSettled(event.target.value) }}
+            />
+            {showNameTaken && <p className={css.failure} id={`${baseId}-name-taken`} data-profile-name-taken>
+              {t('profileAuthoringNameTaken', { name: nameTaken?.name ?? draft.name })}
+            </p>}
           </div>
           <div className={css.field}>
             <div className={css.labelRow}>
@@ -178,9 +193,10 @@ export function ProfileAuthoringSection({ service, navigation, loadModels, works
           />
           <p className={css.notice}>{draft.model.kind === 'inherit-host-default' ? t('profileAuthoringModelInherit') : ''}</p>
           <div className={css.actions}>
-            <Button variant="outline" type="submit" disabled={submission.kind === 'submitting' || (draft.model.kind === 'pinned' && draft.model.model === '')}>
+            <Button variant="outline" type="submit" disabled={submission.kind === 'submitting' || (draft.model.kind === 'pinned' && draft.model.model === '') || nameTaken !== undefined}>
               {submission.kind === 'submitting' ? t('profileAuthoringSaving') : t('profileAuthoringSave')}
             </Button>
+            {nameTaken !== undefined && <span className={css.notice} data-profile-save-blocked>{t('profileAuthoringSaveBlockedByTakenName')}</span>}
             <Button variant="outline" onClick={() => { setBase(undefined); setDraft(undefined) }}>{t('profileAuthoringCancel')}</Button>
           </div>
           {saved !== undefined && <p className={css.notice}>{t(saved.kind === 'rejected' ? 'profileRejected' : saved.kind === 'conflict' ? 'profileConflict' : saved.kind === 'unchanged' ? 'profileUnchanged' : 'profileSavedNotApplied')}</p>}
