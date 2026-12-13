@@ -23,6 +23,11 @@
   width: 100%;
 }
 
+/* A field's own action sits at the start of the track instead of stretching to the dialog's full width. */
+.fieldAction {
+  justify-self: start;
+}
+
 /* Picker lists cap their card and scroll internally so growing model
    catalogs cannot stretch the dialog. */
 .menuCap {

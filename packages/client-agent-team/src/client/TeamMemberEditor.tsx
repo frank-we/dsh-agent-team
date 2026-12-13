@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type {
   AgentTeamClientMemberStatus,
   AgentTeamMemberModelApplicationState,
@@ -17,6 +17,7 @@ import { ToolSelectionField, useMemberToolSelection } from './TeamMemberToolSele
 import { ManagementField, useMemberManagement } from './TeamMemberManagement.tsx'
 import { MemberMemoryTree } from './MemberMemoryTree.tsx'
 import { MemberProfileSection } from './profile/MemberProfileSection.tsx'
+import { ProfileFieldHelp } from './profile/ProfileModelFields.tsx'
 import { SingleMenuField } from './single-menu-field.tsx'
 import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
@@ -234,6 +235,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
   readonly t: TeamSidebarProps['t']
 }) {
   const memberId = status.member.memberId
+  const helpId = useId()
   const [handle, setHandle] = useState(status.member.handle)
   const [description, setDescription] = useState(status.member.description)
   const [model, setModel] = useState<AgentTeamModelSelection | undefined>(status.member.model)
@@ -402,7 +404,7 @@ export function AgentEditorDialog({ status, workspaceId, workspaceNameOf, update
             <span>{t('agentDescription')}{t('optionalSuffix')}</span>
             <Input className={createCss.input!} value={description} placeholder={t('agentDescriptionPlaceholder')} onChange={event => { setDescription(event.target.value); fieldSave.invalidate(); targetSave.invalidate() }} disabled={saving} />
           </label>
-          <small className={css.editHint}>{t('agentPersonaHint')}</small>
+          <p className={css.editHint}>{t('agentPersonaHint')}<ProfileFieldHelp help={t('agentPersonaHelp')} id={`${helpId}-persona-help`} /></p>
           <ModelPickerField model={model} onModelChange={choice => { fieldSave.invalidate(); targetSave.invalidate(); setModelTouched(true); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
           {fieldSave.error !== undefined && <p className={createCss.error} role="alert">{fieldSave.error}</p>}
           {targetSave.error !== undefined && <p className={createCss.error} role="alert">{targetSave.error}</p>}

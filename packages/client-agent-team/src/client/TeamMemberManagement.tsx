@@ -179,7 +179,7 @@ export function ManagementField({ status, members, projection, feedback, busy, g
           {` ${field === 'model' ? t('managementFieldModel') : t('managementFieldEffort')}`}
         </label>
       ))}
-      <Button size="sm" variant="outline" disabled={disabled || targets.length === 0 || fields.length === 0}
+      <Button size="sm" variant="outline" className={createCss.fieldAction} disabled={disabled || targets.length === 0 || fields.length === 0}
         onClick={() => { void grant(targets, fields) }}>
         {busy ? t('managementGranting') : t('managementGrant')}
       </Button>
