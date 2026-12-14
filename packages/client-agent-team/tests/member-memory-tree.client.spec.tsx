@@ -77,7 +77,7 @@ describe('MemberMemoryTree: two panes, folders folded until asked', () => {
   it('says an empty folder is empty instead of leaving a blank after the click', async () => {
     const { view } = bench()
     fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 skills' })))
-    expect(view.container.textContent).toContain('这个目录里还没有文件。')
+    expect(view.container.textContent).toContain(zh.memberMemoryDirEmpty)
   })
 
   it('reads a chosen file into the content pane and keeps its path above the body', async () => {
