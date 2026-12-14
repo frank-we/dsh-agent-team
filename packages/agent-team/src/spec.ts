@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { AgentTeamManagementGrantRef, AgentTeamMemberCapabilities, AgentTeamModelSelection } from './types.ts'
+import type { AgentTeamManagementGrantRef, AgentTeamMemberCapabilities, AgentTeamModelSelection, AgentTeamRouteAdmissionPauseStage } from './types.ts'
 import type { AgentTeamProfileId, AgentTeamProfileRevisionId } from './types/profile.ts'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -70,7 +70,7 @@ const modelSelectionSchema = z.object({
 
 const routeAdmissionPhaseSchema = z.enum(['first', 'same', 'effort-only', 'migration'])
 
-const routePauseStageSchema = z.enum(['capacity-unknown', 'summary-failed', 'commit-unknown', 'normal-capacity', 'target-changed', 'retired'])
+const routePauseStageSchema = z.enum(['capacity-unknown', 'summary-failed', 'commit-unknown', 'normal-capacity', 'target-changed', 'retired'] satisfies readonly AgentTeamRouteAdmissionPauseStage[])
 
 const routeAttemptSchema = z.object({
   attemptId: z.string().min(1),

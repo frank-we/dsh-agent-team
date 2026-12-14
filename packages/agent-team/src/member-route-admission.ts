@@ -31,7 +31,7 @@ import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { isDeepStrictEqual } from 'node:util'
 import { measureMemberInput, MEMBER_OUTPUT_RESERVE } from './member-compaction.ts'
 import type { StoredSessionReadResult } from './stored-session-reader.ts'
-import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamReceiptRef } from './types.ts'
+import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamReceiptRef, AgentTeamRouteAdmissionPauseStage } from './types.ts'
 import { committedMigrationProven, migrationTransactionOf, transactionSourceOf } from './route-migration-proof.ts'
 import type { RouteTransactionSource, RouteTransactionSourceResult } from './route-migration-proof.ts'
 
@@ -153,14 +153,7 @@ export interface MemberRouteCommitRecord {
   readonly flushParticipated: boolean
 }
 
-/** Structured stage an admission failure landed in; never a raw error string alone. */
-export type RoutePauseStage =
-  | 'capacity-unknown'
-  | 'summary-failed'
-  | 'commit-unknown'
-  | 'normal-capacity'
-  | 'target-changed'
-  | 'retired'
+export type RoutePauseStage = AgentTeamRouteAdmissionPauseStage
 
 /**
  * The ledger writes this gate performs, in the cross-store order the ruling
@@ -718,7 +711,7 @@ export function installRouteAdmission(
         ? 'unknown'
         : pausedEffect
     // Verbatim: a reader compares this detail exactly, so no latch rides along.
-    return { detail: fact.detail, effectState }
+    return { detail: fact.detail, effectState, ...(fact.stage === undefined ? {} : { stage: fact.stage }) }
   }
 
   /**
@@ -1947,6 +1940,7 @@ export type RoutePauseEffect = 'unverified' | 'none' | 'unknown'
 
 export interface MemberRoutePause {
   readonly detail: string
+  readonly stage?: string | undefined
   readonly effectState: RoutePauseEffect
 }
 

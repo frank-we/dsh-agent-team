@@ -12,6 +12,7 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
 import type { SessionId } from "@deepseek-ai/dsh-session"
 import type { Branded } from "@deepseek-ai/dsh-brand"
 import type { AgentTeamToolCatalogChangeScope } from './tool-catalog-contract.ts'
+import type { AgentTeamRouteAdmissionPauseStage } from './operations.ts'
 import type { AgentTeamAttemptKind, AgentTeamInheritedPrefix } from './task-context.ts'
 import type {
   AgentTeamActivity,
@@ -301,6 +302,9 @@ export type AgentTeamMemberModelApplicationPause =
   /** The durable commit outcome could not be proven; fail closed until trusted state is re-established. */
   | 'commit-uncertain'
 
+/** The durable stage a paused application reports: the ledger's closed stage set, plus the `ROUTE_ADMISSION_PAUSED` fallback — a value, never an inference from `detail`. */
+export type AgentTeamMemberRoutePauseStage = AgentTeamRouteAdmissionPauseStage | 'ROUTE_ADMISSION_PAUSED'
+
 /** Read-only projection of how a Member's accepted model target has been applied. Only a real ordinary request proves `applied`; an echo or a selection read never does. `preparing` and `paused` exist from the start but stay unreachable until safe admission lands. */
 export type AgentTeamMemberModelApplicationState =
   | { readonly kind: 'idle' }
@@ -314,6 +318,7 @@ export type AgentTeamMemberModelApplicationState =
       readonly detail?: string | undefined
       /** What the original medium proved: `none` (nothing sent), `unknown`, or `unverified` (unread — never `none`). */
       readonly effectState?: 'unverified' | 'none' | 'unknown' | undefined
+      readonly stage: AgentTeamMemberRoutePauseStage
     }
 
 /** Read-only pre-check of one model route, for a Member that does not exist yet; `null` asks for the inherited default. */
