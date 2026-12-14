@@ -2227,6 +2227,15 @@ export default class AgentTeam extends TypertRemoteService {
     // verification, moved generation) ends the recovery here. The journey,
     // including the final guard and the steer, runs inside the Member's
     // lifecycle chain, so an unload starting mid-way serializes behind it.
+    // The route face answers first: only a pause this admission no longer owes is recoverable.
+    const routeAdmission = (() => {
+      const live = this.executionOwners.lookup(address)?.handle
+      return live === undefined ? undefined : this.executionModels.read(address, live.agent)?.admission
+    })()
+    if (routeAdmission !== undefined) await routeAdmission.refreshPause()
+    const routeStillPaused = routeAdmission === undefined
+      ? this.routeAttemptViews(address).some(view => view.status === 'paused')
+      : routeAdmission.paused() !== undefined
     let steered = false
     // The one owner every await returns through: the actual Agent still runs the
     // Session its full origin Binding names, the Member is enabled, the Host
@@ -2352,6 +2361,14 @@ export default class AgentTeam extends TypertRemoteService {
       // A read a newer one superseded, or a record this owner no longer holds,
       // is not this round's evidence: nothing is applied and nothing steers.
       if (!this.notifications.restore(applyOwner, confirmed, 'operator', splitInboxLanes(this.notificationMaterialFor(applyOwner.key)))) return
+      if (!routeStillPaused) {
+        const paused = this.routeAttemptViews(address).find(view => view.status === 'paused' && view.pausedSequence !== undefined)
+        if (paused !== undefined && paused.pausedSequence !== undefined) {
+          await this.requireLedger().recordRouteAdmissionRecovered({ actor: agentTeamHostActor(), attemptId: paused.attempt.attemptId,
+            pausedSequence: paused.pausedSequence, detail: 'operator recovery found no standing route pause and closed it' })
+          this.executionModels.read(address, owner.agent)?.admission?.released()
+        }
+      }
       resume()
     })
     if (!steered) {
