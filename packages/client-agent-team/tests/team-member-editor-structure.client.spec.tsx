@@ -86,11 +86,9 @@ describe('the private memory face', () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openMenuEntry(b, zh.memberMemorySection)
     const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
-    const toggle = within(memory).getByRole('button', { name: /私有记忆/ })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    fireEvent.click(toggle)
     await waitFor(() => { expect(memory.querySelector('[data-member-memory-node]')).not.toBeNull() })
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(memory.querySelector('[data-memory-tree-pane]')).not.toBeNull()
+    expect(memory.querySelector('[data-memory-content-pane]')).not.toBeNull()
     const names = Array.from(memory.querySelectorAll('[data-member-memory-node]')).map(node => node.textContent ?? '')
     expect(names.some(text => text.includes('memory.md'))).toBe(true)
     expect(names.some(text => text.includes('notes'))).toBe(true)
@@ -104,7 +102,6 @@ describe('the private memory face', () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openMenuEntry(b, zh.memberMemorySection)
     const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
-    fireEvent.click(within(memory).getByRole('button', { name: /私有记忆/ }))
     fireEvent.click(await within(memory).findByRole('button', { name: /memory\.md/ }))
     const body = await waitFor(() => {
       const element = memory.querySelector('[data-member-memory-body]')
@@ -114,8 +111,7 @@ describe('the private memory face', () => {
     expect(body.textContent).toContain('# Member memory')
 
     b.seedMemoryFile({ kind: 'found', text: 'half', truncated: true, byteSize: 300000 })
-    const notesDir = Array.from(memory.querySelectorAll('details')).find(node => node.textContent?.includes('notes')) as HTMLDetailsElement
-    fireEvent.click(notesDir.querySelector('summary') as HTMLElement)
+    fireEvent.click(within(memory).getByRole('button', { name: '展开 notes' }))
     const entry = await within(memory).findByRole('button', { name: /entry\.md/ })
     fireEvent.click(entry)
     await waitFor(() => { expect(memory.textContent).toContain(zh.memberMemoryBodyTruncated.replace('{size}', '300000')) })
@@ -130,7 +126,6 @@ describe('the private memory face', () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openMenuEntry(b, zh.memberMemorySection)
     const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
-    fireEvent.click(within(memory).getByRole('button', { name: /私有记忆/ }))
     const file = await within(memory).findByRole('button', { name: /memory\.md/ })
     fireEvent.click(file)
     const meta = await waitFor(() => {

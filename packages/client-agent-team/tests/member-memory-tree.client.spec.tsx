@@ -40,46 +40,68 @@ function ok<T>(value: T): RemoteResult<T> { return { ok: true, value } }
 afterEach(cleanup)
 
 function bench(remote = vi.fn(async () => ok(tree))) {
-  const view = render(<MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemoryFile={vi.fn(async () => ({ ok: true as const, value: { kind: 'found' as const, text: 'body', truncated: false, byteSize: 4 } }))}
-      memberMemory={remote as never} t={t} />)
-  return { view, remote }
+  const readFile = vi.fn(async () => ({ ok: true as const, value: { kind: 'found' as const, text: 'body', truncated: false, byteSize: 4 } }))
+  const view = render(<MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemoryFile={readFile as never} memberMemory={remote as never} t={t} />)
+  return { view, remote, readFile }
 }
 
-describe('MemberMemoryTree: collapsed by default, one snapshot per expand, links never opened', () => {
-  it('renders a single collapsed line and asks the Remote for nothing until it is opened', () => {
+describe('MemberMemoryTree: two panes, folders folded until asked', () => {
+  it('reads the snapshot on mount and lays the tree beside an empty content pane', async () => {
     const { view, remote } = bench()
-    const toggle = view.getByRole('button', { name: /私有记忆/ })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(remote).not.toHaveBeenCalled()
-    expect(view.container.querySelector('[data-member-memory-node]')).toBeNull()
+    await waitFor(() => { expect(view.container.querySelector('[data-member-memory-kind="file"]')).not.toBeNull() })
+    expect(remote).toHaveBeenCalledTimes(1)
+    expect(view.container.querySelector('[data-memory-tree-pane]')).not.toBeNull()
+    expect(view.container.querySelector('[data-memory-content-pane]')).not.toBeNull()
+    expect(view.container.textContent).toContain('在左边点一个文件，这里显示它的内容。')
+    const topLevel = [...view.container.querySelectorAll('[data-member-memory-kind]')].map(node => node.getAttribute('data-member-memory-kind'))
+    expect(topLevel).toEqual(['file', 'dir', 'dir'])
+    expect(view.container.textContent).not.toContain('entry.md')
   })
 
-  it('opens a snapshot with the three published categories and no control that could write memory', async () => {
-    const { view, remote } = bench()
-    fireEvent.click(view.getByRole('button', { name: /私有记忆/ }))
-    await waitFor(() => { expect(view.container.querySelector('[data-member-memory-node]')).not.toBeNull() })
-    expect(remote).toHaveBeenCalledTimes(1)
-    const kinds = [...view.container.querySelectorAll('[data-member-memory-node]')].map(node => node.getAttribute('data-member-memory-kind'))
-    expect(kinds).toEqual(['file', 'dir', 'file', 'symlink', 'dir'])
-    expect(view.getByRole('button', { name: /私有记忆/ }).getAttribute('aria-expanded')).toBe('true')
-    expect(view.container.innerHTML).toContain('私有记忆（3 项）')
-    expect(view.container.querySelector('input, textarea')).toBeNull()
+  it('folds every folder by default and names the control after its folder', async () => {
+    const { view } = bench()
+    const notes = await waitFor(() => view.getByRole('button', { name: '展开 notes' }))
+    expect(notes.getAttribute('aria-expanded')).toBe('false')
+    expect(view.getByRole('button', { name: '展开 skills' }).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('expands a folder on click, renders its children, and folds them again', async () => {
+    const { view } = bench()
+    fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 notes' })))
+    expect(view.getByRole('button', { name: '收起 notes' }).getAttribute('aria-expanded')).toBe('true')
+    expect(view.container.textContent).toContain('entry.md')
+    fireEvent.click(view.getByRole('button', { name: '收起 notes' }))
+    expect(view.container.textContent).not.toContain('entry.md')
+  })
+
+  it('says an empty folder is empty instead of leaving a blank after the click', async () => {
+    const { view } = bench()
+    fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 skills' })))
+    expect(view.container.textContent).toContain('这个目录里还没有文件。')
+  })
+
+  it('reads a chosen file into the content pane and keeps its path above the body', async () => {
+    const { view, readFile } = bench()
+    fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 notes' })))
+    fireEvent.click(view.getByRole('button', { name: /entry\.md/ }))
+    await waitFor(() => { expect(view.container.querySelector('[data-member-memory-body]')).not.toBeNull() })
+    expect(readFile).toHaveBeenCalledTimes(1)
+    expect(view.container.querySelector('[data-memory-content-pane] [data-member-memory-path]')?.textContent).toBe('notes/entry.md')
+    expect(view.container.querySelector('[data-memory-content-pane]')?.textContent).toContain('body')
   })
 
   it('names a link with its target and gives it no children', async () => {
     const { view } = bench()
-    fireEvent.click(view.getByRole('button', { name: /私有记忆/ }))
-    await waitFor(() => { expect(view.container.querySelector('[data-member-memory-kind="symlink"]')).not.toBeNull() })
+    fireEvent.click(await waitFor(() => view.getByRole('button', { name: '展开 notes' })))
     const link = view.container.querySelector('[data-member-memory-kind="symlink"]')!
     expect(link.textContent).toContain('链接 → /etc/hosts')
     expect(link.querySelector('[data-member-memory-node]')).toBeNull()
   })
 
-  it('shows the unavailable line when the snapshot cannot be read, and asks once per expand', async () => {
+  it('says the snapshot is unavailable while the content pane keeps its prompt', async () => {
     const remote = vi.fn(async (): Promise<RemoteResult<AgentTeamMemberMemoryTree>> => ({ ok: false, error: { message: 'no reader' } } as never))
     const { view } = bench(remote)
-    fireEvent.click(view.getByRole('button', { name: /私有记忆/ }))
     await waitFor(() => { expect(view.container.textContent).toContain('暂时读不到私有记忆') })
-    expect(remote).toHaveBeenCalledTimes(1)
+    expect(view.container.textContent).toContain('在左边点一个文件，这里显示它的内容。')
   })
 })
