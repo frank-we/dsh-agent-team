@@ -1,3 +1,4 @@
+import { constants } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { MEMBER_MEMORY_TOP_LEVEL } from './member-memory-tree.ts'
@@ -11,6 +12,7 @@ export type MemberMemoryFileRejection =
   | 'path'
   | 'directory'
   | 'symlink'
+  | 'hard-link'
   | 'credential'
   | 'encoding'
   | 'missing'
@@ -50,9 +52,10 @@ export async function readMemberMemoryFile(root: string, path: string): Promise<
     if (!last && !stat.isDirectory()) return { kind: 'rejected', reason: 'missing' }
     if (last && stat.isDirectory()) return { kind: 'rejected', reason: 'directory' }
     if (last && !stat.isFile()) return { kind: 'rejected', reason: 'unreadable' }
+    if (last && stat.nlink > 1) return { kind: 'rejected', reason: 'hard-link' }
   }
 
-  const handle = await open(current, 'r').catch(() => undefined)
+  const handle = await open(current, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => undefined)
   if (handle === undefined) return { kind: 'rejected', reason: 'unreadable' }
   try {
     const stat = await handle.stat()

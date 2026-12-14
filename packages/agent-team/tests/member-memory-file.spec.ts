@@ -80,8 +80,8 @@ describe('memberMemoryFile Remote: the body or a typed refusal', () => {
     expect(answer.text.endsWith('a')).toBe(true)
   })
 
-  // Pending @ar's "path-pinned vs byte-pinned" ruling before this cell can be red or green.
-  it.skip('refuses a hard link that shares bytes with a file outside the root', async () => {
+  // @ar 16:30: the root is pinned by bytes, so a hard link that shares an inode with an outside file is refused.
+  it('refuses a hard link that shares bytes with a file outside the root', async () => {
     const w = await world()
     const outside = await mkdtemp(join(tmpdir(), 'team-memory-hard-'))
     await writeFile(join(outside, 'private.md'), 'outside canary\n')

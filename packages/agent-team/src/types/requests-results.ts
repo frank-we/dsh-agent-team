@@ -1642,6 +1642,7 @@ export type AgentTeamMemberMemoryFileRejection =
   | 'path'
   | 'directory'
   | 'symlink'
+  | 'hard-link'
   | 'credential'
   | 'encoding'
   | 'missing'

@@ -47,6 +47,8 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMe
     ? t('memberMemoryRefusedOutside')
     : reason === 'symlink'
       ? t('memberMemoryRefusedSymlink')
+      : reason === 'hard-link'
+        ? t('memberMemoryRefusedHardLink')
       : reason === 'credential'
         ? t('memberMemoryRefusedCredential')
         : reason === 'encoding'
