@@ -109,7 +109,7 @@ import { CONTEXT_CONTINUITY_PROJECTION_KEY, carriedInputOf, createTeamContextPro
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, AgentTeamProfileRevisionUnavailableError, agentTeamHostActor, agentTeamHumanActor, modelTargetOperationOf } from './ledger.ts'
 export { agentTaskWhiteboard } from './ledger.ts'
 import { ProjectLatestThreads } from './project-latest-threads.ts'
-import type { AgentTeamLedgerResult } from './ledger.ts'
+import type { AgentTeamLedgerResult, RouteAttemptFoldState } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
 import { DECLARED_DEFAULT_TOOLS } from './default-tool-manifest.ts'
 import { classifyRecoverableError, failureDetail, RecoveryCoordinator, type RecoveryFact } from './recovery.ts'
@@ -224,6 +224,9 @@ import type {
   AgentTeamDiscardExecutionRequest,
   AgentTeamDiscardExecutionResult,
   AgentTeamDiscardExecutionRejection,
+  AgentTeamAbandonMemberSessionRequest,
+  AgentTeamAbandonMemberSessionResult,
+  AgentTeamAbandonMemberSessionRejection,
   AgentTeamDmRequest,
   AgentTeamDmResult,
   AgentTeamOperationId,
@@ -2438,6 +2441,91 @@ export default class AgentTeam extends TypertRemoteService {
   private executionRunningAt(address: WorkspaceExecutionKey): boolean {
     const agent = this.executionHandleAt(address)?.agent
     return agent !== undefined && (this.runningAgents.has(agent.id) || agent.status === 'running')
+  }
+
+  /** The newest attempt this address still holds open — `prepared` or `paused` — as the fold derives it; a known outcome is never named here. */
+  private openRouteAttemptOf(address: WorkspaceExecutionKey): RouteAttemptFoldState | undefined {
+    let open: RouteAttemptFoldState | undefined
+    for (const view of this.requireLedger().routeAttemptStates().values()) {
+      if (view.attempt.memberId !== address.memberId || view.workspaceId !== address.workspaceId) continue
+      if (view.status !== 'prepared' && view.status !== 'paused') continue
+      open = view
+    }
+    return open
+  }
+
+  /** The durable detail every abandonment records, written once verbatim: the attempt's consequences can never be proven, and the user said so. */
+  private static readonly ABANDON_DETAIL = 'the user abandoned this route admission attempt; its external effect can never be proven'
+
+  /**
+   * Give one address a fresh Session over an attempt whose outcome can never be proven. Order is
+   * the whole safety: the successor is established first — the fold aggregates attempts by Member
+   * and Workspace, so it still reads the pause — and the attempt is abandoned only after that.
+   */
+  @Remote('abandonMemberSession')
+  async abandonMemberSession(request: AgentTeamAbandonMemberSessionRequest): Promise<AgentTeamAbandonMemberSessionResult> {
+    this.requireAccepting()
+    const ledger = this.requireLedger()
+    const member = ledger.getMember(request.memberId)
+    if (member === undefined || !ledger.participatesIn(request.memberId, request.workspaceId)) throw new Error(`unknown Member '${request.memberId}' in workspace '${request.workspaceId}'`)
+    const rejected = (reason: AgentTeamAbandonMemberSessionRejection): AgentTeamAbandonMemberSessionResult => Object.freeze({ kind: 'rejected' as const, reason })
+    if (member.state !== 'enabled') return rejected('member-not-enabled')
+    const address = Object.freeze({ memberId: request.memberId, workspaceId: request.workspaceId })
+    const held = ledger.executionBindingOf(request.memberId, request.workspaceId)
+    if (held === undefined) return rejected('no-binding')
+    // A discarded binding is an older datum: its recovery is its own action, and answering a no-op here would hide that.
+    if (held.state !== 'active') return rejected('binding-discarded')
+    if (this.executionRunningAt(address)) return rejected('running')
+    const open = this.openRouteAttemptOf(address)
+    if (open === undefined) return rejected('no-open-attempt')
+    const requestId = `agent-team:abandon:${open.attempt.attemptId}` as AgentTeamRequestId
+    return this.enqueueLifecycle(request.memberId, async (): Promise<AgentTeamAbandonMemberSessionResult> => {
+      const settled = this.requireLedger().getMember(request.memberId)
+      if (settled === undefined || settled.state !== 'enabled') return rejected('member-not-enabled')
+      const bound = this.requireLedger().executionBindingOf(request.memberId, request.workspaceId)
+      if (bound === undefined || bound.state !== 'active') return rejected('binding-discarded')
+      const handle = this.executionHandleAt(address)
+      if (this.executionRunningAt(address)) return rejected('running')
+      const attempt = this.openRouteAttemptOf(address)
+      if (attempt === undefined) return rejected('no-open-attempt')
+      // The old generation's pending user input leaves here, message by message: the
+      // default cancel discards the queue with a logged splice for each message, and a
+      // message this action could not discard stops the whole switch rather than
+      // letting the successor inherit work the user abandoned.
+      if (handle !== undefined) {
+        // The default cancel discards queued and steering input with a logged splice per message:
+        // after it, an ordinary message still standing here means the switch must not start.
+        const cleared = await handle.agent.runMaintenance(async () => {
+          handle.agent.cancel({ kind: 'user' })
+          return [...handle.agent.inbox.nextTurn, ...handle.agent.inbox.nextStep].every(message => !this.isOrdinaryInput(message))
+        })
+        if (!cleared) return rejected('pending-input-uncanceled')
+      }
+      const successor = this.newAddressSessionId()
+      const recycled = await this.requireLedger().replaceExecutionBinding({
+        requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
+        expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation, sessionId: successor,
+      })
+      if ('refused' in recycled) return rejected('restart-refused')
+      this.emitCommitted(recycled.value.receipt)
+      // Retiring the old generation keeps its Session log as the record of what ended; nothing replays from it.
+      if (handle !== undefined) await this.retireMemberGeneration(address, handle, bound.currentSessionId)
+      const enabled = this.requireLedger().getMember(request.memberId)
+      if (enabled === undefined || enabled.state !== 'enabled') throw new Error(`Agent Member '${member.handle}' lost its enabled row before its successor activated`)
+      await this.activateMember(enabled, undefined, undefined, bound.currentSessionId, { deferNotify: true })
+      const live = this.executionHandleFor(address)
+      if (live === undefined) throw new Error(`Agent Member '${member.handle}' failed to activate its next context: ${this.diagnostics.read(address)?.activation ?? 'unknown error'}`)
+      // Only now, with the successor alive and still reading the pause, does the attempt's
+      // abandonment land: the block the successor saw was the honest one.
+      await this.routeAttemptRecords(request.memberId, request.workspaceId).abandoned(attempt.attempt, AgentTeam.ABANDON_DETAIL)
+      // The fold holds no paused attempt any more, so the pause diagnostic this address reported is resolved; any other diagnostic stays.
+      this.diagnostics.clear(address, 'routePause')
+      return Object.freeze({
+        kind: 'restarted' as const,
+        receipt: recycled.value.receipt,
+        status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? enabled),
+      })
+    })
   }
 
   /** Release one discarded address's live Agent and its bookkeeping slots; the Session log stays as the record of what ended. */
@@ -5881,6 +5969,9 @@ export default class AgentTeam extends TypertRemoteService {
       },
       cancelled: async (attempt, detail) => {
         await this.requireLedger().recordRouteAdmissionCancelled({ actor, attemptId: attempt.attemptId, detail })
+      },
+      abandoned: async (attempt, detail) => {
+        await this.requireLedger().recordRouteAdmissionAbandoned({ actor, attemptId: attempt.attemptId, detail })
       },
     }
   }

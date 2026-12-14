@@ -129,6 +129,7 @@ import type {
   AgentTeamRouteAdmissionPausedOperation,
   AgentTeamRouteAdmissionCancelledOperation,
   AgentTeamRouteAdmissionRecoveredOperation,
+  AgentTeamRouteAdmissionAbandonedOperation,
   AgentTeamHostRouteAttemptRequest,
   AgentTeamHostRouteStopRequest,
   AgentTeamHostRouteCommitRequest,
@@ -136,6 +137,7 @@ import type {
   AgentTeamHostRoutePauseRequest,
   AgentTeamHostRouteCancelRequest,
   AgentTeamHostRouteRecoveryRequest,
+  AgentTeamHostRouteAbandonRequest,
   AgentTeamResolvedMessageRef,
   AgentTeamReadMessageRequest,
   AgentTeamReadMessageResult,
@@ -710,7 +712,7 @@ interface Projection {
 }
 
 /** One route admission attempt as the fold currently derives it from the operations seen. */
-interface RouteAttemptFoldState {
+export interface RouteAttemptFoldState {
   readonly attempt: AgentTeamRouteAttempt
   /** The Workspace the prepared operation recorded: only that address may read this history back. */
   readonly workspaceId: WorkspaceId
@@ -722,7 +724,7 @@ interface RouteAttemptFoldState {
   readonly range?: { readonly startSeq: number; readonly endSeq: number }
   readonly pendingMessageIds: readonly string[]
   /** How far the attempt has durably progressed; terminal states stop further progress. */
-  readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused' | 'cancelled' | 'recovered'
+  readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused' | 'cancelled' | 'recovered' | 'abandoned'
   readonly compactionId?: string
   readonly startSeq?: number
   readonly endSeq?: number
@@ -2610,6 +2612,41 @@ export class AgentTeamLedger {
         ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
         kind: 'team/route-admission-recovered',
         data: Object.freeze({ attempt: live.attempt, pausedSequence: request.pausedSequence, detail: request.detail }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
+    })
+  }
+
+  /** The attempt one abandonment resolves: whichever the fold keeps open — prepared or paused — never one whose outcome is already known. */
+  private routeAttemptForAbandon(attemptId: string): AgentTeamRouteAttempt {
+    const live = this.state.routeAttempts.get(attemptId)
+    if (live === undefined) throw new Error(`the route attempt '${attemptId}' is unknown to this ledger`)
+    if (live.status !== 'prepared' && live.status !== 'paused') {
+      throw new Error(`the route attempt '${attemptId}' holds no outcome this ledger cannot already prove`)
+    }
+    return live.attempt
+  }
+
+  /** Record the user's explicit abandonment of one attempt whose effect can never be proven. */
+  recordRouteAdmissionAbandoned(request: AgentTeamHostRouteAbandonRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:route-abandoned:${request.attemptId}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/route-admission-abandoned' || existing.data.detail !== request.detail) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      if (request.detail.trim() === '') throw new Error('an abandoned route attempt needs its diagnostic detail')
+      const attempt = this.routeAttemptForAbandon(request.attemptId)
+      const operation: AgentTeamRouteAdmissionAbandonedOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
+        kind: 'team/route-admission-abandoned',
+        data: Object.freeze({ attempt, detail: request.detail }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -5408,6 +5445,7 @@ export class AgentTeamLedger {
       case 'team/route-admission-paused':
       case 'team/route-admission-cancelled':
       case 'team/route-admission-recovered':
+      case 'team/route-admission-abandoned':
         // A route fact moves one Member's admission projection and nothing
         // shared: no Message, Activity, Inbox marker or Attention is produced,
         // so the narrow scope is exactly that Member's workspace participation.
@@ -5538,6 +5576,7 @@ export class AgentTeamLedger {
       case 'team/route-admission-paused':
       case 'team/route-admission-cancelled':
       case 'team/route-admission-recovered':
+      case 'team/route-admission-abandoned':
       case 'team/project-owner-added':
       case 'team/project-owner-removed':
       case 'team/member-binding-created':
@@ -6565,6 +6604,13 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/route-admission-abandoned') {
+      const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined || (prior.status !== 'prepared' && prior.status !== 'paused') || operation.data.detail.trim() === '') {
+        throw new Error('invalid route admission abandoned operation')
+      }
+      return
+    }
     if (operation.kind === 'team/member-binding-created') {
       const { binding } = operation.data
       if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Binding creation authority')
@@ -7233,6 +7279,16 @@ export class AgentTeamLedger {
         // The record's own order, derived here so a replayed row needs no backfill.
         pausedSequence: operation.sequence,
       })
+      return
+    }
+    if (operation.kind === 'team/route-admission-abandoned') {
+      // The user's explicit abandonment resolves whichever the fold still holds open:
+      // an attempt no verdict ever reached, prepared or paused. A known outcome is never abandonable.
+      const prior = target.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined || (prior.status !== 'prepared' && prior.status !== 'paused')) {
+        throw new Error(`the abandonment for attempt '${operation.data.attempt.attemptId}' names no attempt this ledger holds open`)
+      }
+      target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'abandoned', detail: operation.data.detail })
       return
     }
     if (operation.kind === 'team/project-member-added') {

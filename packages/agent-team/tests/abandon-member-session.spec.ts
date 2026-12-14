@@ -1,0 +1,233 @@
+/**
+ * #438 L4 — the abandoned terminal and the fresh-session recovery that writes it. The successor
+ * Session is bound first and the attempt abandoned only after it exists, because the fold
+ * aggregates attempts by Member and Workspace: a successor still reads the pause until the
+ * abandonment is durable. Ledger cells drive the record; journey cells drive the real Host.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import Storage from '@deepseek-ai/dsh-storage'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.ts'
+import { AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
+import { agentTeamDomainSpec } from '../src/spec.ts'
+import { bootMemberHarness, requestId, ScriptedAdapter, textResponse, type MemberBootResult } from './helpers/member-boot.ts'
+import type {
+  AgentTeamMemberId,
+  AgentTeamOperation,
+  AgentTeamOperationId,
+  AgentTeamReceiptRef,
+  AgentTeamRouteAttempt,
+  AgentTeamTargetVersion,
+} from '../src/types.ts'
+
+const alpha = WorkspaceId('workspace:alpha')
+const human = agentTeamHumanActor()
+const host = agentTeamHostActor()
+const cleanups: Array<() => Promise<void>> = []
+const memberId = 'member:route' as AgentTeamMemberId
+const ABANDON_DETAIL = 'the user abandoned this route admission attempt; its external effect can never be proven'
+
+afterEach(async () => {
+  await Promise.all(cleanups.splice(0).map(cleanup => cleanup()))
+})
+
+type Table = KvTableLike
+type KvTableLike = { get: (key: AgentTeamOperationId) => Promise<AgentTeamOperation | undefined> }
+
+/** A fresh memory domain, with the host member and one accepted target the route records need. */
+async function openLedger(): Promise<{ readonly table: KvTableLike; readonly ledger: AgentTeamLedger }> {
+  const pool = new MemoryMediaPool()
+  const ctx = new Context()
+  await ctx.plugin(Storage)
+  ctx.storage.backend.register('memory', new MemoryStorageBackend(pool))
+  const facility = new DomainFacility(ctx, { backend: 'memory', routes: {} })
+  ctx.storage.mount('domain', facility)
+  ctx.provide('storageDomain', facility)
+  cleanups.push(async () => { await facility.closeAll() })
+  const domain = await ctx.storageDomain.open(agentTeamDomainSpec)
+  const table = domain.table('operations') as unknown as Table
+  const ledger = new AgentTeamLedger(table as never)
+  await ledger.initialize()
+  await ledger.addMember({
+    requestId: 'request:abandon-add-member' as AgentTeamOperation['requestId'], actor: human, workspaceId: alpha,
+    handle: 'route-agent', description: 'Route admission probe', presetId: 'team-member', projectRefs: [],
+    member: {
+      memberId, workspaceId: alpha, handle: 'route-agent',
+      description: 'Route admission probe', presetId: 'team-member', privateMemoryPath: '/tmp/route-member', state: 'enabled',
+    }, sessionId: SessionId('session:protocol'),
+  })
+  const saved = await ledger.submitMemberModelTarget({
+    requestId: 'request:abandon-target' as AgentTeamOperation['requestId'], actor: human, memberId,
+    model: { provider: 'protocol', model: 'protocol-large' }, expectedTargetVersion: 0 as AgentTeamTargetVersion,
+  })
+  if (saved.value.kind !== 'accepted') throw new Error(`the target submission must be accepted, received '${saved.value.kind}'`)
+  return { table, ledger }
+}
+
+const attemptOf = (attemptId: string, receiptRef: AgentTeamReceiptRef): AgentTeamRouteAttempt => ({
+  attemptId,
+  memberId,
+  sessionId: SessionId('session:protocol'),
+  targetVersion: 1,
+  receiptRef,
+  intent: { provider: 'protocol', model: 'protocol-large' },
+  route: { provider: 'protocol', model: 'protocol-large' },
+  fromRoute: { provider: 'protocol', model: 'protocol-small' },
+})
+
+describe('route admission abandonment', () => {
+  it('resolves a prepared attempt and re-derives identically after a cold restart', async () => {
+    const { table, ledger } = await openLedger()
+    const attemptId = 'attempt:abandon-prepared'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: attemptOf(attemptId, 'receipt:abandon-target' as AgentTeamReceiptRef),
+      workspaceId: alpha, phase: 'first', sessionCutoffSeq: 4, turn: 1, step: 1, pendingMessageIds: ['message:abandon-1'],
+    })
+    const written = await ledger.recordRouteAdmissionAbandoned({ actor: host, attemptId, detail: ABANDON_DETAIL })
+    expect(written.committed).toBe(true)
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+    expect(ledger.routeAttemptStates().get(attemptId)?.detail).toBe(ABANDON_DETAIL)
+    // Nothing open is left for the pause reader: the attempt keeps its history, but no fold view reports a pause.
+    expect([...ledger.routeAttemptStates().values()].some(view => view.status === 'paused')).toBe(false)
+    const cold = new AgentTeamLedger(table as never)
+    await cold.initialize()
+    expect(cold.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+    expect(cold.routeAttemptStates().get(attemptId)?.detail).toBe(ABANDON_DETAIL)
+  })
+
+  it('resolves a paused attempt, which is the shape a user actually abandons', async () => {
+    const { ledger } = await openLedger()
+    const attemptId = 'attempt:abandon-paused'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: attemptOf(attemptId, 'receipt:abandon-target' as AgentTeamReceiptRef),
+      workspaceId: alpha, phase: 'first', sessionCutoffSeq: 4, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: host, attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('paused')
+    await ledger.recordRouteAdmissionAbandoned({ actor: host, attemptId, detail: ABANDON_DETAIL })
+    const folded = ledger.routeAttemptStates().get(attemptId)
+    expect(folded?.status).toBe('abandoned')
+    // The pause's own structured stage survives as history, so a reader still sees which stage was abandoned.
+    expect(folded?.stage).toBe('commit-unknown')
+  })
+
+  it('refuses an attempt whose outcome this ledger can already prove', async () => {
+    const { ledger } = await openLedger()
+    const attemptId = 'attempt:abandon-cancelled'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: attemptOf(attemptId, 'receipt:abandon-target' as AgentTeamReceiptRef),
+      workspaceId: alpha, phase: 'first', sessionCutoffSeq: 4, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionCancelled({ actor: host, attemptId, detail: 'the user cancelled this turn' })
+    await expect(ledger.recordRouteAdmissionAbandoned({ actor: host, attemptId, detail: ABANDON_DETAIL }))
+      .rejects.toThrow(/holds no outcome this ledger cannot already prove/)
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('cancelled')
+  })
+
+  it('replays the same abandonment and collides on a differing one', async () => {
+    const { ledger } = await openLedger()
+    const attemptId = 'attempt:abandon-replay'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host, attempt: attemptOf(attemptId, 'receipt:abandon-target' as AgentTeamReceiptRef),
+      workspaceId: alpha, phase: 'first', sessionCutoffSeq: 4, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    const first = await ledger.recordRouteAdmissionAbandoned({ actor: host, attemptId, detail: ABANDON_DETAIL })
+    const replay = await ledger.recordRouteAdmissionAbandoned({ actor: host, attemptId, detail: ABANDON_DETAIL })
+    expect(replay.committed).toBe(false)
+    expect(replay.value.operationId).toBe(first.value.operationId)
+    await expect(ledger.recordRouteAdmissionAbandoned({ actor: host, attemptId, detail: 'a different reason' }))
+      .rejects.toThrow()
+    expect([...ledger.routeAttemptStates().values()].filter(view => view.attempt.attemptId === attemptId)).toHaveLength(1)
+  })
+})
+
+/** An adapter whose `pinned` route names a window too small for the migration summary: the real gate stops before any effect. */
+class PinnedRouteAdapter extends ScriptedAdapter {
+  constructor() {
+    super()
+    this.resolveModelWindow = model => (model === 'pinned' ? 1_000 : 320_000)
+  }
+}
+
+/** The real gate: a paused Member, the composed recovery, and the two typed refusals around it. */
+describe('fresh-session recovery over a paused address', () => {
+  const boots: MemberBootResult[] = []
+  afterEach(async () => { for (const boot of boots.splice(0)) await boot.dispose() })
+
+  it('gives a paused address a fresh Session and abandons the attempt only after it exists', async () => {
+    // The paused attempt is seeded through the same Host-authority writes the gate
+    // itself performs (`recordRouteAdmissionPrepared` + `recordRouteAdmissionPaused`),
+    // because a gate-produced pause is m05's own journey cell; what this cell measures
+    // is the composition: pending input discarded, successor bound first, attempt
+    // abandoned after it, and the pause diagnostic resolved only at the end.
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-member'), workspaceId: boot.workspaceId,
+      handle: 'abandon-probe', description: 'Abandonment probe', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const host = agentTeamHostActor()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-journey'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: host,
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({
+      actor: host, attemptId, stage: 'commit-unknown', detail: 'prepared and never closed',
+    })
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('paused')
+
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(result.kind).toBe('restarted')
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+    const after = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    expect(after.state).toBe('active')
+    expect(after.generation).toBe(binding.generation + 1)
+    expect(after.currentSessionId).not.toBe(binding.currentSessionId)
+    // The abandoned pause no longer reports: the address reads its successor's own facts, not the retired generation's.
+    const projection = boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(projection.application.kind).not.toBe('paused')
+  })
+
+  it('answers a typed refusal for an address with nothing open to abandon', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-none'), workspaceId: boot.workspaceId,
+      handle: 'abandon-none', description: 'No open attempt', presetId: 'team-member', projectRefs: [],
+    })
+    const result = await boot.ctx.agentTeam.abandonMemberSession({
+      requestId: requestId('abandon-none-session'), memberId: added.status.member.memberId, workspaceId: boot.workspaceId,
+    })
+    expect(result).toEqual({ kind: 'rejected', reason: 'no-open-attempt' })
+  })
+
+  it('answers a typed refusal, never a silent no-op, for an address whose execution was discarded', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-discarded'), workspaceId: boot.workspaceId,
+      handle: 'abandon-discarded', description: 'Discarded address', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId3 = added.status.member.memberId
+    const discarded = await boot.ctx.agentTeam.discardExecution({ requestId: requestId('abandon-discard'), memberId: memberId3, workspaceId: boot.workspaceId })
+    expect(discarded.kind).toBe('discarded')
+    const result = await boot.ctx.agentTeam.abandonMemberSession({
+      requestId: requestId('abandon-discarded-session'), memberId: memberId3, workspaceId: boot.workspaceId,
+    })
+    expect(result).toEqual({ kind: 'rejected', reason: 'binding-discarded' })
+  })
+})

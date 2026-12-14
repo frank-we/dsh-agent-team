@@ -15,6 +15,7 @@ interface GeneratedRemote {
 }
 
 const EXPECTED_REMOTE_METHODS = [
+  'abandonMemberSession',
   'addMember',
   'addMemberFromProfile',
   'addProjectOwner',
