@@ -2446,7 +2446,6 @@ export default class AgentTeam extends TypertRemoteService {
   /** The newest attempt this address still holds open — `prepared` or `paused` — as the fold derives it; a known outcome is never named here. */
 
 
-  /** Every route attempt this address holds, as the ledger's fold derives them. */
   private routeAttemptsOf(address: WorkspaceExecutionKey): readonly RouteAttemptFoldState[] {
     const held: RouteAttemptFoldState[] = []
     for (const view of this.requireLedger().routeAttemptStates().values()) {
@@ -2517,9 +2516,13 @@ export default class AgentTeam extends TypertRemoteService {
       if (stored !== undefined && rebound === undefined) {
         throw new Error(`agent-team: request id '${String(requestId)}' was reused with a different operation or payload`)
       }
-      // A replay resolves the attempt this transition moved out, never the newest the address happens to hold.
+      // A replay resolves the newest still-open attempt the moved-out Session left (same Session; prepared,
+      // paused, or abandoned): a closed attempt is history no abandonment may name, and an older open one strands this retry.
       const attempt = rebound !== undefined
-        ? this.routeAttemptsOf(address).find(view => view.attempt.sessionId === rebound.previousSessionId)
+        ? this.routeAttemptsOf(address)
+          .filter(view => view.attempt.sessionId === rebound.previousSessionId
+            && (view.status === 'prepared' || view.status === 'paused' || view.status === 'abandoned'))
+          .at(-1)
         : this.openRouteAttemptOf(address)
       if (attempt === undefined) return rejected('no-open-attempt')
       // Without a live generation there is no cancel site, so the old durable queue would only sit in the

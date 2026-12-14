@@ -641,6 +641,17 @@ describe('fresh-session recovery over a paused address', () => {
     const memberId2 = added.status.member.memberId
     const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
     const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    // An earlier attempt on this Session already closed: the ordinary history a working Session carries.
+    const closedAttempt = 'attempt:abandon-second-closed'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId: closedAttempt, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionCancelled({ actor: agentTeamHostActor(), attemptId: closedAttempt, detail: 'the user cancelled this turn' })
     const firstAttempt = 'attempt:abandon-second-1'
     await ledger.recordRouteAdmissionPrepared({
       actor: agentTeamHostActor(),
@@ -648,7 +659,7 @@ describe('fresh-session recovery over a paused address', () => {
         attemptId: firstAttempt, memberId: memberId2, sessionId: binding.currentSessionId,
         targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
       },
-      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+      workspaceId: boot.workspaceId, phase: 'same', sessionCutoffSeq: 9, turn: 2, step: 1, pendingMessageIds: [],
     })
     await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId: firstAttempt, stage: 'commit-unknown', detail: 'prepared and never closed' })
     const requestId2 = requestId('abandon-second-session')
@@ -675,6 +686,54 @@ describe('fresh-session recovery over a paused address', () => {
     if (replay.kind === 'restarted') expect(replay.receipt.operationId).toBe(first.receipt.operationId)
     expect(ledger.routeAttemptStates().get(firstAttempt)?.status).toBe('abandoned')
     expect(ledger.routeAttemptStates().get(secondAttempt)?.status).toBe('paused')
+    expect(ledger.routeAttemptStates().get(closedAttempt)?.status).toBe('cancelled')
+  })
+
+  it('converges a window-B retry when the old Session also holds a closed attempt before its pause', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-closed-first'), workspaceId: boot.workspaceId,
+      handle: 'abandon-closed-first', description: 'Closed attempt first', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    // The ordinary shape of a working Session: an earlier attempt that already closed.
+    const closedAttempt = 'attempt:abandon-closed-first-closed'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId: closedAttempt, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionCancelled({ actor: agentTeamHostActor(), attemptId: closedAttempt, detail: 'the user cancelled this turn' })
+    // The pause the recovery resolves, on the same Session as the closed one.
+    const openAttempt = 'attempt:abandon-closed-first-open'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId: openAttempt, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'same', sessionCutoffSeq: 9, turn: 2, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId: openAttempt, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // Window B with the closed attempt present: the retry must still converge onto the open one.
+    const ledgerAny = ledger as unknown as { recordRouteAdmissionAbandoned: (...args: never[]) => Promise<never> }
+    const original = ledgerAny.recordRouteAdmissionAbandoned
+    ledgerAny.recordRouteAdmissionAbandoned = (async () => { throw new Error('injected: the abandonment could not be written') }) as never
+    const first = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-closed-first-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    ledgerAny.recordRouteAdmissionAbandoned = original
+    expect(first.kind).toBe('unresolved')
+    expect(ledger.routeAttemptStates().get(closedAttempt)?.status).toBe('cancelled')
+    const second = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-closed-first-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(second.kind).toBe('restarted')
+    expect(ledger.routeAttemptStates().get(openAttempt)?.status).toBe('abandoned')
+    expect(ledger.routeAttemptStates().get(closedAttempt)?.status).toBe('cancelled')
   })
 
   it('answers a typed refusal for an address with nothing open to abandon', async () => {
