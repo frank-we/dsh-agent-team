@@ -763,6 +763,7 @@ export interface AgentTeamStartThreadResult {
   readonly thread: AgentTeamThread
   readonly attention: readonly AgentTeamThreadAttention[]
   readonly directMarkers: readonly AgentTeamDirectMarker[]
+  readonly whiteboard?: AgentTeamTaskWhiteboard
 }
 
 /** Which Thread a Main stream card stands for, and the current state it shows. A card is a projection of its Thread, never a stored fact: it changes as the Thread does. */
@@ -974,6 +975,9 @@ export interface AgentTeamStartThreadRequest {
   readonly projectRef: AgentTeamProjectRef
   readonly kind: 'discussion' | 'task'
   readonly body: string
+  /** Task goal and gates, committed with the Task; an Agent must carry both, and the Human carries neither. */
+  readonly goal?: string | undefined
+  readonly gates?: readonly string[] | undefined
   readonly sourceThreadRefs?: readonly AgentTeamThreadRef[]
   /** Task accountable; absent means the Agent owner creator, or Human for a Human creator. */
   readonly accountable?: AgentTeamMemberId
@@ -1076,6 +1080,8 @@ export interface AgentTeamPromoteThreadRequest {
   readonly workspaceId: WorkspaceId
   readonly threadRef: AgentTeamThreadRef
   readonly baseRevision: number
+  readonly goal?: string | undefined
+  readonly gates?: readonly string[] | undefined
   /** Task accountable; absent means the Agent owner promoter, or Human for a Human promoter. */
   readonly accountable?: AgentTeamMemberId
 }
@@ -1086,6 +1092,7 @@ export interface AgentTeamPromoteThreadCommittedResult {
   readonly activity: AgentTeamTaskActivity
   readonly task: AgentTeamTask
   readonly thread: AgentTeamThread
+  readonly whiteboard?: AgentTeamTaskWhiteboard
 }
 
 export type AgentTeamPromoteThreadResult =

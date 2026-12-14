@@ -600,6 +600,7 @@ export interface AgentTeamThreadPromotedOperation extends AgentTeamOperationBase
     readonly baseRevision: number
     readonly activity: AgentTeamTaskActivity
     readonly task: AgentTeamTask
+    readonly whiteboard?: AgentTeamTaskWhiteboard
     readonly thread: AgentTeamThread
     readonly inbox: AgentTeamInboxDelta
   }
@@ -639,6 +640,8 @@ export interface AgentTeamThreadStartedOperation extends AgentTeamOperationBase 
     readonly anchor: AgentTeamMessage
     readonly task?: AgentTeamTask
     readonly activity?: AgentTeamTaskActivity
+    /** The initial whiteboard an Agent owner carried with the Task; absent on Human starts and on every record written before it existed. */
+    readonly whiteboard?: AgentTeamTaskWhiteboard
     readonly thread: AgentTeamThread
     readonly inbox: AgentTeamInboxDelta
   }

@@ -816,40 +816,58 @@ function freezeWhiteboardWrite(write: AgentTeamWhiteboardWrite): AgentTeamWhiteb
     : Object.freeze({ kind: 'tick' as const, gateId: write.gateId, checked: write.checked })
 }
 
+/** The one definition shape, applied by Task creation and the define writer alike: the trimmed halves, or the fault to refuse for. */
+export function whiteboardDefineShape(goal: string | undefined, gates: readonly string[] | undefined):
+  { readonly goal: string; readonly gates: readonly string[] } | { readonly fault: string } {
+  const text = (goal ?? '').trim()
+  const labels = (gates ?? []).map(label => label.trim())
+  if (text === '') return { fault: 'the goal is empty' }
+  if (text.length > WHITEBOARD_GOAL_MAX_CHARS) return { fault: `the goal is ${text.length} characters` }
+  if (labels.length > WHITEBOARD_GATE_MAX_ROWS) return { fault: `there are ${labels.length} gates` }
+  const blank = labels.findIndex(label => label === '')
+  if (blank >= 0) return { fault: `gate ${blank + 1} is empty` }
+  const endless = labels.findIndex(label => label.length > WHITEBOARD_GATE_MAX_CHARS)
+  if (endless >= 0) return { fault: `gate ${endless + 1} is ${labels[endless]!.length} characters` }
+  const repeated = labels.findIndex((label, index) => labels.indexOf(label) !== index)
+  if (repeated >= 0) return { fault: `gate ${repeated + 1} repeats an earlier gate` }
+  return { goal: text, gates: Object.freeze(labels) }
+}
 
-/**
- * Opening-line gist: the first non-empty line, trimmed, then bounded as a wire
- * guard. The bound stays far above any display width: the Client projects the
- * line's Markdown away and then bounds it per surface, and a bound applied here
- * would cut inside `**…**`, leaving a marker pair that never closes.
- */
+/** An Agent's Task definition, or the typed refusal: creating a Task carries both halves, in one admissible shape. */
+export function agentTaskWhiteboard(goal: string | undefined, gates: readonly string[] | undefined):
+  { readonly goal: string; readonly gates: readonly string[] } {
+  // An absent pair and a pair that is only blanks are the same empty card.
+  if ((goal ?? '').trim() === '' || (gates ?? []).filter(label => label.trim() !== '').length === 0) {
+    throw new Error(`that Task carries no goal and gates (task_goal_required) — ${recoveryFor('task_goal_required').sentence({})}`)
+  }
+  const shape = whiteboardDefineShape(goal, gates)
+  if ('fault' in shape) throw new Error(`that Task whiteboard is refused (task_goal_shape: ${shape.fault}) — ${recoveryFor('task_goal_shape').sentence({})}`)
+  return shape
+}
+
+/** The whiteboard a carried definition creates when its Task is born. */
+export function createdWhiteboard(actor: AgentTeamMemberId, define: { readonly goal: string; readonly gates: readonly string[] },
+  occurredAt: string): AgentTeamTaskWhiteboard {
+  return Object.freeze({
+    goal: Object.freeze({ text: define.goal, author: actor, at: occurredAt }),
+    gates: Object.freeze(define.gates.map((label, index) => Object.freeze({ gateId: `gate-${index + 1}`, label }))),
+  })
+}
+
+
+/** Opening-line gist: the first non-empty line, trimmed, then bounded as a wire guard far above any display width — the Client bounds its own display, and a cut inside `**…**` would leave a marker pair unclosed. */
 function boundedOpeningLine(body: string, max: number): string {
   const firstLine = body.split('\n').map(line => line.trim()).find(line => line !== '') ?? ''
   return firstLine.length > max ? `${firstLine.slice(0, max - 1)}…` : firstLine
 }
 
-/**
- * The one-line gist source guard shared by the Inbox row, the Thread card and chip title, the Task title, and a quote's
- * excerpt. It bounds what crosses the wire, not what the reader sees: the Client owns the display bound, because only
- * text it has already projected to plain can be cut without splitting a marker pair.
- */
+/** The gist guard shared by the Inbox row, Thread card, chip title, Task title and quote excerpt: what crosses the wire, not what the reader sees — only text the Client has projected to plain may be cut. */
 const GIST_SOURCE_MAX_CHARACTERS = 2048
 
-/**
- * How many Threads one Workspace's 「最近活跃」 slice may carry. It bounds what
- * the Host hands over, not what the reader sees: the Client merges every
- * visible Workspace's slice and trims the merged list to its own visible bound
- * (`RECENT_ROWS_LIMIT`), which must stay at or below this one so no Workspace
- * is cut short before the merge. The unread slice keeps its own `limit`
- * request field.
- */
+/** How many Threads one Workspace's 「最近活跃」 slice may carry: the Client trims the merged list to `RECENT_ROWS_LIMIT`, which must stay at or below this so no Workspace is cut short; the unread slice keeps its own `limit`. */
 const RECENT_INBOX_LIMIT = 10
 
-/**
- * Whether one operation's Inbox delta would change nothing. A read that finds
- * no unread fact for its reader and no marker to consume produces exactly this
- * delta, which is why such a read is a no-op rather than a durable operation.
- */
+/** Whether one operation's Inbox delta would change nothing: a read finding no unread fact for its reader and no marker to consume writes none. */
 function isEmptyInboxDelta(delta: AgentTeamInboxDelta): boolean {
   return delta.attention.set.length === 0 && delta.attention.removed.length === 0
     && delta.directMarkers.added.length === 0 && delta.directMarkers.removed.length === 0
@@ -958,11 +976,7 @@ function mainMarkerKey(marker: AgentTeamMainMarker): string {
   return `${marker.memberId}|${marker.projectRef}|${'messageRef' in marker ? marker.messageRef : marker.activityRef}`
 }
 
-/**
- * Identity of one control receipt inside its owner's private set: the Member and
- * the original fact identity — its Activity when it has one, its operation
- * otherwise. Two roles on the same fact merge; different facts never do.
- */
+/** Identity of one control receipt inside its owner's private set: the Member and the fact — its Activity when it has one, its operation otherwise; two roles on one fact merge. */
 function controlFactKey(fact: Pick<AgentTeamControlFact, 'memberId' | 'activityRef' | 'operationId'>): string {
   return controlReceiptKey(fact.memberId, fact.activityRef, fact.operationId)
 }
@@ -3543,7 +3557,13 @@ export class AgentTeamLedger {
       }
       const accountable = request.kind === 'task' ? this.resolveAccountable(project.projectRef, actor, request.accountable) : undefined
       if (request.kind !== 'task' && (request.accountable !== undefined || request.sourceThreadRefs !== undefined)) throw new Error('only a Task accepts accountable and sourceThreadRefs')
+      if (actor.kind === 'member' && request.kind !== 'task' && (request.goal !== undefined || request.gates !== undefined)) {
+        throw new Error('a discussion carries no Task whiteboard (task_goal_shape) — pass them only with kind: \'task\'')
+      }
       const sourceThreadRefs = request.kind === 'task' ? this.validateTaskSources(project.projectRef, request.sourceThreadRefs) : []
+      // An Agent's Task is born with its goal and gates: no second step can leave a card without them.
+      const whiteboard = request.kind === 'task' && actor.kind === 'member'
+        ? createdWhiteboard(actor.memberId, agentTaskWhiteboard(request.goal, request.gates), base.occurredAt) : undefined
       const task = taskRef === undefined || accountable === undefined ? undefined
         : Object.freeze({ taskRef, projectRef: project.projectRef, threadRef, status: 'todo' as const, resolution: 'open' as const, accountable, sourceThreadRefs })
       const taskActivity = task === undefined ? undefined : Object.freeze({ activityRef: this.ref('activity'), kind: 'promote' as const,
@@ -3561,7 +3581,8 @@ export class AgentTeamLedger {
       const operation: AgentTeamThreadStartedOperation = Object.freeze({
         ...base, kind: 'team/thread-started',
         data: Object.freeze({ workspaceId: request.workspaceId, projectRef: project.projectRef, kind: request.kind, mentions: recipients,
-          anchor, ...(task === undefined ? {} : { task }), ...(taskActivity === undefined ? {} : { activity: taskActivity }), thread, inbox }),
+          anchor, ...(task === undefined ? {} : { task }), ...(taskActivity === undefined ? {} : { activity: taskActivity }),
+          ...(whiteboard === undefined ? {} : { whiteboard }), thread, inbox }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -3698,6 +3719,9 @@ export class AgentTeamLedger {
         throw new Error(`An Agent may name only itself as accountable when promoting a Task (accountable_self_only) — ${recoveryFor('accountable_self_only').sentence({})}`)
       }
       const accountable = this.resolveAccountable(projectRef, request.actor, request.accountable)
+      // The promotion carries the same pair a start does: one requirement, one shape.
+      const whiteboard = request.actor.kind === 'member'
+        ? createdWhiteboard(request.actor.memberId, agentTaskWhiteboard(request.goal, request.gates), base.occurredAt) : undefined
       const task: AgentTeamTask = Object.freeze({ taskRef, projectRef, threadRef: thread.threadRef, status: 'todo', resolution: 'open', accountable, sourceThreadRefs: [] })
       const nextThread: AgentTeamThread = Object.freeze({ threadRef: thread.threadRef, taskRef, revision: sequence })
       const activity: AgentTeamTaskActivity = Object.freeze({ activityRef: this.ref('activity'), kind: 'promote',
@@ -3708,7 +3732,7 @@ export class AgentTeamLedger {
       const operation: AgentTeamThreadPromotedOperation = Object.freeze({
         ...base, kind: 'team/thread-promoted',
         data: Object.freeze({ workspaceId: request.workspaceId, baseRevision: request.baseRevision,
-          activity, task, thread: nextThread, inbox }),
+          activity, task, ...(whiteboard === undefined ? {} : { whiteboard }), thread: nextThread, inbox }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -6133,6 +6157,12 @@ export class AgentTeamLedger {
       const expectedAccountable = promoter?.memberId ?? AGENT_TEAM_HUMAN_MEMBER_ID
       if (projection.rulesVersion >= 2 && (task.accountable !== expectedAccountable || task.sourceThreadRefs.length !== 0)) throw new Error('invalid Task accountability on promotion')
       if (projection.rulesVersion < 2 && (task.accountable !== AGENT_TEAM_HUMAN_MEMBER_ID || task.sourceThreadRefs.length !== 0)) throw new Error('invalid legacy Task defaults')
+      // A carried whiteboard is re-derived from its own cells: only an Agent writes one, and only its own goal at this instant plus gates in creation order.
+      if (operation.data.whiteboard !== undefined) {
+        const shape = whiteboardDefineShape(operation.data.whiteboard.goal?.text, operation.data.whiteboard.gates.map(gate => gate.label))
+        if (promoter === undefined || 'fault' in shape
+          || !isDeepStrictEqual(operation.data.whiteboard, createdWhiteboard(promoter.memberId, shape, operation.occurredAt))) throw new Error('invalid Task whiteboard on promotion')
+      }
       this.addRef(refs, task.taskRef)
       this.addRef(refs, activity.activityRef)
       const expectedInbox = projection.rulesVersion >= 2
@@ -6176,6 +6206,11 @@ export class AgentTeamLedger {
         && !this.isProjectOwnerFrom(projection, projectRef, task.accountable)) throw new Error('invalid Task accountable')
       this.addRef(refs, thread.threadRef)
       if (task !== undefined) this.addRef(refs, task.taskRef)
+      if (operation.data.whiteboard !== undefined) {
+        const shape = whiteboardDefineShape(operation.data.whiteboard.goal?.text, operation.data.whiteboard.gates.map(gate => gate.label))
+        if (actor === undefined || task === undefined || 'fault' in shape
+          || !isDeepStrictEqual(operation.data.whiteboard, createdWhiteboard(actor.memberId, shape, operation.occurredAt))) throw new Error('invalid Task whiteboard on start')
+      }
       this.addRef(refs, anchor.messageRef)
       this.validateMentions(mentions, anchor, projection)
       const taskActivity = storedActivity
@@ -7259,6 +7294,7 @@ export class AgentTeamLedger {
     if (operation.kind === 'team/thread-promoted') {
       this.appendActivityFact(target, operation.data.activity, operation.occurredAt)
       this.recordTaskSnapshot(target, operation.data.task.taskRef, operation.data.task, operation.sequence)
+      if (operation.data.whiteboard !== undefined) target.taskWhiteboards.set(operation.data.task.taskRef, operation.data.whiteboard)
       target.threads.set(operation.data.thread.threadRef, operation.data.thread)
       this.recordTaskNumber(target, operation.data.task)
       this.recordAttentionObservations(target, operation, operation.data.inbox)
@@ -7293,6 +7329,7 @@ export class AgentTeamLedger {
       if (task !== undefined) {
         this.recordTaskSnapshot(target, task.taskRef, task, operation.sequence)
         this.recordTaskNumber(target, task)
+        if (operation.data.whiteboard !== undefined) target.taskWhiteboards.set(task.taskRef, operation.data.whiteboard)
       }
       target.threads.set(thread.threadRef, thread)
       target.projectRefByThread.set(anchor.threadRef, anchor.projectRef)
@@ -8726,7 +8763,8 @@ export class AgentTeamLedger {
   private startThreadResult(operation: AgentTeamThreadStartedOperation): AgentTeamStartThreadResult {
     return Object.freeze({ kind: 'committed', receipt: this.receipt(operation), message: operation.data.anchor,
       ...(operation.data.task === undefined ? {} : { task: operation.data.task }), thread: operation.data.thread,
-      attention: operation.data.inbox.attention.set, directMarkers: operation.data.inbox.directMarkers.added })
+      attention: operation.data.inbox.attention.set, directMarkers: operation.data.inbox.directMarkers.added,
+      ...(operation.data.whiteboard === undefined ? {} : { whiteboard: operation.data.whiteboard }) })
   }
 
   private assertSameMainMessage(operation: AgentTeamOperation, request: AgentTeamAuthorizedPostMainMessageRequest, recipients: readonly AgentTeamMemberId[]): asserts operation is AgentTeamMainMessagePostedOperation {
@@ -8743,6 +8781,9 @@ export class AgentTeamLedger {
       || operation.data.workspaceId !== request.workspaceId || operation.data.projectRef !== request.projectRef
       || operation.data.kind !== request.kind || operation.data.anchor.body !== request.body.trim()
       || (operation.data.task?.accountable ?? undefined) !== (request.kind === 'task' ? request.accountable ?? (request.actor.kind === 'member' ? request.actor.memberId : AGENT_TEAM_HUMAN_MEMBER_ID) : undefined)
+      || operation.data.whiteboard?.goal?.text !== (operation.data.task === undefined ? undefined : request.goal?.trim())
+      || !this.sameList(operation.data.whiteboard?.gates.map(gate => gate.label) ?? [],
+        operation.data.task === undefined ? [] : (request.gates ?? []).map(label => label.trim()))
       || !this.sameList(operation.data.task?.sourceThreadRefs ?? [], request.kind === 'task' ? request.sourceThreadRefs ?? [] : [])
       || !this.sameList(operation.data.mentions, recipients)
       || !this.sameList(operation.data.anchor.attachments?.map(attachment => attachment.attachmentId) ?? [],
@@ -9698,7 +9739,10 @@ export class AgentTeamLedger {
       || operation.data.workspaceId !== request.workspaceId
       || operation.data.thread.threadRef !== request.threadRef
       || operation.data.baseRevision !== request.baseRevision
-      || (operation.data.task.accountable ?? AGENT_TEAM_HUMAN_MEMBER_ID) !== (request.accountable ?? (request.actor.kind === 'member' ? request.actor.memberId : AGENT_TEAM_HUMAN_MEMBER_ID))) {
+      || (operation.data.task.accountable ?? AGENT_TEAM_HUMAN_MEMBER_ID) !== (request.accountable ?? (request.actor.kind === 'member' ? request.actor.memberId : AGENT_TEAM_HUMAN_MEMBER_ID))
+      || operation.data.whiteboard?.goal?.text !== (request.actor.kind === 'member' ? request.goal?.trim() : undefined)
+      || !this.sameList(operation.data.whiteboard?.gates.map(gate => gate.label) ?? [],
+        request.actor.kind === 'member' ? (request.gates ?? []).map(label => label.trim()) : [])) {
       this.throwRequestCollision(request.requestId)
     }
   }
@@ -9972,17 +10016,10 @@ export class AgentTeamLedger {
       // 「接手」 is history, not current state: a done Claim still means a member worked against these targets.
       const claimed = (projection.claimsByTask.get(task.taskRef) ?? []).length > 0
       if (claimed) return { kind: 'rejected', reason: 'whiteboard-timing' }
-      const goal = write.goal.trim()
-      const labels = write.gates.map(label => label.trim())
-      if (goal === '' || goal.length > WHITEBOARD_GOAL_MAX_CHARS) return { kind: 'rejected', reason: 'whiteboard-shape' }
-      if (labels.length > WHITEBOARD_GATE_MAX_ROWS
-        || labels.some(label => label === '' || label.length > WHITEBOARD_GATE_MAX_CHARS)
-        || new Set(labels).size !== labels.length) return { kind: 'rejected', reason: 'whiteboard-shape' }
+      const shape = whiteboardDefineShape(write.goal, write.gates)
+      if ('fault' in shape) return { kind: 'rejected', reason: 'whiteboard-shape' }
       if ((prior?.gates ?? []).some(gate => gate.signedBy !== undefined)) return { kind: 'rejected', reason: 'whiteboard-timing' }
-      return { kind: 'accepted', whiteboard: Object.freeze({
-        goal: Object.freeze({ text: goal, author: actor, at: occurredAt }),
-        gates: Object.freeze(labels.map((label, index) => Object.freeze({ gateId: `gate-${index + 1}`, label }))),
-      }) }
+      return { kind: 'accepted', whiteboard: createdWhiteboard(actor, shape, occurredAt) }
     }
     const isHuman = actor === AGENT_TEAM_HUMAN_MEMBER_ID
     if (write.kind === 'appendAttempt') {
@@ -10122,7 +10159,8 @@ export class AgentTeamLedger {
 
   private promotionResult(operation: AgentTeamThreadPromotedOperation): Extract<AgentTeamPromoteThreadResult, { kind: 'committed' }> {
     return Object.freeze({ kind: 'committed', receipt: this.receipt(operation), activity: operation.data.activity,
-      task: operation.data.task, thread: operation.data.thread })
+      task: operation.data.task, thread: operation.data.thread,
+      ...(operation.data.whiteboard === undefined ? {} : { whiteboard: operation.data.whiteboard }) })
   }
 
   /**
