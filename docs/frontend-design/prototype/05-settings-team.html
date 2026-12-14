@@ -17,6 +17,10 @@
   <b>已合流，画帧未重绘</b>：v2.5（2026-12-14）：#416 已合流——<b>本页画帧仍是合流前的设计</b>（「成员」块、行内「编辑」、「取消编辑」、左栏两个 title、「设为目标版本」都还画在画布上），以 <code>status.json</code> 与 3191 实机为准：那些都已移除，版本历史只读且降序，换版本的动作只在成员编辑弹窗里。<b>画帧重绘排在你判完 A／C 之后</b>，不拿一张正在被判的图去改。
 </div>
 
+<div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
+  <b>v2.6（2026-12-14）：这一页的人设与成员编辑器那行来源灰字的关系</b>：本页「人设」写的是<b>这一版 Profile 的 persona</b>；成员编辑器左栏显示的是<b>成员自己的 description</b>（进模型身份句的那段）。<b>成员编辑器下面那行灰字</b>就是拿两者比：trim 后一致 ⇒「Profile {名称} · v{版本}」，不一致 ⇒「用户个性化修改」；<code>version</code> 缺省 ⇒ 只印「Profile {名称}」；投影读不到 ⇒ 不显示。<b>所以本页改完 persona 不会自动改成员身份句</b>（persona 仍不进运行时身份），只会改变那行灰字的判读依据。三个入口（编辑 / 私有记忆 / 管理授权）与成员详情画在 <a href="06-member-profile.html">06</a>。
+</div>
+
 <div class="states-head">
   <input type="radio" name="st" id="st-empty" checked><label for="st-empty">空态（还没有 Profile）</label>
   <input type="radio" name="st" id="st-data"><label for="st-data">有数据</label>

@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>06 成员详情（编辑 Agent 弹窗）— 原型 v2.4</title>
+<title>06 成员详情（三个弹窗：编辑 / 私有记忆 / 管理授权）— 原型 v2.6</title>
 <link rel="stylesheet" href="proto.css">
 </head>
 <body>
 <div class="page-head">
   <div class="crumbs"><a href="index.html">原型总览</a> / 06 成员详情</div>
-  <h1>06 成员详情（编辑 Agent 弹窗）：左＝成员本身，右＝版本、工作区与记忆</h1>
-  <p>成员行上的「详情」打开本面。<b>就这一面，不新造屏</b>（Human 22:57：同意用这个弹窗承载「成员详情」）：左边是这个成员本身——名称／人设／模型与推理强度／工具／管理授权，<b>保存后立即生效</b>；右边是它的实况——现在用的版本／换成别的版本／个人版本、参与的工作区与会话状态、容量与排队、私有记忆、紧急撤销。<b>两栏各自滚动</b>，底部固定「保存／取消」；整个面的标题与可及名都是「成员详情」，编辑仍在其中。桌面 1440 × 880。</p>
-  <p><b>v2.3：把 11 页整页并进来。</b>11 页不再单独一张屏——它原来的空态／多工作区／一行失败三态、按工作区的行与会话状态、容量与排队、紧急撤销、私有记忆树与文件预览，全部在这三屏里；条目对应表见 <a href="11-member-detail.html">11 页</a>。</p>
+  <h1>06 成员详情（三个弹窗）：编辑／私有记忆／管理授权，各开自己的面</h1>
+  <p>成员行上的「…」菜单里三个入口，各开自己的弹窗：<b>编辑 Agent</b>（成员本身：名称／人设／模型与推理强度／工具）、<b>私有记忆</b>（这个成员的记忆文件夹：目录可展开、点文件看正文）、<b>管理授权</b>（允许它改哪些成员的模型与工具）。编辑面左＝成员本身，右＝它的实况（版本、个人版本、参与的工作区、容量与排队、紧急撤销），两栏各自滚动，底部固定「保存／取消」。<b>私有记忆与授权不再挤在编辑弹窗里</b>——三块东西三种动作，混在一屏会让人先猜「改哪个才算数」。桌面 1440 × 880。</p>
+  <p><b>v2.3 把 11 页整页并进来，v2.6 又把记忆与授权拆出去。</b>11 页不再单独一张屏：它的空态／多工作区／一行失败三态、按工作区的行与会话状态、容量与排队、紧急撤销在编辑面的右栏；<b>私有记忆树与文件预览搬进了自己的弹窗</b>。条目对应表见 <a href="11-member-detail.html">11 页</a>。</p>
 </div>
 
 <div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
@@ -19,9 +19,10 @@
 </div>
 
 <div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
-  <b>哪块是新的、哪块换了地方</b>（卡上的徽标就是机器可读那份 status.json 的条目）：<span class="badge-state new">新增</span>「参与的工作区」「容量与排队」「紧急撤销」——今天没有这三块的界面入口，这里是设计；<span class="badge-state change">改现有</span>「私有记忆」——今天挂在成员行下面、点不开，搬到这里成为可点开的一块；左栏「人设」由一行变多行、说明收进问号，也是<b>改现有</b>。成员行上的「详情」是<b>新增</b>入口；<b>点行本身仍打开会话</b>，那条主路径不改。
-  <br><b>点开看什么，待定（不写死）</b>：Host 的记忆契约是「不读、不出正文」，而 11 页原来画的是<b>正文预览</b>——两者冲突，已交 Human 选择。右栏现在按「今天读得到的元信息」画：名字、路径、类型、大小、改动时间，软链另显示目标，并写明不显示正文。<b>正文是否要读、要不要另做安全设计与授权，等 Human 定；别把「元信息替代正文」当成已批准的方案。</b>
-  <br><b>390 本轮不验</b>：沿用总览里「390 不是缩小桌面」的口径，本页只画桌面 1440 × 880。
+  <b>v2.6 改了什么（徽标就是 <code>status.json</code> 的机器可读条目）</b>：<span class="badge-state new">新增</span>「参与的工作区」「容量与排队」「紧急撤销」三块照旧；<span class="badge-state change">改现有</span>「私有记忆」「管理授权」从编辑弹窗里搬出去，各成独立弹窗；<span class="badge-state change">改现有</span>左栏「人设」一行变多行，下面加一行灰字写来源；右栏「个人版本」只读、不提供改人设的输入。
+  <br><b>灰字来源怎么来（Human 10:11 判 ＋ @mi 的口径）</b>：左栏初值永远是成员的 <code>description</code>（它就是进模型身份句的那段）。把它与「这个成员当前采用的 Profile 版本里的 persona」<b>trim 后比较</b>：一致 ⇒「<b>Profile {名称} · v{版本}</b>」；不一致 ⇒「<b>用户个性化修改</b>」；<code>version</code> 缺省（历史个人配置那种）⇒ 只印「<b>Profile {名称}</b>」；<b>投影读不到 ⇒ 这行不显示</b>（不许退化成上面任何一句）。它是<b>比较出来的</b>，不是存下来的：把成员文字改成与所采用版本完全相同，会显示成 Profile；早期「建成员时把 persona 灌进 description」那种文本也只能这样标。要精确得补持久来源字段——新契约，另开卡。
+  <br><b>点开文件能看到正文（Human 10:01 改口，旧合同「只给元信息、不读正文」作废）</b>：读走 Host 只读投影，边界写在服务端——只读这个成员的 <code>memory.md</code>／<code>notes/**</code>／<code>skills/**</code> 下的普通文件；拒绝绝对路径、<code>..</code>、任一段软链与出根解析；凭据类（<code>.env*</code>、<code>.pem</code>／<code>.key</code>／<code>.p12</code>／<code>.pfx</code>／<code>.jks</code>／<code>.keystore</code>、名字含 secret／credential／token／password／apikey 等）永不返回；非 UTF-8 拒绝；超过 <b>256 KiB</b> 截断并标注。页面不另加逐次「确认读取」的弹窗：能读什么由这条服务端边界定。
+  <br><b>390 本轮不验</b>：沿用总览口径，本页只画桌面 1440 × 880。
 </div>
 
 <div class="anno" id="ui-standard" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
@@ -42,19 +43,22 @@
 </div>
 
 <div class="anno" style="max-width:1960px;margin:0 auto 10px;font-size:12.5px;color:var(--ink-2)">
-  <b>已合流，画帧未重绘</b>：v2.4（2026-12-14）：#416 已合流——<b>画帧里成员行还画着「详情」按钮</b>，实机入口已改成行的「…」菜单里的「编辑 Agent」；左栏「人设」在 #420 落地后是多行文本域（min-height 88／md 档圆角）。以 <code>status.json</code> 与 3191 实机为准。
+  <b>v2.6 画帧已重画</b>：三屏都改成「成员行「…」→ 编辑 Agent」这一版——编辑弹窗里不再有「管理授权」「私有记忆」两块；左栏人设下多一行来源灰字；右栏「个人版本」只读并在块内写明不覆盖运行时身份。另加两屏：<b>私有记忆弹窗</b>（文件树＋正文）与<b>管理授权弹窗</b>。人设多行（min-height 88／md 档）与按钮两档（36／28）是已在 3191 落地的数值，画帧照此画。
 </div>
 
 <div class="states-head">
   <input type="radio" name="st" id="st-empty" checked><label for="st-empty">旧式成员 · 本工作区还没有会话</label>
   <input type="radio" name="st" id="st-data"><label for="st-data">有正式版本 · 两个工作区</label>
   <input type="radio" name="st" id="st-fail"><label for="st-fail">有正式版本 · 一行失败</label>
+  <input type="radio" name="st" id="st-memory"><label for="st-memory">私有记忆弹窗</label>
+  <input type="radio" name="st" id="st-grant"><label for="st-grant">管理授权弹窗</label>
   <span class="states-legend">桌面 1440 × 880</span>
 </div>
 <div style="display:none">
   <input type="radio" name="memfile" id="mf-memory" checked>
   <input type="radio" name="memfile" id="mf-notes">
-  <input type="radio" name="memfile" id="mf-browser">
+  <input type="radio" name="memfile" id="mf-skill">
+  <input type="radio" name="memfile" id="mf-link">
 </div>
 
 <div class="states">
@@ -69,7 +73,7 @@
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
           <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
             <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
-              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">1 个工作区</div></span><span class="link">详情</span></div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">1 个工作区</div></span><span class="link">⋯</span></div>
             </div></div>
           </aside>
           <main class="main" style="display:grid;place-items:center">
@@ -82,8 +86,9 @@
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>成员本身</b><span class="card-sub">保存后立即对这个成员生效</span></div>
                       <div class="field"><span class="lab">名称</span><div class="input">ft</div></div>
                       <div class="field" style="margin-top:10px">
-                        <div class="field-q"><span class="lab">人设</span><span class="badge-state change">改现有</span><span class="q" tabindex="0" data-hint="写给模型的身份说明；今天这就是成员进模型的那段文字。旧式成员的这一段是从原来的个人配置继承来的。">?</span></div>
+                        <div class="field-q"><span class="lab">人设</span><span class="badge-state change">改现有</span><span class="q" tabindex="0" data-hint="写给模型的身份说明；成员进模型的身份句就是这段，保存即生效。下面那行『来源』是拿它与这个成员采用的 Profile 版本里的人设比较出来的。">?</span></div>
                         <div class="input area">全能编程高手，精通前后端各种编程语言与开发方法论…</div>
+                        <div style="margin-top:4px;font-size:12px;line-height:18px;color:var(--ink-3)" data-persona-source>来源：用户个性化修改</div>
                       </div>
                       <div class="row-inline" style="margin-top:10px">
                         <div class="field"><span class="lab">模型</span><div class="input select"><span>跟随全局默认</span><span>▾</span></div></div>
@@ -94,11 +99,6 @@
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>工具</b><span class="badge-state same">照现有</span><span class="q" tabindex="0" style="width:15px;height:15px;border-radius:50%;border:1px solid var(--line-strong);color:var(--ink-3);font-size:10px;display:inline-grid;place-items:center;cursor:help;position:relative" data-hint="工具沿用现在的多选与授予流程：这里只示意「已挂／未挂」，实际勾选在「工具」里做。">?</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">文件读写</div><div class="s">在 Team 组内可用</div></span><span class="chip ok">已挂</span></div>
                       <div class="row" style="margin:0"><span class="grow"><div class="t">Shell</div><div class="s">未授予</div></span><span class="chip">未挂</span></div>
-                    </div>
-                    <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>管理授权</b><span class="badge-state same">照现有</span><span class="q" tabindex="0" style="width:15px;height:15px;border-radius:50%;border:1px solid var(--line-strong);color:var(--ink-3);font-size:10px;display:inline-grid;place-items:center;cursor:help;position:relative" data-hint="管理授权＝允许这个成员改哪些成员的模型与工具；与「归档／暂停」不同，它不改任何配置，只给权限。">?</span></div>
-                      <div class="card-sub">还没有授予：这个成员不能改别人的模型与工具。</div>
-                      <div style="margin-top:8px"><span class="btn small">授予…</span></div>
                     </div>
                   </div>
 
@@ -117,7 +117,8 @@
                     <div class="card">
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>这个成员自己的个人版本</b><span class="card-sub">只读；它不是「现在跑哪一版」</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v1</div><div class="s">来源：历史个人配置（不是正式版本）</div></span></div>
-                      <div class="card-sub">这一版的人设＝左栏那段文字，改它请回左栏——这里不提供第二个输入框。</div>
+                      <div class="card-sub"><b>这一版里记的人设</b>：（空）。</div>
+                      <div class="card-sub"><b>它不覆盖运行时身份</b>——成员进模型的是左栏那段；要改人设回左栏，这里不提供输入框。</div>
                     </div>
 
                     <div class="card">
@@ -130,62 +131,6 @@
                       <div class="row" style="margin:0"><span class="grow"><div class="t">并发 0 / 3</div><div class="s">没有排队</div></span></div>
                     </div>
 
-                    <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b>私有记忆</b><span class="badge-state change">改现有</span><span class="card-sub">就是这个成员的记忆文件夹；目录在前、可展开折叠，全部列出来不遗漏</span></div>
-                      <div class="memgrid">
-                        <div class="tree" style="width:268px">
-                          <label class="node" for="mf-memory"><span class="ico">📄</span><span>memory.md</span><span class="meta">索引</span></label>
-                          <details open>
-                            <summary><span class="tw">▸</span><span class="ico">📁</span><span>notes/</span><span class="meta">0</span></summary>
-                            <div class="children"><div class="node" style="color:var(--ink-3)"><span class="ico"></span><span>（空）</span></div></div>
-                          </details>
-                          <details>
-                            <summary><span class="tw">▸</span><span class="ico">📁</span><span>skills/</span><span class="meta">0</span></summary>
-                            <div class="children"><div class="node" style="color:var(--ink-3)"><span class="ico"></span><span>（空）</span></div></div>
-                          </details>
-                        </div>
-                        <div class="preview">
-                                                    <div class="mem-preview" data-file="memory">
-                          <div class="card-sub" style="margin-bottom:4px">预览：memory.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
-      <span style="color:var(--ink-3)">类型</span><span>文件</span>
-      <span style="color:var(--ink-3)">大小</span><span>0 B</span>
-      <span style="color:var(--ink-3)">改动</span><span>今天 09:02</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。这个成员的记忆还是空的：第一次工作后才会写东西。</div>
-                          </div>
-                          </div>
-                          <div class="mem-preview" data-file="notes">
-                          <div class="card-sub" style="margin-bottom:4px">预览：prototype-workflow-2026-12.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">notes/</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">notes/</span>
-      <span style="color:var(--ink-3)">类型</span><span>目录</span>
-      <span style="color:var(--ink-3)">大小</span><span>0 项</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">空目录：这个成员还没有写下任何笔记。</div>
-                          </div>
-                          </div>
-                          <div class="mem-preview" data-file="browser">
-                          <div class="card-sub" style="margin-bottom:4px">预览：browser-product-verification.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">notes/</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">notes/</span>
-      <span style="color:var(--ink-3)">类型</span><span>目录</span>
-      <span style="color:var(--ink-3)">大小</span><span>0 项</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">空目录：这个成员还没有写下任何笔记。</div>
-                          </div>
-                          </div>
-                          <div class="card-sub" style="margin-top:6px">只读浏览（只有元信息，没有正文）；改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
-                        </div>
-                      </div>
-                    </div>
 
                     <div class="card">
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>紧急撤销</b><span class="badge-state new">新增</span><span class="card-sub">立即停止新的执行；已开始的按规则排空</span></div>
@@ -205,7 +150,7 @@
 
   <!-- 状态二：有正式版本 · 两个工作区 -->
   <section class="state" data-state="data">
-    <p class="state-caption"><b>有正式版本那句话：</b>「左边是这个成员本身；右边是它跑哪一版、各工作区实际在跑什么、它的私有记忆里有什么——两栏各自滚动，内容再多也不丢。」</p>
+    <p class="state-caption"><b>有正式版本那句话：</b>「左边是这个成员本身；右边是它跑哪一版、各工作区实际在跑什么——两栏各自滚动，内容再多也不丢。记忆与授权在自己的弹窗里。」</p>
     <div class="frames"><div>
       <p class="frame-label">成员详情 · ft · 有正式版本，两个工作区</p>
       <div class="frame">
@@ -213,7 +158,13 @@
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
           <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
             <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
-              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区</div></span><span class="link">详情</span></div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区</div></span><span class="link">⋯</span></div>
+              <div style="margin:2px 8px 6px 44px;border:1px solid var(--line-strong);border-radius:10px;background:#fff;padding:4px 0;font-size:12.5px;box-shadow:0 6px 18px rgba(0,0,0,.08)">
+                <div style="padding:6px 12px;background:var(--bg-2);font-weight:600">编辑 Agent</div>
+                <div style="padding:6px 12px">私有记忆</div>
+                <div style="padding:6px 12px">管理授权</div>
+                <div style="padding:6px 12px;color:var(--ink-3)">归档</div>
+              </div>
             </div></div>
           </aside>
           <main class="main" style="display:grid;place-items:center">
@@ -226,8 +177,9 @@
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>成员本身</b><span class="card-sub">保存后立即对这个成员生效</span></div>
                       <div class="field"><span class="lab">名称</span><div class="input">ft</div></div>
                       <div class="field" style="margin-top:10px">
-                        <div class="field-q"><span class="lab">人设</span><span class="badge-state change">改现有</span><span class="q" tabindex="0" data-hint="写给模型的身份说明；成员进模型的就是这段。改它不会回写 Profile 版本里的人设。">?</span></div>
+                        <div class="field-q"><span class="lab">人设</span><span class="badge-state change">改现有</span><span class="q" tabindex="0" data-hint="写给模型的身份说明；成员进模型的身份句就是这段，保存即生效。下面那行『来源』是拿它与这个成员采用的 Profile 版本里的人设比较出来的。">?</span></div>
                         <div class="input area">全能编程高手，精通前后端各种编程语言与开发方法论…</div>
+                        <div style="margin-top:4px;font-size:12px;line-height:18px;color:var(--ink-3)" data-persona-source>来源：Profile 孩子英语 · v4</div>
                       </div>
                       <div class="row-inline" style="margin-top:10px">
                         <div class="field"><span class="lab">模型</span><div class="input select"><span>DeepSeek-V4.1-Flash</span><span>▾</span></div></div>
@@ -239,11 +191,6 @@
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">文件读写</div><div class="s">在 Team 组内可用</div></span><span class="chip ok">已挂</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">Shell</div><div class="s">已授予，需逐次确认</div></span><span class="chip ok">已挂</span></div>
                       <div class="row" style="margin:0"><span class="grow"><div class="t">网页抓取</div><div class="s">未授予</div></span><span class="chip">未挂</span></div>
-                    </div>
-                    <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>管理授权</b><span class="badge-state same">照现有</span><span class="q" tabindex="0" style="width:15px;height:15px;border-radius:50%;border:1px solid var(--line-strong);color:var(--ink-3);font-size:10px;display:inline-grid;place-items:center;cursor:help;position:relative" data-hint="管理授权＝允许这个成员改哪些成员的模型与工具；与「归档／暂停」不同，它不改任何配置，只给权限。">?</span></div>
-                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">可以改 qa、re 的模型与推理强度</div><div class="s">由你授予 · 12-10</div></span><span class="link">撤销</span></div>
-                      <div style="margin-top:6px"><span class="btn small">授予…</span></div>
                     </div>
                   </div>
 
@@ -261,8 +208,9 @@
 
                     <div class="card">
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>这个成员自己的个人版本</b><span class="card-sub">只读；它不是「现在跑哪一版」</span></div>
-                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v4</div><div class="s">来源：你保存的正式版本；本地差异：没有</div></span></div>
-                      <div class="card-sub">它<b>自己那份配置</b>从哪来（历史个人配置／你保存的正式版本）、有没有只在它身上做过的改动——<b>只读</b>。上面「现在用的版本」说的是这个成员在跑哪一版；这里不是它，也不是第二个改人设的地方：改人设回左栏。</div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v4</div><div class="s">来源：你保存的正式版本</div></span></div>
+                      <div class="card-sub"><b>这一版里记的人设</b>（只读）：全能编程高手，精通前后端各种编程语言与开发方法论…</div>
+                      <div class="card-sub"><b>它不覆盖运行时身份</b>——成员进模型的是左栏那段；左栏那行「来源」就是拿这两段比的。要改人设回左栏。</div>
                     </div>
 
                     <div class="card">
@@ -276,70 +224,6 @@
                       <div class="row" style="margin:0"><span class="grow"><div class="t">并发 2 / 3</div><div class="s">排队 1 件 · 队列按提交先后</div></span><span class="link">看队列</span></div>
                     </div>
 
-                    <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b>私有记忆</b><span class="badge-state change">改现有</span><span class="card-sub">就是这个成员的记忆文件夹；目录在前、可展开折叠，全部列出来不遗漏</span></div>
-                      <div class="memgrid">
-                        <div class="tree" style="width:268px">
-                          <label class="node" for="mf-memory"><span class="ico">📄</span><span>memory.md</span><span class="meta">索引</span></label>
-                          <details open>
-                            <summary><span class="tw">▸</span><span class="ico">📁</span><span>notes/</span><span class="meta">4</span></summary>
-                            <div class="children">
-                              <label class="node" for="mf-notes"><span class="ico">📄</span><span>prototype-workflow-2026-12.md</span><span class="meta">软链 → ../shared/</span></label>
-                              <label class="node" for="mf-browser"><span class="ico">📄</span><span>browser-product-verification.md</span><span class="meta">24 行</span></label>
-                              <div class="node"><span class="ico">📄</span><span>durable-rules-scenario-samples-2026-12.md</span><span class="meta">107 行</span></div>
-                              <div class="node"><span class="ico">📄</span><span>README.md</span><span class="meta">索引</span></div>
-                            </div>
-                          </details>
-                          <details>
-                            <summary><span class="tw">▸</span><span class="ico">📁</span><span>skills/</span><span class="meta">0</span></summary>
-                            <div class="children"><div class="node" style="color:var(--ink-3)"><span class="ico"></span><span>（空）</span></div></div>
-                          </details>
-                        </div>
-                        <div class="preview">
-                                                    <div class="mem-preview" data-file="memory">
-                          <div class="card-sub" style="margin-bottom:4px">预览：memory.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
-      <span style="color:var(--ink-3)">类型</span><span>文件</span>
-      <span style="color:var(--ink-3)">大小</span><span>1.4 KB</span>
-      <span style="color:var(--ink-3)">改动</span><span>今天 09:14</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。</div>
-                          </div>
-                          </div>
-                          <div class="mem-preview" data-file="notes">
-                          <div class="card-sub" style="margin-bottom:4px">预览：prototype-workflow-2026-12.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">prototype-workflow-2026-12.md</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">prototype-workflow-2026-12.md</span>
-      <span style="color:var(--ink-3)">类型</span><span>软链</span>
-      <span style="color:var(--ink-3)">目标</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">../shared/prototype-workflow-2026-12.md</span>
-      <span style="color:var(--ink-3)">大小</span><span>1.4 KB</span>
-      <span style="color:var(--ink-3)">改动</span><span>12-11 18:03</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">软链只显示目标，不跟进去（避免死循环与越权）；正文预览待定。</div>
-                          </div>
-                          </div>
-                          <div class="mem-preview" data-file="browser">
-                          <div class="card-sub" style="margin-bottom:4px">预览：browser-product-verification.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">browser-product-verification.md</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">browser-product-verification.md</span>
-      <span style="color:var(--ink-3)">类型</span><span>文件</span>
-      <span style="color:var(--ink-3)">大小</span><span>2.1 KB</span>
-      <span style="color:var(--ink-3)">改动</span><span>12-11 22:40</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。</div>
-                          </div>
-                          </div>
-                          <div class="card-sub" style="margin-top:6px">只读浏览（只有元信息，没有正文）；改动仍由成员自己的记忆工具做（Human 不直接改文件）。软链显示成「文件名 + 目标路径」，不递归进本文件夹外的目标。</div>
-                        </div>
-                      </div>
-                    </div>
 
                     <div class="card">
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>紧急撤销</b><span class="badge-state new">新增</span><span class="card-sub">立即停止新的执行；已开始的按规则排空</span></div>
@@ -367,7 +251,7 @@
           <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
           <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
             <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
-              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区 · 1 个失败</div></span><span class="link">详情</span></div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区 · 1 个失败</div></span><span class="link">⋯</span></div>
             </div></div>
           </aside>
           <main class="main" style="display:grid;place-items:center">
@@ -380,8 +264,9 @@
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>成员本身</b><span class="card-sub">保存后立即对这个成员生效</span></div>
                       <div class="field"><span class="lab">名称</span><div class="input">ft</div></div>
                       <div class="field" style="margin-top:10px">
-                        <div class="field-q"><span class="lab">人设</span><span class="badge-state change">改现有</span><span class="q" tabindex="0" data-hint="写给模型的身份说明；成员进模型的就是这段。改它不会回写 Profile 版本里的人设。">?</span></div>
+                        <div class="field-q"><span class="lab">人设</span><span class="badge-state change">改现有</span><span class="q" tabindex="0" data-hint="写给模型的身份说明；成员进模型的身份句就是这段，保存即生效。下面那行『来源』是拿它与这个成员采用的 Profile 版本里的人设比较出来的。">?</span></div>
                         <div class="input area">全能编程高手，精通前后端各种编程语言与开发方法论…</div>
+                        <div style="margin-top:4px;font-size:12px;line-height:18px;color:var(--ink-3)" data-persona-source>来源：Profile 孩子英语 · v4</div>
                       </div>
                       <div class="row-inline" style="margin-top:10px">
                         <div class="field"><span class="lab">模型</span><div class="input select"><span>DeepSeek-V4.1-Flash</span><span>▾</span></div></div>
@@ -393,11 +278,6 @@
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">文件读写</div><div class="s">在 Team 组内可用</div></span><span class="chip ok">已挂</span></div>
                       <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">Shell</div><div class="s">已授予，需逐次确认</div></span><span class="chip ok">已挂</span></div>
                       <div class="row" style="margin:0"><span class="grow"><div class="t">网页抓取</div><div class="s">未授予</div></span><span class="chip">未挂</span></div>
-                    </div>
-                    <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>管理授权</b><span class="badge-state same">照现有</span></div>
-                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">可以改 qa、re 的模型与推理强度</div><div class="s">由你授予 · 12-10</div></span><span class="link">撤销</span></div>
-                      <div style="margin-top:6px"><span class="btn small">授予…</span></div>
                     </div>
                   </div>
 
@@ -415,7 +295,8 @@
 
                     <div class="card">
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>这个成员自己的个人版本</b><span class="card-sub">只读；它不是「现在跑哪一版」</span></div>
-                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v4</div><div class="s">来源：你保存的正式版本；本地差异：没有</div></span></div>
+                      <div class="row" style="margin:0 0 6px"><span class="grow"><div class="t">个人版本：v4</div><div class="s">来源：你保存的正式版本</div></span></div>
+                      <div class="card-sub"><b>这一版里记的人设</b>（只读）；<b>它不覆盖运行时身份</b>——成员进模型的是左栏那段，要改人设回左栏。</div>
                     </div>
 
                     <div class="card">
@@ -431,68 +312,6 @@
                       <div class="row" style="margin:0"><span class="grow"><div class="t">并发 1 / 3</div><div class="s">排队 0 件</div></span><span class="link">看队列</span></div>
                     </div>
 
-                    <div class="card">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b>私有记忆</b><span class="badge-state change">改现有</span><span class="card-sub">就是这个成员的记忆文件夹；目录在前、可展开折叠，全部列出来不遗漏</span></div>
-                      <div class="memgrid">
-                        <div class="tree" style="width:268px">
-                          <label class="node" for="mf-memory"><span class="ico">📄</span><span>memory.md</span><span class="meta">索引</span></label>
-                          <details open>
-                            <summary><span class="tw">▸</span><span class="ico">📁</span><span>notes/</span><span class="meta">2</span></summary>
-                            <div class="children">
-                              <label class="node" for="mf-notes"><span class="ico">📄</span><span>prototype-workflow-2026-12.md</span><span class="meta">软链 → ../shared/</span></label>
-                              <label class="node" for="mf-browser"><span class="ico">📄</span><span>browser-product-verification.md</span><span class="meta">24 行</span></label>
-                            </div>
-                          </details>
-                          <details>
-                            <summary><span class="tw">▸</span><span class="ico">📁</span><span>skills/</span><span class="meta">0</span></summary>
-                            <div class="children"><div class="node" style="color:var(--ink-3)"><span class="ico"></span><span>（空）</span></div></div>
-                          </details>
-                        </div>
-                        <div class="preview">
-                                                    <div class="mem-preview" data-file="memory">
-                          <div class="card-sub" style="margin-bottom:4px">预览：memory.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">memory.md</span>
-      <span style="color:var(--ink-3)">类型</span><span>文件</span>
-      <span style="color:var(--ink-3)">大小</span><span>1.4 KB</span>
-      <span style="color:var(--ink-3)">改动</span><span>昨天 18:20</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。</div>
-                          </div>
-                          </div>
-                          <div class="mem-preview" data-file="notes">
-                          <div class="card-sub" style="margin-bottom:4px">预览：prototype-workflow-2026-12.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">prototype-workflow-2026-12.md</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">prototype-workflow-2026-12.md</span>
-      <span style="color:var(--ink-3)">类型</span><span>软链</span>
-      <span style="color:var(--ink-3)">目标</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">../shared/prototype-workflow-2026-12.md</span>
-      <span style="color:var(--ink-3)">大小</span><span>1.4 KB</span>
-      <span style="color:var(--ink-3)">改动</span><span>12-11 18:03</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">软链只显示目标，不跟进去；正文预览待定。</div>
-                          </div>
-                          </div>
-                          <div class="mem-preview" data-file="browser">
-                          <div class="card-sub" style="margin-bottom:4px">预览：browser-product-verification.md</div>
-                            <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;background:#fff">
-                            <div style="display:grid;grid-template-columns:52px 1fr;gap:4px 10px;min-width:0">
-      <span style="color:var(--ink-3)">名字</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">browser-product-verification.md</span>
-      <span style="color:var(--ink-3)">路径</span><span style="font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">browser-product-verification.md</span>
-      <span style="color:var(--ink-3)">类型</span><span>文件</span>
-      <span style="color:var(--ink-3)">大小</span><span>2.1 KB</span>
-      <span style="color:var(--ink-3)">改动</span><span>12-11 22:40</span>
-                            </div>
-                            <div style="margin-top:8px;color:var(--ink-3)">只读：这里只显示元信息；正文预览待定（见页首）。</div>
-                          </div>
-                          </div>
-                          <div class="card-sub" style="margin-top:6px">只读浏览（只有元信息，没有正文）；改动仍由成员自己的记忆工具做（Human 不直接改文件）。</div>
-                        </div>
-                      </div>
-                    </div>
 
                     <div class="card">
                       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>紧急撤销</b><span class="badge-state new">新增</span><span class="card-sub">立即停止新的执行；已开始的按规则排空</span></div>
@@ -503,6 +322,151 @@
                 </div>
               </div>
               <div class="dialog-foot"><span class="btn">取消</span><span class="btn primary">保存</span></div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <!-- 状态四：私有记忆独立弹窗（Human 10:01：做成真文件树、点文件看正文） -->
+  <section class="state" data-state="memory">
+    <p class="state-caption"><b>打开方式：</b>成员行「…」→「私有记忆」。<b>这一面只读</b>：目录可展开（含嵌套目录），点文件在右边看正文；改动仍由成员自己的记忆工具做。<b>空态那句：</b>「这个成员的私有记忆还是空的：它第一次工作后才会写东西。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">私有记忆 · ft（文件树 + 正文）</p>
+      <div class="frame">
+        <div class="app" style="background:var(--bg-2)">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+            <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区</div></span><span class="link">⋯</span></div>
+            </div></div>
+          </aside>
+          <main class="main" style="display:grid;place-items:center">
+            <div class="dialog" style="width:1040px">
+              <div class="dialog-head"><h2>私有记忆</h2><span class="card-sub">@ft · 这个成员的记忆文件夹</span><span class="x">✕</span></div>
+              <div class="dialog-body" style="max-height:640px;overflow:hidden">
+                <div class="memgrid">
+                  <div class="tree" style="width:300px">
+                    <label class="node" for="mf-memory"><span class="ico">📄</span><span>memory.md</span><span class="meta">索引</span></label>
+                    <details open>
+                      <summary><span class="tw">▸</span><span class="ico">📁</span><span>notes/</span><span class="meta">2</span></summary>
+                      <div class="children">
+                        <label class="node" for="mf-notes"><span class="ico">📄</span><span>browser-product-verification.md</span><span class="meta">1.4 KB</span></label>
+                        <label class="node" for="mf-link"><span class="ico">🔗</span><span>durable-rules.md</span><span class="meta">软链 → ../shared/</span></label>
+                      </div>
+                    </details>
+                    <details open>
+                      <summary><span class="tw">▸</span><span class="ico">📁</span><span>skills/</span><span class="meta">1</span></summary>
+                      <div class="children">
+                        <details open>
+                          <summary><span class="tw">▸</span><span class="ico">📁</span><span>playwright-cli/</span><span class="meta">1</span></summary>
+                          <div class="children">
+                            <label class="node" for="mf-skill"><span class="ico">📄</span><span>SKILL.md</span><span class="meta">6.2 KB</span></label>
+                          </div>
+                        </details>
+                      </div>
+                    </details>
+                  </div>
+                  <div class="preview">
+                    <div class="mem-preview" data-file="memory">
+                      <div class="card-sub" style="margin-bottom:4px">memory.md</div>
+                      <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;background:#fff">
+                        <div style="display:grid;grid-template-columns:52px 1fr;gap:2px 10px;font-size:11.5px;color:var(--ink-3);margin-bottom:8px">
+                          <span>路径</span><span style="font-family:ui-monospace,Menlo,monospace">memory.md</span>
+                          <span>大小</span><span>1.4 KB</span>
+                          <span>改动</span><span>今天 09:14</span>
+                        </div>
+                        <pre style="margin:0;font-size:11.5px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere"># Member memory
+
+Bounded routing index.
+
+## Identity and role
+- 团队唯一产品经理：把模糊诉求变成可验收的用户故事。
+
+## Notes index
+- 浏览器产品核验 → notes/browser-product-verification.md</pre>
+                        <div style="margin-top:8px;color:var(--ink-3);font-size:11.5px">只读：这里只能看，不能改；改动由成员自己的记忆工具做。</div>
+                      </div>
+                    </div>
+                    <div class="mem-preview" data-file="notes">
+                      <div class="card-sub" style="margin-bottom:4px">notes/browser-product-verification.md</div>
+                      <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;background:#fff">
+                        <div style="display:grid;grid-template-columns:52px 1fr;gap:2px 10px;font-size:11.5px;color:var(--ink-3);margin-bottom:8px">
+                          <span>路径</span><span style="font-family:ui-monospace,Menlo,monospace">notes/browser-product-verification.md</span>
+                          <span>大小</span><span>1.4 KB</span>
+                          <span>改动</span><span>12-11 22:40</span>
+                        </div>
+                        <pre style="margin:0;font-size:11.5px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere"># 产品经理的实际浏览器核验
+
+用途：需要真实页面重现用户故事时，按需查看操作边界与容易误判的观察。
+
+## 最短方法
+1. 先恢复原用户结果与入口。</pre>
+                        <div style="margin-top:8px;color:var(--ink-3);font-size:11.5px">只读：这里只能看，不能改；改动由成员自己的记忆工具做。</div>
+                      </div>
+                    </div>
+                    <div class="mem-preview" data-file="skill">
+                      <div class="card-sub" style="margin-bottom:4px">skills/playwright-cli/SKILL.md</div>
+                      <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;background:#fff">
+                        <div style="display:grid;grid-template-columns:52px 1fr;gap:2px 10px;font-size:11.5px;color:var(--ink-3);margin-bottom:8px">
+                          <span>路径</span><span style="font-family:ui-monospace,Menlo,monospace">skills/playwright-cli/SKILL.md</span>
+                          <span>大小</span><span>6.2 KB</span>
+                          <span>改动</span><span>12-12 10:02</span>
+                        </div>
+                        <pre style="margin:0;font-size:11.5px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere"># playwright-cli
+
+Automates browser interactions for web testing, screenshots and data extraction.
+
+## When to use
+- 需要实际页面动作时。</pre>
+                        <div style="margin-top:8px;color:var(--ink-3);font-size:11.5px">只读：这里只能看，不能改；改动由成员自己的记忆工具做。</div>
+                      </div>
+                    </div>
+                    <div class="mem-preview" data-file="link">
+                      <div class="card-sub" style="margin-bottom:4px">notes/durable-rules.md</div>
+                      <div style="border:1px solid var(--line-strong);border-radius:10px;padding:10px 12px;background:#fff">
+                        <div style="display:grid;grid-template-columns:52px 1fr;gap:2px 10px;font-size:11.5px;color:var(--ink-3);margin-bottom:8px">
+                          <span>路径</span><span style="font-family:ui-monospace,Menlo,monospace">notes/durable-rules.md</span>
+                          <span>类型</span><span>软链 → ../shared/durable-rules.md</span>
+                        </div>
+                        <div style="margin-top:6px;color:var(--ink-2);font-size:12px">读不到这个文件：它指向记忆文件夹以外，不跟过去。</div>
+                      </div>
+                    </div>
+                    <div class="card-sub" style="margin-top:6px">只读：这里只能看，不能改；改动由成员自己的记忆工具做。超过 256 KiB 的文件只显示前 256 KiB，正文末尾标「已截断：只显示前 256 KiB（共 {大小}）。」；凭据类、非 UTF-8、出根路径与软链都印各自的拒绝句，不留空。</div>
+                  </div>
+                </div>
+              </div>
+              <div class="dialog-foot"><span class="btn">关闭</span></div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <!-- 状态五：管理授权独立弹窗 -->
+  <section class="state" data-state="grant">
+    <p class="state-caption"><b>打开方式：</b>成员行「…」→「管理授权」。<b>它不改任何配置，只给权限</b>：允许这个成员改哪些成员的模型与工具。<b>空态那句：</b>「还没有授予：这个成员不能改别人的模型与工具。」</p>
+    <div class="frames"><div>
+      <p class="frame-label">管理授权 · ft</p>
+      <div class="frame">
+        <div class="app" style="background:var(--bg-2)">
+          <nav class="rail"><div class="ico" title="插件">插</div><div class="ico" title="自动化任务">自</div><div class="ico" title="上下文洞察">洞</div><div class="ico on" title="团队">团</div><div class="spacer"></div></nav>
+          <aside class="side"><div class="side-head"><span class="ws-switch">工作区：openMind ▾</span></div><div class="side-tabs"><div class="side-tab on">对话</div><div class="side-tab">收件箱</div><div class="side-tab">任务看板</div></div>
+            <div class="side-body"><div class="side-group"><div class="side-group-head"><span>Agents</span><span class="grow"></span><span class="link">添加 Agent</span></div>
+              <div class="row"><span class="avatar">ft</span><span class="grow"><div class="t">ft</div><div class="s">2 个工作区</div></span><span class="link">⋯</span></div>
+            </div></div>
+          </aside>
+          <main class="main" style="display:grid;place-items:center">
+            <div class="dialog" style="width:720px">
+              <div class="dialog-head"><h2>管理授权</h2><span class="card-sub">@ft</span><span class="x">✕</span></div>
+              <div class="dialog-body">
+                <div class="card-sub" style="margin-bottom:12px">允许这个成员改哪些成员的模型与推理强度。它不改任何配置，只给权限；与「归档／暂停」不是一回事。</div>
+                <div class="row" style="margin:0 0 8px"><span class="grow"><div class="t">可以改 qa、re 的模型与推理强度</div><div class="s">由你授予 · 12-10</div></span><span class="link">撤销</span></div>
+                <div style="margin-top:10px"><span class="btn small">授予…</span></div>
+              </div>
+              <div class="dialog-foot"><span class="btn">关闭</span></div>
             </div>
           </main>
         </div>

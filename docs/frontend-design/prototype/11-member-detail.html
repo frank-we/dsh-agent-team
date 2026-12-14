@@ -10,11 +10,11 @@
 <div class="page-head">
   <div class="crumbs"><a href="index.html">原型总览</a> / 11 成员详情（已并入 06）</div>
   <h1>11 成员详情＋私有记忆：已并入 06 的同一个面</h1>
-  <p>Human 22:57 定了：<b>用「编辑 Agent」那个弹窗承载成员详情，不新造一屏</b>。所以这一页原来画的独立整页不再单独渲染——它的每一块都并进了 <a href="06-member-profile.html">06 成员详情</a>，同一个面里同时有「成员本身」和「实况」两栏。下面这张表是<b>对应关系</b>：你原来在 11 页看到的每一块，现在在 06 的哪一屏、叫什么。</p>
+  <p>Human 22:57 定了：<b>用「编辑 Agent」那个弹窗承载成员详情，不新造一屏</b>；Human 10:01 又把<b>私有记忆与管理授权拆成各自独立的弹窗</b>。所以这一页原来画的独立整页不再单独渲染——它的每一块都并进了 <a href="06-member-profile.html">06 成员详情</a>：编辑面里是「成员本身」与「实况」两栏，记忆与授权各在自己的弹窗。下面这张表是<b>对应关系</b>：你原来在 11 页看到的每一块，现在在 06 的哪一屏、叫什么。</p>
 </div>
 
 <div class="anno" style="max-width:1960px;margin:0 auto 14px;font-size:12.5px;color:var(--ink-2)">
-  <b>为什么不留两页各画一遍</b>：同一个面画两处，改一处忘一处，最后谁也说不清哪张是准的。11 页原来的<b>三态</b>没有丢——06 的三屏各接住一态：<b>空态</b>→第一屏（旧式成员·本工作区还没有会话），<b>多工作区</b>→第二屏，<b>一行失败</b>→第三屏。每块的 same／change／new 状态标在 06 的卡上，机器可读那份在 <code>status.json</code> 的 06 条目。
+  <b>为什么不留两页各画一遍</b>：同一个面画两处，改一处忘一处，最后谁也说不清哪张是准的。11 页原来的<b>三态</b>没有丢——06 的三屏各接住一态：<b>空态</b>→第一屏（旧式成员·本工作区还没有会话），<b>多工作区</b>→第二屏，<b>一行失败</b>→第三屏，<b>私有记忆</b>→第四屏，<b>管理授权</b>→第五屏。每块的 same／change／new 状态标在 06 的卡上，机器可读那份在 <code>status.json</code> 的 06 条目。
 </div>
 
 <div class="page-head" style="padding-top:0">
@@ -28,8 +28,8 @@
     <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">整页的标题「成员 · ft」与右上「编辑」</td><td style="padding:9px 12px;border-top:1px solid var(--line)">弹窗标题与可及名＝「成员详情」<b>（改现有）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">打开就是一个面：改在左栏、看实况在右栏，底部「保存／取消」——不再需要一个单独的「编辑」按钮。</td></tr>
     <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">参与的工作区（逐工作区一行：在跑什么、排着几件、最近活动）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">右栏「参与的工作区」<b>（新增）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">每个工作区一行，点「看会话」进那一行的会话；一行失败只影响那一行。</td></tr>
     <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">容量与排队</td><td style="padding:9px 12px;border-top:1px solid var(--line)">右栏「容量与排队」<b>（新增）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">并发几／几、排队几件、按什么顺序；全成员共享，不会因为多开工作区翻倍。</td></tr>
-    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">私有记忆树（目录在前、可展开折叠、软链标注不递归）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">右栏「私有记忆」<b>（改现有：从成员行下搬进来）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">就是这个成员的记忆文件夹；目录在前、点开折叠，软链显示成「文件名 + 目标路径」，不跟进去。</td></tr>
-    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">文件预览（点一个文件，右边看内容）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">同一块的右半边<b>（点文件换预览）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">点哪个文件，右边就显示哪个文件的<b>元信息</b>：名字、路径、类型、大小、改动时间（软链另显示目标）——<b>不显示正文</b>（待定：正文预览与 Host「不读、不出正文」契约冲突，交 Human 选择；现在按元信息画，不读正文）。</td></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">私有记忆树（目录在前、可展开折叠、软链标注不递归）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">06 第四屏<b>「私有记忆」独立弹窗</b><b>（改现有：从编辑弹窗里搬出去）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">成员行「…」→「私有记忆」打开；目录可展开（含嵌套目录），软链显示成「文件名 + 目标路径」，不跟进去。</td></tr>
+    <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">文件预览（点一个文件，右边看内容）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">同一弹窗的右半边<b>（点文件换正文）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">点哪个文件，右边显示它的<b>正文</b>（旧合同「只给元信息、不读正文」作废）：路径／大小／改动在正文上方；超过 256 KiB 截断并标注；越界、软链出根、凭据类、非 UTF-8 各印自己的拒绝句，不留空。</td></tr>
     <tr><td style="padding:9px 12px;border-top:1px solid var(--line)">紧急撤销（撤销工具权限／暂停成员；按工作区显示影响面）</td><td style="padding:9px 12px;border-top:1px solid var(--line)">右栏「紧急撤销」<b>（新增）</b></td><td style="padding:9px 12px;border-top:1px solid var(--line)">按钮下面先写清「会停掉几个工作区的新调用、已开始的怎么收尾、不可撤回」，再给两个按钮。</td></tr>
   </table>
 </div>

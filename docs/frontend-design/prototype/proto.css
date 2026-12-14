@@ -67,6 +67,8 @@ body:has(#st-empty:checked) .state[data-state="empty"],
 body:has(#st-data:checked) .state[data-state="data"],
 body:has(#st-fail:checked) .state[data-state="fail"] { display: block; }
 body:has(#st-dupe:checked) .state[data-state="dupe"] { display: block; }
+body:has(#st-memory:checked) .state[data-state="memory"] { display: block; }
+body:has(#st-grant:checked) .state[data-state="grant"] { display: block; }
 
 /* ── 设备框 ─────────────────────────────────────────────────── */
 .frame {
@@ -354,7 +356,9 @@ body:has(#v-d:checked) .view[data-view="d"] { display: block; }
 .mem-preview { display: none; }
 body:has(#mf-memory:checked) .mem-preview[data-file="memory"],
 body:has(#mf-notes:checked) .mem-preview[data-file="notes"],
-body:has(#mf-browser:checked) .mem-preview[data-file="browser"] { display: block; }
+body:has(#mf-skill:checked) .mem-preview[data-file="skill"],
+body:has(#mf-link:checked) .mem-preview[data-file="link"] { display: block; }
 body:has(#mf-memory:checked) .tree label[for="mf-memory"],
 body:has(#mf-notes:checked) .tree label[for="mf-notes"],
-body:has(#mf-browser:checked) .tree label[for="mf-browser"] { background: var(--bg-3); font-weight: 600; }
+body:has(#mf-skill:checked) .tree label[for="mf-skill"],
+body:has(#mf-link:checked) .tree label[for="mf-link"] { background: var(--bg-3); font-weight: 600; }
