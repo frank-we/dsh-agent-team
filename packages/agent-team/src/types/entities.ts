@@ -409,6 +409,22 @@ export interface AgentTeamTask {
 
 export type AgentTeamTaskStatus = 'todo' | 'in_progress' | 'in_review' | 'done' | 'closed'
 
+export interface AgentTeamTaskGate {
+  readonly gateId: string
+  readonly label: string
+  readonly signedBy?: AgentTeamMemberId | undefined
+  readonly signedAt?: string | undefined
+}
+
+export interface AgentTeamTaskWhiteboard {
+  readonly goal?: { readonly text: string; readonly author: AgentTeamMemberId; readonly at: string } | undefined
+  readonly gates: readonly AgentTeamTaskGate[]
+}
+
+export type AgentTeamWhiteboardWrite =
+  | { readonly kind: 'define'; readonly goal: string; readonly gates: readonly string[] }
+  | { readonly kind: 'tick'; readonly gateId: string; readonly checked: boolean }
+
 /** Current projection of one collaboration Thread. */
 export interface AgentTeamThread {
   readonly threadRef: AgentTeamThreadRef

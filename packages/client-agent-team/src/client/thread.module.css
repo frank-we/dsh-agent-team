@@ -234,24 +234,36 @@
 .taskDetailSources { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; margin: 0; overflow-wrap: anywhere; }
 .taskDetailBlock { border-top: 1px solid var(--dsw-alias-border-l2); margin-top: 18px; padding-top: 14px; }
 .taskDetailBlock h2 { color: var(--dsw-alias-label-tertiary); font-size: 11px; margin: 0 0 8px; }
-.taskDetailFacts { display: grid; gap: 14px; margin: 0; }
-.taskDetailFacts > div { min-width: 0; }
-.taskDetailFacts dt { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; }
+.taskDetailByline { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; margin: 0 0 6px; overflow-wrap: anywhere; }
+.taskExecutorRow { align-items: baseline; display: flex; flex-wrap: wrap; gap: 6px; }
+.taskExecutorChip { background: none; border: 0; cursor: pointer; font: inherit; padding: 0; }
 .taskDetailActivity { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; margin: 0 0 6px; overflow-wrap: anywhere; }
 .taskDetailEmpty { color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px; margin: 0; overflow-wrap: anywhere; }
-.taskDetailSource { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; margin: 10px 0 0; overflow-wrap: anywhere; }
+.taskDetailSummary { align-items: center; background: none; border: 0; color: var(--dsw-alias-label-tertiary); cursor: pointer; display: flex; font: inherit; font-size: 11px; justify-content: space-between; margin: 0 0 8px; padding: 0; width: 100%; }
+.taskDetailScroll { max-height: 12rem; overflow: auto; }
 .taskCandidates ol { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .taskCandidates li { align-items: center; display: flex; font-size: 12px; gap: 8px; justify-content: space-between; }
 .taskCandidates li span { min-width: 0; overflow-wrap: anywhere; }
 .taskCandidates button { background: none; border: 0; color: var(--dsw-alias-state-business-primary); cursor: pointer; font: inherit; padding: 0; }
 .taskWriteSlot { display: grid; gap: 2px; margin-bottom: 10px; }
 .taskWriteSlot:last-child { margin-bottom: 0; }
-.taskWriteSlotLabel { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .taskWriteSlotState { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
+.taskWhiteboardValue { color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 19px; margin: 0 0 4px; overflow-wrap: anywhere; }
+.taskWhiteboardByline { color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; margin: 0; }
+.taskWhiteboardNotice { border-left: 2px solid var(--dsw-alias-state-warn-primary); color: var(--dsw-alias-state-warn-primary); font-size: 12px; line-height: 18px; margin: 12px 0 0; overflow-wrap: anywhere; padding-left: 8px; }
+.taskWhiteboardAction { background: none; border: 0; color: var(--dsw-alias-state-business-primary); cursor: pointer; font: inherit; font-size: 11px; padding: 0; }
+.taskWhiteboardAction:disabled { cursor: default; opacity: 0.5; }
+.taskWhiteboardEditor { display: grid; gap: 8px; margin-top: 10px; }
+.taskWhiteboardField { color: var(--dsw-alias-label-tertiary); display: grid; font-size: 11px; gap: 4px; }
+.taskWhiteboardField textarea { border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; box-sizing: border-box; font: inherit; font-size: 12px; min-height: 56px; padding: 6px 8px; resize: vertical; width: 100%; }
+.taskWhiteboardActions { display: flex; gap: 10px; }
+.taskGateList { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.taskGateList li { align-items: baseline; display: flex; flex-wrap: wrap; font-size: 12px; gap: 6px; }
+.taskGateLabel { color: var(--dsw-alias-label-secondary); min-width: 0; overflow-wrap: anywhere; }
+.taskGateSignature { color: var(--dsw-alias-label-tertiary); font-size: 11px; }
 @media (max-width: 600px) {
   .taskDetailSurface { display: flex; flex-direction: column; overflow: auto; }
   .taskDetailHeader { flex: none; }
   .taskDetailBody { display: grid; flex: 1 1 auto; min-height: 420px; }
   .taskDetailRail { border-left: 0; border-top: 1px solid var(--dsw-alias-border-l2); flex: none; max-height: none; padding: 12px 16px; }
-  .taskDetailFacts { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 }

@@ -63,6 +63,8 @@ import type {
   AgentTeamPromoteThreadResult,
   AgentTeamTaskRequest,
   AgentTeamTaskResult,
+  AgentTeamWriteTaskWhiteboardRequest,
+  AgentTeamWriteTaskWhiteboardResult,
   AgentTeamStartThreadRequest,
   AgentTeamStartThreadResult,
   AgentTeamPostMainMessageRequest,
@@ -216,6 +218,7 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   /** Human-only Task responsibility transfer; the Host judges the target and the fences. */
   transferTask: (request: AgentTeamTransferTaskRequest) => Promise<RemoteResult<AgentTeamTransferTaskResult>>
   changeTask: (request: AgentTeamTaskRequest) => Promise<RemoteResult<AgentTeamTaskResult>>
+  writeTaskWhiteboard: (request: AgentTeamWriteTaskWhiteboardRequest) => Promise<RemoteResult<AgentTeamWriteTaskWhiteboardResult>>
   promoteThread: (request: AgentTeamPromoteThreadRequest) => Promise<RemoteResult<AgentTeamPromoteThreadResult>>
   resolveTaskRefs: (request: AgentTeamResolveTaskRefsRequest) => Promise<RemoteResult<AgentTeamResolveTaskRefsResult>>
   resolveThreadRefs: (request: AgentTeamResolveThreadRefsRequest) => Promise<RemoteResult<AgentTeamResolveThreadRefsResult>>

@@ -291,6 +291,23 @@ const threadSchema = z.object({
   revision: z.number().int().positive(),
 }).strict().transform(omitUndefined)
 
+const taskGateSchema = z.object({
+  gateId: z.string().min(1),
+  label: z.string().min(1),
+  signedBy: memberIdSchema.optional(),
+  signedAt: z.string().optional(),
+}).strict().transform(omitUndefined)
+
+const taskWhiteboardSchema = z.object({
+  goal: z.object({ text: z.string().min(1), author: memberIdSchema, at: z.string() }).strict().optional(),
+  gates: z.array(taskGateSchema),
+}).strict().transform(omitUndefined)
+
+const whiteboardWriteSchema = z.union([
+  z.object({ kind: z.literal('define'), goal: z.string().min(1), gates: z.array(z.string().min(1)) }).strict(),
+  z.object({ kind: z.literal('tick'), gateId: z.string().min(1), checked: z.boolean() }).strict(),
+])
+
 const attentionSourceSchema = z.enum(['thread-author', 'claim', 'accountable', 'project-owner', 'mention', 'self'])
 
 const attentionSchema = z.object({
@@ -1233,6 +1250,20 @@ const storedAgentTeamOperationSchema = z.discriminatedUnion('kind', [
       task: taskSchema,
       thread: threadSchema,
       claims: z.array(claimSchema),
+      inbox: inboxDeltaSchema,
+    }).strict(),
+  }).strict(),
+  z.object({
+    ...operationBase,
+    previousOperationId: operationIdSchema.nullable(),
+    kind: z.literal('team/task-whiteboard-changed'),
+    data: z.object({
+      workspaceId: workspaceIdSchema,
+      baseRevision: z.number().int().positive(),
+      command: whiteboardWriteSchema,
+      taskRef: taskRefSchema,
+      thread: threadSchema,
+      whiteboard: taskWhiteboardSchema,
       inbox: inboxDeltaSchema,
     }).strict(),
   }).strict(),

@@ -23,15 +23,24 @@ async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progr
 }
 
 describe('Task detail status rail', () => {
-  it('keeps status, accountable Member, and active executor visible on an open Task', async () => {
+  it('keeps accountable and executor in one participants block without repeating the Task status', async () => {
     const b = await openTask({ seedTaskStatus: 'in_progress' })
     b.publishAgentReply()
     await waitFor(() => expect(b.view.getByTestId('task-detail-rail')).toBeTruthy())
     const rail = b.view.getByTestId('task-detail-rail')
-    expect(rail.querySelector('[data-task-detail-status]')?.textContent).toContain('进行中')
+    // The header Pill already states the status; the rail must not say it twice.
+    expect(rail.querySelector('[data-task-detail-status]')).toBeNull()
+    expect(rail.querySelector('[data-task-participants] h2')?.textContent).toBe('参与人')
     expect(rail.querySelector('[data-task-detail-accountable]')?.textContent).toContain('human')
-    expect(rail.querySelector('[data-task-detail-executor]')?.textContent).toContain('builder')
-    expect(rail.querySelector('[data-task-detail-review-list]')).toBeNull()
+    const executor = rail.querySelector('[data-task-detail-executor]')!
+    expect(executor.textContent).toContain('builder')
+    // B3: the executor is the message-stream mention chip, and one click writes that token into the
+    // composer. A second click must not append a second chip of the same name.
+    const chip = executor.querySelector('button')!
+    fireEvent.click(chip)
+    await waitFor(() => expect((b.view.getByLabelText('消息内容') as HTMLTextAreaElement).value).toContain('@builder'))
+    fireEvent.click(chip)
+    expect(((b.view.getByLabelText('消息内容') as HTMLTextAreaElement).value.match(/@builder/g) ?? [])).toHaveLength(1)
     await b.runtime.dispose()
   })
 
@@ -80,14 +89,13 @@ describe('Task detail status rail', () => {
     await b.runtime.dispose()
   })
 
-  it('labels each whiteboard block with its own data source and UI state', async () => {
+  it('keeps one page-level source line and drops every per-block caption', async () => {
     const b = await openTask()
     const rail = b.view.getByTestId('task-detail-rail')
+    // B6: the per-block 「数据来源」 captions were dev-facing noise on every block; one page-level
+    // line still says where the rail's content comes from.
     expect(rail.querySelector('[data-task-board-sources]')?.textContent).toContain('既有来源')
-    // One generic sentence for the whole page would leave every block reading as the same claim.
-    expect(rail.querySelector('[data-task-block-source="status"]')?.textContent).toBe('数据来源：Task／Claim／Activity 投影；本次 UI 状态：照现有')
-    expect(rail.querySelector('[data-task-block-source="recent"]')?.textContent).toBe('数据来源：Task Context 检查点 ＋ Thread 时间线；本次 UI 状态：新增')
-    expect(rail.querySelector('[data-task-block-source="candidates"]')?.textContent).toBe('数据来源：本 Task 的 Thread 里带附件的消息；本次 UI 状态：改现有')
+    expect(rail.querySelector('[data-task-block-source]')).toBeNull()
     await b.runtime.dispose()
   })
 
@@ -117,25 +125,30 @@ describe('Task detail status rail', () => {
     await b.runtime.dispose()
   })
 
-  it('writes the three write slots as unwired words instead of fake values or fake buttons', async () => {
+  it('puts the three whiteboard cells on top as independent unwired blocks', async () => {
     const b = await openTask({ seedTaskStatus: 'in_progress' })
     const rail = b.view.getByTestId('task-detail-rail')
     const slots = [...rail.querySelectorAll('[data-task-write-slot]')]
     expect(slots.map(slot => slot.getAttribute('data-task-write-slot'))).toEqual(['goal', 'gate', 'attempts'])
-    for (const slot of slots) {
-      // The words are text on screen: a disabled attribute alone would tell a reader nothing.
-      expect(slot.textContent).toContain('未接通 · 要新写口')
-      expect(slot.getAttribute('title')).toBeNull()
-      expect(slot.getAttribute('data-task-write-state')).toBe('unwired')
-      expect(slot.getAttribute('aria-disabled')).toBe('true')
-      expect(slot.querySelector('button, a, input, textarea, [role="button"]')).toBeNull()
-      expect(slot.hasAttribute('tabindex')).toBe(false)
+    // B4/B5: the three cells sit at the participants' level, and the activity log is last.
+    const order = [...rail.querySelectorAll('section')].map(section => section.getAttribute('aria-label'))
+    expect(order[0]).toBe('参与人')
+    expect(order.slice(1, 4)).toEqual(['任务目标', '完成门禁', '执行人尝试'])
+    expect(order.at(-1)).toBe('最近活动与检查点')
+    for (const slot of slots.slice(0, 2)) {
+      // Goal and gate are wired, but an empty cell still says who fills it and when; it must not
+      // pretend a value exists or hide the fact that nobody has written it.
+      expect(slot.textContent).toContain('还没有。')
+      expect(slot.getAttribute('data-task-write-state')).toBe('empty')
     }
-    expect(rail.querySelector('[data-task-write-block] button, [data-task-write-block] [role="button"]')).toBeNull()
-    fireEvent.click(slots[0]!)
-    // Nothing is wired: a click must not quote a message, open a form, or replace the composer.
-    expect(b.view.container.querySelector('[class*="replyBanner"]')).toBeNull()
-    expect(b.view.container.querySelector('[data-team-composer]')).toBeTruthy()
+    const attempts = slots[2]!
+    // The executor-attempt cell is the one still out of slice 1: words, not a fake button.
+    expect(attempts.textContent).toContain('未接通 · 要新写口')
+    expect(attempts.getAttribute('data-task-write-state')).toBe('unwired')
+    expect(attempts.getAttribute('aria-disabled')).toBe('true')
+    expect(attempts.querySelector('button, a, input, textarea, [role="button"]')).toBeNull()
+    expect(attempts.hasAttribute('tabindex')).toBe(false)
+    expect(rail.querySelector('[aria-label="执行人尝试"] button')).toBeNull()
     await b.runtime.dispose()
   })
 })
