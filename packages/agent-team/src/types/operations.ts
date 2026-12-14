@@ -392,7 +392,6 @@ export interface AgentTeamRouteAdmissionCancelledOperation extends AgentTeamOper
   }
 }
 
-/** Explicit recovery closed this paused attempt; the pause record itself stays untouched. */
 export interface AgentTeamRouteAdmissionRecoveredOperation extends AgentTeamOperationBase {
   readonly kind: 'team/route-admission-recovered'
   readonly data: {

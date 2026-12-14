@@ -634,6 +634,7 @@ export interface MemberRouteAdmissionState {
   reconcile(): Promise<void>
   /** Re-decide the pause this Member owes from the original medium: a read only, no record written. */
   refreshPause(): Promise<void>
+  released(): void
 }
 
 /**
@@ -1889,6 +1890,11 @@ export function installRouteAdmission(
     // diagnostic, whether it came from a durable pause record or from a failure
     // this process observed after one.
     paused: () => currentPause(),
+    released: () => {
+      if (latchedDetail === undefined) return
+      latchedDetail = undefined
+      deps.onResume()
+    },
     reconcile: reconcileColdClaims,
     refreshPause: async () => {
       const pausedView = newestPausedAttempt(deps.attempts())
