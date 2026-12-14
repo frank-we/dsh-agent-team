@@ -36,6 +36,25 @@ describe('a stopped turn renders one sentence and no token', () => {
     for (const action of ACTIONS) expect(unknown).not.toContain(action)
   })
 
+  it('gives each stop whose cause we do have its own sentence, never the unknown one, and no next step', () => {
+    const known = {
+      TARGET_CHANGED: 'routeFailureTargetChanged',
+      ROUTE_DIVERGED: 'routeFailureRouteDiverged',
+      MEMBER_RETIRED: 'routeFailureMemberRetired',
+    } as const
+    for (const [token, key] of Object.entries(known)) {
+      expect(ROUTE_STOP_COPY[token]?.sentence).toBe(key)
+      // These three have a named cause, so they cannot borrow "which step it stopped at is unconfirmed".
+      expect(ROUTE_STOP_COPY[token]?.next).toBeUndefined()
+      expect(zh[key]).not.toBe(zh.routeFailureUnknown)
+      expect(en[key]).not.toBe(en.routeFailureUnknown)
+      for (const action of ACTIONS) { expect(zh[key]).not.toContain(action); expect(en[key]).not.toContain(action) }
+      // The Host token never reaches the sentence, and the token is recognised rather than dropped.
+      for (const sentence of [zh[key], en[key]]) expect(sentence).not.toContain(token)
+      expect(routeStopToken(turnEnd(token) as never)).toBe(token)
+    }
+  })
+
   it('keeps every mapped sentence free of mechanism phrases and of the token itself', () => {
     const rendered = Object.values(ROUTE_STOP_COPY).flatMap(copy => [zh[copy.sentence], en[copy.sentence],
       ...(copy.next === undefined ? [] : [zh[copy.next], en[copy.next]])])
