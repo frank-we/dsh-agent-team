@@ -86,6 +86,7 @@ import { installMemberCompaction, type MemberCompactionConfig, type MemberPruneO
 import {
   activationLeaseHeld,
   derivePausedFact,
+  routePauseCode,
   pauseSuperseded,
   newestPausedAttempt,
   zeroEffectProven,
@@ -275,6 +276,7 @@ import type {
   AgentTeamThreadReadRequest,
   AgentTeamThreadReadResult,
   AgentTeamMemberDiagnostic,
+  AgentTeamMemberBlocker,
   AgentTeamThreadObservations,
   AgentTeamThreadObservationsRequest,
   AgentTeamUpdateProjectRequest,
@@ -5360,7 +5362,7 @@ export default class AgentTeam extends TypertRemoteService {
           // that never carried them.
           messageProjections: () => agentCtx.sessions.messageProjections,
           trackWriter: chain => { this.trackRouteWriter(chain) },
-          onPause: detail => {
+          onPause: pause => {
             // A stale generation's gate can still fire while its successor is
             // activating, so only the live handle's pause reaches the projection,
             // and the same activation lease that let the write start decides
@@ -5382,7 +5384,7 @@ export default class AgentTeam extends TypertRemoteService {
             // it. A restart or generation swap re-derives it from the fold
             // instead of resuming, and only explicit recovery (M06's surface)
             // clears it.
-            this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail })
+            this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail: pause.detail, code: pause.code })
             const live = this.executionHandleAt(key)
             // The live generation's own Session, stamped on this presence view.
             if (live !== undefined) this.emitMemberPresenceChanged(({ ...member, sessionId: live.agent.session.id }) as AgentTeamMemberExecutionView)
@@ -5411,9 +5413,10 @@ export default class AgentTeam extends TypertRemoteService {
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its route writers drained')
         await admission.reconcile()
         if (!activationHeld()) throw new MemberActivationRevoked(this.memberScope(member.memberId, activationSessionId) + ' withdrew while its cold claims reconciled')
-        const durablePause = derivePausedFact(this.routeAttemptViews(key))?.detail
+        const durablePause = derivePausedFact(this.routeAttemptViews(key))
         if (durablePause !== undefined) {
-          this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail: durablePause })
+          this.diagnostics.set(key, 'routePause', { class: 'route-admission-paused', detail: durablePause.detail,
+            ...(durablePause.stage === undefined ? {} : { code: routePauseCode(durablePause.stage) }) })
         } else {
           this.diagnostics.clear(key, 'routePause')
         }
@@ -5685,39 +5688,43 @@ export default class AgentTeam extends TypertRemoteService {
     // a Session that does not exist yet.
     const boundSessionId = this.executionBinding(member.memberId, member.workspaceId)?.currentSessionId
     if (boundSessionId !== undefined && handle.agent.id !== boundSessionId) return Object.freeze({ member, availability: 'unavailable', presence: 'unavailable', capabilityState, diagnostic: { class: 'rollover' as const, detail: 'context rollover in progress' } })
+    // Every reason this Member is blocked, in the order the row states them; `diagnostic` keeps the first.
+    const key = { memberId: member.memberId, workspaceId: capabilityKey.workspaceId }
+    const blockers: AgentTeamMemberBlocker[] = []
+    const blocker = (entry: AgentTeamMemberBlocker): AgentTeamMemberBlocker => Object.freeze(entry)
     if (this.ctx.agentPresets.composedPreset(handle.agent.ctx) === undefined) {
-      return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: { class: 'preset-composition' as const, detail: ORPHANED_MEMBER_DIAGNOSTIC } })
+      blockers.push(blocker({ ...key, slot: 'orphaned-preset', origin: 'projection' as const,
+        class: 'preset-composition' as const, detail: ORPHANED_MEMBER_DIAGNOSTIC }))
     }
-    if (failures?.runtime !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: { class: 'runtime' as const, detail: failures.runtime } })
+    if (failures?.runtime !== undefined) blockers.push(blocker({ ...key, class: 'runtime' as const, detail: failures.runtime, slot: 'runtime' as const, origin: 'slot' as const }))
     // A route pause keeps the Member runnable for its paused input: the
     // projection surfaces the diagnostic, and the admission gate stops new
     // normal until explicit recovery or a generation swap.
-    if (failures?.routePause !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.routePause })
-    if (failures?.compactionBudget !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.compactionBudget })
-    if (failures?.preTurnCancellation !== undefined) return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.preTurnCancellation })
+    if (failures?.routePause !== undefined) blockers.push(blocker({ ...key, ...failures.routePause, slot: 'routePause' as const, origin: 'slot' as const }))
+    if (failures?.compactionBudget !== undefined) blockers.push(blocker({ ...key, ...failures.compactionBudget, slot: 'compactionBudget' as const, origin: 'slot' as const }))
+    if (failures?.preTurnCancellation !== undefined) blockers.push(blocker({ ...key, ...failures.preTurnCancellation, slot: 'preTurnCancellation' as const, origin: 'slot' as const }))
     // A failed apply outranks the plain success row but not a live runtime
     // error: the Member runs, yet its stored configuration is ahead of the
     // surface until the effect lands. The warning digest rides along — the
     // unknown-name signal and the apply failure answer different questions.
-    if (failures?.capabilityApply !== undefined) {
-      const capabilityWarnings = this.memberRuntime.capabilityWarningsFor(capabilityKey)
-      return Object.freeze({
-        member, availability: 'active', presence: 'error', capabilityState, diagnostic: failures.capabilityApply,
-        ...(capabilityWarnings === undefined ? {} : { capabilityWarnings }),
-      })
-    }
+    if (failures?.capabilityApply !== undefined) blockers.push(blocker({ ...key, ...failures.capabilityApply, slot: 'capabilityApply' as const, origin: 'slot' as const }))
     const toolEffectFailure = this.optionalTools.failureOf(member.memberId)
     if (toolEffectFailure !== undefined) {
       const receipt = this.memberSelectionReceipts.get(member.memberId)
       const correlation = receipt === undefined ? '' : ` requestId='${receipt.requestId}' operationId='${receipt.operationId}'`
-      return Object.freeze({
-        member, availability: 'active', presence: 'error', capabilityState,
-        diagnostic: Object.freeze({
-          class: 'optional-tools-apply' as const,
-          detail: `${toolEffectFailure}${correlation}`,
-          sessionId: handle.agent.session.id,
-        }),
-      })
+      blockers.push(blocker({
+        ...key, slot: 'optional-tools-apply' as const, origin: 'projection' as const,
+        class: 'optional-tools-apply' as const, detail: `${toolEffectFailure}${correlation}`, sessionId: handle.agent.session.id,
+      }))
+    }
+    const blocking = blockers[0]
+    if (blocking !== undefined) {
+      const { slot: _slot, memberId: _memberId, workspaceId: _workspaceId, origin: _origin, ...diagnostic } = blocking
+      const warnings = blockers.some(entry => entry.slot === 'capabilityApply') ? this.memberRuntime.capabilityWarningsFor(capabilityKey) : undefined
+      // One reason keeps the shape it always had; only a row with several carries the list.
+      return Object.freeze({ member, availability: 'active', presence: 'error', capabilityState,
+        diagnostic: Object.freeze(diagnostic), ...(blockers.length > 1 ? { diagnostics: Object.freeze(blockers) } : {}),
+        ...(warnings === undefined ? {} : { capabilityWarnings: warnings }) })
     }
     const capabilityWarnings = this.memberRuntime.capabilityWarningsFor(capabilityKey)
     // A stopped notification retry is not a failing Member: it runs, but its

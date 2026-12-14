@@ -68,14 +68,37 @@ export type MemberRouteStop =
    */
   | { readonly kind: 'route-diverged'; readonly detail?: string }
   /** The route change has no safe migration path, or the capacity is unknown or insufficient; the Session pauses for explicit recovery. */
-  | { readonly kind: 'migration-unsafe'; readonly detail: string }
+  | { readonly kind: 'migration-unsafe'; readonly detail: string; readonly code?: string | undefined }
   /** The Member retired or its live binding moved while this admission prepared; nothing is re-spliced and no pause is written. */
   | { readonly kind: 'member-retired' }
 
-/** The error a stopped admission carries; the Host recognizes it and records no runtime failure. */
+/** The token each stop kind reports: a code the Client maps to a sentence. */
+const ROUTE_STOP_CODES: Record<MemberRouteStop['kind'], string> = Object.freeze({
+  'target-version-changed': 'TARGET_CHANGED',
+  'route-diverged': 'ROUTE_DIVERGED',
+  'migration-unsafe': 'MIGRATION_UNSAFE',
+  'member-retired': 'MEMBER_RETIRED',
+})
+
+/** The closed tokens a pause stage reports; a stage outside this set answers the generic one. */
+const ROUTE_PAUSE_CODES: Record<RoutePauseStage, string> = Object.freeze({
+  'capacity-unknown': 'CAPACITY_UNKNOWN',
+  'normal-capacity': 'NORMAL_CAPACITY',
+  'summary-failed': 'SUMMARY_FAILED',
+  'commit-unknown': 'COMMIT_UNKNOWN',
+  'target-changed': 'TARGET_CHANGED',
+  'retired': 'MEMBER_RETIRED',
+})
+
+/** The one token a pause stage reports, from the durable `…data.stage` only; an unknown stage answers the generic token. */
+export function routePauseCode(stage: string): string {
+  return Object.hasOwn(ROUTE_PAUSE_CODES, stage) ? ROUTE_PAUSE_CODES[stage as RoutePauseStage] : 'ROUTE_ADMISSION_PAUSED'
+}
+
+/** The error a stopped admission carries; the Host recognizes it, records no runtime failure, and shows the token rather than a mechanism sentence. */
 export class MemberRouteAdmissionStop extends Error {
   constructor(readonly stop: MemberRouteStop) {
-    super(`agent-team: route admission stopped (${stop.kind})`)
+    super(stop.kind === 'migration-unsafe' && stop.code !== undefined ? stop.code : ROUTE_STOP_CODES[stop.kind])
     this.name = 'MemberRouteAdmissionStop'
   }
 }
@@ -201,7 +224,7 @@ export interface MemberRouteAdmissionDeps {
   /** Resolve one route's context capacity; `known: false` means the metering cannot proceed and the admission must fail closed. */
   readonly routeCapacity: (route: AgentTeamModelSelection, signal: AbortSignal) => Promise<{ readonly known: boolean; readonly contextWindow: number | undefined }>
   /** Report a paused Session; the projection surfaces it until explicit recovery. */
-  readonly onPause: (detail: string) => void
+  readonly onPause: (pause: { readonly code: string; readonly detail: string }) => void
   /** Clear the paused state (a resumed gate or a generation swap). */
   readonly onResume: () => void
   /** The Member Agent is retiring; admissions must stop cleanly. */
@@ -852,7 +875,7 @@ export function installRouteAdmission(
       restoreInput(claimed, signal)
       throw settled
     }
-    deps.onPause(detail)
+    deps.onPause({ code: routePauseCode(stage), detail })
   }
 
 /** Latch this Session after a route-writer failure; a refused pause leaves it unresolved. */
@@ -1452,14 +1475,14 @@ export function installRouteAdmission(
       const detail = `the frozen route's context capacity is unknown; the final request cannot be verified to fit`
       await pauseAdmission(openedAttempt, 'capacity-unknown', detail, guard, payload.signal, false)
       restoreInput(claimed, payload.signal)
-      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail, code: routePauseCode('capacity-unknown') })
     }
     const finalMeter = ctx.get('tokenMeter')
     if (finalMeter === undefined) {
       const detail = 'the token meter is unavailable; the final request cannot be metered'
       await pauseAdmission(openedAttempt, 'capacity-unknown', detail, guard, payload.signal, false)
       restoreInput(claimed, payload.signal)
-      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail })
+      throw new MemberRouteAdmissionStop({ kind: 'migration-unsafe', detail, code: routePauseCode('capacity-unknown') })
     }
     const inputTokens = measureMemberInput(ctx, agent, resolved, claimed, assembledPrompt)
     // The allowance is the one this request actually carries: the resolved
@@ -1929,6 +1952,8 @@ export interface MemberRoutePause {
 
 export interface RoutePauseFact {
   readonly detail: string
+  /** The stage the pause landed in, when the fold names one; its code is what the row reports. */
+  readonly stage?: string | undefined
   readonly attempt: RouteAttemptRef | undefined
   /** Whether the pause's own request had been dispatched; absent means unknown. */
   readonly dispatched?: boolean | undefined
@@ -1958,7 +1983,8 @@ export function derivePausedFact(attempts: readonly MemberRouteAttemptView[]): R
   let fact: RoutePauseFact | undefined
   for (const view of attempts) {
     if (view.status !== 'paused' || view.detail === undefined) continue
-    fact = { detail: view.detail, attempt: view.attempt, dispatched: view.dispatched, pausedSequence: view.pausedSequence }
+    fact = { detail: view.detail, ...(view.stage === undefined ? {} : { stage: view.stage }),
+      attempt: view.attempt, dispatched: view.dispatched, pausedSequence: view.pausedSequence }
   }
   return fact
 }
