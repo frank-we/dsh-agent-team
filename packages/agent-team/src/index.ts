@@ -6076,9 +6076,9 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /**
-   * Run one effect that follows the ledger append. The operation is durable by now, so a delivery or listener failure degrades to a log line;
-   * a failed Inbox wake clears its own signature so the next commit retries the same durable facts without a second operation.
-   * Synchronous invariant divergence is re-raised on the caller's frame; deferred notification effects report it at error level because the commit has already returned.
+   * Run one effect that follows the ledger append. The operation is durable by now, so no effect failure may answer the write as failed:
+   * a delivery or listener failure degrades to a log line, and a divergence found after the commit is reported at error level on both the
+   * synchronous and the deferred path — a committed operation must never surface as a failed Remote call.
    */
   private afterCommit(label: string, effect: () => void, deferNotification = false, notificationMemberId?: AgentTeamMemberId): void {
     const pendingNotification = notificationMemberId === undefined ? undefined : this.notificationEffectTails.get(notificationMemberId)
@@ -6110,8 +6110,8 @@ export default class AgentTeam extends TypertRemoteService {
     try {
       effect()
     } catch (error) {
-      if (error instanceof AgentTeamInvariantError) throw error
-      this.ctx.logger.warn(`agent-team: post-commit ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
+      if (error instanceof AgentTeamInvariantError) this.ctx.logger.error(`agent-team: post-commit ${label} violated an invariant: ${error.message}`)
+      else this.ctx.logger.warn(`agent-team: post-commit ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 

@@ -784,13 +784,83 @@ describe('post-commit delivery', () => {
     expect(ctx.agentTeam.status().sequence).toBe(3)
   })
 
-  it('keeps an invariant divergence loud on the caller frame instead of swallowing it', async () => {
+  it('answers the committed write when a commit listener raises an invariant divergence, and keeps the divergence at error level', async () => {
     const { ctx } = await harness()
+    const error = vi.spyOn(ctx.logger, 'error')
     ctx.on('agent-team/committed', () => { throw new agentTeamInvariant.AgentTeamInvariantError('projection diverged (test seam)') })
-    await expect(ctx.agentTeam.createProject({ requestId: requestId('invariant-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' }))
-      .rejects.toThrow(/invariant violated/)
-    // The loud path still reports a real commit: the operation is durable.
+    // The ledger append happens before any listener runs, so the write answers with the committed
+    // Project: 「报错但已建成」 is the bug this seam exists to prevent.
+    const created = await ctx.agentTeam.createProject({ requestId: requestId('invariant-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    expect(created.project.projectRef).toBeDefined()
     expect(ctx.agentTeam.status().sequence).toBe(3)
+    expect(error.mock.calls.some(args => String(args[0]).includes('violated an invariant'))).toBe(true)
+    error.mockRestore()
+  })
+
+  it('keeps a real duplicate-ref divergence out of the committed writes that follow it', async () => {
+    const { ctx } = await harness()
+    const error = vi.spyOn(ctx.logger, 'error')
+    const first = await ctx.agentTeam.createProject({ requestId: requestId('divergence-first'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    const posted = await ctx.agentTeam.postMainMessage({ requestId: requestId('divergence-post'), workspaceId: alpha,
+      projectRef: first.project.projectRef, body: 'posted once' })
+    // Re-record the committed Main stream Message under a new id, request id and next sequence, with its
+    // own message sequence moved with it: replay then mints the same Message ref twice — the ledger's own
+    // duplicate-ref guard, not a test double.
+    const domain = ctx.get('storageDomain') as { get(name: string): { table(name: string): {
+      get(key: string): unknown; put(key: string, value: unknown): Promise<void>; entries(): Iterable<[string, unknown]> } } | undefined }
+    const table = domain.get('agent_team')!.table('operations')
+    const records = [...table.entries()].sort((left, right) => (left[1] as { sequence: number }).sequence - (right[1] as { sequence: number }).sequence)
+    const postedOperationId = (posted as { receipt: { operationId: string } }).receipt.operationId
+    const stored = records.find(([key]) => key === postedOperationId)![1] as Record<string, unknown> & {
+      operationId: string; requestId: string; sequence: number; data: { message: { sequence: number } } }
+    const clone = { ...stored, operationId: `${stored.operationId}-copy`, requestId: `${stored.requestId}-copy`,
+      sequence: stored.sequence + 1, previousOperationId: stored.operationId,
+      data: { ...stored.data, message: { ...stored.data.message, sequence: stored.sequence + 1 } } }
+    await table.put(`${stored.operationId}-copy`, clone)
+    expect(() => ctx.agentTeam.validateLedger()).toThrow(/repeats entity ref/)
+
+    // Commit A arms the post-commit recheck; the drain then latches the divergence as an error line.
+    const armed = await ctx.agentTeam.addMember({ requestId: requestId('divergence-armed'), workspaceId: alpha,
+      handle: 'armed', description: 'Committed while diverged', presetId: 'team-member', projectRefs: [] })
+    expect(armed.status.member.handle).toBe('armed')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(error.mock.calls.some(args => String(args[0]).includes('diverged'))).toBe(true)
+
+    // Commit B meets the latched divergence on its own listener frame. It must still answer committed.
+    const after = await ctx.agentTeam.addMember({ requestId: requestId('divergence-after'), workspaceId: alpha,
+      handle: 'after-divergence', description: 'Committed while diverged', presetId: 'team-member', projectRefs: [] })
+    expect(after.status.member.handle).toBe('after-divergence')
+    expect(error.mock.calls.some(args => String(args[0]).includes('violated an invariant'))).toBe(true)
+    // The divergence is still real and still reported — only the write's answer changed.
+    expect(() => ctx.agentTeam.validateLedger()).toThrow(/repeats entity ref/)
+    error.mockRestore()
+  })
+
+  it('keeps the three committing paths idempotent: a replay returns the stored receipt and appends nothing', async () => {
+    const { ctx } = await harness()
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('regression-project'), workspaceId: alpha, name: 'engineering', description: 'Engineering' })
+    const projectRef = project.project.projectRef
+    const member = await addLiveMember(ctx, projectRef, 'regression-owner')
+    const seq = () => ctx.agentTeam.status().sequence
+    const check = async (label: string, write: () => Promise<{ readonly receipt?: { readonly operationId: string } }>) => {
+      const before = seq()
+      const first = await write()
+      const afterFirst = seq()
+      const replay = await write()
+      expect(replay.receipt?.operationId, `${label}: the replay answers the stored operation`).toBe(first.receipt?.operationId)
+      expect(seq(), `${label}: the replay appends no second operation`).toBe(afterFirst)
+      expect(afterFirst, `${label}: the first write really committed`).toBeGreaterThan(before)
+    }
+    await check('addMember', async () => ctx.agentTeam.addMember({ requestId: requestId('regression-member'), workspaceId: alpha,
+      handle: 'regression', description: 'Created once', presetId: 'team-member', projectRefs: [] }))
+    const thread = await ctx.agentTeam.startThread({ kind: 'discussion', requestId: requestId('regression-thread'), workspaceId: alpha,
+      projectRef, body: 'regression subject' })
+    const threadRef = (thread as { threadRef?: string }).threadRef ?? (thread as { thread?: { threadRef: string } }).thread
+    await check('postMainMessage', async () => ctx.agentTeam.postMainMessage({ requestId: requestId('regression-post'), workspaceId: alpha,
+      projectRef, body: 'posted once' }) as never)
+    await check('addProjectOwner', async () => ctx.agentTeam.addProjectOwner({ requestId: requestId('regression-owner'), workspaceId: alpha,
+      projectRef, memberId: member.memberId }))
+    expect(threadRef).toBeDefined()
   })
 
   it('reports a deferred notification effect divergence at error level instead of folding it into the retry warn', async () => {

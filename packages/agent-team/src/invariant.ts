@@ -9,7 +9,7 @@ export const name = 'agent-team-invariant'
 /** Services required before validation; the check is self-hosted in this plugin's fiber, not registered into `@deepseek-ai/dsh-invariants`. */
 export const inject = ['agentTeam']
 
-/** A violated Team ledger invariant, raised on the triggering frame (boot replay or the committing call). The Host's post-commit boundary re-raises it instead of logging. */
+/** A violated Team ledger invariant, raised on the triggering frame (boot replay or the committing call). The Host's post-commit boundary logs it: a durable operation never answers as a failed write. */
 export class AgentTeamInvariantError extends Error {
 /** Stable failure code. */
   readonly code = 'INVARIANT' as const
@@ -37,7 +37,7 @@ function validateAtMount(ctx: Context): void {
   }
 }
 
-/** Opening a Thread commits, and the commit path cannot afford a full replay before its response returns, so commits coalesce into one full replay after the response's I/O turn. A divergence is logged where detected and re-raised on every later commit until a replay comes back clean. */
+/** Opening a Thread commits, and the commit path cannot afford a full replay before its response returns, so commits coalesce into one full replay after the response's I/O turn. A divergence is logged where detected and re-raised on every later commit until a replay comes back clean; the Host's post-commit boundary turns that re-raise into the same error-level diagnostic instead of a failed write. */
 function watchCommits(ctx: Context): void {
   let latched: string | undefined
   let pending: NodeJS.Immediate | undefined
