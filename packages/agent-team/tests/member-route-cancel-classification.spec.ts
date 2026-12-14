@@ -212,63 +212,46 @@ const cancelInFlight = async (journey: Journey, text: string, prefix?: string): 
   await drain(journey)
 }
 
-describe('M05 rework: a cancelled normal that reached the adapter stops the Session (C1/C2)', () => {
-  it('C1: the next input sends nothing live, and the Session pauses', async () => {
+describe('M05 rework: a user cancel is a normal end, never an unknown pause (C1/C2)', () => {
+  it('C1: a user cancel closes the attempt and the next input is sent', async () => {
     const journey = await setup('c1-cancel-empty')
     await settleOne(journey)
-    // The request reaches the real adapter and is then cancelled from inside its
-    // own stream: the external effect is already unknown.
+    // The request reaches the real adapter and the user cancels it: the inner
+    // cancellation reason carries the intent, never the outer `aborted` label.
     await cancelInFlight(journey, 'the cancelled normal')
     const before = journey.adapter.requests.length
-    // The Session holds the durable facts of that effect: the attempt the loop
-    // opened for it, and the turn the cancel ended.
-    const attemptEvent = journey.agent.session.ownEvents().find(event => event.type === 'assistant/attempt')
-    expect(attemptEvent).toBeDefined()
-    expect(journey.agent.session.ownEvents().some(event => event.type === 'turn/end'
-      && (event.data as { readonly reason?: { readonly kind?: unknown } }).reason?.kind === 'aborted')).toBe(true)
-    // The admission it ran under is durably paused under its own identity: an
-    // outcome nobody can prove is a stop, not a resumed normal.
-    const stopped = attemptsOf(journey).filter(view => view.status === 'paused')
-    expect(stopped).toHaveLength(1)
-    expect(String(stopped[0]!.stage)).toBe('commit-unknown')
+    const turnEnd = journey.agent.session.ownEvents().find(event => event.type === 'turn/end'
+      && (event.data as { readonly reason?: { readonly kind?: string; readonly reason?: { readonly kind?: string } } }).reason?.reason?.kind === 'user')
+    expect(turnEnd).toBeDefined()
+    // The attempt the cancellation closed is durable and terminal: a cancelled
+    // record, no pause, and therefore nothing the next input has to unlock.
+    expect(attemptsOf(journey).filter(view => view.status === 'cancelled')).toHaveLength(1)
+    expect(attemptsOf(journey).filter(view => view.status === 'paused')).toHaveLength(0)
+    expect(projection(journey).application.kind).not.toBe('paused')
     const normalsBefore = normals(journey).length
-    // The next input is stopped before any effect: no new call of any kind.
     await run(journey, 'the normal after the cancelled one', 6)
     await drain(journey)
-    expect(journey.adapter.requests).toHaveLength(before)
-    expect(normals(journey)).toHaveLength(normalsBefore)
-    const application = projection(journey).application
-    expect(application.kind).toBe('paused')
-    expect(String((application as { detail?: unknown }).detail)).toContain('cannot be proven')
-    // The input itself is untouched: the same message identity this turn carried
-    // is still the Session's own durable fact, so an explicit recovery finds the
-    // very input the cancelled turn held — nothing was cleared to make room.
-    const carried = journey.agent.session.ownEvents().find(event => event.type === 'user/message'
-      && JSON.stringify(event.data).includes('the cancelled normal'))
-    expect(carried).toBeDefined()
-    const carriedId = (carried!.data as { readonly id?: unknown }).id
-    expect(typeof carriedId).toBe('string')
-    expect(journey.agent.session.ownEvents().filter(event => event.type === 'user/message'
-      && (event.data as { readonly id?: unknown }).id === carriedId)).toHaveLength(1)
+    expect(journey.adapter.requests.length).toBeGreaterThan(before)
+    expect(normals(journey)).toHaveLength(normalsBefore + 1)
+    expect(projection(journey).application.kind).not.toBe('paused')
   })
 
-  it('C2: the same over a cold restart — no call, and the stop re-derived', async () => {
+  it('C2: the same over a cold restart — the cancelled attempt stays closed', async () => {
     const journey = await setup('c2-cancel-cold')
     await settleOne(journey)
     await cancelInFlight(journey, 'the cancelled normal')
     const root = await tearDown(journey)
 
     const cold = await setup('c2-cold', root)
-    const application = projection(cold).application
-    expect(application.kind).toBe('paused')
-    // The cold reader re-derives the stop from the durable Session, and sends
-    // nothing to prove it.
+    expect(attemptsOf(cold).filter(view => view.status === 'cancelled')).toHaveLength(1)
+    expect(attemptsOf(cold).filter(view => view.status === 'paused')).toHaveLength(0)
+    expect(projection(cold).application.kind).not.toBe('paused')
+    // A cold reader re-derives the same normal end, so the next input is sent.
     const before = cold.adapter.requests.length
     await run(cold, 'the normal after the cold boot', 6)
     await drain(cold)
-    expect(cold.adapter.requests).toHaveLength(before)
-    expect(normals(cold)).toHaveLength(0)
-    expect(projection(cold).application.kind).toBe('paused')
+    expect(cold.adapter.requests.length).toBeGreaterThan(before)
+    expect(normals(cold).length).toBeGreaterThan(0)
   })
 })
 
@@ -280,7 +263,6 @@ describe('M05 rework: a cancelled normal that kept its provider text is an execu
     // is kept when the turn is cancelled.
     await cancelInFlight(journey, 'the cancelled normal with a prefix', 'the answer the provider had already sent')
     const before = journey.adapter.requests.length
-    console.log('PROBE-C3', JSON.stringify(journey.agent.session.ownEvents().slice(-8).map(e => ({ t: e.type, s: e.seq, d: JSON.stringify(e.data).slice(0, 240) }))))
     const assistantMessages = journey.agent.session.ownEvents().filter(event => event.type === 'assistant/message')
     const retained = assistantMessages.at(-1)
     expect(retained).toBeDefined()

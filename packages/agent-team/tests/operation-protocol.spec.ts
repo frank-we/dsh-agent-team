@@ -1068,6 +1068,20 @@ const routeAssociated: Op<'team/route-request-associated'> = {
   data: { attempt: routeAttempt, settlementType: 'assistant/message', settlementSeq: 13, headerSeq: 9, turn: 3, step: 1 },
 }
 
+const routeCancelled: Op<'team/route-admission-cancelled'> = {
+  ...opBase('operation:protocol-route-cancelled', 'agent-team:route-cancelled:attempt:protocol-1', 46, hostActor),
+  previousOperationId,
+  kind: 'team/route-admission-cancelled',
+  data: { attempt: routeAttempt, detail: 'the user cancelled this turn before its outcome was proven' },
+}
+
+const routeRecovered: Op<'team/route-admission-recovered'> = {
+  ...opBase('operation:protocol-route-recovered', 'agent-team:route-recovered:46', 46, hostActor),
+  previousOperationId,
+  kind: 'team/route-admission-recovered',
+  data: { attempt: routeAttempt, pausedSequence: 46, detail: 'operator recovery closed the pause' },
+}
+
 const routePaused: Op<'team/route-admission-paused'> = {
   ...opBase('operation:protocol-route-paused', 'agent-team:route-paused:attempt:protocol-1', 46, hostActor),
   previousOperationId,
@@ -1734,6 +1748,20 @@ const protocol: Record<AgentTeamOperation['kind'], ProtocolRow> = {
         actor: hostActor, attemptId: routePaused.data.attempt.attemptId, stage: 'capacity-unknown', detail: routePaused.data.detail,
       }),
     },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/route-admission-cancelled': {
+    stored: routeCancelled,
+    legacyShapes: [],
+    retry: { replayOnly: 'a cancelled attempt closes exactly one prepared admission; the cancellation spec drives it' },
+    legacy: { normalize: 'none', repair: 'none' },
+    intent: { scopes: 'derived', inbox: 'none' },
+  },
+  'team/route-admission-recovered': {
+    stored: routeRecovered,
+    legacyShapes: [],
+    retry: { replayOnly: 'a recovery closes the pause it names; the cancellation spec drives it' },
     legacy: { normalize: 'none', repair: 'none' },
     intent: { scopes: 'derived', inbox: 'none' },
   },

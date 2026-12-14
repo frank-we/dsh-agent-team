@@ -196,6 +196,7 @@ const makePark = (): Park => {
       committed: async () => {},
       associated: async () => {},
       paused: async () => {},
+      cancelled: async () => {},
     },
     attempts: attemptView,
     readStoredSession: async () => ({ ok: false, reason: 'not read by these journeys' }) as never,
