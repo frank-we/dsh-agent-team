@@ -90,7 +90,7 @@ describe('team_message start passes Task accountability through', () => {
   it('forwards accountable and sourceThreadRefs to the Host request', async () => {
     const host = fakeHost()
     const result = await call(teamTools().get('team_message')!, { action: 'start', kind: 'task', projectRef: PROJECT, body: 'x',
-      accountable: REVIEWER, sourceThreadRefs: [SOURCE] }, host)
+      goal: 'the importers unify', gates: ['one configuration'], accountable: REVIEWER, sourceThreadRefs: [SOURCE] }, host)
     expect(host.startThreadForAgent).toHaveBeenCalledTimes(1)
     const request = host.startThreadForAgent.mock.calls[0]![1]
     expect(request).toMatchObject({ kind: 'task', projectRef: PROJECT, accountable: REVIEWER, sourceThreadRefs: [SOURCE] })
@@ -100,7 +100,8 @@ describe('team_message start passes Task accountability through', () => {
 
   it('resolves the Human by role, because member:human is on no roster', async () => {
     const host = fakeHost()
-    await call(teamTools().get('team_message')!, { action: 'start', kind: 'task', projectRef: PROJECT, body: 'x', accountable: 'human' }, host)
+    await call(teamTools().get('team_message')!, { action: 'start', kind: 'task', projectRef: PROJECT, body: 'x',
+      goal: 'the importers unify', gates: ['one configuration'], accountable: 'human' }, host)
     expect(host.startThreadForAgent.mock.calls[0]![1]).toMatchObject({ accountable: 'member:human' })
   })
 
@@ -278,5 +279,75 @@ describe('team_task attempt', () => {
     const text = renderText(teamTools().get('team_task')!, {}, result)
     expect(text).toContain('stale_revision')
     expect(text).toContain('9102')
+  })
+})
+
+/**
+ * A Task a model creates is born with its goal and gates. The tool's early
+ * feedback and the Host's commit apply one rule — the same function — so no
+ * input can be judged more loosely here than it will be there.
+ */
+/** One Host method the fake records, reached by name because an override is not in its declared surface. */
+const recorded = (host: ReturnType<typeof fakeHost>, name: string): ReturnType<typeof vi.fn> =>
+  (host as unknown as Record<string, ReturnType<typeof vi.fn>>)[name]!
+
+describe('a Task a model creates carries its goal and gates', () => {
+  const promoteHost = () => fakeHost({
+    promoteThreadForAgent: vi.fn(async (_agent: unknown, request: Record<string, unknown>) => ({
+      kind: 'committed',
+      receipt: { occurredAt: '2026-10-25T03:00:00.000Z' },
+      activity: { activityRef: 'activity:promote', kind: 'promote', taskRef: TASK, threadRef: THREAD, actor: OWNER, sequence: 9101 },
+      task: task({ status: 'todo', resolution: 'open' }),
+      thread: { threadRef: THREAD, taskRef: TASK, revision: 9101 },
+      whiteboard: { goal: { text: String(request.goal), author: OWNER, at: '2026-10-25T03:00:00.000Z' },
+        gates: (request.gates as string[]).map((label, index) => ({ gateId: `gate-${index + 1}`, label })) },
+    })),
+  })
+
+  it('refuses a start that carries neither, before the Host is asked', async () => {
+    const host = fakeHost()
+    await expect(call(teamTools().get('team_message')!, { action: 'start', kind: 'task', projectRef: PROJECT, body: 'x' }, host))
+      .rejects.toThrow(/task_goal_required/)
+    expect(host.startThreadForAgent).not.toHaveBeenCalled()
+  })
+
+  it('forwards the pair a start carries, in the same request', async () => {
+    const host = fakeHost()
+    await call(teamTools().get('team_message')!, { action: 'start', kind: 'task', projectRef: PROJECT, body: 'x',
+      goal: 'the importers unify', gates: ['one configuration'] }, host)
+    expect(host.startThreadForAgent.mock.calls[0]![1]).toMatchObject({ kind: 'task', goal: 'the importers unify',
+      gates: ['one configuration'] })
+  })
+
+  it('refuses a promotion that carries neither, before the Host is asked', async () => {
+    const host = promoteHost()
+    await expect(call(teamTools().get('team_task')!, { action: 'promote', threadRef: THREAD, baseRevision: 9100 }, host))
+      .rejects.toThrow(/task_goal_required/)
+    expect(recorded(host, 'promoteThreadForAgent')).not.toHaveBeenCalled()
+  })
+
+  it('forwards the pair a promotion carries, in the same request', async () => {
+    const host = promoteHost()
+    await call(teamTools().get('team_task')!, { action: 'promote', threadRef: THREAD, baseRevision: 9100,
+      goal: 'the decision is recorded', gates: ['the Thread names it'] }, host)
+    expect(recorded(host, 'promoteThreadForAgent').mock.calls[0]![1]).toMatchObject({ goal: 'the decision is recorded',
+      gates: ['the Thread names it'] })
+  })
+
+  it('refuses a pair on every action that does not create a Task, rather than dropping it', async () => {
+    const host = promoteHost()
+    await expect(call(teamTools().get('team_message')!, { action: 'post', projectRef: PROJECT, body: 'x', goal: 'a goal' }, host))
+      .rejects.toThrow(/does not accept goal and gates/)
+    await expect(call(teamTools().get('team_task')!, { action: 'board', goal: 'a goal' }, host)).rejects.toThrow(/does not accept goal and gates/)
+    expect(recorded(host, 'promoteThreadForAgent')).not.toHaveBeenCalled()
+  })
+
+  it('treats a blank pair as nothing to carry, so a model filling every slot still posts', async () => {
+    const host = fakeHost({ postMainMessageForAgent: vi.fn(async () => ({ kind: 'committed', receipt: { occurredAt: '2026-10-25T03:00:00.000Z' },
+      message: { messageRef: 'message:post', projectRef: PROJECT } })) })
+    const result = await call(teamTools().get('team_message')!, { action: 'post', projectRef: PROJECT, body: 'x', goal: '   ', gates: [] }, host)
+    expect(result).toMatchObject({ kind: 'committed', action: 'post' })
+    expect(recorded(host, 'postMainMessageForAgent').mock.calls[0]![1]).not.toHaveProperty('goal')
+    expect(recorded(host, 'postMainMessageForAgent').mock.calls[0]![1]).not.toHaveProperty('gates')
   })
 })

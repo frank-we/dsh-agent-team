@@ -103,7 +103,7 @@ describe('AgentTeam durable Thread Attention ledger', () => {
         name: 'work', description: '', memberIds: [member.memberId], actor: agentTeamHumanActor() })).value.project
       await makeOwner(ledger, project.projectRef, member.memberId, workspaceId)
       const sent = withTask(committed((await ledger.startThread({ requestId: requestId(`message-${workspaceId}`), workspaceId,
-        projectRef: project.projectRef, body: 'Task', kind: 'task', actor })).value))
+        projectRef: project.projectRef, body: 'Task', kind: 'task', goal: 'Task', gates: ['it ships'], actor })).value))
       const claim = committed((await ledger.changeClaim({ requestId: requestId(`claim-${workspaceId}`), workspaceId,
         taskRef: sent.task.taskRef, baseRevision: sent.thread.revision, action: 'claim', direction: 'Implement', actor })).value)
       claims.push({ workspaceId, project, sent, claim })
@@ -985,7 +985,7 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     const { actor } = await addLedgerMember(ledger, project.project.projectRef)
     await makeOwner(ledger, project.project.projectRef, actor.memberId)
     const { actor: reader } = await addLedgerMember(ledger, project.project.projectRef, 'member:reader', 'Reader', 'Reader')
-    const started = withTask(committed((await ledger.startThread({ kind: 'task', requestId: requestId('start'), workspaceId: alpha, projectRef: project.project.projectRef, body: '@Reader active task', actor })).value))
+    const started = withTask(committed((await ledger.startThread({ kind: 'task', requestId: requestId('start'), workspaceId: alpha, projectRef: project.project.projectRef, body: '@Reader active task', goal: 'Reader task', gates: ['it ships'], actor })).value))
     committed((await ledger.changeClaim({ requestId: requestId('claim'), workspaceId: alpha, taskRef: started.task.taskRef, action: 'claim', direction: 'on it', baseRevision: started.thread.revision, actor })).value)
     // The reader was mentioned and has an unread on this Thread — the unread
     // queue carries it, and so does the radar, independently.
@@ -1004,12 +1004,12 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     const betaProject = (await ledger.createProject({ requestId: requestId('beta-ch'), workspaceId: beta, name: 'beta', description: '', memberIds: [member.memberId], actor: agentTeamHumanActor() })).value.project
     await makeOwner(ledger, betaProject.projectRef, member.memberId, beta)
     await makeOwner(ledger, alphaProject.projectRef, member.memberId)
-    const betaTask = withTask(committed((await ledger.startThread({ kind: 'task', requestId: requestId('beta-task'), workspaceId: beta, projectRef: betaProject.projectRef, body: 'Beta work', actor })).value))
+    const betaTask = withTask(committed((await ledger.startThread({ kind: 'task', requestId: requestId('beta-task'), workspaceId: beta, projectRef: betaProject.projectRef, body: 'Beta work', goal: 'Beta work', gates: ['it ships'], actor })).value))
     committed((await ledger.changeClaim({ requestId: requestId('beta-claim'), workspaceId: beta, taskRef: betaTask.task.taskRef, action: 'claim', direction: 'beta angle', baseRevision: betaTask.thread.revision, actor })).value)
     // Beta's active Task does not leak into the alpha radar.
     expect(inFlight(ledger, alpha, member.memberId)).toEqual([])
     // An active Task whose Project is then archived leaves the radar.
-    const alphaTask = withTask(committed((await ledger.startThread({ kind: 'task', requestId: requestId('alpha-task'), workspaceId: alpha, projectRef: alphaProject.projectRef, body: 'Alpha work', actor })).value))
+    const alphaTask = withTask(committed((await ledger.startThread({ kind: 'task', requestId: requestId('alpha-task'), workspaceId: alpha, projectRef: alphaProject.projectRef, body: 'Alpha work', goal: 'Alpha work', gates: ['it ships'], actor })).value))
     committed((await ledger.changeClaim({ requestId: requestId('alpha-claim'), workspaceId: alpha, taskRef: alphaTask.task.taskRef, action: 'claim', direction: 'alpha angle', baseRevision: alphaTask.thread.revision, actor })).value)
     expect(inFlight(ledger, alpha, member.memberId).map(row => row.threadRef)).toEqual([alphaTask.task.threadRef])
     await ledger.archiveProject({ requestId: requestId('alpha-arch'), workspaceId: alpha, projectRef: alphaProject.projectRef, actor: agentTeamHumanActor() })
@@ -1023,7 +1023,7 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     const { actor } = await addLedgerMember(ledger, project.project.projectRef)
     await makeOwner(ledger, project.project.projectRef, actor.memberId)
     // A taskful Thread with no Claim stays at todo and never enters the radar.
-    withTask(committed((await ledger.startThread({ kind: 'task', requestId: requestId('todo'), workspaceId: alpha, projectRef: project.project.projectRef, body: 'Unclaimed task', actor })).value))
+    withTask(committed((await ledger.startThread({ kind: 'task', requestId: requestId('todo'), workspaceId: alpha, projectRef: project.project.projectRef, body: 'Unclaimed task', goal: 'Unclaimed task', gates: ['it ships'], actor })).value))
     expect(inFlight(ledger, alpha, actor.memberId)).toEqual([])
   })
 
@@ -1916,8 +1916,8 @@ describe('AgentTeam durable Thread Attention ledger', () => {
     })
     const { actor } = await addLedgerMember(ledger, project.project.projectRef)
     await makeOwner(ledger, project.project.projectRef, actor.memberId)
-    await ledger.startThread({ requestId: requestId('first'), workspaceId: alpha, projectRef: project.project.projectRef, body: 'First', kind: 'task', actor })
-    await ledger.startThread({ requestId: requestId('second'), workspaceId: alpha, projectRef: project.project.projectRef, body: 'Second', kind: 'task', actor })
+    await ledger.startThread({ requestId: requestId('first'), workspaceId: alpha, projectRef: project.project.projectRef, body: 'First', kind: 'task', goal: 'First', gates: ['it ships'], actor })
+    await ledger.startThread({ requestId: requestId('second'), workspaceId: alpha, projectRef: project.project.projectRef, body: 'Second', kind: 'task', goal: 'Second', gates: ['it ships'], actor })
     await expect(ledger.readThread({ requestId: requestId('amb'), workspaceId: alpha, taskRef: 'task:aaaaaa' as never, actor }))
       .rejects.toThrow(/ambiguous Task ref 'task:aaaaaa' matches 'task:aaaaaa\d\d-0000-0000-0000-000000000000', 'task:aaaaaa\d\d-0000-0000-0000-000000000000'/)
     await expect(ledger.readThread({ requestId: requestId('amb-thread'), workspaceId: alpha, threadRef: 'thread:aaaaaa' as never, actor }))
@@ -2027,7 +2027,7 @@ describe('what established an Attention period', () => {
 
     // Claiming a Task follows the executor.
     const task = withTask(committed((await ledger.startThread({ requestId: requestId('source-task'), actor: author, workspaceId: alpha,
-      projectRef: project.project.projectRef, kind: 'task', body: 'Investigate' })).value))
+      projectRef: project.project.projectRef, kind: 'task', body: 'Investigate', goal: 'Investigate', gates: ['it is investigated'] })).value))
     committed((await ledger.changeClaim({ requestId: requestId('source-claim'), workspaceId: alpha, taskRef: task.task.taskRef,
       baseRevision: task.thread.revision, action: 'claim', direction: 'Implement', actor: claimer })).value)
     expect(sourceOn(ledger, claimer, task.thread.threadRef)).toBe('claim')
@@ -2051,7 +2051,7 @@ describe('what established an Attention period', () => {
     // The Human starts the Task, so it is accountable to the Human and the
     // transfer moves accountability onto the Agent owner.
     const task = withTask(committed((await ledger.startThread({ requestId: requestId('transfer-task'), actor: agentTeamHumanActor(), workspaceId: alpha,
-      projectRef: project.project.projectRef, kind: 'task', body: 'Investigate' })).value))
+      projectRef: project.project.projectRef, kind: 'task', body: 'Investigate', goal: 'Investigate', gates: ['it is investigated'] })).value))
     const transferred = committed((await ledger.transferTask({ requestId: requestId('transfer-do'), workspaceId: alpha, taskRef: task.task.taskRef,
       baseRevision: task.thread.revision, target: owner.memberId, actor: agentTeamHumanActor() })).value)
     expect(transferred.task.accountable).toBe(owner.memberId)

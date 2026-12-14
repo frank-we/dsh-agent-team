@@ -108,7 +108,8 @@ describe('timely classification journeys', () => {
     // The owning builder promotes the discussion and names itself accountable;
     // its own accountability summons deletes itself, so no wake fires here.
     const promoted = await ctx.agentTeam.promoteThreadForAgent(builder.agent, { requestId: requestId('promote'), workspaceId,
-      threadRef: discussion.thread.threadRef, baseRevision: discussion.thread.revision })
+      threadRef: discussion.thread.threadRef, baseRevision: discussion.thread.revision,
+      goal: 'the package is re-signed', gates: ['it is signed'] })
     if (promoted.kind !== 'committed') throw new Error('promote failed')
 
     // The Human drains its own follower unread before the handover write, then

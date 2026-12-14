@@ -44,7 +44,8 @@ async function seed() {
 type Seeded = Awaited<ReturnType<typeof seed>>
 async function startTask(team: Seeded, actor: AgentTeamHumanActor | AgentTeamMemberActor = human, accountable?: AgentTeamMemberId) {
   const result = await team.ledger.startThread({ requestId: requestId('task'), actor, workspaceId: alpha, projectRef: team.projectRef,
-    kind: 'task', body: 'Ship the change', ...(accountable === undefined ? {} : { accountable }) })
+    kind: 'task', body: 'Ship the change', ...(actor.kind === 'member' ? { goal: 'Ship the change', gates: ['the change ships'] } : {}),
+    ...(accountable === undefined ? {} : { accountable }) })
   const value = result.value
   if (value.kind !== 'committed' || value.task === undefined) throw new Error('Task did not commit')
   return { ...value, task: value.task }
@@ -200,7 +201,7 @@ describe('Task accountability in final rules version 2', () => {
     const sourceRef = discussion.value.thread.threadRef
     const revision = discussion.value.thread.revision
     const task = await team.ledger.startThread({ requestId: requestId('sourced-task'), actor: team.owner.actor, workspaceId: alpha,
-      projectRef: team.projectRef, kind: 'task', body: 'Implement it', sourceThreadRefs: [sourceRef] })
+      projectRef: team.projectRef, kind: 'task', body: 'Implement it', goal: 'Implement it', gates: ['it is implemented'], sourceThreadRefs: [sourceRef] })
     if (task.value.kind !== 'committed' || task.value.task === undefined) throw new Error('Task did not commit')
     const committedTask = { ...task.value, task: task.value.task }
     const discussionHistory = team.ledger.threadHistory(team.owner.actor, { workspaceId: alpha, threadRef: sourceRef })

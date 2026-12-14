@@ -104,6 +104,7 @@ import { activityFact, activityText, type ActivityFact } from './activity-facts.
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 import { CONTEXT_CONTINUITY_PROJECTION_KEY, carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY } from './context-projection.ts'
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, AgentTeamProfileRevisionUnavailableError, agentTeamHostActor, agentTeamHumanActor, modelTargetOperationOf } from './ledger.ts'
+export { agentTaskWhiteboard } from './ledger.ts'
 import { ProjectLatestThreads } from './project-latest-threads.ts'
 import type { AgentTeamLedgerResult } from './ledger.ts'
 import { AGENT_TEAM_TOOL_NAMES, deepCopyCapabilities, memberMemoryDirectoryName, MemberRuntime, type TurnBoundary } from './member-runtime.ts'

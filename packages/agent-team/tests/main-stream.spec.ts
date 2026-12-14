@@ -255,7 +255,7 @@ describe('Thread start permission', () => {
     if (started.value.kind !== 'committed') throw new Error('start did not commit')
     const base = { workspaceId: alpha, threadRef: started.value.thread.threadRef, baseRevision: started.value.thread.revision }
     await expect(team.ledger.promoteThread({ requestId: requestId('promote'), actor: team.writer.actor, ...base })).rejects.toThrow(/project_owner_required/)
-    const promoted = await team.ledger.promoteThread({ requestId: requestId('promote'), actor: team.owner.actor, ...base })
+    const promoted = await team.ledger.promoteThread({ requestId: requestId('promote'), actor: team.owner.actor, ...base, goal: 'Ship the change', gates: ['the change ships'] })
     expect(promoted.value.kind).toBe('committed')
     const replayed = new AgentTeamLedger(team.table, { rulesVersion: 2 })
     expect(replayed.getTask(started.value.thread.taskRef ?? (promoted.value.kind === 'committed' ? promoted.value.task.taskRef : undefined)!)).toBeDefined()

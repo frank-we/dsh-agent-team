@@ -18,6 +18,8 @@ const PRODUCED_KINDS: readonly string[] = Object.freeze([
   'self_acceptance_forbidden',
   'accountable_target_invalid',
   'accountable_self_only',
+  'task_goal_required',
+  'task_goal_shape',
   'accept_requires_in_review',
   'not_project_member',
   'main_stream_addressing',
@@ -82,7 +84,8 @@ describe('every entry names an action and the value that action takes', () => {
       expect(line.length).toBeGreaterThan(20)
       // A way out must name something to do: a verb the model can perform, or a
       // tool/parameter it can pass. Restating the fault is not a recovery.
-      expect(line).toMatch(/\b(read|copy|drain|retry|drop|use|choose|reuse|split|collect|stop|fix|ask|point|list|check|transfer)\b/i)
+      // `rewrite` and `send` name the action a shape refusal asks for: rewrite the pair, send the same call again.
+      expect(line).toMatch(/\b(read|copy|drain|retry|drop|use|choose|reuse|split|collect|stop|fix|ask|point|list|check|transfer|rewrite|send)\b/i)
     }
   })
 

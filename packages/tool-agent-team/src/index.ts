@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import AgentTeam, { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamDmDeliveryError, markAgentTeamPreset, teamMessageSurface } from '@contexera/dsh-agent-team/host'
+import AgentTeam, { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamDmDeliveryError, agentTaskWhiteboard, markAgentTeamPreset, teamMessageSurface } from '@contexera/dsh-agent-team/host'
 import { formatTeamTimestamp } from '@contexera/dsh-agent-team/time-format'
 import { projectRefOf, service, workspaceOf, workspaceParam } from './host-access.ts'
 import { recoveryFor } from '@contexera/dsh-agent-team/recovery-hints'
@@ -173,10 +173,10 @@ function blankToAbsent<T extends { readonly [key: string]: unknown }>(args: T, k
 /** The address/selection parameters every Team tool treats as optional presence. */
 const OPTIONAL_ADDRESS_KEYS = ['workspace', 'projectRef', 'threadRef', 'taskRef', 'messageRef', 'replyToMessageRef',
   'claimRef', 'memberRef', 'accountable', 'target', 'beforeSequence', 'limit', 'cursor', 'mine', 'baseRevision',
-  'scope', 'controlSourceWorkspace', 'activityRef', 'operationRef'] as const
+  'scope', 'controlSourceWorkspace', 'activityRef', 'operationRef', 'goal'] as const
 
 /** Optional collection parameters where `[]` names nothing and must not be read as a real argument. */
-const OPTIONAL_COLLECTION_KEYS = ['attachments', 'sourceThreadRefs'] as const
+const OPTIONAL_COLLECTION_KEYS = ['attachments', 'sourceThreadRefs', 'gates'] as const
 
 
 
@@ -933,6 +933,8 @@ const teamMessage = markAgentTeamPreset(defineTool({
     action: { type: 'string', required: true, enum: ['start', 'reply', 'post'] },
     projectRef: { type: 'string', description: "Full branded Project ref exactly as returned by Team tools, including the 'project:' prefix. An unambiguous abbreviation of the first 6+ UUID hex characters also resolves. Required by start and post." },
     kind: { type: 'string', enum: ['discussion', 'task'], description: 'start only: discussion (default) opens a Thread to talk something through; task opens a Thread that carries a Task.' },
+    goal: { type: 'string', description: 'start with kind task only: the Task goal — what "done" means, in one line. An Agent creating a Task must carry it together with gates, in this same call; the Host writes both with the Task itself, so a card never exists without them. A goal is never read off the Message, a checkpoint or a Claim.' },
+    gates: { type: 'array', items: { type: 'string' }, description: 'start with kind task only: the completion gates, one line each, each judgeable true or false, no duplicates. Required with goal on a Task an Agent creates; a verifier ticks them later.' },
     accountable: { type: 'string', description: "start with kind task only: who becomes accountable for the new Task — a current Project owner's memberRef or @Handle, or 'human'. Omit it and the Agent owner who starts the Task is accountable, or the Human when the Human starts it. It does not change who may start a Task." },
     sourceThreadRefs: { type: 'array', items: { type: 'string' }, description: 'start with kind task only: the discussion Threads this Task derives from, as full branded threadRefs of the same Project. Each becomes a source of the new Task, which the card renders there instead of in the Main stream; a Task may name several. Task Threads and other Projects are refused, and a source is fixed at creation — promoting a discussion in place records no source.' },
     threadRef: { type: 'string', description: "Full branded Thread ref exactly as returned by Team tools, including the 'thread:' prefix. An unambiguous abbreviation of the first 6+ UUID hex characters also resolves." },
@@ -1006,6 +1008,7 @@ const teamMessage = markAgentTeamPreset(defineTool({
       if (args.accountable !== undefined) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'post', parameter: 'accountable', owner: 'start' }))
       // An empty `sourceThreadRefs` names no source, exactly as `attachments: []` names no file: the parameter carries nothing to honor, so it is not a mis-sent `start` argument.
       if (args.sourceThreadRefs !== undefined && args.sourceThreadRefs.length > 0) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'post', parameter: 'sourceThreadRefs', owner: 'start' }))
+      if (carriesWhiteboard(args)) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'post', parameter: 'goal and gates', owner: 'start (task)' }))
       const result = await host.postMainMessageForAgent(agent, { requestId: requestId(agent.id, exec.callId), workspaceId: workspaceOf(args, agent),
         projectRef: projectRefOf(args.projectRef) as never,
         ...(args.replyToMessageRef === undefined ? {} : { replyToMessageRef: args.replyToMessageRef as AgentTeamMessageRef }), body: args.body, ...paths })
@@ -1022,9 +1025,14 @@ const teamMessage = markAgentTeamPreset(defineTool({
       const kind = args.kind === 'task' ? 'task' : 'discussion'
       if (kind === 'discussion' && args.accountable !== undefined) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'start (discussion)', parameter: 'accountable', owner: 'start' }))
       if (kind === 'discussion' && args.sourceThreadRefs !== undefined) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'start (discussion)', parameter: 'sourceThreadRefs', owner: 'start' }))
+      if (kind === 'discussion' && carriesWhiteboard(args)) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'start (discussion)', parameter: 'goal and gates', owner: 'start (task)' }))
+      // The same rule the Host applies, from the same function: early feedback
+      // must not judge a goal and its gates more loosely than the commit will.
+      if (kind === 'task') agentTaskWhiteboard(args.goal, args.gates)
       const request = { requestId: requestId(agent.id, exec.callId), workspaceId: workspaceOf(args, agent), projectRef: projectRefOf(args.projectRef) as never, body: args.body, ...paths }
       const result = await host.startThreadForAgent(agent, { ...request, kind,
         ...(args.accountable === undefined ? {} : { accountable: accountableTarget(host, args.accountable) }),
+        ...(kind === 'task' ? { goal: args.goal, gates: args.gates } : {}),
         ...(args.sourceThreadRefs === undefined ? {} : { sourceThreadRefs: args.sourceThreadRefs.map(ref => ref as AgentTeamThreadRef) }) })
       return messageOutcome(result, 'start')
     }
@@ -1041,6 +1049,7 @@ const teamMessage = markAgentTeamPreset(defineTool({
     if (args.kind !== undefined && args.kind !== 'discussion') throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'reply', parameter: 'kind', owner: 'start' }))
     if (args.accountable !== undefined) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'reply', parameter: 'accountable', owner: 'start' }))
     if (args.sourceThreadRefs !== undefined) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'reply', parameter: 'sourceThreadRefs', owner: 'start' }))
+    if (carriesWhiteboard(args)) throw new Error(recoveryFor('action_only_arguments').sentence({ action: 'reply', parameter: 'goal and gates', owner: 'start (task)' }))
     const result = await host.replyForAgent(agent, { requestId: requestId(agent.id, exec.callId), workspaceId: workspaceOf(args, agent),
       ...(args.threadRef === undefined ? {} : { threadRef: args.threadRef as AgentTeamThreadRef }),
       ...(args.taskRef === undefined ? {} : { taskRef: args.taskRef as AgentTeamTaskRef }),
@@ -1158,6 +1167,11 @@ function accountableTarget(host: AgentTeam, raw: string): AgentTeamMemberId {
   return member === undefined ? trimmed as AgentTeamMemberId : member.member.memberId
 }
 
+/** Whether a call actually carries a goal or a gate, after the blank forms a model fills for "nothing here" were read as absent. */
+function carriesWhiteboard(args: { readonly goal?: string | undefined; readonly gates?: readonly unknown[] | undefined }): boolean {
+  return (args.goal ?? '').trim() !== '' || (args.gates ?? []).length > 0
+}
+
 const teamTask = defineTool({
   name: 'team_task',
   description: 'Work with Tasks. board lists the Task board of the Projects you can see — every open Task with its status, who is accountable for it, and the Members on it, plus each Project\'s newest finished Tasks — filtered by projectRef or to your own responsibility with mine; it is current state, not unread, so check it before you claim or when a Workspace change surprises you. promote turns a discussion Thread into a Task (Project owners only) and takes accountable to name the owner responsible for it; a Task started with team_message start takes the same field. list, claim, done and release manage your Direction Claims. Every Task has one accountable owner: the Human, or an Agent Project owner. accept finishes a Task as verified work; close ends it without acceptance; reopen returns it to open work; transfer hands accountability to another Project owner or back to the Human. Who may do which is the Host\'s call, not yours to reason around: accept belongs to the Human or to a Project owner who never held a Claim on this Task (an Agent may accept only an in_review Task), while close, reopen and transfer belong to the Human or the current accountable. attempt appends one executor-attempt line to the Task whiteboard: only the current handler (an active Claim at submit time) may write it, it can never be edited or deleted, and a correction is another line starting with "Correction: ". Finishing your own Claim is not acceptance, and an Agent that executed a Task cannot verify it. transfer moves responsibility only — Claims and their owners stay where they are. Mutations need a current token from a drained read, your own commit, or a complete rejection that provides one. Reconsider the facts first; each attempt rechecks them and Task permissions. list only refreshes active Claims.',
@@ -1166,6 +1180,8 @@ const teamTask = defineTool({
     projectRef: { type: 'string', description: 'board only: limit the board to one Project.' },
     mine: { type: 'boolean', description: 'board only: only Tasks you are accountable for or hold a live Claim on.' },
     threadRef: { type: 'string', description: 'promote only: the discussion Thread to turn into a Task.' },
+    goal: { type: 'string', description: 'promote only: the Task goal — what "done" means, in one line. An Agent promoting a Thread must carry it together with gates, in this same call; the Host writes both with the Task itself, and never copies the discussion body, a checkpoint or a Claim into either.' },
+    gates: { type: 'array', items: { type: 'string' }, description: 'promote only: the completion gates, one line each, each judgeable true or false, no duplicates. Required with goal when an Agent promotes a Thread; a verifier ticks them later.' },
     taskRef: { type: 'string', description: "Full branded Task ref exactly as returned by Team tools, including the 'task:' prefix. An unambiguous abbreviation of the first 6+ UUID hex characters also resolves." },
     baseRevision: { type: 'number', description: "The next-write token from a fully drained team_thread read, your own last committed mutation, or a complete rejection that explicitly provides one on this Task's Thread. Copy the explicitly rendered value verbatim; never increment, derive, compare, or cite it — it is an opaque concurrency token, not a fact about the Task." },
     direction: { type: 'string', description: 'claim only: your one-sentence direction statement on the Task — the angle you are taking, so others can spot collisions and track progress. Put multi-paragraph plans, step order, file lists, and acceptance criteria in Thread messages, not the Claim.' },
@@ -1273,7 +1289,9 @@ const teamTask = defineTool({
     // sends `direction: ""` on board/list/resolution actions too. Treat that empty
     // slot as absent here, while the claim guard still refuses a genuinely missing
     // direction with its own route.
-    const args = blankToAbsent(rawArgs, [...OPTIONAL_ADDRESS_KEYS, 'direction', 'text'])
+    const args = blankToAbsent(rawArgs, [...OPTIONAL_ADDRESS_KEYS, 'direction', 'text', 'gates'])
+    // goal and gates name a Task being born, so only promote carries them; a carried pair anywhere else is a mis-sent promote.
+    if (args.action !== 'promote' && carriesWhiteboard(args)) throw new Error(recoveryFor('action_only_arguments').sentence({ action: args.action, parameter: 'goal and gates', owner: 'promote' }))
     const agent = exec.agent
     if (agent === undefined) throw new Error('team_task requires an Agent session')
     const host = service(agent)
@@ -1291,8 +1309,10 @@ const teamTask = defineTool({
       if (args.threadRef === undefined) throw new Error(recoveryFor('promote_requires_thread').sentence({}))
       const baseRevision = args.baseRevision
       if (typeof baseRevision !== 'number' || !Number.isSafeInteger(baseRevision) || baseRevision < 1) throw new Error(recoveryFor('missing_write_token').sentence({}))
+      // The same rule the Host applies, from the same function: a promoted Task is born with its targets, not after them.
+      agentTaskWhiteboard(args.goal, args.gates)
       const result = await host.promoteThreadForAgent(agent, { requestId: requestId(agent.id, exec.callId), workspaceId: workspaceOf(args, agent),
-        threadRef: args.threadRef as AgentTeamThreadRef, baseRevision,
+        threadRef: args.threadRef as AgentTeamThreadRef, baseRevision, goal: args.goal, gates: args.gates,
         ...(args.accountable === undefined ? {} : { accountable: accountableTarget(host, args.accountable) }) })
       if (result.kind === 'committed') return { kind: result.kind, action: 'promote', taskRef: result.task.taskRef, threadRef: result.thread.threadRef,
         revision: result.thread.revision, status: result.task.status, accountable: result.task.accountable, occurredAt: result.receipt.occurredAt }

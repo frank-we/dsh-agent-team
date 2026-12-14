@@ -50,7 +50,8 @@ async function seed() {
 type Seeded = Awaited<ReturnType<typeof seed>>
 async function startTask(team: Seeded, actor: AgentTeamMemberActor | typeof human = human, accountable?: AgentTeamMemberId) {
   const result = await team.ledger.startThread({ requestId: requestId('task'), actor, workspaceId: alpha, projectRef: team.projectRef,
-    kind: 'task', body: 'Ship the change', ...(accountable === undefined ? {} : { accountable }) })
+    kind: 'task', body: 'Ship the change', ...(actor.kind === 'member' ? { goal: 'Ship the change', gates: ['the change ships'] } : {}),
+    ...(accountable === undefined ? {} : { accountable }) })
   if (result.value.kind !== 'committed' || result.value.task === undefined) throw new Error('Task did not commit')
   return { ...result.value, task: result.value.task }
 }

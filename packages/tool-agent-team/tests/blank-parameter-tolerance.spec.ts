@@ -97,7 +97,8 @@ describe('start-only parameters keep their owning action', () => {
       message: { messageRef: 'message:anchor' }, thread: { threadRef: THREAD, revision: 20 }, task: undefined, attention: [], directMarkers: [],
     }))
     const host = messageHost({ startThreadForAgent: start })
-    await call(teamTools().get('team_message')!, { action: 'start', projectRef: PROJECT, body: 'open a Task', kind: 'task' }, host)
+    await call(teamTools().get('team_message')!, { action: 'start', projectRef: PROJECT, body: 'open a Task', kind: 'task',
+      goal: 'the importers unify', gates: ['one configuration'] }, host)
     expect(start).toHaveBeenCalledTimes(1)
     expect(start.mock.calls[0]![1]).toMatchObject({ kind: 'task' })
   })

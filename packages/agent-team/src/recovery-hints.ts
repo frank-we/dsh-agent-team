@@ -68,6 +68,15 @@ export const RECOVERY_REGISTRY: readonly RecoveryEntry[] = Object.freeze([
     sentence: () => 'An Agent may name only itself as accountable on a Task — it starts or promotes with itself as the accountable, then hands the task over with team_task transfer.',
   },
   {
+    // The card a model creates carries its own targets: an empty pair is a card nobody was told what to do with.
+    kind: 'task_goal_required',
+    sentence: () => 'A Task carries its own goal and gates — put `goal` and at least one line in `gates` into the same start/promote call and send that call again; neither is ever read off the Message, a checkpoint, or a Claim, and a refused call leaves no card behind.',
+  },
+  {
+    kind: 'task_goal_shape',
+    sentence: () => 'Shape `goal` as a statement of 1–600 characters that can be judged true or false, and `gates` as 1–20 lines of 1–200 characters each — one gate per line, no repeats, each judgeable on its own; rewrite both in the same call and send that call again. A refused call leaves no card behind.',
+  },
+  {
     kind: 'accept_requires_in_review',
     sentence: ({ taskRef }: RecoveryContext) => `An Agent accepts only an in_review Task${taskRef === undefined ? '' : ` (${taskRef})`} — mark your Claim done with team_task done to hand it to review, or ask the Human to accept early.`,
   },
