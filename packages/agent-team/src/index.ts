@@ -2444,6 +2444,18 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** The newest attempt this address still holds open — `prepared` or `paused` — as the fold derives it; a known outcome is never named here. */
+  /** The attempt one already-committed request still holds: whichever state its resolution left it in. */
+  private replayAttemptOf(address: WorkspaceExecutionKey): RouteAttemptFoldState | undefined {
+    let held: RouteAttemptFoldState | undefined
+    for (const view of this.requireLedger().routeAttemptStates().values()) {
+      if (view.attempt.memberId !== address.memberId || view.workspaceId !== address.workspaceId) continue
+      if (view.status !== 'abandoned' && view.status !== 'paused' && view.status !== 'prepared') continue
+      held = view
+    }
+    return held
+  }
+
+
   private openRouteAttemptOf(address: WorkspaceExecutionKey): RouteAttemptFoldState | undefined {
     let open: RouteAttemptFoldState | undefined
     for (const view of this.requireLedger().routeAttemptStates().values()) {
@@ -2476,11 +2488,14 @@ export default class AgentTeam extends TypertRemoteService {
     // A discarded binding is an older datum: its recovery is its own action, and answering a no-op here would hide that.
     if (held.state !== 'active') return rejected('binding-discarded')
     if (this.executionRunningAt(address)) return rejected('running')
-    const open = this.openRouteAttemptOf(address)
-    if (open === undefined) return rejected('no-open-attempt')
-    // One request id per attempt for the whole action, so a retry converges: the transition's stored
-    // record answers for itself instead of being re-issued with a payload the address has already moved past.
-    const requestId = `agent-team:abandon:${open.attempt.attemptId}` as AgentTeamRequestId
+    // A request that already committed its transition never re-meets the fresh preconditions.
+    const replayed = this.requireLedger().operationCommittedBy(request.requestId) !== undefined
+    const open = replayed ? undefined : this.openRouteAttemptOf(address)
+    if (!replayed && open === undefined) return rejected('no-open-attempt')
+    // The caller's own request id is this action's identity: two callers never merge on one attempt, a
+    // replay answers the result its request already produced, and an interrupted one only re-does the
+    // Host effects it had not finished. The ledger's own records keep their attempt-keyed identities.
+    const requestId = request.requestId
     return this.enqueueLifecycle(request.memberId, async (): Promise<AgentTeamAbandonMemberSessionResult> => {
       const settled = this.requireLedger().getMember(request.memberId)
       if (settled === undefined || settled.state !== 'enabled') return rejected('member-not-enabled')
@@ -2488,12 +2503,14 @@ export default class AgentTeam extends TypertRemoteService {
       if (bound === undefined || bound.state !== 'active') return rejected('binding-discarded')
       const handle = this.executionHandleAt(address)
       if (this.executionRunningAt(address)) return rejected('running')
-      const attempt = this.openRouteAttemptOf(address)
-      if (attempt === undefined) return rejected('no-open-attempt')
       // A retry after an unresolved address re-enters with the successor already bound: the transition
       // this request committed answers for itself, and only the abandonment is left to land.
       const stored = this.requireLedger().operationCommittedBy(requestId)
       const transitioned = stored !== undefined
+      // A replay never re-meets the fresh preconditions: the attempt this request resolved is the one the
+      // address still holds, in whichever state its resolution left it.
+      const attempt = transitioned ? this.replayAttemptOf(address) : this.openRouteAttemptOf(address)
+      if (attempt === undefined) return rejected('no-open-attempt')
       // Without a live generation there is no cancel site: the durable record of what this attempt left
       // pending is the only fact, and transitioning over it could let a successor replay the user's input.
       if (!transitioned && handle === undefined && attempt.pendingMessageIds.length > 0) return rejected('pending-input-uncanceled')

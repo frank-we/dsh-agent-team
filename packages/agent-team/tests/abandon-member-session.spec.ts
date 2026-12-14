@@ -154,6 +154,25 @@ class PinnedRouteAdapter extends ScriptedAdapter {
   }
 }
 
+/** An adapter that declares a window and image input for every route, the way m05's journey does. */
+class ImageCapableAdapter extends ScriptedAdapter {
+  override resolveModel(provider: string, model: string) {
+    return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 320_000 }, inputModalities: ['text', 'image'] as const })
+  }
+}
+
+/** A real lossless raster fixture, admitted by the real attachment writer at the member's own home. */
+async function admittedImage(home: string): Promise<{ type: 'image'; attachment: never }> {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const LocalAttachmentStore = (await import('@deepseek-ai/dsh-attachment-local')).default
+  const ctx = new Context()
+  await ctx.plugin(LocalAttachmentStore, { dshHome: home })
+  const data = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNgaPgPQhAKACX2Bf2gcp/LAAAAAElFTkSuQmCC', 'base64')
+  const ref = await ctx.attachments.saveImage({ data, mediaType: 'image/png', name: 's12-one-pixel.png' })
+  await ctx.fiber.dispose()
+  return { type: 'image', attachment: ref } as never
+}
+
 /** The real gate: a paused Member, the composed recovery, and the two typed refusals around it. */
 describe('fresh-session recovery over a paused address', () => {
   const boots: MemberBootResult[] = []
@@ -421,6 +440,81 @@ describe('fresh-session recovery over a paused address', () => {
       .executionHandleFor({ memberId: memberId2, workspaceId: boot.workspaceId })
     expect(liveAfter?.agent.id).toBe(moved.currentSessionId)
     expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+    expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
+  })
+
+  it('answers a replay with the result its request already produced, and never merges two callers', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-identity'), workspaceId: boot.workspaceId,
+      handle: 'abandon-identity', description: 'Request identity', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-identity'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    const requestId2 = requestId('abandon-identity-session')
+    const first = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId2, memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(first.kind).toBe('restarted')
+    // The same request replays to the result it already produced — not to a refusal about a vanished attempt.
+    const replay = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId2, memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(replay).toMatchObject({ kind: 'restarted' })
+    if (first.kind === 'restarted' && replay.kind === 'restarted') expect(replay.receipt.operationId).toBe(first.receipt.operationId)
+    // A different caller on the same address meets the address's own state, never the first caller's result.
+    const other = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-identity-other'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(other).toEqual({ kind: 'rejected', reason: 'no-open-attempt' })
+  })
+
+  it('recovers an address the real gate itself paused, with the real summary refusal in the record', async () => {
+    // m05's recipe verbatim: a real compaction with the real meter over a history that carries a real
+    // image, so the gate — not a seeded write — refuses the summary and pauses the Member.
+    const adapter = new ImageCapableAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, true, 'sqlite', { realMeter: true })
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-gate'), workspaceId: boot.workspaceId,
+      handle: 'abandon-gate', description: 'Gate pause', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, added.status.member))
+    if (agent === undefined) throw new Error(JSON.stringify(added.status))
+    const { join } = await import('node:path')
+    const image = await admittedImage(join(boot.root, 'dsh-home'))
+    for (let n = 0; n < 4; n++) {
+      adapter.enqueue(textResponse('seed accepted ' + n))
+      agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Seed history ' + n + ' ' + 'e'.repeat(24_000) }, ...(n === 0 ? [image] : [])] }))
+      await agent.whenIdle()
+    }
+    const saved = await boot.ctx.agentTeam.submitMemberModelTarget({
+      requestId: requestId('abandon-gate-target'), memberId: memberId2, model: { provider: 'mock', model: 'pinned' }, expectedTargetVersion: 0 as never,
+    })
+    expect(saved.kind).toBe('accepted')
+    adapter.enqueue(textResponse('unused summary'))
+    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Now use the pinned route.' }] }))
+    await agent.whenIdle()
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const gated = [...ledger.routeAttemptStates().values()].filter(view => view.status === 'paused')
+    expect(gated, 'the gate must have paused this address on its own').toHaveLength(1)
+    expect(gated[0]!.stage).toBe('summary-failed')
+    const gatedAttemptId = gated[0]!.attempt.attemptId
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-gate-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(result.kind).toBe('restarted')
+    expect(ledger.routeAttemptStates().get(gatedAttemptId)?.status).toBe('abandoned')
+    const after = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    expect(after.generation).toBe(binding.generation + 1)
     expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
   })
 
