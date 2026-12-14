@@ -30,6 +30,8 @@ import type {
   AgentTeamLeaveWorkspaceRequest,
   AgentTeamMembersRequest,
   AgentTeamCheckMemberModelRouteRequest,
+  AgentTeamMemberAdoptedPersonaRequest,
+  AgentTeamMemberMemoryFileRequest,
   AgentTeamMemberMemoryRequest,
   AgentTeamMemberModelTargetRequest,
   AgentTeamMemberModelTargetResult,
@@ -278,6 +280,8 @@ function teamSharedRemotes(
     updateMember: (request: AgentTeamUpdateMemberRequest) => ctx.remote.agentTeam.updateMember(request),
     memberModelTarget: (request: AgentTeamMemberModelTargetRequest) => queries.read(memberModelTargetQuery(request), () => ctx.remote.agentTeam.memberModelTarget(request)),
     memberMemory: (request: AgentTeamMemberMemoryRequest) => ctx.remote.agentTeam.memberMemory(request),
+    memberAdoptedPersona: (request: AgentTeamMemberAdoptedPersonaRequest) => ctx.remote.agentTeam.memberAdoptedPersona(request),
+    memberMemoryFile: (request: AgentTeamMemberMemoryFileRequest) => ctx.remote.agentTeam.memberMemoryFile(request),
     submitMemberModelTarget: (request: AgentTeamSubmitMemberModelTargetRequest) => ctx.remote.agentTeam.submitMemberModelTarget(request),
     // Tokens are process-local Host credentials, so this read is never cached: every call answers with the current
     // directory and the tokens this Host instance just minted.

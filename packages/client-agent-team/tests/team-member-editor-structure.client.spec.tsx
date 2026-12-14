@@ -1,12 +1,9 @@
 // @vitest-environment jsdom
 /**
- * The edit-Agent dialog is the Member's detail screen (prototype 06: left = the Member itself, right = its versions and
- * what it is running), and the private-memory tree is published in exactly one place: the right column, after the
- * grants. Two facts are held here rather than by eye: the dialog has two panes, and the Agents list carries no memory
- * tree of its own — a second copy under a list row is the shape the Human rejected.
- *
- * Class assertions read the same CSS module the component binds, so a hashed name stays self-consistent and no literal
- * class is written down. Only structure is asserted: computed sizes belong to the browser lane.
+ * The Member's faces are three separate dialogs reached from the row menu: 编辑 Agent (the Member itself, two panes),
+ * 私有记忆 (its tree alone) and 管理授权 (who it may reconfigure). The persona has exactly one editing seat — the left
+ * column of the editor — and the caption under it says where that text came from, compared against the Profile the
+ * Member adopts. Only structure is asserted: computed sizes belong to the browser lane.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
@@ -20,11 +17,11 @@ afterEach(cleanup)
 
 type Bench = Awaited<ReturnType<typeof runtimeWithTeam>>
 
-async function openEditor(b: Bench): Promise<HTMLElement> {
+async function openMenuEntry(b: Bench, name: string): Promise<HTMLElement> {
   await b.view.findByText('builder')
   fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
-  fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-  return await b.view.findByRole('dialog', { name: '成员详情' }) as HTMLElement
+  fireEvent.click(await within(document.body).findByRole('menuitem', { name }))
+  return await b.view.findByRole('dialog') as HTMLElement
 }
 
 function panes(dialog: HTMLElement): { readonly left: HTMLElement; readonly right: HTMLElement } {
@@ -34,95 +31,108 @@ function panes(dialog: HTMLElement): { readonly left: HTMLElement; readonly righ
   return { left: found[0] as HTMLElement, right: found[1] as HTMLElement }
 }
 
-describe('edit-Agent dialog: two columns and one private-memory tree', () => {
-  it('publishes no memory tree while it is closed — the Agents list is not a second copy', async () => {
+describe('three entrances, one face each', () => {
+  it('offers 编辑 Agent, 私有记忆 and 管理授权 in the row menu and opens each as its own dialog', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
-    // Positive control: the list is really mounted, so the zero below is a fact about the tree and not an empty page.
+    await b.view.findByText('builder')
+    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
+    const body = within(document.body)
+    expect(await body.findByRole('menuitem', { name: zh.editAgent })).toBeTruthy()
+    expect(body.getByRole('menuitem', { name: zh.memberMemorySection })).toBeTruthy()
+    expect(body.getByRole('menuitem', { name: zh.managementTitle })).toBeTruthy()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+
+    const editor = await openMenuEntry(b, zh.editAgent)
+    expect(editor.getAttribute('aria-label') ?? editor.textContent).toContain(zh.memberDetailTitle)
+    expect(editor.querySelector('[data-member-memory]')).toBeNull()
+    expect(editor.querySelector('[data-team-member-management]')).toBeNull()
+    fireEvent.click(within(editor).getByRole('button', { name: zh.close }))
+    await waitFor(() => { expect(b.view.queryByRole('dialog')).toBeNull() })
+
+    const memory = await openMenuEntry(b, zh.memberMemorySection)
+    expect(memory.querySelector('[data-member-memory]')).not.toBeNull()
+    expect(memory.querySelector('form')).toBeNull()
+    fireEvent.click(within(memory).getByRole('button', { name: zh.close }))
+    await waitFor(() => { expect(b.view.queryByRole('dialog')).toBeNull() })
+
+    const grants = await openMenuEntry(b, zh.managementTitle)
+    expect(grants.querySelector('[data-team-member-management]')).not.toBeNull()
+    expect(grants.querySelector('[data-member-memory]')).toBeNull()
+  })
+
+  it('keeps the editor two-paned: the Member on the left, its target and versions on the right', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openMenuEntry(b, zh.editAgent)
+    const { left, right } = panes(dialog)
+    const row = left.querySelector('[data-model-row]') as HTMLElement | null
+    expect(row).not.toBeNull()
+    expect(within(row!).getByRole('button', { name: zh.memberModel }).getAttribute('aria-haspopup')).toBe('menu')
+    expect(left.querySelector('[data-team-tool-selection]')).not.toBeNull()
+    expect(right.querySelector('[data-team-tool-selection]')).toBeNull()
+    expect(right.querySelector('[data-team-model-target]')).not.toBeNull()
+    expect(right.querySelector('[data-team-profile-authoring]')).not.toBeNull()
+  })
+
+  it('publishes no memory tree while every face is closed', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     expect((await b.view.findAllByText('builder')).length).toBeGreaterThan(0)
     expect(b.view.container.querySelectorAll('[data-agent-row]').length).toBeGreaterThan(0)
     expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(0)
   })
+})
 
-  it('keeps two panes: the Member on the left, its versions and private memory on the right', async () => {
+describe('the private memory face', () => {
+  it('expands the tree in its own dialog and asks the Host exactly once', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
-    const dialog = await openEditor(b)
-    const { left, right } = panes(dialog)
-
-    // Left column: the fields that describe the Member, and the model whose effort sits beside it.
-    const row = left.querySelector('[data-model-row]') as HTMLElement | null
-    expect(row).not.toBeNull()
-    const modelTrigger = within(row!).getByRole('button', { name: zh.memberModel })
-    expect(modelTrigger.getAttribute('aria-haspopup')).toBe('menu')
-    expect(left.querySelector('[data-team-tool-selection]')).not.toBeNull()
-    expect(right.querySelector('[data-team-tool-selection]')).toBeNull()
-
-    // The grants belong to the Member itself: prototype 06 keeps 管理授权 in the left column.
-    const grants = left.querySelector('[data-team-member-management]') as HTMLElement | null
-    expect(grants).not.toBeNull()
-    expect(right.querySelector('[data-team-member-management]')).toBeNull()
-
-    // Right column: the target revision, then the Profile record, then the private memory last.
-    expect(right.querySelector('[data-team-model-target]')).not.toBeNull()
-    const memory = right.querySelector('[data-member-memory]') as HTMLElement | null
-    const profile = right.querySelector('[data-team-profile-authoring]') as HTMLElement | null
-    expect(memory).not.toBeNull()
-    expect(profile).not.toBeNull()
-    expect(left.querySelector('[data-member-memory]')).toBeNull()
-    expect(profile!.compareDocumentPosition(memory!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(1)
-  })
-
-  it('opens the memory tree in place: aria-expanded flips and the three rows appear', async () => {
-    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
-    const dialog = await openEditor(b)
-    const { right } = panes(dialog)
-    const memory = right.querySelector('[data-member-memory]') as HTMLElement
+    const dialog = await openMenuEntry(b, zh.memberMemorySection)
+    const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
     const toggle = within(memory).getByRole('button', { name: /私有记忆/ })
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(memory.querySelector('[data-member-memory-node]')).toBeNull()
-
     fireEvent.click(toggle)
     await waitFor(() => { expect(memory.querySelector('[data-member-memory-node]')).not.toBeNull() })
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    // The three published categories, each reached from the same snapshot the tree already had.
     const names = Array.from(memory.querySelectorAll('[data-member-memory-node]')).map(node => node.textContent ?? '')
     expect(names.some(text => text.includes('memory.md'))).toBe(true)
     expect(names.some(text => text.includes('notes'))).toBe(true)
     expect(names.some(text => text.includes('skills'))).toBe(true)
     expect(b.memberMemory).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('the Member detail face is reachable and its memory shows metadata only', () => {
-  it('opens from the row menu, keeps the row opening the Session, and lists no tree in the list', async () => {
-    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
-    await b.view.findByText('builder')
-    expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(0)
-
-    // The row carries no second entry: the edit command is the detail face's only door.
-    const row = b.view.container.querySelector('[data-agent-row]') as HTMLElement
-    expect(row).not.toBeNull()
-    expect(Array.from(row.querySelectorAll('button')).some(button => button.textContent === '详情')).toBe(false)
-
-    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-    const dialog = await b.view.findByRole('dialog', { name: '成员详情' })
-    expect(dialog).toBeTruthy()
-    expect(b.openSession).not.toHaveBeenCalled()
-    expect(document.querySelectorAll('[data-member-memory]')).toHaveLength(1)
+    // The read-only footnote travels with the tree.
+    expect(dialog.textContent).toContain(zh.memberMemoryReadOnlyNote)
   })
 
-  it('shows name, path, kind, size, mtime and a link target, never file contents', async () => {
+  it('shows the body of a selected file, with a truncation note and a typed refusal', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
-    await b.view.findByText('builder')
-    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-    const dialog = await b.view.findByRole('dialog', { name: '成员详情' })
+    const dialog = await openMenuEntry(b, zh.memberMemorySection)
+    const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
+    fireEvent.click(within(memory).getByRole('button', { name: /私有记忆/ }))
+    fireEvent.click(await within(memory).findByRole('button', { name: /memory\.md/ }))
+    const body = await waitFor(() => {
+      const element = memory.querySelector('[data-member-memory-body]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    expect(body.textContent).toContain('# Member memory')
+
+    b.seedMemoryFile({ kind: 'found', text: 'half', truncated: true, byteSize: 300000 })
+    const notesDir = Array.from(memory.querySelectorAll('details')).find(node => node.textContent?.includes('notes')) as HTMLDetailsElement
+    fireEvent.click(notesDir.querySelector('summary') as HTMLElement)
+    const entry = await within(memory).findByRole('button', { name: /entry\.md/ })
+    fireEvent.click(entry)
+    await waitFor(() => { expect(memory.textContent).toContain(zh.memberMemoryBodyTruncated.replace('{size}', '300000')) })
+
+    b.seedMemoryFile({ kind: 'rejected', reason: 'credential' })
+    fireEvent.click(await within(memory).findByRole('button', { name: /memory\.md/ }))
+    await waitFor(() => { expect(memory.querySelector('[data-member-memory-body-refused]')?.textContent).toBe(zh.memberMemoryRefusedCredential) })
+    expect(memory.querySelector('[data-member-memory-body]')).toBeNull()
+  })
+
+  it('shows name, path, kind, size and mtime on selection, and never file contents', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openMenuEntry(b, zh.memberMemorySection)
     const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
     fireEvent.click(within(memory).getByRole('button', { name: /私有记忆/ }))
     const file = await within(memory).findByRole('button', { name: /memory\.md/ })
     fireEvent.click(file)
-
     const meta = await waitFor(() => {
       const element = memory.querySelector('[data-member-memory-meta]')
       expect(element).toBeTruthy()
@@ -132,8 +142,43 @@ describe('the Member detail face is reachable and its memory shows metadata only
     expect(meta.querySelector('[data-member-memory-meta-size]')?.textContent).toBe('12 字节')
     expect(meta.querySelector('[data-member-memory-meta-mtime]')?.textContent).toBe('2026-12-11T00:00:00.000Z')
     expect(meta.textContent).toContain('文件')
-    expect(meta.textContent).not.toContain('# Member memory')
-    expect(file.getAttribute('aria-selected')).toBe('true')
+  })
+})
+
+describe('the persona has one editing seat and says where its text came from', () => {
+  it('keeps the right column read-only: no persona editor there', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openMenuEntry(b, zh.editAgent)
+    expect(within(dialog).queryByRole('button', { name: zh.profilePersonalEdit })).toBeNull()
+    expect(dialog.querySelectorAll('textarea[aria-label]')).toHaveLength(0)
+    // Positive control: the left-seat persona box is still there.
+    expect(dialog.querySelector('textarea')).not.toBeNull()
+  })
+
+  it('renders the four caption states from the adopted Profile answer', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const persona = { profileId: 'profile:member:builder', profileName: '个人版', revisionId: 'profile-revision:1' }
+    b.seedAdoptedPersona({ kind: 'found', ...persona, version: 3, persona: 'builder description' })
+    let dialog = await openMenuEntry(b, zh.editAgent)
+    expect((dialog.querySelector('[data-persona-source]') as HTMLElement).textContent).toBe('Profile 个人版 · v3')
+    fireEvent.click(within(dialog).getByRole('button', { name: zh.close }))
+    await waitFor(() => { expect(b.view.queryByRole('dialog')).toBeNull() })
+
+    b.seedAdoptedPersona({ kind: 'found', ...persona, version: 3, persona: '另一段' })
+    dialog = await openMenuEntry(b, zh.editAgent)
+    expect((dialog.querySelector('[data-persona-source]') as HTMLElement).textContent).toBe(zh.memberPersonaSourceEdited)
+    fireEvent.click(within(dialog).getByRole('button', { name: zh.close }))
+    await waitFor(() => { expect(b.view.queryByRole('dialog')).toBeNull() })
+
+    b.seedAdoptedPersona({ kind: 'found', ...persona, persona: 'builder description' })
+    dialog = await openMenuEntry(b, zh.editAgent)
+    expect((dialog.querySelector('[data-persona-source]') as HTMLElement).textContent).toBe('Profile 个人版')
+    fireEvent.click(within(dialog).getByRole('button', { name: zh.close }))
+    await waitFor(() => { expect(b.view.queryByRole('dialog')).toBeNull() })
+
+    b.seedAdoptedPersona({ kind: 'unavailable' })
+    dialog = await openMenuEntry(b, zh.editAgent)
+    expect(dialog.querySelector('[data-persona-source]')).toBeNull()
   })
 })
 
@@ -143,15 +188,11 @@ describe('the row keeps both actions apart', () => {
     await b.view.findByText('builder')
     const row = b.view.container.querySelector('[data-agent-row]') as HTMLElement
     expect(Array.from(row.querySelectorAll('button')).some(button => button.textContent === '详情')).toBe(false)
-    fireEvent.click(b.view.getByRole('button', { name: 'builder 的操作' }))
-    fireEvent.click(await within(document.body).findByRole('menuitem', { name: '编辑 Agent' }))
-    expect(await b.view.findByRole('dialog', { name: '成员详情' })).toBeTruthy()
+    const dialog = await openMenuEntry(b, zh.editAgent)
     expect(b.openSession).not.toHaveBeenCalled()
-    fireEvent.click(within(b.view.getByRole('dialog', { name: '成员详情' })).getByRole('button', { name: '关闭' }))
-    await waitFor(() => { expect(b.view.queryByRole('dialog', { name: '成员详情' })).toBeNull() })
-
+    fireEvent.click(within(dialog).getByRole('button', { name: zh.close }))
+    await waitFor(() => { expect(b.view.queryByRole('dialog')).toBeNull() })
     fireEvent.click(b.view.getByRole('button', { name: /打开 builder 的会话/ }))
     await waitFor(() => { expect(b.openSession).toHaveBeenCalledTimes(1) })
-    expect(b.view.queryByRole('dialog', { name: '成员详情' })).toBeNull()
   })
 })

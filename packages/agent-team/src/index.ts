@@ -34,7 +34,8 @@ import { synthesizeProfile } from './profile/profile-synthesis.ts'
 import type {
   AgentTeamAgentProfileRevisionsRequest, AgentTeamAgentProfileRevisionsResult,
   AgentTeamAgentProfilesRequest, AgentTeamAgentProfilesResult,
-  AgentTeamMemberDesiredProfileRequest, AgentTeamMemberDesiredProfileResult,
+  AgentTeamMemberAdoptedPersonaRequest, AgentTeamMemberAdoptedPersonaResult, AgentTeamMemberMemoryFileRequest,
+  AgentTeamMemberMemoryFileResult, AgentTeamMemberDesiredProfileRequest, AgentTeamMemberDesiredProfileResult,
   AgentTeamSetMemberDesiredProfileWireResult, AgentTeamSubmitMemberProfileWireResult,
 } from './types/requests-results.ts'
 import type {
@@ -63,6 +64,7 @@ import { projectWorkspaceExecution } from './workspace-execution-status.ts'
 import { currentWorkspaceBindingFor as qualifyWorkspaceBinding } from './workspace-execution-qualification.ts'
 import { HostMemoryDelegation, createHostMemoryQualification } from './memory-host/delegation.ts'
 import { readMemberMemoryTree } from './member-memory-tree.ts'
+import { readMemberMemoryFile } from './member-memory-file.ts'
 import TeamMemoryPlugin from './memory/plugin/index.ts'
 import type { TeamMemoryRequest, TeamMemoryResult } from './memory/plugin/interface.ts'
 import type { SettingsPathOp } from '@deepseek-ai/dsh-settings'
@@ -3107,6 +3109,39 @@ export default class AgentTeam extends TypertRemoteService {
     const synthesized = this.profileRevisionOf(request.memberId)
     if (synthesized === undefined) throw new Error('Member has no Profile fact at all')
     return Object.freeze({ source: 'legacy-synthesis', revisionId: synthesized.revisionId })
+  }
+
+  @Remote('memberAdoptedPersona')
+  memberAdoptedPersona(request: AgentTeamMemberAdoptedPersonaRequest): AgentTeamMemberAdoptedPersonaResult {
+    this.requireWorkspace(request.workspaceId)
+    const ledger = this.requireLedger()
+    const member = ledger.getMember(request.memberId)
+    if (member === undefined || member.state === 'archived') return Object.freeze({ kind: 'unavailable' as const })
+    if (!ledger.participatesIn(member.memberId, request.workspaceId)) return Object.freeze({ kind: 'unavailable' as const })
+    const desired = ledger.desiredProfileOf(request.memberId)
+    const revisionId = desired?.revisionId ?? this.profileRevisionOf(request.memberId)?.revisionId
+    const revision = revisionId === undefined ? undefined : ledger.profileRevisionOf(revisionId)
+    if (revision === undefined) return Object.freeze({ kind: 'unavailable' as const })
+    const profile = ledger.profileOf(revision.profileId)
+    return Object.freeze({
+      kind: 'found' as const,
+      profileId: revision.profileId,
+      profileName: profile?.name ?? revision.name,
+      revisionId: revision.revisionId,
+      ...(desired === undefined ? {} : { version: desired.version }),
+      persona: revision.config.persona,
+    })
+  }
+
+  @Remote('memberMemoryFile')
+  async memberMemoryFile(request: AgentTeamMemberMemoryFileRequest): Promise<AgentTeamMemberMemoryFileResult> {
+    this.requireWorkspace(request.workspaceId)
+    const ledger = this.requireLedger()
+    const member = ledger.getMember(request.memberId)
+    if (member === undefined || member.state === 'archived' || !ledger.participatesIn(member.memberId, request.workspaceId)) {
+      return Object.freeze({ kind: 'rejected' as const, reason: 'missing' as const })
+    }
+    return Object.freeze(await readMemberMemoryFile(member.privateMemoryPath, request.path))
   }
 
   @Remote('submitAgentProfile')

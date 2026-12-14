@@ -37,11 +37,6 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
   const snapshot = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
   /** Which profile's revision history is expanded; the rows themselves always come from the Host read. */
   const [openProfileId, setOpenProfileId] = useState<string>()
-  /** A personal draft, frozen on the head it was opened from; the Host revision is the only source of the fence. */
-  const [editing, setEditing] = useState(false)
-  const [showEditor, setShowEditor] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [base, setBase] = useState<{ readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }>()
   const [conflictVersion, setConflictVersion] = useState<number>()
   const [createOpen, setCreateOpen] = useState(false)
 
@@ -50,10 +45,6 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
     void service.loadMembers(workspaceId)
     void service.loadMember({ memberId, workspaceId })
     void service.loadMemberPersonal({ memberId, workspaceId })
-    setEditing(false)
-    setShowEditor(false)
-    setDraft('')
-    setBase(undefined)
     setConflictVersion(undefined)
   }, [service, memberId, workspaceId])
 
@@ -87,43 +78,6 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
       ? submission.outcome.headVersion
       : undefined
     const headVersion = settledConflict ?? conflictVersion ?? read.profile.headVersion
-    const startEdit = (): void => {
-      setBase({ profile: read.profile, revision: read.revision })
-      setDraft(persona)
-      setShowEditor(true)
-      setEditing(true)
-    }
-    const cancel = (): void => {
-      setEditing(false)
-      setDraft(persona)
-      setConflictVersion(undefined)
-    }
-    const save = async (): Promise<void> => {
-      if (base === undefined) return
-      const source = base.revision.origin
-      if (source.kind !== 'member-local') return
-      const outcome = await service.saveMemberPersonal({
-        address: read.address,
-        sourceRevisionId: source.sourceRevisionId,
-        expectedVersion: base.profile.headVersion,
-        draft: {
-          name: base.revision.name,
-          persona: draft,
-          preset: base.revision.config.preset,
-          model: base.revision.config.model,
-        },
-      })
-      if (outcome.kind === 'accepted' || outcome.kind === 'unchanged') {
-        // The Host answer now carries the new head: the editor closes on the Host's own revision, so the displayed
-        // persona is the accepted one and no draft is left pretending to be unsaved.
-        setEditing(false)
-        setShowEditor(false)
-        setBase(undefined)
-        setConflictVersion(undefined)
-      } else if (outcome.kind === 'conflict') {
-        setConflictVersion(outcome.headVersion)
-      }
-    }
     return <>
       <p className={css.notice} data-personal-revision={read.revision.revisionId} data-personal-head-version={String(headVersion)}>{`${t('profilePersonalRevision')}: v${headVersion}`}</p>
       {origin.kind === 'adopted-legacy'
@@ -137,31 +91,15 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
           <span className={css.rowMeta}>{typeof value === 'string' ? value : JSON.stringify(value)}</span>
         </li>)}
       </ul>}
-      {canEdit
-        ? <div className={css.actions}>
-          {showEditor && <label className={css.field}>{t('profilePersonalPersona')}
-            <textarea
-              className={css.personalDraft}
-              aria-label={t('profilePersonalPersona')}
-              value={editing ? draft : persona}
-              disabled={!editing}
-              onChange={event => { setDraft(event.target.value) }}
-            />
-          </label>}
-          {showEditor && editing && <>
-            <Button size="sm" variant="outline" disabled={submission.kind === 'submitting'} onClick={() => { void save() }}>{t('profilePersonalSave')}</Button>
-            <Button size="sm" variant="outline" onClick={cancel}>{t('profileAuthoringCancel')}</Button>
-          </>}
-          {(!showEditor || !editing) && <Button size="sm" variant="outline" onClick={startEdit}>{t('profilePersonalEdit')}</Button>}
+      <p className={css.notice} data-persona-readonly="">{`${t('profileAuthoringPersona')}: ${persona}`}</p>
+      <p className={css.notice}>{t('memberPersonaReadOnly')}</p>
+      {memberLocal !== undefined && !canEdit && <p className={css.notice}>{t('profilePersonalMixedNote')}</p>}
+      {memberLocal === undefined && <>
+        <p className={css.notice}>{t('profilePersonaEntryLegacy')}</p>
+        <div className={css.actions}>
+          <Button variant="outline" onClick={() => { setCreateOpen(true) }}>{t('profileGoCreate')}</Button>
         </div>
-        : memberLocal === undefined
-          ? <>
-            <p className={css.notice}>{t('profilePersonaEntryLegacy')}</p>
-            <div className={css.actions}>
-              <Button variant="outline" onClick={() => { setCreateOpen(true) }}>{t('profileGoCreate')}</Button>
-            </div>
-          </>
-          : <p className={css.notice}>{t('profilePersonalMixedNote')}</p>}
+      </>}
       <p className={css.notice}>{t('profilePersonalDesiredNote')}</p>
     </>
   }
