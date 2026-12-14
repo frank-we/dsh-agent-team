@@ -337,6 +337,11 @@ describe('the Project board wears the same Task commands as the Task board', () 
     expect(request.threadRef).toBe('thread:1')
     expect(request.body).toContain('@builder')
     expect(request.body).toContain('还没人接手')
+    // The other two commands write the same Thread messages here as they do on the Task board.
+    fireEvent.click(within(panel).getByRole('button', { name: '催一下' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
+    // This Thread has no mention to address, so the template goes out without a name — the Task board's own rule.
+    expect((b.reply.mock.calls[1]![0] as { body?: string }).body).toBe('这个任务等你推进：现在到哪一步？卡在哪就直说。')
     await b.runtime.dispose()
   })
 
