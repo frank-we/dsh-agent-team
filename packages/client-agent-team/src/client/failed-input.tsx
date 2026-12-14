@@ -173,7 +173,6 @@ export function registerFailedMemberInput(ctx: ClientContext, navigation: TeamNa
 /** The tokens our own route admission stop reports. */
 const ROUTE_STOP_TOKENS = new Set([
   'CAPACITY_UNKNOWN', 'NORMAL_CAPACITY', 'SUMMARY_FAILED', 'COMMIT_UNKNOWN', 'ROUTE_ADMISSION_PAUSED', 'MIGRATION_UNSAFE',
-  'TARGET_CHANGED', 'ROUTE_DIVERGED', 'MEMBER_RETIRED',
 ])
 
 /** What a stopped turn says; only a stage we can explain offers a next step. */
@@ -185,10 +184,6 @@ export const ROUTE_STOP_COPY: Readonly<Record<string, { readonly sentence: TeamK
   COMMIT_UNKNOWN: { sentence: 'routeFailureUnknown' },
   ROUTE_ADMISSION_PAUSED: { sentence: 'routeFailureUnknown' },
   MIGRATION_UNSAFE: { sentence: 'routeFailureUnknown' },
-  // These three stops name a cause we have, so each says its own sentence and offers nothing to click.
-  TARGET_CHANGED: { sentence: 'routeFailureTargetChanged' },
-  ROUTE_DIVERGED: { sentence: 'routeFailureRouteDiverged' },
-  MEMBER_RETIRED: { sentence: 'routeFailureMemberRetired' },
 })
 
 export interface RouteStopData {
