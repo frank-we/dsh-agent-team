@@ -6,7 +6,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { AgentTeamToolChoiceResolution } from './ledger.ts'
 import { observerFor } from './tool-source-observation.ts'
-import type { AgentTeamLegacyGrantProof } from './tool-adoption-resolver.ts'
+import { declarationDigestOf, type AgentTeamLegacyGrantProof } from './tool-adoption-resolver.ts'
 import type { WorkspaceExecutionKey } from './workspace-execution-owners.ts'
 import type { AgentTeamPresetBaselineFacts } from './preset-baseline-facts.ts'
 import type {
@@ -227,6 +227,32 @@ export class MemberOptionalTools {
     }
   }
 
+  adoptSavedGrants(member: AgentTeamAgentMember, baseline: AgentTeamPresetBaselineFacts): void {
+    if (member.toolSelection?.authority !== 'unified') return
+    const observer = observerFor()
+    for (const grant of member.toolSelection.grants) {
+      if (this.grants.has(grant.grantRef)) continue
+      const identity = grant.sourceIdentity
+      if (identity.kind === 'baseline') {
+        if (baseline.outcome !== 'complete') continue
+        const matches = baseline.facts.filter(fact => fact.name === grant.name
+          && fact.declarationDigest === grant.declarationDigest && isDeepStrictEqual(fact.sourceIdentity, identity))
+        if (matches.length !== 1) continue
+        const fact = matches[0]!
+        this.grants.set(grant.grantRef, { ...snapshot(fact.definition), memberId: member.memberId,
+          token: randomUUID() as AgentTeamToolSelectionToken, baselineFact: fact, baselineScope: baseline.scope, valid: true })
+        continue
+      }
+      if (identity.kind !== 'global') continue
+      const definition = this.deps.ctx.tools.get(grant.name)
+      if (definition === undefined || declarationDigestOf(definition) !== grant.declarationDigest) continue
+      const record = observer?.sourceOf(definition)
+      if (record === undefined || record.scope !== undefined || record.entryId !== identity.pluginEntryId) continue
+      this.grants.set(grant.grantRef, { ...snapshot(definition), memberId: member.memberId,
+        token: randomUUID() as AgentTeamToolSelectionToken, valid: true })
+    }
+  }
+
   private sourceCurrent(proof: SourceProof): boolean {
     if (!proof.valid) return false
     // A baseline fact's object lives at the preset lease scope, invisible to
@@ -298,8 +324,7 @@ export class MemberOptionalTools {
       const proof = this.grants.get(grant.grantRef)
       return proof === undefined || !this.sourceCurrent(proof)
     })
-    // `applied` claims the saved set is the surface in force, so it needs the same per-binding proof `effective`
-    // uses: a wrapper replaced or shadowed inside the Agent scope leaves the intent applied in name only.
+    // `applied` needs `effective`'s per-binding proof: a shadowed wrapper leaves the intent applied in name only.
     const mounted = mount !== undefined && mount.active && mount.agent === agent && mount.version === saved.version
       && saved.grants.every(grant => {
         const binding = mount.bindings.get(grant.name)
@@ -789,9 +814,10 @@ export class MemberOptionalTools {
     const previous = this.mounts.get(address)
     const version = member.toolSelection?.version ?? 0 as AgentTeamToolSelectionVersion
     const prepared: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []
+    const unproved: string[] = []
     for (const grant of member.toolSelection?.grants ?? []) {
       const proof = this.grants.get(grant.grantRef)
-      if (proof === undefined || !this.sourceCurrent(proof)) continue
+      if (proof === undefined || !this.sourceCurrent(proof)) { unproved.push(grant.name); continue }
       if (this.deps.forbidden(memberId).has(grant.name)) throw new Error(`Optional tool conflicts with baseline: ${grant.name}`)
       prepared.push({ grant, proof })
     }
@@ -837,7 +863,9 @@ export class MemberOptionalTools {
       candidate.active = true
       this.mounts.set(address, candidate)
       this.unknown.delete(address)
-      this.failures.delete(address)
+      // An unprovable saved grant reports on the Member row instead of vanishing.
+      if (unproved.length === 0) this.failures.delete(address)
+      else this.failures.set(address, { key, detail: `Optional tools could not be installed: ${unproved.join(', ')}` })
       for (const binding of bindings.values()) if (!this.bindingCurrent(key, candidate, binding)) throw new Error(`Optional tool installation could not be verified: ${binding.grant.name}`)
       this.reportChanged(memberId)
     } catch (error) {

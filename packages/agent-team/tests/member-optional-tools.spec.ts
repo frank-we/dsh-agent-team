@@ -14,7 +14,8 @@ import { MemberOptionalTools } from '../src/member-optional-tools.ts'
 import { bootMemberHarness, ScriptedAdapter, GatedAdapter, textResponse, requestId, type MemberBootResult } from './helpers/member-boot.ts'
 import { state as rowState } from './helpers/optional-row-state.mjs'
 import { pathToFileURL } from 'node:url'
-import type { AgentTeamMemberId, AgentTeamToolChoice, AgentTeamToolSelectionVersion } from '../src/types.ts'
+import type { AgentTeamPresetBaselineFacts } from '../src/preset-baseline-facts.ts'
+import type { AgentTeamMemberId, AgentTeamToolChoice, AgentTeamToolGrantRef, AgentTeamToolSelectionVersion } from '../src/types.ts'
 
 const harnesses: MemberBootResult[] = []
 afterEach(async () => { for (const harness of harnesses.splice(0)) await harness.dispose() })
@@ -285,7 +286,7 @@ describe('Member optional global tools', () => {
     rowState.held = { started: null, release: null }
   })
 
-  it('rebuilds wrappers for a resumed Agent but requires explicit confirmation after Host restart', async () => {
+  it('re-installs a saved selection after Host restart without asking for confirmation', async () => {
     const { harness, memberId, agent, team } = await boot()
     await team.submitMemberToolSelection({ requestId: requestId('lifecycle-save'), memberId,
       expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
@@ -301,14 +302,102 @@ describe('Member optional global tools', () => {
     await harness.ctx.plugin(AgentTeam)
     const restart = owner(harness.ctx)
     const restartedAgent = harness.ctx.agents.get(agent.session.id)!
-    const pending = await restart.memberToolOptions({ memberId })
-    expect(pending.saved.grants).toHaveLength(1)
-    expect(pending.application.kind).toBe('confirmation-required')
-    expect(harness.ctx.tools.schemas(restartedAgent).some(tool => tool.name === 'optional_probe')).toBe(false)
-    await restart.submitMemberToolSelection({ requestId: requestId('lifecycle-confirm'), memberId,
-      expectedSelectionVersion: selectionVersion(2), intent: { kind: 'replace', selected: await choose(restart, memberId) } })
-    await vi.waitFor(async () => { expect((await restart.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    // The restart re-proves the saved grant from its live source before the
+    // Member activates: the same selection installs again, so a cold start
+    // asks for nothing and never presents an empty surface.
+    await vi.waitFor(async () => {
+      const after = await restart.memberToolOptions({ memberId })
+      expect(after.saved.grants).toHaveLength(1)
+      expect(after.application.kind).toBe('applied')
+    })
     expect(harness.ctx.tools.schemas(restartedAgent).some(tool => tool.name === 'optional_probe')).toBe(true)
+  })
+
+  it('keeps a baseline grant unproved when its preset declaration changed', async () => {
+    const { harness, agent, memberId } = await boot()
+    await agent.whenIdle()
+    const member = harness.ctx.agentTeam.members().find(status => status.member.memberId === memberId)!.member
+    const definition = harness.ctx.tools.get('optional_probe')!
+    const identity = { kind: 'baseline' as const, presetId: 'team-member', pluginEntryId: 'extra-tool' }
+    const fact = { grantRef: 'tool-grant:baseline-optional_probe' as AgentTeamToolGrantRef, name: 'optional_probe',
+      declarationDigest: digestOf(definition), sourceIdentity: identity, definition }
+    // The same baseline row arriving with a different declaration: name and
+    // source identity still match, so only the digest separates it.
+    const changed = { ...fact, declarationDigest: digestOf({ name: 'optional_probe', description: 'A changed fixture',
+      parameters: definition.parameters, output: { schema: definition.output.schema } }) }
+    // No scope: this construction drives the baseline producer path itself.
+    const baseline = { outcome: 'complete', scope: undefined,
+      definitions: new Map([['optional_probe', definition]]), facts: [changed] } as unknown as AgentTeamPresetBaselineFacts
+    const saved = { authority: 'unified' as const, version: selectionVersion(2), legacyGrants: [],
+      grants: [{ grantRef: fact.grantRef, name: 'optional_probe', declarationDigest: fact.declarationDigest,
+        sourceIdentity: identity }] }
+    const owner = { key: { memberId, workspaceId: harness.workspaceId }, agent, current: () => true }
+    const tools = new MemberOptionalTools({ ctx: harness.ctx, member: () => ({ ...member, toolSelection: saved }),
+      agent: () => agent, executionOwner: () => owner, accepting: () => true, forbidden: () => new Set(),
+      changed: () => {}, baseline: () => [fact] })
+    try {
+      tools.adoptSavedGrants({ ...member, toolSelection: saved }, baseline)
+      tools.schedule(owner)
+      await vi.waitFor(() => { expect(tools.failureOf(memberId)).toContain('optional_probe') })
+      expect(harness.ctx.tools.schemas(agent).some(tool => tool.name === 'optional_probe')).toBe(false)
+    } finally { await tools.dispose() }
+    // The control: the same row with the digest it was saved with installs.
+    const exact = new MemberOptionalTools({ ctx: harness.ctx, member: () => ({ ...member, toolSelection: {
+      ...saved, version: selectionVersion(3) } }), agent: () => agent, executionOwner: () => owner,
+      accepting: () => true, forbidden: () => new Set(), changed: () => {}, baseline: () => [fact] })
+    try {
+      exact.adoptSavedGrants({ ...member, toolSelection: { ...saved, version: selectionVersion(3) } },
+        { ...baseline, facts: [fact] } as unknown as AgentTeamPresetBaselineFacts)
+      exact.schedule(owner)
+      await vi.waitFor(() => {
+        expect(harness.ctx.tools.schemas(agent).some(tool => tool.name === 'optional_probe')).toBe(true)
+      })
+      expect(exact.failureOf(memberId)).toBeUndefined()
+    } finally { await exact.dispose() }
+  })
+
+  it('refuses to re-prove a grant whose declaration changed under the same source', async () => {
+    const { harness, memberId, agent, off, team } = await boot()
+    await team.submitMemberToolSelection({ requestId: requestId('decl-changed-save'), memberId,
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    off()
+    await harness.ctx.loader.await()
+    // The same Loader row id comes back with a different declaration: the grant's
+    // source identity still matches, so only the digest separates the two.
+    await harness.ctx.loader.create({ id: 'optional-row', name: pathToFileURL(
+      new URL('./helpers/optional-row-changed.mjs', import.meta.url).pathname).href } as never)
+    await harness.ctx.loader.await()
+    await harness.teamFiber.dispose()
+    await harness.ctx.plugin(AgentTeam)
+    const restart = owner(harness.ctx)
+    const restartedAgent = harness.ctx.agents.get(agent.session.id)!
+    await vi.waitFor(async () => {
+      expect((await restart.memberToolOptions({ memberId })).application)
+        .toMatchObject({ kind: 'failed', detail: expect.stringContaining('optional_probe') })
+    })
+    expect(harness.ctx.tools.schemas(restartedAgent).some(tool => tool.name === 'optional_probe')).toBe(false)
+  })
+
+  it('reports a saved grant whose source no longer resolves instead of installing nothing', async () => {
+    const { harness, memberId, agent, off, team } = await boot()
+    await team.submitMemberToolSelection({ requestId: requestId('source-gone-save'), memberId,
+      expectedSelectionVersion: selectionVersion(1), intent: { kind: 'replace', selected: await choose(team, memberId) } })
+    await vi.waitFor(async () => { expect((await team.memberToolOptions({ memberId })).application.kind).toBe('applied') })
+    off()
+    await harness.ctx.loader.await()
+    await harness.teamFiber.dispose()
+    await harness.ctx.plugin(AgentTeam)
+    const restart = owner(harness.ctx)
+    const restartedAgent = harness.ctx.agents.get(agent.session.id)!
+    // A grant this process can no longer prove is a failure of the install
+    // chain: the row carries the detail, and the surface never claims it.
+    await vi.waitFor(async () => {
+      const after = await restart.memberToolOptions({ memberId })
+      expect(after.saved.grants).toHaveLength(1)
+      expect(after.application).toMatchObject({ kind: 'failed', detail: expect.stringContaining('optional_probe') })
+    })
+    expect(harness.ctx.tools.schemas(restartedAgent).some(tool => tool.name === 'optional_probe')).toBe(false)
   })
 
   it('projects the optional schema into a real request while ordinary Sessions retain the original global tool', async () => {
