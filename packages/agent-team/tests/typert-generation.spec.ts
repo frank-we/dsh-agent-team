@@ -39,6 +39,7 @@ const EXPECTED_REMOTE_METHODS = [
   'leaveWorkspace',
   'mainStreamHistory',
   'managementGrants',
+  'memberAdoptedPersona',
   'memberDesiredProfile',
   'memberMemory',
   'memberModelTarget',

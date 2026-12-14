@@ -324,111 +324,25 @@ const personalAreaOf = (view: ReturnType<typeof mount146>) => {
 const openPersonalEditor = async (view: ReturnType<typeof mount146>) => {
   const area = personalAreaOf(view)
   await waitFor(() => { expect(area.getByText(zh.profileDesiredLegacySource, { exact: true })).toBeTruthy() })
-  fireEvent.click(area.getByRole('button', { name: '编辑个人人设' }))
+  // #422 removed the persona editor from this surface: the right column is read-only, and that zero is the contract
+  // this file now holds. The write path it used to exercise lives on the Profile settings page.
+  expect(area.queryByRole('button', { name: zh.profilePersonalEdit })).toBeNull()
   return area
 }
 
 const actualRecordTextOf = (view: ReturnType<typeof mount146>) =>
   view.container.querySelector('[data-profile-application]')?.textContent ?? ''
 
-describe('146 固定红例：原Member区个人persona编辑/保存/来源（实现前必须红）', () => {
-  it('主例：保存走submitMemberProfile带captured个人headVersion与来源；未接受不动Desired/actual，接受后同处见新revision与来源/差异', async () => {
-    const calls: RecordedCall[] = []
-    const held = Promise.withResolvers<RemoteResult<AgentTeamSubmitMemberProfileWireResult>>()
-    let desiredNow: AgentTeamMemberDesiredProfileResult = desired146
-    const service = new ProfileAuthoringService(remote146(calls, {
-      memberDesiredProfile: async () => ok(desiredNow),
-      submitMemberProfile: async () => held.promise,
-    }), () => 'req-146' as AgentTeamRequestId)
-    const view = mount146(service)
-    const area = await openPersonalEditor(view)
-    fireEvent.change(area.getByLabelText('个人人设', { exact: true }), { target: { value: 'PERSONAL_NEW' } })
-    fireEvent.click(area.getByRole('button', { name: '保存个人配置' }))
-    await waitFor(() => { expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(1) })
-    expect(calls.find(call => call.name === 'submitMemberProfile')!.request).toMatchObject({
-      memberId: 'm-a',
-      expectedVersion: 7,
-      sourceRevisionId: 'rev-shared-1',
-      name: '审阅者·个人',
-      persona: 'PERSONAL_NEW',
-    })
-    expect(calls.filter(call => call.name === 'submitAgentProfile')).toHaveLength(0)
-    expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-1')
-    const heldMember = service.getSnapshot().member
-    expect(heldMember.kind).toBe('ready')
-    if (heldMember.kind !== 'ready') throw new Error('held save lost the original Member read')
-    expect(heldMember.actual).toEqual(oldActual146)
-    desiredNow = { source: 'durable', revisionId: newOwnRevision146.revisionId, version: 4 }
-    held.resolve(ok({ kind: 'accepted', profile: newOwnHead146, revision: newOwnRevision146, receipt: realReceipt146 }))
-    await waitFor(() => { expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-2') })
-    expect(area.getByText(zh.profileDesiredLegacySource, { exact: true })).toBeTruthy()
-    expect(area.getByText('PERSONAL_NEW', { exact: true })).toBeTruthy()
-    expect(area.getByText('人设', { exact: true })).toBeTruthy()
-    expect(actualRecordTextOf(view)).toBe('本工作区实际在用')
-    expect(view.container.querySelector('[data-member-personal-profile]')?.textContent ?? '')
-      .not.toContain('profile-revision:')
-    const profilesRead = service.getSnapshot().profiles
-    const sharedRow = profilesRead.kind === 'ready'
-      ? profilesRead.profiles.find(profile => profile.profileId === sharedProfileId)
-      : undefined
-    expect(sharedRow).toStrictEqual(sharedProfile)
-  })
-
-  it('拒绝保存保持草稿、原Desired/actual与来源', async () => {
+describe('146 原Member区个人profile：右栏只读（#422 收走编辑入口）', () => {
+  it('shows the recorded persona and the read-only note, and reaches no persona writer', async () => {
     const calls: RecordedCall[] = []
     const service = new ProfileAuthoringService(remote146(calls), () => 'req-146' as AgentTeamRequestId)
     const view = mount146(service)
     const area = await openPersonalEditor(view)
-    fireEvent.change(area.getByLabelText('个人人设', { exact: true }), { target: { value: 'PERSONAL_NEW' } })
-    fireEvent.click(area.getByRole('button', { name: '保存个人配置' }))
-    await waitFor(() => { expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(1) })
-    expect(area.getByLabelText('个人人设', { exact: true })).toBeTruthy()
-    expect((area.getByLabelText('个人人设', { exact: true }) as HTMLTextAreaElement).value).toBe('PERSONAL_NEW')
-    expect(area.getByText(zh.profileDesiredLegacySource, { exact: true })).toBeTruthy()
+    expect(area.getByText(zh.memberPersonaReadOnly, { exact: true })).toBeTruthy()
     expect(area.getByText('PERSONAL_OLD', { exact: true })).toBeTruthy()
-    expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-1')
-  })
-
-  it('传输失败保持草稿与原事实', async () => {
-    const calls: RecordedCall[] = []
-    const service = new ProfileAuthoringService(remote146(calls, {
-      submitMemberProfile: async () => ({ ok: false, error: { message: 'carrier down' } } as never),
-    }), () => 'req-146' as AgentTeamRequestId)
-    const view = mount146(service)
-    const area = await openPersonalEditor(view)
-    fireEvent.change(area.getByLabelText('个人人设', { exact: true }), { target: { value: 'PERSONAL_NEW' } })
-    fireEvent.click(area.getByRole('button', { name: '保存个人配置' }))
-    await waitFor(() => { expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(1) })
-    expect((area.getByLabelText('个人人设', { exact: true }) as HTMLTextAreaElement).value).toBe('PERSONAL_NEW')
-    expect(view.container.querySelector('[data-desired-revision]')?.getAttribute('data-desired-revision')).toBe('rev-personal-1')
-  })
-
-  it('冲突保留草稿并显示Host报的个人headVersion', async () => {
-    const calls: RecordedCall[] = []
-    const service = new ProfileAuthoringService(remote146(calls, {
-      submitMemberProfile: async () => ok({ kind: 'conflict', profile: ownHead146, headVersion: 8 }),
-    }), () => 'req-146' as AgentTeamRequestId)
-    const view = mount146(service)
-    const area = await openPersonalEditor(view)
-    fireEvent.change(area.getByLabelText('个人人设', { exact: true }), { target: { value: 'PERSONAL_NEW' } })
-    fireEvent.click(area.getByRole('button', { name: '保存个人配置' }))
-    await waitFor(() => { expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(1) })
-    expect((area.getByLabelText('个人人设', { exact: true }) as HTMLTextAreaElement).value).toBe('PERSONAL_NEW')
-    // The Host's reported head is the number the personal-version line prints, and the attribute keeps the read point.
-    expect(area.getByText(/个人版本[:：]\s*v8/)).toBeTruthy()
-    expect(view.container.querySelector('[data-personal-head-version]')?.getAttribute('data-personal-head-version')).toBe('8')
-  })
-
-  it('取消编辑零写且回到原persona显示', async () => {
-    const calls: RecordedCall[] = []
-    const service = new ProfileAuthoringService(remote146(calls), () => 'req-146' as AgentTeamRequestId)
-    const view = mount146(service)
-    const area = await openPersonalEditor(view)
-    fireEvent.change(area.getByLabelText('个人人设', { exact: true }), { target: { value: 'PERSONAL_NEW' } })
-    fireEvent.click(area.getByRole('button', { name: '取消编辑' }))
     expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(0)
-    expect(calls.filter(call => call.name === 'submitAgentProfile')).toHaveLength(0)
-    expect((area.getByLabelText('个人人设', { exact: true }) as HTMLTextAreaElement).value).toBe('PERSONAL_OLD')
+    await view.unmount()
   })
 
   it('个人head答复晚于切Member不写新址', async () => {
@@ -488,21 +402,6 @@ describe('146 固定红例：原Member区个人persona编辑/保存/来源（实
     const areaB = personalAreaOf(view)
     expect(areaB.queryByText('PERSONAL_OLD', { exact: true })).toBeNull()
     expect(areaB.queryByText('PERSONAL_NEW_B', { exact: true })).toBeTruthy()
-  })
-
-  it('草稿打开时共享历史变化不改captured source与fence', async () => {
-    const calls: RecordedCall[] = []
-    const service = new ProfileAuthoringService(remote146(calls), () => 'req-146' as AgentTeamRequestId)
-    const view = mount146(service)
-    const area = await openPersonalEditor(view)
-    fireEvent.click(view.getByText('审阅者', { exact: true }).closest('li')!.querySelector('button')!)
-    await waitFor(() => { expect(calls.filter(call => call.name === 'agentProfileRevisions' && (call.request as { profileId: string }).profileId === 'profile-shared')).toHaveLength(1) })
-    fireEvent.click(area.getByRole('button', { name: '保存个人配置' }))
-    await waitFor(() => { expect(calls.filter(call => call.name === 'submitMemberProfile')).toHaveLength(1) })
-    expect(calls.find(call => call.name === 'submitMemberProfile')!.request).toMatchObject({
-      expectedVersion: 7,
-      sourceRevisionId: 'rev-shared-1',
-    })
   })
 
   it('真实diff含非persona字段时禁止保存且零writer', async () => {
