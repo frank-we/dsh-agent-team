@@ -1,6 +1,8 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { TeamNavigationSource } from './slots.ts'
 import type { SessionEventLike } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type { TeamKey } from './locales.ts'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {
   ChatNode, ChatNodeDataMap, ChatNodeViewProps, UserContentData, UserContentInput,
@@ -14,6 +16,7 @@ const INBOX_FOLD_KIND = 'team-member-inbox-fold'
 const FAILED_INPUT_KIND = 'team-member-failed-input'
 
 const TEAM_TOOL_GUARD_PREFIX = 'Team Member tool replaced:'
+const ROUTE_STOP_KIND = 'team-member-route-stop'
 type InboxTarget = 'next-step' | 'next-turn'
 
 type InboxQueues = Readonly<Record<InboxTarget, readonly UserMessage[]>>
@@ -152,7 +155,7 @@ const FailedInputView = memo(function FailedInputView({ node, renderFactorySlot,
   </>
 })
 
-/** Register the Session-log fold and the Team-only renderer for guard-rejected user input. */
+/** Register the Session-log fold and the Team-only renderer for guard-rejected input. */
 export function registerFailedMemberInput(ctx: ClientContext, navigation: TeamNavigationSource): void {
   ctx.effect(() => ctx.uiConversation.events.register(inboxFoldDefinition), 'agent-team: failed input inbox fold')
   ctx.effect(() => ctx.uiConversation.events.register(failedInputDefinition), 'agent-team: failed input Chat node')
@@ -164,4 +167,96 @@ export function registerFailedMemberInput(ctx: ClientContext, navigation: TeamNa
       isTeamMemberSession: navigation.getSnapshot().memberSessionId === sessionId,
     }),
   } as never, FailedInputView as never))
+}
+
+
+/** The tokens our own route admission stop reports. */
+const ROUTE_STOP_TOKENS = new Set([
+  'CAPACITY_UNKNOWN', 'NORMAL_CAPACITY', 'SUMMARY_FAILED', 'COMMIT_UNKNOWN', 'ROUTE_ADMISSION_PAUSED', 'MIGRATION_UNSAFE',
+])
+
+/** What a stopped turn says; only a stage we can explain offers a next step. */
+export const ROUTE_STOP_COPY: Readonly<Record<string, { readonly sentence: TeamKey; readonly next?: TeamKey }>> = Object.freeze({
+  CAPACITY_UNKNOWN: { sentence: 'routeFailureRouteAdmission', next: 'routeFailureRouteAdmissionNext' },
+  // These stop at a step we cannot yet name, so they say only that the turn did not finish.
+  NORMAL_CAPACITY: { sentence: 'routeFailureUnknown' },
+  SUMMARY_FAILED: { sentence: 'routeFailureUnknown' },
+  COMMIT_UNKNOWN: { sentence: 'routeFailureUnknown' },
+  ROUTE_ADMISSION_PAUSED: { sentence: 'routeFailureUnknown' },
+  MIGRATION_UNSAFE: { sentence: 'routeFailureUnknown' },
+})
+
+export interface RouteStopData {
+  readonly turn: number
+  readonly token: string
+}
+
+declare module '@deepseek-ai/dsh-client-ui-chat/client' {
+  interface ChatNodeDataMap {
+    'team-member-route-stop': RouteStopData
+  }
+}
+
+/** The token a turn ended on, when our admission stopped it. */
+export function routeStopToken(event: SessionEventLike): string | undefined {
+  if (event.type !== 'turn/end' || event.data.reason.kind !== 'error') return undefined
+  const message = event.data.reason.error.message.trim()
+  return ROUTE_STOP_TOKENS.has(message) ? message : undefined
+}
+
+/** Keyed by the failed turn, so a replayed event never stacks a second node. */
+export const routeStopDefinition: ConversationNodeDefinition<RouteStopData> = {
+  kind: ROUTE_STOP_KIND,
+  target: 'chat',
+  match: event => {
+    const token = routeStopToken(event)
+    return token === undefined || event.type !== 'turn/end' ? null : { id: `route-stop-${event.data.turn}`, role: 'start' }
+  },
+  start: (_context, match) => ({
+    turn: match.event.type === 'turn/end' ? match.event.data.turn : 0,
+    token: routeStopToken(match.event) ?? '',
+  }),
+  update: context => context.state,
+  buildViewNode: context => {
+    const failed = context.start?.event
+    if (context.state === undefined || failed === undefined || routeStopToken(failed) === undefined) return null
+    return {
+      key: context.key,
+      kind: ROUTE_STOP_KIND,
+      id: context.id,
+      target: 'chat',
+      anchorSeq: failed.seq - 0.1,
+      location: context.start?.location ?? { kind: 'unresolved' },
+      visibility: 'visible',
+      groupTree: 'turn',
+      data: context.state,
+    } satisfies ChatNode<'team-member-route-stop'>
+  },
+}
+
+interface RouteStopViewProps extends ChatNodeViewProps<'team-member-route-stop'> {
+  readonly isTeamMemberSession: boolean
+}
+
+/** The sentence from the `team` dictionary; the token stays on the Host's own line. */
+const RouteStopView = memo(function RouteStopView({ node, isTeamMemberSession, t }: RouteStopViewProps & {
+  readonly t: TranslateNS<'team'>
+}) {
+  if (!isTeamMemberSession) return null
+  const copy = ROUTE_STOP_COPY[node.data.token] ?? { sentence: 'routeFailureUnknown' as const }
+  return <div className={css.routeStop} data-team-route-stop="">
+    <div>{t(copy.sentence)}</div>
+    {copy.next === undefined ? null : <div className={css.routeStopNext}>{t(copy.next)}</div>}
+  </div>
+})
+
+/** Register the node for a stopped turn; it reads the `team` dictionary, not the chat one. */
+export function registerRouteStopNode(ctx: ClientContext, navigation: TeamNavigationSource, locale: string): void {
+  ctx.effect(() => ctx.uiConversation.events.register(routeStopDefinition), 'agent-team: route stop Chat node')
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+    name: 'conversation.chat.node',
+    key: ROUTE_STOP_KIND,
+    locale,
+    inject: (sessionId: SessionId) => ({ isTeamMemberSession: navigation.getSnapshot().memberSessionId === sessionId }),
+  } as never, RouteStopView as never))
 }

@@ -800,3 +800,18 @@
   line-height: 17px;
   white-space: nowrap;
 }
+
+.routeStop {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--danger, #d33);
+  border-radius: 6px;
+  background: var(--surface-2, rgba(0, 0, 0, 0.03));
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.routeStopNext {
+  margin-top: 4px;
+  color: var(--ink-2, #555);
+}
