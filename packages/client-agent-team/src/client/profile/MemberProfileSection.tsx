@@ -117,8 +117,6 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
         </>
         : null}
       {member.desired.version === undefined && <p className={css.notice}>{t('profileAuthoringNoVersion')}</p>}
-      {member.actual.application.kind === 'applied' && member.actual.application.revisionId !== member.desired.revisionId && member.desired.version !== undefined
-        && <p className={css.notice}>{t('profileTargetAhead', { version: member.desired.version })}</p>}
       <ProfileSurfacePanel
         workspaceId={String(member.address.workspaceId)}
         desired={member.desired}
