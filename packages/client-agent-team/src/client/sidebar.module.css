@@ -918,6 +918,15 @@
   background: var(--dsw-alias-interactive-bg-hover);
   border-radius: 4px;
 }
+.memoryBody {
+  margin: 4px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .memoryMeta {
   display: grid;
   gap: 2px 8px;

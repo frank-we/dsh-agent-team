@@ -55,6 +55,7 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
   readonly memberMemory: TeamSidebarProps['memberMemory']
   readonly memberAdoptedPersona: TeamSidebarProps['memberAdoptedPersona']
+  readonly memberMemoryFile: TeamSidebarProps['memberMemoryFile']
   readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
   readonly managementGrants: TeamSidebarProps['managementGrants']
   readonly grantMemberManagement: TeamSidebarProps['grantMemberManagement']
@@ -165,7 +166,7 @@ function useMemberSessionFollow(
   }, [])
 }
 
-export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, subscribeChanges, addMember, addMemberFromProfile, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, discardExecution, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
+export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, subscribeChanges, addMember, addMemberFromProfile, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberMemoryFile, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, recoverMember, discardExecution, archiveMember, joinWorkspace, leaveWorkspace, loadModels, checkModelRoute, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
@@ -587,7 +588,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         <div className={css.agentList} data-agent-list="">
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberProfiles={memberProfiles} memberToolOptions={memberToolOptions} memberMemory={memberMemory} memberAdoptedPersona={memberAdoptedPersona} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} discardExecution={discardExecution} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} refreshedRoster={() => installedRoster.current} t={t} />
+              <AgentRow workspaceId={workspaceId} {...(workspaceNameOf === undefined ? {} : { workspaceNameOf })} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: sessionFor(status, workspaceId)?.sessionId === memberSessionId })} updateMember={updateMember} memberModelTarget={memberModelTarget} submitMemberModelTarget={submitMemberModelTarget} memberProfiles={memberProfiles} memberToolOptions={memberToolOptions} memberMemory={memberMemory} memberMemoryFile={memberMemoryFile} memberAdoptedPersona={memberAdoptedPersona} submitMemberToolSelection={submitMemberToolSelection} managementGrants={managementGrants} grantMemberManagement={grantMemberManagement} revokeMemberManagement={revokeMemberManagement} memberStatuses={members} subscribeChanges={subscribeChanges} recoverMember={recoverMember} discardExecution={discardExecution} archiveMember={archiveMember} loadModels={loadModels} openMemberSession={openMemberSession} onUpdated={refresh} refreshedRoster={() => installedRoster.current} t={t} />
             </SortableRow>
           ))}
         </div>
@@ -603,7 +604,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
   )
 }
 
-function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoster, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, discardExecution, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
+function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoster, workspaceNameOf, updateMember, memberModelTarget, submitMemberModelTarget, memberProfiles, memberToolOptions, memberMemory, memberMemoryFile, memberAdoptedPersona, submitMemberToolSelection, managementGrants, grantMemberManagement, revokeMemberManagement, memberStatuses, subscribeChanges, recoverMember, discardExecution, archiveMember, loadModels, openMemberSession, onUpdated, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly status: AgentTeamClientMemberStatus
@@ -617,6 +618,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
   readonly memberToolOptions: TeamSidebarProps['memberToolOptions']
   readonly memberMemory: TeamSidebarProps['memberMemory']
   readonly memberAdoptedPersona: TeamSidebarProps['memberAdoptedPersona']
+  readonly memberMemoryFile: TeamSidebarProps['memberMemoryFile']
   readonly submitMemberToolSelection: TeamSidebarProps['submitMemberToolSelection']
   readonly managementGrants: TeamSidebarProps['managementGrants']
   readonly grantMemberManagement: TeamSidebarProps['grantMemberManagement']
@@ -918,6 +920,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
           memberId={status.member.memberId}
           handle={status.member.handle}
           memberMemory={memberMemory}
+          memberMemoryFile={memberMemoryFile}
           onClose={() => {
             focusMenu()
             setDialog(undefined)

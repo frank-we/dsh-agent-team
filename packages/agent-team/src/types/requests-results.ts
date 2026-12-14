@@ -1632,6 +1632,25 @@ export type AgentTeamMemberAdoptedPersonaResult =
   }
   | { readonly kind: 'unavailable' }
 
+export interface AgentTeamMemberMemoryFileRequest {
+  readonly workspaceId: WorkspaceId
+  readonly memberId: AgentTeamMemberId
+  readonly path: string
+}
+
+export type AgentTeamMemberMemoryFileRejection =
+  | 'path'
+  | 'directory'
+  | 'symlink'
+  | 'credential'
+  | 'encoding'
+  | 'missing'
+  | 'unreadable'
+
+export type AgentTeamMemberMemoryFileResult =
+  | { readonly kind: 'found'; readonly text: string; readonly truncated: boolean; readonly byteSize: number }
+  | { readonly kind: 'rejected'; readonly reason: AgentTeamMemberMemoryFileRejection }
+
 export type AgentTeamSubmitMemberProfileWireResult =
   | { readonly kind: 'accepted'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision; readonly receipt: AgentTeamOperationReceipt }
   | { readonly kind: 'unchanged'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }

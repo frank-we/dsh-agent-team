@@ -5,10 +5,16 @@ import { Button, FileTypeIcon, IconChevronDownOutlineRegular, IconFolderCloseReg
 import type { TeamSidebarProps } from './slots.ts'
 import css from './sidebar.module.css'
 
-export function MemberMemoryTree({ workspaceId, memberId, memberMemory, t }: {
+type MemoryBody =
+  | { readonly kind: 'loading'; readonly path: string }
+  | { readonly kind: 'found'; readonly path: string; readonly text: string; readonly truncated: boolean; readonly byteSize: number }
+  | { readonly kind: 'refused'; readonly path: string; readonly message: string }
+
+export function MemberMemoryTree({ workspaceId, memberId, memberMemory, memberMemoryFile, t }: {
   readonly workspaceId: WorkspaceId
   readonly memberId: AgentTeamMemberId
   readonly memberMemory: TeamSidebarProps['memberMemory']
+  readonly memberMemoryFile: TeamSidebarProps['memberMemoryFile']
   readonly t: TeamSidebarProps['t']
 }) {
   const [open, setOpen] = useState(false)
@@ -16,6 +22,7 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, t }: {
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState<AgentTeamMemberMemoryNode>()
+  const [body, setBody] = useState<MemoryBody>()
 
   const load = () => {
     setLoading(true)
@@ -36,6 +43,36 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, t }: {
     if (next && tree === undefined && !loading) load()
   }
 
+  const refusalOf = (reason: string): string => reason === 'path'
+    ? t('memberMemoryRefusedOutside')
+    : reason === 'symlink'
+      ? t('memberMemoryRefusedSymlink')
+      : reason === 'credential'
+        ? t('memberMemoryRefusedCredential')
+        : reason === 'encoding'
+          ? t('memberMemoryRefusedEncoding')
+          : t('memberMemoryRefusedOther', {
+            reason: t(reason === 'directory' ? 'memberMemoryRefusedDirectory' : reason === 'missing' ? 'memberMemoryRefusedMissing' : 'memberMemoryRefusedUnreadable'),
+          })
+  const select = (node: AgentTeamMemberMemoryNode): void => {
+    setSelected(node)
+    if (node.kind !== 'file') {
+      setBody(undefined)
+      return
+    }
+    setBody({ kind: 'loading', path: node.path })
+    void memberMemoryFile({ workspaceId, memberId, path: node.path }).then(result => {
+      if (!result.ok) {
+        setBody({ kind: 'refused', path: node.path, message: refusalOf('unreadable') })
+        return
+      }
+      setBody(result.value.kind === 'found'
+        ? { kind: 'found', path: node.path, text: result.value.text, truncated: result.value.truncated, byteSize: result.value.byteSize }
+        : { kind: 'refused', path: node.path, message: refusalOf(result.value.reason) })
+    }, () => {
+      setBody({ kind: 'refused', path: node.path, message: refusalOf('unreadable') })
+    })
+  }
   const count = tree === undefined ? undefined : tree.entries.length
   const label = count === undefined ? t('memberMemorySection') : t('memberMemoryCount', { count })
   return (
@@ -52,7 +89,7 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, t }: {
             : tree === undefined || tree.entries.length === 0
               ? <p className={css.memoryNote}>{t('memberMemoryEmpty')}</p>
               : <ul className={css.memoryTree}>
-                {tree.entries.map(node => <MemoryNode key={node.path} node={node} selected={selected} onSelect={setSelected} t={t} />)}
+                {tree.entries.map(node => <MemoryNode key={node.path} node={node} selected={selected} onSelect={select} t={t} />)}
               </ul>
       )}
       {open && tree !== undefined && tree.truncated && <p className={css.memoryNote}>{t('memberMemoryTruncated')}</p>}
@@ -63,6 +100,15 @@ export function MemberMemoryTree({ workspaceId, memberId, memberMemory, t }: {
         <dt>{t('memberMemoryMetaModified')}</dt><dd data-member-memory-meta-mtime="">{selected.mtime}</dd>
         {selected.kind === 'symlink' && <><dt>{t('memberMemoryMetaTarget')}</dt><dd data-member-memory-meta-target="">{selected.target}</dd></>}
       </dl>}
+      {body !== undefined && body.path === selected?.path && <>
+        <p className={css.memoryNote}>{t('memberMemoryBody')}</p>
+        {body.kind === 'loading' && <p className={css.memoryNote} role="status">{t('memberMemoryBodyLoading')}</p>}
+        {body.kind === 'refused' && <p className={css.memoryNote} role="status" data-member-memory-body-refused="">{body.message}</p>}
+        {body.kind === 'found' && <>
+          <pre className={css.memoryBody} data-member-memory-body="">{body.text}</pre>
+          {body.truncated && <p className={css.memoryNote}>{t('memberMemoryBodyTruncated', { size: String(body.byteSize) })}</p>}
+        </>}
+      </>}
     </div>
   )
 }

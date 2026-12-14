@@ -42,6 +42,7 @@ const EXPECTED_REMOTE_METHODS = [
   'memberAdoptedPersona',
   'memberDesiredProfile',
   'memberMemory',
+  'memberMemoryFile',
   'memberModelTarget',
   'memberProfileActual',
   'memberToolOptions',

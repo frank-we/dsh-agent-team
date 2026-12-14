@@ -100,6 +100,32 @@ describe('the private memory face', () => {
     expect(dialog.textContent).toContain(zh.memberMemoryReadOnlyNote)
   })
 
+  it('shows the body of a selected file, with a truncation note and a typed refusal', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const dialog = await openMenuEntry(b, zh.memberMemorySection)
+    const memory = dialog.querySelector('[data-member-memory]') as HTMLElement
+    fireEvent.click(within(memory).getByRole('button', { name: /私有记忆/ }))
+    fireEvent.click(await within(memory).findByRole('button', { name: /memory\.md/ }))
+    const body = await waitFor(() => {
+      const element = memory.querySelector('[data-member-memory-body]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    expect(body.textContent).toContain('# Member memory')
+
+    b.seedMemoryFile({ kind: 'found', text: 'half', truncated: true, byteSize: 300000 })
+    const notesDir = Array.from(memory.querySelectorAll('details')).find(node => node.textContent?.includes('notes')) as HTMLDetailsElement
+    fireEvent.click(notesDir.querySelector('summary') as HTMLElement)
+    const entry = await within(memory).findByRole('button', { name: /entry\.md/ })
+    fireEvent.click(entry)
+    await waitFor(() => { expect(memory.textContent).toContain(zh.memberMemoryBodyTruncated.replace('{size}', '300000')) })
+
+    b.seedMemoryFile({ kind: 'rejected', reason: 'credential' })
+    fireEvent.click(await within(memory).findByRole('button', { name: /memory\.md/ }))
+    await waitFor(() => { expect(memory.querySelector('[data-member-memory-body-refused]')?.textContent).toBe(zh.memberMemoryRefusedCredential) })
+    expect(memory.querySelector('[data-member-memory-body]')).toBeNull()
+  })
+
   it('shows name, path, kind, size and mtime on selection, and never file contents', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const dialog = await openMenuEntry(b, zh.memberMemorySection)

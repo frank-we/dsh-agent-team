@@ -40,7 +40,8 @@ function ok<T>(value: T): RemoteResult<T> { return { ok: true, value } }
 afterEach(cleanup)
 
 function bench(remote = vi.fn(async () => ok(tree))) {
-  const view = render(<MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemory={remote as never} t={t} />)
+  const view = render(<MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemoryFile={vi.fn(async () => ({ ok: true as const, value: { kind: 'found' as const, text: 'body', truncated: false, byteSize: 4 } }))}
+      memberMemory={remote as never} t={t} />)
   return { view, remote }
 }
 
