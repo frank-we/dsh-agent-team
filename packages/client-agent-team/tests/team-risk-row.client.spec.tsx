@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 30_000 })
 import { cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { runtimeWithTeam } from './harness.tsx'
+import { zh } from '../src/client/locales.ts'
 
 afterEach(cleanup)
 // The same language pin the shared test runtime applies, written out here so
@@ -49,18 +50,17 @@ describe('Team Thread risk row', () => {
       expect(element).toBeTruthy()
       return element as HTMLElement
     })
-    // The class word and the sentence are the localized halves of the state, not
-    // the Host's English detail — which rides the row's title instead.
-    expect(row.textContent).toContain('模型迁移暂停')
+    // The class word and the sentence are the localized halves of the state.
+    expect(row.textContent).toContain(zh.riskClassRouteAdmissionPaused)
     expect(row.textContent).toContain('builder 的模型迁移已暂停，输入已保留')
-    // The Host's English diagnostic rides the row's title, first sentence beside
-    // the class and the full text out of the line.
-    const titled = row.querySelector('span[title]')!
-    expect(titled.getAttribute('title')).toContain("attempt:agent-team-1:1:mock/pinned:52")
-    expect(titled.getAttribute('title')).toContain('gateway answered 401')
-    // The first sentence of the Host reason stands beside the class, and the
-    // full text stays in the title rather than flooding the row.
-    expect(row.textContent).toContain('agent-team:')
+    // The line states the reason's short phrase; the recovery sentence rides the row's title.
+    // The Host's detail reaches neither, and neither does the internal attempt id it names.
+    expect(row.textContent).toContain(zh.blockerPaused)
+    expect(row.textContent).not.toContain('agent-team:')
+    expect(row.textContent).not.toContain("attempt:agent-team-1:1:mock/pinned:52")
+    const titles = [...row.querySelectorAll('[title]')].map(node => node.getAttribute('title') ?? '')
+    expect(titles).toContain(zh.routeFailureUnknown)
+    expect(titles.join(' ')).not.toContain('gateway answered 401')
     await b.runtime.dispose()
   })
 })

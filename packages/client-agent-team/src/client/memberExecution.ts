@@ -1,4 +1,4 @@
-import type { AgentTeamClientExecutionStatus, AgentTeamClientMemberStatus, AgentTeamMemberDiagnostic } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamClientExecutionStatus, AgentTeamClientMemberStatus, AgentTeamMemberBlocker, AgentTeamMemberDiagnostic } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 
 /**
@@ -12,8 +12,9 @@ export interface MemberExecutionView {
   /** What this Workspace may say about execution; `unavailable` when no projection arrived for it. */
   readonly availability: AgentTeamClientExecutionStatus['availability']
   readonly presence: AgentTeamClientExecutionStatus['presence']
-  /** This address's failure only; another Workspace's diagnostic is never borrowed to explain this row. */
+  /** This address's own failures, first one first; another Workspace's diagnostic is never borrowed to explain this row. */
   readonly diagnostic?: AgentTeamMemberDiagnostic
+  readonly diagnostics?: readonly AgentTeamMemberBlocker[]
   /** The Session this Workspace holds, absent when it holds none. */
   readonly sessionId?: AgentTeamClientMemberStatus['sessions'][number]['sessionId']
   /** Whether the row may open that Session: a live address with a Session, never an optimistic guess. */
@@ -30,8 +31,7 @@ export interface MemberExecutionView {
  * aggregate: that aggregate folds one address's runtime into a Member-wide word, which is why a Member that is down in A
  * must not read as unavailable in B. A projection that arrived for another Workspace is ignored rather than trusted —
  * the field names its address, so a mismatched read is a missing read, and the row says it does not know this address
- * instead of falling back to the origin aggregate. Only a roster read that never named a Workspace (no projection at
- * all) keeps the aggregate it was loaded with.
+ * instead of falling back to the origin aggregate.
  */
 export function memberExecutionView(status: AgentTeamClientMemberStatus, workspaceId: WorkspaceId): MemberExecutionView {
   const sessionId = status.sessions.find(session => session.workspaceId === workspaceId)?.sessionId
@@ -45,12 +45,15 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
     // answer, never a licence to speak in the origin aggregate's words.
     return { globalAvailability: status.member.state, availability: 'unavailable', presence: 'unavailable', openable: false }
   }
-  const diagnostic = scoped.diagnostic
+  // A Member's blocker list spans its addresses, so this row keeps only the reasons that name this one.
+  const mine = status.diagnostics?.filter(blocker => blocker.workspaceId === workspaceId) ?? []
+  const diagnostic = mine[0] ?? scoped.diagnostic
   return {
     globalAvailability: status.member.state,
     availability: scoped.availability,
     presence: scoped.presence,
     ...(diagnostic === undefined ? {} : { diagnostic }),
+    ...(mine.length > 1 ? { diagnostics: mine } : {}),
     ...(sessionId === undefined ? {} : { sessionId }),
     openable: scoped.availability === 'active' && sessionId !== undefined,
     capabilityState: status.capabilityState,
@@ -65,8 +68,8 @@ function globalAvailabilityOf(state: AgentTeamClientMemberStatus['member']['stat
 }
 
 /**
- * The same composition for a read that never named a Workspace (the global catalog): there is no address to speak from,
- * so the aggregate's own words stand and nothing here may be opened as a Session in a Workspace.
+ * The same composition for a read that never named a Workspace (the global catalog): the aggregate's own words stand,
+ * and nothing here may be opened as a Session in a Workspace.
  */
 export function memberCatalogView(status: AgentTeamClientMemberStatus): MemberExecutionView {
   const lifecycle = status.member.state !== 'enabled' ? globalAvailabilityOf(status.member.state) : 'active'
@@ -75,6 +78,7 @@ export function memberCatalogView(status: AgentTeamClientMemberStatus): MemberEx
     availability: status.member.state !== 'enabled' ? lifecycle : status.availability === 'active' ? 'active' : 'unavailable',
     presence: status.member.state !== 'enabled' ? 'unavailable' : status.presence,
     ...(status.diagnostic === undefined ? {} : { diagnostic: status.diagnostic }),
+    ...(status.diagnostics === undefined ? {} : { diagnostics: status.diagnostics }),
     openable: false,
   }
 }

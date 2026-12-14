@@ -1,0 +1,99 @@
+// @vitest-environment jsdom
+/**
+ * Two blocking reasons on one Member's row.
+ *
+ * A Member can hold more than one reason at once, and the three places its row speaks must each state
+ * every one of them, in the order the projection listed them: the dot's label names the first, the
+ * recovery panel draws one line per reason, and the Thread's risk section draws one row per reason.
+ * A second reason that is swallowed, merged into the first, or moves into the other's place is red —
+ * the phrases are distinct per class, so a swap cannot pass as two lines.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+vi.setConfig({ testTimeout: 30_000 })
+import { cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { runtimeWithTeam } from './harness.tsx'
+import { zh } from '../src/client/locales.ts'
+
+afterEach(cleanup)
+beforeEach(() => {
+  localStorage.clear()
+  Object.defineProperty(navigator, 'languages', { value: ['zh-CN'], configurable: true })
+  Object.defineProperty(navigator, 'language', { value: 'zh-CN', configurable: true })
+})
+
+const PRESET_DETAIL = 'agent-team: the preset team-member could not be composed for this address'
+const PAUSED_DETAIL = "agent-team: the route admission 'attempt:agent-team-1:1:mock/pinned:52' was prepared and never closed"
+
+/** One Member holding a lost runtime and a paused route at the same address, in that order, plus one reason in another. */
+const twoBlockers = (b: Awaited<ReturnType<typeof runtimeWithTeam>>) => ({
+  ...b.status('member:paused', 'w1', 'paused', 'error', { class: 'preset-composition', detail: PRESET_DETAIL }),
+  diagnostics: [
+    { memberId: 'member:paused', workspaceId: 'w1', slot: 'orphaned-preset', origin: 'projection', class: 'preset-composition', detail: PRESET_DETAIL },
+    { memberId: 'member:paused', workspaceId: 'w1', slot: 'routePause', origin: 'slot', class: 'route-admission-paused', detail: PAUSED_DETAIL },
+    // A reason that names another address belongs to that address's row, never to this one.
+    { memberId: 'member:paused', workspaceId: 'w2', slot: 'runtime', origin: 'slot', class: 'runtime', detail: 'model failed' },
+  ],
+})
+
+describe('a Member row with two blocking reasons', () => {
+  it('draws one line per reason in the recovery panel and names only the first on the dot', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    b.members.mockImplementation(async () => ({ ok: true, value: [twoBlockers(b)] }))
+    b.publishProjectUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('paused')
+
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    expect(block).toBeTruthy()
+    const lines = [...block.querySelectorAll('[data-recovery-progress] p')].map(line => line.textContent ?? '')
+    expect(lines).toHaveLength(2)
+    // Each reason keeps its own phrase, in the projection's order: the first reason's phrase never stands in for
+    // the second's, and neither line carries the Host's mechanism text.
+    expect(lines[0]).toContain(zh.blockerPreset)
+    expect(lines[1]).toContain(zh.blockerPaused)
+    expect(lines[0]).not.toContain(zh.blockerPaused)
+    const panel = block.textContent ?? ''
+    expect(panel).not.toContain('agent-team:')
+    expect(panel).not.toContain('attempt:agent-team-1:1:mock/pinned:52')
+    // The dot is one label, so it names the first reason only — a second phrase there would be a row that speaks twice.
+    const labels = b.view.getAllByRole('img')
+      .map(node => node.getAttribute('aria-label') ?? '')
+      .filter(label => label.startsWith(zh.statusError))
+    expect(labels.length).toBeGreaterThan(0)
+    for (const label of labels) expect(label).toContain(zh.blockerPresetTitle)
+    for (const label of labels) expect(label).not.toContain(zh.blockerPausedTitle)
+    await b.runtime.dispose()
+  })
+
+  it('draws one risk row per reason in the Thread, in the projection order', async () => {
+    const b = await runtimeWithTeam({
+      mode: 'team', workspaceId: 'w1', initialProjects: true,
+      seedTaskStatus: 'in_progress',
+      seededMessages: [{ body: '开工任务', occurredAt: '2026-08-21T09:00:00.000Z' }],
+    })
+    await b.view.findByRole('button', { name: '# engineering' }).then(button => fireEvent.click(button))
+    b.publishAgentReply()
+    const claimEntry = await b.view.findByRole('button', { name: /^打开 Task #1：/ })
+    fireEvent.click(claimEntry)
+    expect(await b.view.findByRole('heading', { name: 'Task #1' })).toBeTruthy()
+    b.failMember('member:builder', { class: 'preset-composition', detail: PRESET_DETAIL })
+    // The second reason arrives with the roster read the row's own refresh installs.
+    b.members.mockImplementation(async () => ({
+      ok: true,
+      value: [{ ...twoBlockers(b), member: { ...twoBlockers(b).member, memberId: 'member:builder', handle: 'builder' } }],
+    }))
+    b.publishProjectUpdate()
+
+    const rows = await waitFor(() => {
+      const section = b.view.container.querySelector('section[aria-label="当前运行风险"]')
+      const found = [...(section?.querySelectorAll('p') ?? [])].filter(row => row.textContent?.includes('builder'))
+      expect(found).toHaveLength(2)
+      return found.map(row => row.textContent ?? '')
+    })
+    expect(rows[0]).toContain(zh.blockerPreset)
+    expect(rows[1]).toContain(zh.blockerPaused)
+    const section = b.view.container.querySelector('section[aria-label="当前运行风险"]')!.textContent ?? ''
+    expect(section).not.toContain('agent-team:')
+    await b.runtime.dispose()
+  })
+})

@@ -159,7 +159,8 @@ describe('Team agent surfaces', () => {
     expect(b.view.getByRole('img', { name: '可用' })).toBeTruthy()
     expect(b.view.getByRole('img', { name: '工作中' })).toBeTruthy()
     expect(b.view.getByRole('img', { name: '错误: model failed' })).toBeTruthy()
-    expect(b.view.getByRole('img', { name: '不可用: preset missing' })).toBeTruthy()
+    // The row's phrase is the class's own words, never the Host's mechanism detail.
+    expect(b.view.getByRole('img', { name: `不可用: ${zh.blockerPresetTitle}` })).toBeTruthy()
     expect(b.members).toHaveBeenCalledWith({ workspaceId: 'w1' })
 
     const addAgentTrigger = b.view.getByRole('button', { name: '添加 Agent' })
@@ -478,7 +479,7 @@ describe('Team agent surfaces', () => {
     })
     fireEvent.click(b.view.getByRole('button', { name: 'fresh 的操作' }))
     fireEvent.click(await within(document.body).findByRole('menuitem', { name: '在此 Workspace 启动' }))
-    await waitFor(() => { expect(b.view.getByText('启动已执行，该址仍不可用：preset missing')).toBeTruthy() })
+    await waitFor(() => { expect(b.view.getByText(zh.startAgentStillUnavailable.replace('{diagnostic}', zh.blockerPresetTitle))).toBeTruthy() })
     // 6d: a transport rejection under the start word reports the start failure line, not the operator's. The row is
     // put back to its unstarted shape first — the entry only exists there — and the panel re-reads it. That re-read
     // does not clear 6c's notice (a row's alert is replaced by its next attempt, not by a fresh view), so the check
@@ -492,7 +493,7 @@ describe('Team agent surfaces', () => {
     const retryEntry = await within(document.body).findByRole('menuitem', { name: '在此 Workspace 启动' })
     fireEvent.click(retryEntry)
     await waitFor(() => { expect(b.view.getByText('启动执行失败：connection lost')).toBeTruthy() })
-    expect(b.view.queryByText('启动已执行，该址仍不可用：preset missing')).toBeNull()
+    expect(b.view.queryByText(zh.startAgentStillUnavailable.replace('{diagnostic}', zh.blockerPresetTitle))).toBeNull()
     await b.runtime.dispose()
   })
 
@@ -1121,9 +1122,10 @@ describe('Team create dialog route pre-check', () => {
     const [addressMember, addressWorkspace] = address.split(' · ')
     expect(addressMember).toContain('paused')
     expect(addressWorkspace?.length ?? 0).toBeGreaterThan(0)
-    // The read-only half quotes the Host: class label, its own words, and when it saw them.
+    // The read-only half states the reason in the interface's words: class label, its short phrase, and when it saw them.
     const progress = block.querySelector('[data-recovery-progress]')!.textContent ?? ''
-    expect(progress).toContain(detail)
+    expect(progress).toContain(zh.blockerPaused)
+    expect(progress).not.toContain(detail)
     expect(progress).toContain('2026-12-11T07:30:00.000Z')
     expect(progress).toContain(zh.riskClassRouteAdmissionPaused)
     // Two named actions and no third; both are real now that 208 built the discard operation, so neither hides

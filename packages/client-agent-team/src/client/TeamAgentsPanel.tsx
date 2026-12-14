@@ -20,6 +20,7 @@ import { moveSidebarItem, useSidebarOrder } from './sidebar-order.ts'
 import { useSidebarSectionOpen, setSidebarSectionOpen } from './sidebar-sections.ts'
 import { mintRequestId } from './requests.ts'
 import { diagnosticText, restartOffered } from './TeamPresenceDot.tsx'
+import { memberBlockerCopy, memberBlockers } from './member-blocker-text.ts'
 import { formatRiskClass } from './team-formatters.ts'
 import { TeamRowMenu } from './TeamRowMenu.tsx'
 import { TeamSidebarSection } from './TeamSidebarSection.tsx'
@@ -330,7 +331,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
         setFormOpen(false)
         await readBackCreated(result.value.status.member.memberId)
         if (result.value.status.presence === 'unavailable') {
-          setError(diagnosticText(result.value.status) || t('statusUnavailable'))
+          setError(diagnosticText(result.value.status, t) || t('statusUnavailable'))
         } else {
           setRetryRequest(undefined)
         }
@@ -380,7 +381,7 @@ export function TeamAgentsPanel({ workspaceId, workspaceNameOf, loadMembers, sub
       setFormOpen(false)
       const status = await readBackCreated(result.value.value.status.member.memberId)
       if (status?.presence === 'unavailable') {
-        setError(diagnosticText(status) || t('statusUnavailable'))
+        setError(diagnosticText(status, t) || t('statusUnavailable'))
         return
       }
       setRetryProfileRequest(undefined)
@@ -723,7 +724,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
         ? afterView === undefined || afterView.availability === 'unavailable' || afterView.availability === 'not-started'
         : afterView !== undefined && afterView.availability === 'unavailable'
       if (refused) {
-        setRowAlert(t(wording.still, { diagnostic: afterView === undefined ? t('statusUnavailable') : diagnosticText(afterView) || t('statusUnavailable') }))
+        setRowAlert(t(wording.still, { diagnostic: afterView === undefined ? t('statusUnavailable') : diagnosticText(afterView, t) || t('statusUnavailable') }))
         return
       }
       setRowAlert(undefined)
@@ -814,9 +815,13 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     || view.diagnostic?.class === 'notification-stopped'
     || (view.availability === 'unavailable' && restartOffered(view))
   const recoveryWorkspace = workspaceNameOf?.(String(workspaceId)) ?? t('profileWorkspaceNameUnknown')
-  const stoppedAt = view.diagnostic === undefined
-    ? t('executionProgressUnavailable')
-    : `${formatRiskClass({ diagnostic: view.diagnostic }, t).label} · ${view.diagnostic.detail}${view.diagnostic.occurredAt === undefined ? '' : ` · ${view.diagnostic.occurredAt}`}`
+  // One line per blocking reason, in the projection's order: never merged, never dropped.
+  const stoppedAt = memberBlockers(view).map(blocker => {
+    const copy = memberBlockerCopy(blocker)
+    const phrase = copy === undefined ? blocker.detail : t(copy.panel)
+    return `${formatRiskClass({ diagnostic: blocker }, t).label} · ${phrase}${blocker.occurredAt === undefined ? '' : ` · ${blocker.occurredAt}`}`
+  })
+  if (stoppedAt.length === 0) stoppedAt.push(t('executionProgressUnavailable'))
   return (
     <>
       <div className={css.agentRow} data-agent-row data-menu-open={menuOpen || dialog !== undefined || undefined} {...(sessionId === undefined ? { 'data-not-started': '' } : {})}>
@@ -867,7 +872,9 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
       >
         <p className={css.executionRecoveryHeading}>{t('executionRecoveryTitle')}</p>
         <p className={css.executionRecoveryAddress} data-recovery-address>{t('executionAddress', { member: status.member.handle, workspace: recoveryWorkspace })}</p>
-        <p className={css.executionRecoveryProgress} data-recovery-progress>{`${t('executionProgress')}：${stoppedAt}`}</p>
+        <div className={css.executionRecoveryProgress} data-recovery-progress>
+          {stoppedAt.map((line, index) => <p key={index} data-recovery-blocker={index}>{`${index === 0 ? `${t('executionProgress')}：` : ''}${line}`}</p>)}
+        </div>
         <div className={css.executionRecoveryActions}>
           <Button variant="outline" size="sm" onClick={() => { void recover('restart') }}>{t('executionRetry')}</Button>
           <Button variant="outline" size="sm" onClick={() => { void discard() }}>{t('executionDiscard')}</Button>
