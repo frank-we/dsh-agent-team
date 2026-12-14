@@ -384,6 +384,26 @@ export interface AgentTeamRouteAdmissionPausedOperation extends AgentTeamOperati
   }
 }
 
+/** A user cancelled this prepared attempt: a normal end, never an unknown failure. */
+export interface AgentTeamRouteAdmissionCancelledOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/route-admission-cancelled'
+  readonly data: {
+    readonly attempt: AgentTeamRouteAttempt
+    readonly detail: string
+  }
+}
+
+/** Explicit recovery closed this paused attempt; the pause record itself stays untouched. */
+export interface AgentTeamRouteAdmissionRecoveredOperation extends AgentTeamOperationBase {
+  readonly kind: 'team/route-admission-recovered'
+  readonly data: {
+    readonly attempt: AgentTeamRouteAttempt
+    /** The pause record this recovery closes, so a later pause is never closed by a stale retry. */
+    readonly pausedSequence: number
+    readonly detail: string
+  }
+}
+
 /** Host-authority write of one prepared route admission attempt. Not a Remote surface: the admission gate calls the ledger directly. */
 export interface AgentTeamHostRouteAttemptRequest {
   readonly actor: AgentTeamHostActor
@@ -431,6 +451,19 @@ export interface AgentTeamHostRouteAssociationRequest {
 }
 
 /** Host-authority write of one admission failure as a durable pause. */
+export interface AgentTeamHostRouteCancelRequest {
+  readonly actor: AgentTeamHostActor
+  readonly attemptId: string
+  readonly detail: string
+}
+
+export interface AgentTeamHostRouteRecoveryRequest {
+  readonly actor: AgentTeamHostActor
+  readonly attemptId: string
+  readonly pausedSequence: number
+  readonly detail: string
+}
+
 export interface AgentTeamHostRoutePauseRequest {
   readonly actor: AgentTeamHostActor
   readonly attemptId: string
@@ -917,6 +950,8 @@ export type AgentTeamOperation =
   | AgentTeamRouteMigrationCommittedOperation
   | AgentTeamRouteRequestAssociatedOperation
   | AgentTeamRouteAdmissionPausedOperation
+  | AgentTeamRouteAdmissionCancelledOperation
+  | AgentTeamRouteAdmissionRecoveredOperation
   | AgentTeamProjectMemberAddedOperation
   | AgentTeamProjectMemberRemovedOperation
   | AgentTeamMemberWorkspaceJoinedOperation

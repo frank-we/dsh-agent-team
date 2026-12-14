@@ -127,11 +127,15 @@ import type {
   AgentTeamRouteMigrationCommittedOperation,
   AgentTeamRouteRequestAssociatedOperation,
   AgentTeamRouteAdmissionPausedOperation,
+  AgentTeamRouteAdmissionCancelledOperation,
+  AgentTeamRouteAdmissionRecoveredOperation,
   AgentTeamHostRouteAttemptRequest,
   AgentTeamHostRouteStopRequest,
   AgentTeamHostRouteCommitRequest,
   AgentTeamHostRouteAssociationRequest,
   AgentTeamHostRoutePauseRequest,
+  AgentTeamHostRouteCancelRequest,
+  AgentTeamHostRouteRecoveryRequest,
   AgentTeamResolvedMessageRef,
   AgentTeamReadMessageRequest,
   AgentTeamReadMessageResult,
@@ -718,7 +722,7 @@ interface RouteAttemptFoldState {
   readonly range?: { readonly startSeq: number; readonly endSeq: number }
   readonly pendingMessageIds: readonly string[]
   /** How far the attempt has durably progressed; terminal states stop further progress. */
-  readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused'
+  readonly status: 'prepared' | 'stopped' | 'committed' | 'associated' | 'paused' | 'cancelled' | 'recovered'
   readonly compactionId?: string
   readonly startSeq?: number
   readonly endSeq?: number
@@ -2537,6 +2541,61 @@ export class AgentTeamLedger {
           attempt, stage: request.stage, detail: request.detail,
           ...(request.dispatched === undefined ? {} : { dispatched: request.dispatched }),
         }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
+    })
+  }
+
+  /** Record one user cancellation as the normal end of a prepared attempt. */
+  recordRouteAdmissionCancelled(request: AgentTeamHostRouteCancelRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:route-cancelled:${request.attemptId}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/route-admission-cancelled' || existing.data.detail !== request.detail) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      if (request.detail.trim() === '') throw new Error('a cancelled route attempt needs its diagnostic detail')
+      const attempt = this.routeAttemptForWrite(request.attemptId, 'prepared')
+      const operation: AgentTeamRouteAdmissionCancelledOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
+        kind: 'team/route-admission-cancelled',
+        data: Object.freeze({ attempt, detail: request.detail }),
+      })
+      await this.table.put(operation.operationId, operation)
+      this.applyAndAdvanceProjectionVersion(operation)
+      return this.committed(this.receipt(operation))
+    })
+  }
+
+  /** Close one still-paused attempt by explicit recovery; the pause row stays in the ledger. */
+  recordRouteAdmissionRecovered(request: AgentTeamHostRouteRecoveryRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    return this.enqueue(async () => {
+      const requestId = `agent-team:route-recovered:${request.pausedSequence}` as AgentTeamRequestId
+      const existing = this.state.byRequest.get(requestId)
+      if (existing !== undefined) {
+        if (existing.kind !== 'team/route-admission-recovered' || existing.data.attempt.attemptId !== request.attemptId
+          || existing.data.detail !== request.detail) {
+          this.throwRequestCollision(requestId)
+        }
+        return this.resolved(this.receipt(existing))
+      }
+      this.requireHostActor(request.actor)
+      if (request.detail.trim() === '') throw new Error('a recovered route attempt needs its diagnostic detail')
+      if (!Number.isSafeInteger(request.pausedSequence) || request.pausedSequence < 1) throw new Error('invalid recovery pause sequence')
+      const live = this.state.routeAttempts.get(request.attemptId)
+      if (live === undefined || live.status !== 'paused' || live.pausedSequence !== request.pausedSequence) {
+        throw new Error('the named route attempt has no current pause to recover')
+      }
+      const operation: AgentTeamRouteAdmissionRecoveredOperation = Object.freeze({
+        ...this.operationBase({ requestId, actor: HOST_ACTOR }, this.nextSequence()),
+        kind: 'team/route-admission-recovered',
+        data: Object.freeze({ attempt: live.attempt, pausedSequence: request.pausedSequence, detail: request.detail }),
       })
       await this.table.put(operation.operationId, operation)
       this.applyAndAdvanceProjectionVersion(operation)
@@ -5323,6 +5382,8 @@ export class AgentTeamLedger {
       case 'team/route-migration-committed':
       case 'team/route-request-associated':
       case 'team/route-admission-paused':
+      case 'team/route-admission-cancelled':
+      case 'team/route-admission-recovered':
         // A route fact moves one Member's admission projection and nothing
         // shared: no Message, Activity, Inbox marker or Attention is produced,
         // so the narrow scope is exactly that Member's workspace participation.
@@ -5451,6 +5512,8 @@ export class AgentTeamLedger {
       case 'team/route-migration-committed':
       case 'team/route-request-associated':
       case 'team/route-admission-paused':
+      case 'team/route-admission-cancelled':
+      case 'team/route-admission-recovered':
       case 'team/project-owner-added':
       case 'team/project-owner-removed':
       case 'team/member-binding-created':
@@ -6452,6 +6515,25 @@ export class AgentTeamLedger {
       }
       return
     }
+    if (operation.kind === 'team/route-admission-cancelled') {
+      // A user cancellation closes one still-prepared attempt and no other: a
+      // cancelled attempt is a normal end, so it never pauses or re-closes.
+      const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined || prior.status !== 'prepared' || operation.data.detail.trim() === '') {
+        throw new Error('invalid route admission cancelled operation')
+      }
+      return
+    }
+    if (operation.kind === 'team/route-admission-recovered') {
+      // Only the exact pause this recovery names can be closed, and each pause
+      // closes once: a retry against an already recovered attempt writes nothing.
+      const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined || prior.status !== 'paused' || prior.pausedSequence !== operation.data.pausedSequence
+        || operation.data.detail.trim() === '') {
+        throw new Error('invalid route admission recovered operation')
+      }
+      return
+    }
     if (operation.kind === 'team/member-binding-created') {
       const { binding } = operation.data
       if (operation.actor.kind !== 'host' || operation.actor.handle !== 'agent-team') throw new Error('invalid Member Binding creation authority')
@@ -7098,6 +7180,16 @@ export class AgentTeamLedger {
         settlementSeq: operation.data.settlementSeq,
         headerSeq: operation.data.headerSeq,
       })
+      return
+    }
+    if (operation.kind === 'team/route-admission-cancelled') {
+      const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'prepare')
+      target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'cancelled', detail: operation.data.detail })
+      return
+    }
+    if (operation.kind === 'team/route-admission-recovered') {
+      const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'prepare')
+      target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'recovered', detail: operation.data.detail })
       return
     }
     if (operation.kind === 'team/route-admission-paused') {

@@ -5797,6 +5797,9 @@ export default class AgentTeam extends TypertRemoteService {
           ...(dispatched === undefined ? {} : { dispatched }),
         })
       },
+      cancelled: async (attempt, detail) => {
+        await this.requireLedger().recordRouteAdmissionCancelled({ actor, attemptId: attempt.attemptId, detail })
+      },
     }
   }
 
