@@ -4,12 +4,12 @@
   gap: 6px;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--dsh-text-secondary, #6b7280);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .submission {
   margin: 0;
-  color: var(--dsh-text-primary, #111827);
+  color: var(--dsw-alias-label-primary);
 }
 
 .address {
@@ -19,12 +19,12 @@
 
 .applied {
   margin: 0;
-  color: var(--dsh-text-success, #047857);
+  color: var(--dsw-alias-state-success-primary);
 }
 
 .incomplete {
   margin: 0;
-  color: var(--dsh-text-warning, #b45309);
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 .application {
@@ -34,7 +34,7 @@
 }
 
 .applicationLabel {
-  color: var(--dsh-text-primary, #111827);
+  color: var(--dsw-alias-label-primary);
 }
 
 .axes {
@@ -44,7 +44,7 @@
 
 .axisName {
   margin-right: 6px;
-  color: var(--dsh-text-primary, #111827);
+  color: var(--dsw-alias-label-primary);
 }
 
 .foreign {
