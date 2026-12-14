@@ -5,7 +5,6 @@ import { MemberMemoryTree } from './MemberMemoryTree.tsx'
 import type { TeamSidebarProps } from './slots.ts'
 import css from './sidebar.module.css'
 
-/** One Member's private memory, opened on its own: the editor no longer carries this tree beside its fields. */
 export function MemberMemoryDialog({ workspaceId, memberId, handle, memberMemory, memberMemoryFile, onClose, t }: {
   readonly workspaceId: WorkspaceId
   readonly memberId: AgentTeamMemberId
@@ -15,7 +14,7 @@ export function MemberMemoryDialog({ workspaceId, memberId, handle, memberMemory
   readonly onClose: () => void
   readonly t: TeamSidebarProps['t']
 }) {
-  return <Modal open onClose={onClose} title={t('memberMemorySection')} description={`@${handle}`} closeLabel={t('close')}>
+  return <Modal open onClose={onClose} title={t('memberMemorySection')} description={`@${handle}`} closeLabel={t('close')} className={css.memoryDialog!}>
     <MemberMemoryTree workspaceId={workspaceId} memberId={memberId} memberMemory={memberMemory} memberMemoryFile={memberMemoryFile} t={t} />
     <p className={css.editHint}>{t('memberMemoryReadOnlyNote')}</p>
   </Modal>
