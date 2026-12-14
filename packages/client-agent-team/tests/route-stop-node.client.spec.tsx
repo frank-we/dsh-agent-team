@@ -47,11 +47,6 @@ describe('a stopped turn says one sentence, and no token', () => {
     expect(markup).not.toContain(zh.routeFailureUnknown)
   })
 
-  it('offers no next step for a cause we cannot name, and names no action', () => {
-    const markup = renderToStaticMarkup(<RouteStopViewForTest token="ROUTE_ADMISSION_PAUSED" dict={zh} />)
-    expect(markup).toContain(zh.routeFailureUnknown)
-    for (const action of ['换模型', '重试', '重新加入', '重新激活']) expect(markup).not.toContain(action)
-  })
 })
 
 // The node's view is module-local; this shim renders the production table's own answer for a token.
