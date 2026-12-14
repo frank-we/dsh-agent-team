@@ -7182,7 +7182,8 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/route-admission-recovered') {
-      const prior = this.routeAttemptAt(target, operation.data.attempt.attemptId, 'prepare')
+      const prior = target.routeAttempts.get(operation.data.attempt.attemptId)
+      if (prior === undefined || prior.status !== 'paused') throw new Error(`the route record for attempt '${operation.data.attempt.attemptId}' names no current pause`)
       target.routeAttempts.set(prior.attempt.attemptId, { ...prior, status: 'recovered', detail: operation.data.detail })
       return
     }

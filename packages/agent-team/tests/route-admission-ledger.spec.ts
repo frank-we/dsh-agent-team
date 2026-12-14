@@ -346,3 +346,60 @@ function storedRecordsOf(ledger: AgentTeamLedger): readonly AgentTeamOperation[]
   const internals = ledger as unknown as { readonly state: { readonly ordered: readonly AgentTeamOperation[] } }
   return internals.state.ordered
 }
+
+describe('route admission cancellation and recovery', () => {
+  it('closes one prepared attempt as cancelled, and a cold reader keeps it closed', async () => {
+    const { table, ledger } = await openLedger()
+    const attempt = attemptOf('attempt:cancelled', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({ actor: host, attempt, workspaceId: alpha, phase: 'first',
+      sessionCutoffSeq: 3, turn: 1, step: 1, pendingMessageIds: [] })
+    const cancelled = await ledger.recordRouteAdmissionCancelled({ actor: host, attemptId: 'attempt:cancelled',
+      detail: 'the user cancelled this turn before its outcome was proven' })
+    expect(cancelled.value).toBeDefined()
+    expect(ledger.routeAttemptStates().get('attempt:cancelled')).toMatchObject({ status: 'cancelled' })
+    // A cancelled attempt is a normal end: nothing is paused, so nothing blocks
+    // the next normal, and a cold reader derives the same terminal.
+    expect([...ledger.routeAttemptStates().values()].some(state => state.status === 'paused')).toBe(false)
+    const cold = new AgentTeamLedger(table)
+    expect(cold.routeAttemptStates().get('attempt:cancelled')).toMatchObject({ status: 'cancelled' })
+  })
+
+  it('recovers exactly the pause it names, once, and the cold reader never re-pauses', async () => {
+    const { table, ledger } = await openLedger()
+    const attempt = attemptOf('attempt:pause', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({ actor: host, attempt, workspaceId: alpha, phase: 'first',
+      sessionCutoffSeq: 3, turn: 1, step: 1, pendingMessageIds: [] })
+    await ledger.recordRouteAdmissionPaused({ actor: host, attemptId: 'attempt:pause', stage: 'commit-unknown',
+      detail: 'the request reached the adapter and its outcome cannot be proven' })
+    const paused = ledger.routeAttemptStates().get('attempt:pause')
+    expect(paused).toMatchObject({ status: 'paused' })
+    const pausedSequence = paused!.pausedSequence!
+    await ledger.recordRouteAdmissionRecovered({ actor: host, attemptId: 'attempt:pause',
+      pausedSequence, detail: 'operator recovery closed the paused attempt' })
+    expect(ledger.routeAttemptStates().get('attempt:pause')).toMatchObject({ status: 'recovered' })
+    // The pause row itself stays in the ledger: recovery is an added terminal,
+    // not a rewrite of the history behind it.
+    expect([...table.entries()].map(([, operation]) => operation.kind)).toContain('team/route-admission-paused')
+    const cold = new AgentTeamLedger(table)
+    expect(cold.routeAttemptStates().get('attempt:pause')).toMatchObject({ status: 'recovered' })
+    // A second retry appends nothing: the same pause is already recovered, so
+    // the stored receipt answers instead of a second terminal.
+    const sequence = ledger.status().sequence
+    const again = await ledger.recordRouteAdmissionRecovered({ actor: host, attemptId: 'attempt:pause',
+      pausedSequence, detail: 'operator recovery closed the paused attempt' })
+    expect(again.value).toBeDefined()
+    expect(ledger.status().sequence).toBe(sequence)
+  })
+
+  it('refuses a recovery that names another pause or an unpaused attempt', async () => {
+    const { ledger } = await openLedger()
+    const attempt = attemptOf('attempt:unpaused', 'receipt:route-target' as AgentTeamReceiptRef)
+    await ledger.recordRouteAdmissionPrepared({ actor: host, attempt, workspaceId: alpha, phase: 'first',
+      sessionCutoffSeq: 3, turn: 1, step: 1, pendingMessageIds: [] })
+    const sequence = ledger.status().sequence
+    await expect(ledger.recordRouteAdmissionRecovered({ actor: host, attemptId: 'attempt:unpaused',
+      pausedSequence: 7, detail: 'nothing to recover' })).rejects.toThrow(/no current pause to recover/)
+    expect(ledger.status().sequence).toBe(sequence)
+    expect(ledger.routeAttemptStates().get('attempt:unpaused')).toMatchObject({ status: 'prepared' })
+  })
+})
