@@ -176,8 +176,11 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
                   <span>{`v${revision.version}`}</span>
                   <span className={css.rowMeta}>{revision.name}</span>
                   <Button
-                    disabled={member.kind !== 'ready' || submission.kind === 'submitting'}
-                    onClick={() => { void service.selectDesired(address, revision.revisionId as AgentTeamProfileRevisionId, revision.config.persona) }}
+                    disabled={member.kind !== 'ready' || member.desired.version === undefined || submission.kind === 'submitting'}
+                    onClick={() => {
+                      if (member.kind !== 'ready' || member.desired.version === undefined) return
+                      void service.selectDesired(address, revision.revisionId as AgentTeamProfileRevisionId, revision.config.persona)
+                    }}
                   >{t('profileAuthoringSelect')}</Button>
                 </li>)}
               </ul>

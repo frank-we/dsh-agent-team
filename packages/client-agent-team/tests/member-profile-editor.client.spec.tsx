@@ -413,3 +413,34 @@ describe('a record names its revision by version when the revision list maps it'
     mapped.unmount()
   })
 })
+
+describe('a legacy target with no version offers no fence to submit on', () => {
+  const expandAndFindSelect = async (view: ReturnType<typeof mount>) => {
+    fireEvent.click(view.getByText(zh.profileAuthoringEdit))
+    return await view.findByRole('button', { name: zh.profileAuthoringSelect })
+  }
+
+  it('keeps the select button disabled and sends no request, instead of failing silently', async () => {
+    const calls: RecordedCall[] = []
+    const service = new ProfileAuthoringService(
+      remote({ desired: async () => ok({ source: 'legacy-synthesis', revisionId: 'rev-x' as never } as never) }, calls),
+      () => 'req-1' as AgentTeamRequestId,
+    )
+    const view = mount(service)
+    await waitFor(() => { expect(view.getByText(zh.profileAuthoringNoVersion)).toBeTruthy() })
+    const select = await expandAndFindSelect(view) as HTMLButtonElement
+    expect(select.disabled).toBe(true)
+    fireEvent.click(select)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls.some(call => call.name === 'setMemberDesiredProfile')).toBe(false)
+    // Positive control: the same button on a durable target with a version is enabled, so the cell is not green
+    // because the button is always disabled.
+    cleanup()
+    const durableCalls: RecordedCall[] = []
+    const durable = new ProfileAuthoringService(remote({}, durableCalls), () => 'req-1' as AgentTeamRequestId)
+    const durableView = mount(durable)
+    await waitFor(() => { expect(durableView.getByText(zh.profileAuthoringDesired)).toBeTruthy() })
+    const enabled = await expandAndFindSelect(durableView) as HTMLButtonElement
+    expect(enabled.disabled).toBe(false)
+  })
+})

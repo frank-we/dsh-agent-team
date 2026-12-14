@@ -154,6 +154,9 @@ export function targetCompareKey(
   actualVersion: number | undefined,
 ): ProfileSurfaceKey | undefined {
   if (application.kind === 'applied' && application.revisionId === target.revisionId) return undefined
+  // A pending record may already name the target revision: that is not the target in effect, and two equal numbers
+  // would read as a comparison that changed nothing.
+  if (application.revisionId === target.revisionId) return undefined
   return targetVersion === undefined || actualVersion === undefined ? undefined : 'profileTargetCompare'
 }
 

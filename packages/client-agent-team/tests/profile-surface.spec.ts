@@ -124,6 +124,8 @@ describe('the two-version line, the no-record note and the persona note', () => 
     expect(targetCompareKey(durable, { kind: 'applied', revisionId: 'rev-4' }, 4, 3)).toBeUndefined()
     expect(targetCompareKey(durable, { kind: 'applied', revisionId: 'rev-old' }, 4, 2)).toBe('profileTargetCompare')
     expect(targetCompareKey(durable, { kind: 'pending', revisionId: 'rev-old' }, 4, 2)).toBe('profileTargetCompare')
+    // A pending record that already names the target still has not applied it; equal numbers are not a comparison.
+    expect(targetCompareKey(durable, { kind: 'pending', revisionId: 'rev-4' }, 4, 4)).toBeUndefined()
     // A number nobody reported is not filled in: the line needs both sides or it says nothing.
     expect(targetCompareKey(durable, { kind: 'applied', revisionId: 'rev-old' }, undefined, 2)).toBeUndefined()
     expect(targetCompareKey(durable, { kind: 'applied', revisionId: 'rev-old' }, 4, undefined)).toBeUndefined()
