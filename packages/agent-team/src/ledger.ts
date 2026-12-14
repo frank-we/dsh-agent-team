@@ -2548,8 +2548,7 @@ export class AgentTeamLedger {
     })
   }
 
-  /** Record one user cancellation as the normal end of a prepared attempt. */
-  recordRouteAdmissionCancelled(request: AgentTeamHostRouteCancelRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    recordRouteAdmissionCancelled(request: AgentTeamHostRouteCancelRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
     return this.enqueue(async () => {
       const requestId = `agent-team:route-cancelled:${request.attemptId}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
@@ -2573,8 +2572,7 @@ export class AgentTeamLedger {
     })
   }
 
-  /** Close one still-paused attempt by explicit recovery; the pause row stays in the ledger. */
-  recordRouteAdmissionRecovered(request: AgentTeamHostRouteRecoveryRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
+    recordRouteAdmissionRecovered(request: AgentTeamHostRouteRecoveryRequest): Promise<AgentTeamLedgerResult<AgentTeamOperationReceipt>> {
     return this.enqueue(async () => {
       const requestId = `agent-team:route-recovered:${request.pausedSequence}` as AgentTeamRequestId
       const existing = this.state.byRequest.get(requestId)
@@ -6516,8 +6514,6 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/route-admission-cancelled') {
-      // A user cancellation closes one still-prepared attempt and no other: a
-      // cancelled attempt is a normal end, so it never pauses or re-closes.
       const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
       if (prior === undefined || prior.status !== 'prepared' || operation.data.detail.trim() === '') {
         throw new Error('invalid route admission cancelled operation')
@@ -6525,8 +6521,6 @@ export class AgentTeamLedger {
       return
     }
     if (operation.kind === 'team/route-admission-recovered') {
-      // Only the exact pause this recovery names can be closed, and each pause
-      // closes once: a retry against an already recovered attempt writes nothing.
       const prior = projection.routeAttempts.get(operation.data.attempt.attemptId)
       if (prior === undefined || prior.status !== 'paused' || prior.pausedSequence !== operation.data.pausedSequence
         || operation.data.detail.trim() === '') {

@@ -384,7 +384,6 @@ export interface AgentTeamRouteAdmissionPausedOperation extends AgentTeamOperati
   }
 }
 
-/** A user cancelled this prepared attempt: a normal end, never an unknown failure. */
 export interface AgentTeamRouteAdmissionCancelledOperation extends AgentTeamOperationBase {
   readonly kind: 'team/route-admission-cancelled'
   readonly data: {
@@ -398,7 +397,6 @@ export interface AgentTeamRouteAdmissionRecoveredOperation extends AgentTeamOper
   readonly kind: 'team/route-admission-recovered'
   readonly data: {
     readonly attempt: AgentTeamRouteAttempt
-    /** The pause record this recovery closes, so a later pause is never closed by a stale retry. */
     readonly pausedSequence: number
     readonly detail: string
   }

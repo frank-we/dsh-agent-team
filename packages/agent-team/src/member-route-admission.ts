@@ -1608,8 +1608,6 @@ export function installRouteAdmission(
     if (session !== agent.session || event.type !== 'turn/end') return
     const data = event.data as { readonly turn?: unknown; readonly reason?: { readonly kind?: string; readonly reason?: { readonly kind?: string } } }
     const reason = data.reason
-    // Only the inner cancellation reason carries intent: the outer `aborted`
-    // label is shared by every cancellation, so it never decides on its own.
     const userCancelled = reason?.reason?.kind === 'user'
     if (reason?.kind === 'aborted') {
       // A cancelled turn is classified by what its own requests really did —
@@ -1645,8 +1643,6 @@ export function installRouteAdmission(
           continue
         }
         if (userCancelled) {
-          // The user ended this turn: its attempt closes normally, so nothing
-          // is pending and the next independent input is admitted as usual.
           trackRouteChain((async () => {
             try {
               await deps.records.cancelled(view.attempt, `the user cancelled this turn before its outcome was proven (${failed ?? 'no settlement'}); the attempt ended normally`)
@@ -1663,8 +1659,6 @@ export function installRouteAdmission(
         trackRouteChain(latchFromFailure(view.attempt, `the cancelled turn's request had already reached the adapter and its outcome cannot be proven (${failed ?? 'the request settled without a provable outcome'}); the Session stays stopped for explicit recovery`))
       }
       if (unresolvedFailures.size === 0) return
-      // A user cancellation owns every failure this turn reported: they are
-      // consequences of the cancel, not evidence that an outcome is unknown.
       if (userCancelled) { unresolvedFailures.clear(); return }
     }
     if (reason?.kind === 'error') {
