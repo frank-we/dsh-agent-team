@@ -3074,7 +3074,6 @@ export default class AgentTeam extends TypertRemoteService {
     return Object.freeze({ source: 'legacy-synthesis', revisionId: synthesized.revisionId })
   }
 
-  /** Read-only: the Profile revision this Member adopts — its name, version and the persona recorded in it. */
   @Remote('memberAdoptedPersona')
   memberAdoptedPersona(request: AgentTeamMemberAdoptedPersonaRequest): AgentTeamMemberAdoptedPersonaResult {
     this.requireWorkspace(request.workspaceId)

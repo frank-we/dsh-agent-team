@@ -1616,7 +1616,6 @@ export interface AgentTeamMemberDesiredProfileResult {
   readonly updatedAt?: string
 }
 
-/** Which Profile revision a Member adopts: the name and version a caption may print, and the persona that revision records. */
 export interface AgentTeamMemberAdoptedPersonaRequest {
   readonly workspaceId: WorkspaceId
   readonly memberId: AgentTeamMemberId
