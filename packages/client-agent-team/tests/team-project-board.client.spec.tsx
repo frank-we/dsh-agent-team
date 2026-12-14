@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.setConfig({ testTimeout: 30_000 })
 import { cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
+import type { AgentTeamMemberId, AgentTeamTaskBoard, AgentTeamTaskBoardItem } from '@contexera/dsh-agent-team/types'
 import { runtimeWithTeam } from './harness.tsx'
 
 usePinnedBrowserLanguages('zh-CN')
@@ -277,6 +278,87 @@ describe('Team Project board', () => {
     expect(b.loadTaskBoard.mock.calls.at(-1)?.[0]).toMatchObject({ finishedLimit: 100 })
     // Still truncated, but there is no deeper page to ask for.
     expect(b.view.queryByRole('button', { name: '展开全部已完成' })).toBeNull()
+    await b.runtime.dispose()
+  })
+})
+
+type ProjectBoardAnswer = (request: { workspaceId: string; projectRef?: string; finishedLimit?: number }) =>
+  Promise<{ ok: true; value: AgentTeamTaskBoard } | { ok: false; error: { message: string } }>
+
+const openProjectBoard = async (b: Awaited<ReturnType<typeof runtimeWithTeam>>): Promise<HTMLElement> => {
+  fireEvent.click(await b.view.findByRole('button', { name: '# engineering' }))
+  fireEvent.click(await b.view.getByRole('tab', { name: '看板' }))
+  return await waitFor(() => {
+    const panel = b.view.container.querySelector('[role="tabpanel"]')
+    expect(panel).toBeTruthy()
+    return panel as HTMLElement
+  })
+}
+
+/** Answer the next project board read with a different accountable owner, keeping every other projected fact. */
+const setProjectAccountable = (b: Awaited<ReturnType<typeof runtimeWithTeam>>, memberId: AgentTeamMemberId): void => {
+  const base = b.loadTaskBoard.getMockImplementation()! as ProjectBoardAnswer
+  b.loadTaskBoard.mockImplementation((async (request: { workspaceId: string; projectRef?: string; finishedLimit?: number }) => {
+    const result = await base(request)
+    if (!result.ok) return result
+    const owned = (item: AgentTeamTaskBoardItem): AgentTeamTaskBoardItem => ({ ...item, task: { ...item.task, accountable: memberId } })
+    return { ok: true as const, value: { ...result.value, open: result.value.open.map(owned), finished: result.value.finished.map(owned) } }
+  }) as never)
+}
+
+describe('the Project board wears the same Task commands as the Task board', () => {
+  it('offers dispatch and nudge on a Human-owned card and no reminder', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '派给谁', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    const panel = await openProjectBoard(b)
+    await within(panel).findByRole('button', { name: /打开 Task #1/ })
+    expect(within(panel).getByRole('button', { name: '派发' })).toBeTruthy()
+    expect(within(panel).getByRole('button', { name: '催一下' })).toBeTruthy()
+    // The Human's own Task must not offer to remind itself; the other two are the positive control.
+    expect(within(panel).queryByRole('button', { name: '提醒' })).toBeNull()
+    await b.runtime.dispose()
+  })
+
+  it('shows the reminder for an Agent-owned card and dispatches to the picked Member', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '派给谁', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    setProjectAccountable(b, 'member:builder' as AgentTeamMemberId)
+    const panel = await openProjectBoard(b)
+    await within(panel).findByRole('button', { name: /打开 Task #1/ })
+    expect(within(panel).getByRole('button', { name: '提醒' })).toBeTruthy()
+
+    fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
+    const picker = await within(panel).findByRole('group', { name: '派给谁' })
+    fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
+    const request = b.reply.mock.calls[0]![0] as { threadRef?: string; body?: string }
+    expect(request.threadRef).toBe('thread:1')
+    expect(request.body).toContain('@builder')
+    expect(request.body).toContain('还没人接手')
+    // The other two commands write the same Thread messages here as they do on the Task board.
+    fireEvent.click(within(panel).getByRole('button', { name: '催一下' }))
+    await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
+    // This Thread has no mention to address, so the template goes out without a name — the Task board's own rule.
+    expect((b.reply.mock.calls[1]![0] as { body?: string }).body).toBe('这个任务等你推进：现在到哪一步？卡在哪就直说。')
+    await b.runtime.dispose()
+  })
+
+  it('keeps the picker and the chosen Member when the Host refuses the dispatch', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '派给谁', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    setProjectAccountable(b, 'member:builder' as AgentTeamMemberId)
+    const panel = await openProjectBoard(b)
+    await within(panel).findByRole('button', { name: /打开 Task #1/ })
+    fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
+    const picker = await within(panel).findByRole('group', { name: '派给谁' })
+    b.reply.mockImplementation((async () => ({ ok: true as const, value: { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: 2, revision: 4 } })) as never)
+    fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    expect((await within(panel).findByRole('alert')).textContent).toContain('任务刚更新过')
+    expect(within(panel).getByRole('group', { name: '派给谁' })).toBeTruthy()
+    expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
     await b.runtime.dispose()
   })
 })
