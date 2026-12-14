@@ -1283,6 +1283,9 @@ export default class AgentTeam extends TypertRemoteService {
       },
     })
     this.ledger = ledger
+    for (const repeat of ledger.repeatedEntityRefs()) {
+      this.ctx.logger.error(`agent-team: ledger repeats entity ref '${repeat.ref}' at operation '${repeat.operationId}' (sequence ${repeat.sequence}); loading from the recorded history`)
+    }
     // Install the model-selection protection before any Team Session operation
     // can be admitted, and only open it once the ledger can answer a binding
     // query. The seam is registered on the Context that loads this Host (its

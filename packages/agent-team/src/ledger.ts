@@ -517,6 +517,12 @@ export interface AgentTeamAuthorizedManagedMemberUpdateRequest extends AgentTeam
   readonly defaultRoute: AgentTeamModelSelection | null
 }
 
+export interface AgentTeamRepeatedEntityRef {
+  readonly ref: string
+  readonly sequence: number
+  readonly operationId: AgentTeamOperationId
+}
+
 /** Construction hooks used to make durable operation creation deterministic in tests. */
 export interface AgentTeamLedgerOptions {
   readonly operationId?: () => AgentTeamOperationId
@@ -1145,6 +1151,8 @@ export class AgentTeamLedger {
    * also stays monotone across a restart.
    */
   private projectionVersion = 0
+  private bootRepeatedRefs: readonly AgentTeamRepeatedEntityRef[] = Object.freeze([])
+  private repeatedRefSink: ((ref: string) => boolean) | undefined
 
   constructor(
     private readonly table: KvTable<AgentTeamOperationId, AgentTeamOperation>,
@@ -5083,7 +5091,12 @@ export class AgentTeamLedger {
   }
 
   validate(): void {
-    this.validateRecords(this.sortedRecords())
+    this.validateRecords(this.sortedRecords(), repeat => this.bootRepeatedRefs.some(known =>
+      known.sequence === repeat.sequence && known.operationId === repeat.operationId && known.ref === repeat.ref))
+  }
+
+  repeatedEntityRefs(): readonly AgentTeamRepeatedEntityRef[] {
+    return this.bootRepeatedRefs
   }
 
   validateAtMount(): void {
@@ -5452,11 +5465,17 @@ export class AgentTeamLedger {
 
   private replay(): void {
     const records = this.sortedRecords()
-    this.validateRecords(records)
+    const repeated: AgentTeamRepeatedEntityRef[] = []
+    this.validateRecords(records, repeat => {
+      repeated.push(repeat)
+      return true
+    })
+    this.bootRepeatedRefs = Object.freeze(repeated)
     for (const [, operation] of records) this.applyAndAdvanceProjectionVersion(operation)
   }
 
-  private validateRecords(records: readonly [AgentTeamOperationId, AgentTeamOperation][]): void {
+  private validateRecords(records: readonly [AgentTeamOperationId, AgentTeamOperation][],
+    acceptRepeatedRef: (repeat: AgentTeamRepeatedEntityRef) => boolean): void {
     const projection = emptyProjection()
     const operationIds = new Set<AgentTeamOperationId>()
     const requestIds = new Set<AgentTeamRequestId>()
@@ -5469,6 +5488,7 @@ export class AgentTeamLedger {
       if (operation.previousOperationId !== previous) throw new Error(`agent-team operation ${sequence} has a broken previous-operation link`)
       if (operationIds.has(operation.operationId)) throw new Error(`agent-team ledger repeats operation id '${operation.operationId}'`)
       if (requestIds.has(operation.requestId)) throw new Error(`agent-team ledger repeats request id '${operation.requestId}'`)
+      this.repeatedRefSink = ref => acceptRepeatedRef(Object.freeze({ ref, sequence, operationId: operation.operationId }))
       if (sequence === 1) this.assertInitializationRecord(operation)
       else {
         this.validateOperation(operation, projection, refs)
@@ -5495,6 +5515,7 @@ export class AgentTeamLedger {
       requestIds.add(operation.requestId)
       previous = operation.operationId
     }
+    this.repeatedRefSink = undefined
   }
 
   private validateOperation(operation: AgentTeamOperation, projection: Projection, refs: Set<string>): void {
@@ -9760,8 +9781,12 @@ export class AgentTeamLedger {
   }
 
   private addRef(refs: Set<string>, ref: string): void {
-    if (refs.has(ref)) throw new Error(`agent-team ledger repeats entity ref '${ref}'`)
-    refs.add(ref)
+    if (!refs.has(ref)) {
+      refs.add(ref)
+      return
+    }
+    if (this.repeatedRefSink?.(ref) === true) return
+    throw new Error(`agent-team ledger repeats entity ref '${ref}'`)
   }
 
   private throwRequestCollision(requestId: AgentTeamRequestId): never {
