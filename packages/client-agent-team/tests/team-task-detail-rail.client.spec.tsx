@@ -9,8 +9,8 @@ usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
 beforeEach(() => { localStorage.clear() })
 
-async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progress' | 'in_review'; readonly attachments?: readonly (readonly string[])[]; readonly checkpoints?: readonly AgentTeamResearchCheckpoint[]; readonly claimedFirst?: boolean }) {
-  const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, ...(options?.seedTaskStatus === undefined ? {} : { seedTaskStatus: options.seedTaskStatus }), ...(options?.checkpoints === undefined ? {} : { taskCheckpoints: options.checkpoints }), seededMessages: [
+async function openTask(options?: { readonly seedTaskStatus?: 'todo' | 'in_progress' | 'in_review'; readonly attachments?: readonly (readonly string[])[]; readonly checkpoints?: readonly AgentTeamResearchCheckpoint[]; readonly claimedFirst?: boolean; readonly whiteboard?: { readonly goal?: string; readonly gates?: readonly string[]; readonly signed?: readonly number[]; readonly attempts?: readonly { readonly text: string; readonly author?: string; readonly at?: string }[] } }) {
+  const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, ...(options?.seedTaskStatus === undefined ? {} : { seedTaskStatus: options.seedTaskStatus }), ...(options?.checkpoints === undefined ? {} : { taskCheckpoints: options.checkpoints }), ...(options?.whiteboard === undefined ? {} : { seedWhiteboard: options.whiteboard }), seededMessages: [
     { body: '任务详情右栏', occurredAt: '2026-10-14T09:00:00.000Z' },
     ...(options?.attachments ?? []).map((ids, index) => ({ body: `提交 ${index + 1}`, occurredAt: `2026-10-14T09:0${index + 1}:00.000Z`, sender: 'agent' as const, attachments: ids })),
   ] })
@@ -125,7 +125,7 @@ describe('Task detail status rail', () => {
     await b.runtime.dispose()
   })
 
-  it('puts the three whiteboard cells on top as independent unwired blocks', async () => {
+  it('puts the three whiteboard cells on top as independent blocks, with attempts read-only', async () => {
     const b = await openTask({ seedTaskStatus: 'in_progress' })
     const rail = b.view.getByTestId('task-detail-rail')
     const slots = [...rail.querySelectorAll('[data-task-write-slot]')]
@@ -142,13 +142,31 @@ describe('Task detail status rail', () => {
       expect(slot.getAttribute('data-task-write-state')).toBe('empty')
     }
     const attempts = slots[2]!
-    // The executor-attempt cell is the one still out of slice 1: words, not a fake button.
-    expect(attempts.textContent).toContain('未接通 · 要新写口')
-    expect(attempts.getAttribute('data-task-write-state')).toBe('unwired')
-    expect(attempts.getAttribute('aria-disabled')).toBe('true')
+    // The executor attains its line from its own turn, never from this screen: readers get the
+    // rule that says so, an empty-state sentence, and no entry of any kind.
+    expect(attempts.textContent).toContain('还没有。接手的人每回合收尾写一行。')
+    expect(attempts.getAttribute('data-task-write-state')).toBe('empty')
+    expect(rail.querySelector('[data-task-attempt-rule]')?.textContent).toContain('当前接手的人')
     expect(attempts.querySelector('button, a, input, textarea, [role="button"]')).toBeNull()
-    expect(attempts.hasAttribute('tabindex')).toBe(false)
     expect(rail.querySelector('[aria-label="执行人尝试"] button')).toBeNull()
+    expect(rail.textContent).not.toContain('未接通')
+    await b.runtime.dispose()
+  })
+
+  it('lists written attempts newest first with who and when, and offers no way to change one', async () => {
+    const b = await openTask({ seedTaskStatus: 'in_progress', whiteboard: { attempts: [
+      { text: '第一行：rail 接通', at: '2026-10-14T09:10:00.000Z' },
+      { text: '更正：上一行漏了 390 那一屏', at: '2026-10-14T09:20:00.000Z' },
+    ] } })
+    const rail = b.view.getByTestId('task-detail-rail')
+    const slot = rail.querySelector('[data-task-write-slot="attempts"]')!
+    await waitFor(() => expect(slot.getAttribute('data-task-write-state')).toBe('written'))
+    const lines = [...slot.querySelectorAll('[data-whiteboard-attempt]')]
+    // The newest line comes first: 「where it got to」 is what a reader needs on the first screen.
+    expect(lines.map(line => line.querySelector('p')?.textContent)).toEqual(['更正：上一行漏了 390 那一屏', '第一行：rail 接通'])
+    expect(lines[1]?.textContent).toContain('写于')
+    expect(slot.querySelector('button, a, input, textarea, [role="button"]')).toBeNull()
+    expect(rail.textContent).not.toContain('未接通')
     await b.runtime.dispose()
   })
 })

@@ -64,6 +64,8 @@ function matrixHost(): Record<string, unknown> {
     changeTaskForAgent: vi.fn(async () => ({ kind: 'committed', receipt: RECEIPT, task: TASK_STATE, thread: THREAD_STATE, activity: {} })),
     transferTaskForAgent: vi.fn(async () => ({ kind: 'committed', receipt: RECEIPT, task: TASK_STATE, thread: THREAD_STATE,
       activity: { from: MEMBER, to: 'human' } })),
+    appendTaskAttemptForAgent: vi.fn(async (_agent: unknown, request: Record<string, unknown>) => ({ kind: 'committed', receipt: RECEIPT,
+      whiteboard: { gates: [], attempts: [{ text: String(request.text), author: MEMBER, at: RECEIPT.occurredAt }] }, thread: THREAD_STATE })),
     viewForAgent: vi.fn(() => ({ humanMemberId: 'member:human', workspaces: [{ workspaceId: WORKSPACE, default: true }], projects: [],
       members: [], owners: [], rulesVersion: 2, tasks: [], threads: [], taskNumbers: [], items: [], claims: [], activities: [], cursor: 0, hasMore: false })),
   }
@@ -110,6 +112,7 @@ const CASES: readonly MatrixCase[] = [
   { tool: 'team_task', action: 'close', baseline: { action: 'close', taskRef: TASK, baseRevision: 20 }, hostMethod: 'changeTaskForAgent' },
   { tool: 'team_task', action: 'reopen', baseline: { action: 'reopen', taskRef: TASK, baseRevision: 20 }, hostMethod: 'changeTaskForAgent' },
   { tool: 'team_task', action: 'transfer', baseline: { action: 'transfer', taskRef: TASK, baseRevision: 20, target: 'member:human' }, hostMethod: 'transferTaskForAgent' },
+  { tool: 'team_task', action: 'attempt', baseline: { action: 'attempt', taskRef: TASK, baseRevision: 20, text: 'one line' }, hostMethod: 'appendTaskAttemptForAgent' },
 ]
 
 function parameterProperties(tool: ToolDefinition): Record<string, ParameterSpec> {

@@ -599,6 +599,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const canAccept = task?.resolution === 'open' && (task.status === 'in_review' || task.status === 'todo' || earlyAccept)
   const whiteboard = activeProjection?.whiteboard
   const whiteboardGates = whiteboard?.gates ?? []
+  const whiteboardAttempts = [...(whiteboard?.attempts ?? [])].reverse()
   const unsignedGates = whiteboardGates.filter(gate => gate.signedBy === undefined)
   const signedGates = whiteboardGates.filter(gate => gate.signedBy !== undefined)
   const everClaimed = taskClaims.some(claim => claim.taskRef === task?.taskRef)
@@ -849,8 +850,16 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
        </section>
        <section className={threadCss.taskDetailBlock} data-task-write-block aria-label={t('taskBoardAttempts')}>
          <h2>{t('taskBoardAttempts')}</h2>
-         <div className={threadCss.taskWriteSlot} data-task-write-slot="attempts" data-task-write-state="unwired" aria-disabled="true">
-           <span className={threadCss.taskWriteSlotState}>{t('taskWriteSlotUnwired')}</span>
+         <p className={threadCss.taskWriteSlotState} data-task-attempt-rule>{t('whiteboardAttemptRule')}</p>
+         <div className={threadCss.taskWriteSlot} data-task-write-slot="attempts" data-task-write-state={whiteboardAttempts.length === 0 ? 'empty' : 'written'}>
+           {whiteboardAttempts.length === 0
+             ? <p className={threadCss.taskWriteSlotState} data-task-attempt-empty>{t('whiteboardAttemptEmpty')}</p>
+             : <ul className={threadCss.taskAttemptList}>
+                 {whiteboardAttempts.map((attempt, index) => <li key={`${attempt.author}\u0000${attempt.at}\u0000${index}`} data-whiteboard-attempt={index}>
+                   <p className={threadCss.taskWhiteboardValue}>{attempt.text}</p>
+                   <p className={threadCss.taskWhiteboardByline}>{t('whiteboardAttemptByline', { name: memberName(attempt.author), at: formatAbsoluteTime(attempt.at) })}</p>
+                 </li>)}
+               </ul>}
          </div>
        </section>
        <section className={threadCss.taskDetailBlock} data-task-candidates aria-label={t('taskCandidates')}>

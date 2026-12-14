@@ -416,14 +416,22 @@ export interface AgentTeamTaskGate {
   readonly signedAt?: string | undefined
 }
 
+export interface AgentTeamTaskAttempt {
+  readonly text: string
+  readonly author: AgentTeamMemberId
+  readonly at: string
+}
+
 export interface AgentTeamTaskWhiteboard {
   readonly goal?: { readonly text: string; readonly author: AgentTeamMemberId; readonly at: string } | undefined
   readonly gates: readonly AgentTeamTaskGate[]
+  readonly attempts?: readonly AgentTeamTaskAttempt[] | undefined
 }
 
 export type AgentTeamWhiteboardWrite =
   | { readonly kind: 'define'; readonly goal: string; readonly gates: readonly string[] }
   | { readonly kind: 'tick'; readonly gateId: string; readonly checked: boolean }
+  | { readonly kind: 'appendAttempt'; readonly text: string }
 
 /** Current projection of one collaboration Thread. */
 export interface AgentTeamThread {

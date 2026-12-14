@@ -257,6 +257,7 @@
 .taskWhiteboardField { color: var(--dsw-alias-label-tertiary); display: grid; font-size: 11px; gap: 4px; }
 .taskWhiteboardField textarea { border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; box-sizing: border-box; font: inherit; font-size: 12px; min-height: 56px; padding: 6px 8px; resize: vertical; width: 100%; }
 .taskWhiteboardActions { display: flex; gap: 10px; }
+.taskAttemptList { display: grid; gap: 12px; list-style: none; margin: 0; padding: 0; }
 .taskGateList { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .taskGateList li { align-items: baseline; display: flex; flex-wrap: wrap; font-size: 12px; gap: 6px; }
 .taskGateLabel { color: var(--dsw-alias-label-secondary); min-width: 0; overflow-wrap: anywhere; }
