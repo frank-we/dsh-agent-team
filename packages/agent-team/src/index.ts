@@ -1431,8 +1431,15 @@ export default class AgentTeam extends TypertRemoteService {
   private async adoptPreUnifiedMembers(ledger: AgentTeamLedger): Promise<void> {
     for (const member of ledger.listMembers()) {
       if (member.state !== 'enabled') continue
-      // The unified authority already governs this Member: adoption is done.
-      if (member.toolSelection?.authority === 'unified') continue
+      // A unified statement carries no proof: re-resolve the rows by name, digest and identity before activation.
+      if (member.toolSelection?.authority === 'unified') {
+        try {
+          await this.enqueueLifecycle(member.memberId, () => this.readoptUnifiedToolProofs(member))
+        } catch (error) {
+          this.ctx.logger.warn(`agent-team: optional tool re-adoption for member '${member.handle}' did not complete: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        continue
+      }
       try {
         await this.enqueueLifecycle(member.memberId, () => this.adoptPreUnifiedMember(ledger, member))
       } catch (error) {
@@ -1471,6 +1478,13 @@ export default class AgentTeam extends TypertRemoteService {
       // activation's own `schedule` covers the mounted generation.
       this.scheduleOptionalTools(member.memberId)
     }
+  }
+
+  private async readoptUnifiedToolProofs(member: AgentTeamAgentMember): Promise<void> {
+    if ((member.toolSelection?.grants.length ?? 0) === 0) return
+    await using lease = await this.presetBaselines.acquire(member)
+    if (!this.accepting) return
+    this.optionalTools.adoptSavedGrants(member, lease.baseline)
   }
 
   /**

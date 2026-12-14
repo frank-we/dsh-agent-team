@@ -536,7 +536,7 @@ describe('Agent Team member tool policy', () => {
     expect(read.options.some(row => row.name === 'tool-renamed-away')).toBe(false)
   })
 
-  it('restores the saved selection in-process, then requires a current token after cold Host restart', async () => {
+  it('restores the saved selection in-process and re-proves it after a cold Host restart', async () => {
     useAdapter(new EmptyAdapter())
     const { ctx, workspaceId, teamFiber } = shared
     const other = await addMember(ctx, workspaceId, 'u-cold-other', { tools: { allow: ['ordinary_tool', 'spare_tool'] } })
@@ -553,24 +553,17 @@ describe('Agent Team member tool policy', () => {
     // The sibling never moved.
     expect(toolNames(ctx, liveAgent(ctx, other))).toEqual([...MEMBER_TOOL_NAMES, 'ordinary_tool', 'spare_tool'].sort())
 
-    // Host restart: the durable selection replays, but its tokens were
-    // process-local, so the surface is not claimed as applied.
+    // Host restart: the durable selection replays and re-proves against the
+    // same live source, so the surface comes back without a second
+    // confirmation — and never as an empty set that claims to be applied.
     await teamFiber.dispose()
     await ctx.plugin(AgentTeam)
-    const cold = await ownerTools.read(narrow.memberId)
-    expect(cold.saved.version).toBe(1)
-    expect(cold.saved.grants.map(grant => grant.name)).toEqual(['ordinary_tool'])
-    expect(cold.application.kind).toBe('confirmation-required')
-    expect(toolNames(ctx, liveAgent(ctx, narrow))).not.toContain('ordinary_tool')
-
-    // Only a current token reconfirms it: a retain would be a stale intent.
-    const reconfirmed = await ownerTools.submit({
-      requestId: requestId('u-cold-confirm'), memberId: narrow.memberId,
-      expectedSelectionVersion: cold.saved.version,
-      intent: replaceNames(cold, ['ordinary_tool'], new Set(['ordinary_tool'])),
+    await vi.waitFor(async () => {
+      const cold = await ownerTools.read(narrow.memberId)
+      expect(cold.saved.version).toBe(1)
+      expect(cold.saved.grants.map(grant => grant.name)).toEqual(['ordinary_tool'])
+      expect(cold.application.kind).toBe('applied')
     })
-    expect(reconfirmed.kind).toBe('accepted')
-    await vi.waitFor(async () => expect((await ownerTools.read(narrow.memberId)).application.kind).toBe('applied'))
     expect(toolNames(ctx, liveAgent(ctx, narrow))).toContain('ordinary_tool')
   })
 
@@ -659,8 +652,7 @@ describe('Agent Team member tool policy', () => {
 
     // A suspended Member keeps the durable intent and loses only the effect:
     // the read's own lease scope still attests the saved baseline sources, so
-    // nothing needs re-confirming (confirmation-required means process-local
-    // tokens are lost — cold restart — not that no session is live).
+    // nothing needs re-confirming.
     await ctx.agentTeam.suspendMember({ requestId: requestId('u-running-suspend'), memberId: member.memberId })
     const stopped = await ownerTools.read(member.memberId)
     expect(stopped.saved.version).toBe(2)
@@ -799,9 +791,8 @@ describe('Agent Team member tool policy', () => {
     if (same.kind !== 'unchanged') throw new Error(`repeated selection refused: ${JSON.stringify(same)}`)
     expect(same.selectionVersion).toBe(first.selectionVersion)
 
-    // A suspended Member keeps the durable intent and defers the effect. The
-    // proofs survive in this process, so the deferred read is `pending`; only a
-    // restart that mints a new proof table turns it into `confirmation-required`.
+    // A suspended Member keeps the durable intent and defers the effect: the
+    // proofs survive in this process, so the deferred read is `pending`.
     await ctx.agentTeam.suspendMember({ requestId: requestId('t11-suspend'), memberId: member.memberId })
     const stopped = await ownerTools.read(member.memberId)
     expect(stopped.effective).toEqual({ kind: 'no-live-session' })
