@@ -179,7 +179,14 @@ describe('Team task board page', () => {
     expect(b.reply.mock.calls[0]![0]).toMatchObject({ threadRef: 'thread:1', body: '@builder 这个任务等你推进：现在到哪一步？卡在哪就直说。' })
     expect(b.runtime.ctx.teamDrafts.getSnapshot('thread:thread:1' as never)).toEqual({ draft: '' })
 
-    fireEvent.click(within(surface).getByRole('button', { name: '提醒' }))
+    // A committed command opens the Task's Thread level, so the second command starts from a fresh visit.
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    const surface2 = await waitFor(() => {
+      const element = b.view.container.querySelector('[data-team-task-board]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    fireEvent.click(within(surface2).getByRole('button', { name: '提醒' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
     expect(b.reply.mock.calls[1]![0]).toMatchObject({ body: '@builder 提醒一下：这条任务还挂在「待处理」，该接手了。' })
   })
@@ -212,7 +219,9 @@ describe('the board card dispatches a Task to a Member', () => {
     expect(b.runtime.ctx.teamDrafts.getSnapshot('thread:thread:1' as never)).toEqual({ draft: '' })
     // The Human ruled the state line out: the Message is the record, not a chip on the card.
     expect(within(surface).queryByText(/已派给/)).toBeNull()
-    expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
+    // The committed answer is the whole contract: the picker is gone and the Task's Thread level is open.
+    expect(await b.view.findByRole('heading', { name: /Task #1/ })).toBeTruthy()
+    expect(b.view.container.querySelector('[data-team-task-board]')).toBeNull()
   })
 })
 
@@ -233,6 +242,11 @@ describe('the board card always tells the Human what the Host decided', () => {
     const b = await runtimeWithTeam(seed)
     const surface = await openBoard(b)
     let expected = 2
+    const history = b.loadThreadHistory.getMockImplementation()!
+    b.loadThreadHistory.mockImplementation((async (request: { taskRef?: string; threadRef?: string }) => {
+      const result = await history(request)
+      return result.ok ? { ok: true as const, value: { ...result.value, thread: { ...result.value.thread, revision: expected } } } : result
+    }) as never)
     b.reply.mockImplementation((async (request: { baseRevision: number; body: string }) => {
       if (request.baseRevision !== expected) {
         return { ok: true as const, value: { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: expected, revision: expected } }
@@ -243,11 +257,17 @@ describe('the board card always tells the Human what the Host decided', () => {
 
     fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(1) })
-    fireEvent.click(within(surface).getByRole('button', { name: '催一下' }))
+    fireEvent.click(await b.view.findByRole('button', { name: '任务看板' }))
+    const surface2 = await waitFor(() => {
+      const element = b.view.container.querySelector('[data-team-task-board]')
+      expect(element).toBeTruthy()
+      return element as HTMLElement
+    })
+    fireEvent.click(within(surface2).getByRole('button', { name: '催一下' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
     const revisions = b.reply.mock.calls.map(call => (call[0] as { baseRevision: number }).baseRevision)
     expect(revisions).toEqual([2, 3])
-    expect(within(surface).queryByRole('alert')).toBeNull()
+    expect(within(surface2).queryByRole('alert')).toBeNull()
   })
 
   it('shows the Host sentence for a stale revision and never reports the send as done', async () => {
@@ -290,15 +310,18 @@ describe('a refused dispatch keeps the chosen Member', () => {
     const choice = within(picker).getByRole('button', { name: 'builder' })
 
     const refusals = [
-      { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: 2, revision: 4 },
-      { kind: 'unread_required', threadRef: 'thread:1', revision: 4, unreadCount: 3, directCount: 0 },
+      { value: { kind: 'stale_revision', threadRef: 'thread:1', expectedRevision: 2, revision: 4 }, says: '任务刚更新过' },
+      { value: { kind: 'unread_required', threadRef: 'thread:1', revision: 4, unreadCount: 3, directCount: 0 }, says: '先读这个任务最新的 3 条更新' },
     ] as const
     for (const refusal of refusals) {
-      b.reply.mockImplementation((async () => ({ ok: true as const, value: refusal })) as never)
+      b.reply.mockImplementation((async () => ({ ok: true as const, value: refusal.value })) as never)
       fireEvent.click(choice)
       await waitFor(() => { expect(within(surface).getByRole('alert')).toBeTruthy() })
+      // A refusal names its own reason and leaves the Human where they were: same board, picker open, choice pressed.
+      expect(within(surface).getByRole('alert').textContent).toContain(refusal.says)
       expect(within(surface).getByRole('group', { name: '派给谁' })).toBeTruthy()
       expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
+      expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
     }
 
     b.reply.mockImplementation((async () => { throw new Error('carrier closed') }) as never)
@@ -309,7 +332,7 @@ describe('a refused dispatch keeps the chosen Member', () => {
 
     b.reply.mockImplementation((async (request: { body: string }) => ({ ok: true as const, value: { kind: 'committed', receipt: {}, message: { body: request.body }, thread: { threadRef: 'thread:1', revision: 5 }, attention: [], directMarkers: [] } })) as never)
     fireEvent.click(choice)
-    await waitFor(() => { expect(within(surface).queryByRole('group', { name: '派给谁' })).toBeNull() })
+    await waitFor(() => { expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeTruthy() })
   })
 })
 

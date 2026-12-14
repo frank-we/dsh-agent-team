@@ -270,7 +270,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
   const boardNameOf = useCallback((memberId: AgentTeamMemberId): string => memberId === humanMemberId
     ? humanName
     : (members.find(status => status.member.memberId === memberId)?.member.handle ?? memberId), [members, humanMemberId, humanName])
-  const boardActions = useBoardCardActions({ items: boardItems, rosters: boardRosters, humanMemberId, nameOf: boardNameOf, loadThreadHistory, reply, t })
+  const boardActions = useBoardCardActions({ items: boardItems, rosters: boardRosters, humanMemberId, nameOf: boardNameOf, loadThreadHistory, reply, reveal: item => { selectThread(item.threadRef, item.projectRef, item.task.taskRef, item.taskNumber) }, t })
 
   // Only the Host knows whether a full page was a cut or the end of the history,
   // so the expand control reads its truncation signal rather than counting rows.

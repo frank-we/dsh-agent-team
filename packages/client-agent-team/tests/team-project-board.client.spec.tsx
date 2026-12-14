@@ -337,11 +337,29 @@ describe('the Project board wears the same Task commands as the Task board', () 
     expect(request.threadRef).toBe('thread:1')
     expect(request.body).toContain('@builder')
     expect(request.body).toContain('还没人接手')
-    // The other two commands write the same Thread messages here as they do on the Task board.
-    fireEvent.click(within(panel).getByRole('button', { name: '催一下' }))
+    // The committed dispatch already opened the Task's Thread level; the next command starts a fresh visit.
+    fireEvent.click(await b.view.findByRole('button', { name: '返回项目' }))
+    const panel2 = await openProjectBoard(b)
+    fireEvent.click(within(panel2).getByRole('button', { name: '催一下' }))
     await waitFor(() => { expect(b.reply).toHaveBeenCalledTimes(2) })
     // This Thread has no mention to address, so the template goes out without a name — the Task board's own rule.
     expect((b.reply.mock.calls[1]![0] as { body?: string }).body).toBe('这个任务等你推进：现在到哪一步？卡在哪就直说。')
+    await b.runtime.dispose()
+  })
+
+  it('opens the Task Thread once the Host commits the dispatch', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskStatus: 'todo', seededMessages: [
+      { body: '派给谁', occurredAt: '2026-10-14T09:00:00.000Z' },
+    ] })
+    setProjectAccountable(b, 'member:builder' as AgentTeamMemberId)
+    const panel = await openProjectBoard(b)
+    await within(panel).findByRole('button', { name: /打开 Task #1/ })
+    fireEvent.click(within(panel).getByRole('button', { name: '派发' }))
+    const picker = await within(panel).findByRole('group', { name: '派给谁' })
+    fireEvent.click(await within(picker).findByRole('button', { name: 'builder' }))
+    // One committed answer closes the picker and lands the Human on the Task's Thread level.
+    expect(await b.view.findByRole('heading', { name: /Task #1/ })).toBeTruthy()
+    expect(b.view.container.querySelector('[data-team-project]')).toBeNull()
     await b.runtime.dispose()
   })
 
@@ -359,6 +377,8 @@ describe('the Project board wears the same Task commands as the Task board', () 
     expect((await within(panel).findByRole('alert')).textContent).toContain('任务刚更新过')
     expect(within(panel).getByRole('group', { name: '派给谁' })).toBeTruthy()
     expect(within(picker).getByRole('button', { name: 'builder' }).getAttribute('aria-pressed')).toBe('true')
+    // A refusal is not a navigation: the Human stays on the board they were reading.
+    expect(b.view.queryByRole('heading', { name: /Task #1/ })).toBeNull()
     await b.runtime.dispose()
   })
 })

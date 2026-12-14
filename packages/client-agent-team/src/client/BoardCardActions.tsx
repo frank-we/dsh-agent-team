@@ -40,13 +40,14 @@ export interface BoardCardActionsState {
   readonly remind: (item: AgentTeamTaskBoardItem) => void
 }
 
-export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loadThreadHistory, reply, t }: {
+export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loadThreadHistory, reply, reveal, t }: {
   readonly items: readonly AgentTeamTaskBoardItem[] | undefined
   readonly rosters: ReadonlyMap<string, readonly BoardRosterMember[]>
   readonly humanMemberId: AgentTeamMemberId | undefined
   readonly nameOf: (memberId: AgentTeamMemberId) => string
   readonly loadThreadHistory: TeamConversationProps['loadThreadHistory']
   readonly reply: TeamConversationProps['reply']
+  readonly reveal: (item: AgentTeamTaskBoardItem) => void
   readonly t: TeamConversationProps['t']
 }): BoardCardActionsState {
   const [revisions, setRevisions] = useState<ReadonlyMap<AgentTeamThreadRef, number>>(new Map())
@@ -97,6 +98,7 @@ export function useBoardCardActions({ items, rosters, humanMemberId, nameOf, loa
         setRevisions(current => new Map(current).set(item.threadRef, value.thread.revision))
         setDispatching(undefined)
         setChosen(current => { const next = new Map(current); next.delete(item.threadRef); return next })
+        reveal(item)
         return
       }
       if (value.kind === 'stale_revision') {
