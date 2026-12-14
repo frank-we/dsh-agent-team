@@ -2172,17 +2172,6 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.info(`agent-team: operator recovery for ${this.memberScope(request.memberId)} is a no-op: the execution at that address was discarded`)
       return Object.freeze({ status: this.memberStatus(member) })
     }
-    await this.drainRouteWriters()
-    const pausedView = this.routeAttemptViews(address).find(view => view.status === 'paused' && view.pausedSequence !== undefined)
-    if (pausedView !== undefined && pausedView.pausedSequence !== undefined) {
-      await this.requireLedger().recordRouteAdmissionRecovered({
-        actor: agentTeamHostActor(), attemptId: pausedView.attempt.attemptId,
-        pausedSequence: pausedView.pausedSequence,
-        detail: 'operator recovery closed the paused attempt; the next normal is admitted again',
-      })
-      const live = this.executionOwners.lookup(address)?.handle
-      if (live !== undefined) this.executionModels.read(address, live.agent)?.admission?.released()
-    }
     // The manual stop ends the address this request resolves to; `member` is the durable row read above.
     this.recovery.stopTracking(address, 'manual')
     const handle = this.executionOwners.lookup(address)?.handle
