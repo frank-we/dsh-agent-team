@@ -1610,6 +1610,11 @@ export function installRouteAdmission(
     const data = event.data as { readonly turn?: unknown; readonly reason?: { readonly kind?: string; readonly reason?: { readonly kind?: string } } }
     const reason = data.reason
     const userCancelled = reason?.reason?.kind === 'user'
+    if (reason?.kind === 'aborted' && userCancelled) {
+      for (const message of [...agent.inbox.nextTurn, ...agent.inbox.nextStep]) {
+        if (message.source.kind === 'user') agent.inbox.remove(message.id)
+      }
+    }
     if (reason?.kind === 'aborted') {
       // A cancelled turn is classified by what its own requests really did —
       // for every admission this turn still holds open, not only the ones a

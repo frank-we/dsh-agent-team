@@ -256,7 +256,8 @@ describe('N03 P04 — default cancel clears pending; admitted carried user survi
       carried.deliverFollowup(agent)
       await adapter.started.promise // the carried user turn is in flight/admitted
       // Original Session basis exists at cancel time: the carried user is a user/message.
-      expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 carried user body'))).toBe(true)
+      expect(agent.session.ownEvents().some(event => event.type === 'user/message'
+        && JSON.stringify(event.data).includes('P04 carried user body'))).toBe(true)
       probe.deliverFollowup(agent) // the notifier's own pending probe, queued
       await until(() => (obs.insertedIds().includes(probe.id) ? true : undefined))
 
@@ -271,31 +272,29 @@ describe('N03 P04 — default cancel clears pending; admitted carried user survi
       // user/message and never reached the Adapter; the carried user is intact.
       expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 own pending probe body'))).toBe(false)
       expect(obs.adapterRequestCount('P04 own pending probe body')).toBe(0)
-      expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 carried user body'))).toBe(true)
+      expect(agent.session.ownEvents().some(event => event.type === 'user/message'
+        && JSON.stringify(event.data).includes('P04 carried user body'))).toBe(true)
 
-      // §18: the cancelled in-flight request had already reached the adapter, so
-      // the Member's next normal stops instead of resuming from the original
-      // Session — the "trusted continuation resumes from the original Session"
-      // layer is what §18.3 voids. Everything it was built on still stands and is
-      // asserted above: the original Session basis (the carried user is a durable
-      // user/message), the default cancel clearing the pending probe, the probe
-      // never admitted and never reaching the adapter.
+      // B: the cancelled turn ends normally and the next normal is admitted from
+      // the original Session — while the cancelled input itself is not re-sent.
       const memberId = boot.ctx.agentTeam.members().find(status => originSessionFor(boot.ctx.agentTeam, status.member) === agent.session.id)!.member.memberId
       adapter.enqueue(textResponse('p04 continuation done'))
       const continuation = new CandidateController('P04 continuation body', 'p04-cont')
       continuation.deliverFollowup(agent)
       await agent.whenIdle()
-      // No new model call of any kind: neither the continuation nor the probe.
-      expect(obs.adapterRequestCount('P04 continuation body')).toBe(0)
+      // B: a user cancellation ends normally, so the continuation IS sent — the
+      // cancelled input and the withdrawn probe are not.
+      expect(obs.adapterRequestCount('P04 continuation body')).toBe(1)
       expect(obs.adapterRequestCount('P04 own pending probe body')).toBe(0)
-      expect(boot.ctx.agentTeam.memberModelTarget({ memberId, workspaceId: boot.workspaceId }).application.kind).toBe('paused')
+      expect(boot.ctx.agentTeam.memberModelTarget({ memberId, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
       // The original Session basis is untouched by the stop: the carried user is
       // still the durable user/message it was at cancel time.
-      expect(agent.session.deriveMessages().some(m => JSON.stringify(m).includes('P04 carried user body'))).toBe(true)
+      expect(agent.session.ownEvents().some(event => event.type === 'user/message'
+        && JSON.stringify(event.data).includes('P04 carried user body'))).toBe(true)
       // The continuation input is kept as pending, under its own identity: the
-      // stop consumed nothing to make room.
+      // admitted continuation consumed it; nothing waits behind a stop.
       const keptAfterStop = new Set([...agent.inbox.nextTurn.map(m => m.id), ...agent.inbox.nextStep.map(m => m.id)])
-      expect(keptAfterStop.has(continuation.id)).toBe(true)
+      expect(keptAfterStop.has(continuation.id)).toBe(false)
     } finally {
       await boot.dispose()
     }
