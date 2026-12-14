@@ -10,7 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
-import type { AgentTeamClientMemberStatus, AgentTeamMemberId } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamClientMemberStatus, AgentTeamMemberDiagnostic, AgentTeamMemberId } from '@contexera/dsh-agent-team/types'
 import { TeamDraftStore } from '../src/client/drafts.ts'
 import { zh } from '../src/client/locales.ts'
 import { buildMentionGroups } from '../src/client/mention-presentation.ts'
@@ -43,7 +43,7 @@ const READING = 'workspace:reading' as never
 /** One roster row whose aggregate comes from the origin address and whose projection belongs to the reading one. */
 function row(handle: string, memberId: string, options: {
   originPresence?: 'available' | 'unavailable'
-  originDiagnostic?: { class: 'runtime', detail: string }
+  originDiagnostic?: AgentTeamMemberDiagnostic
   projection?: Projection
 }): Status {
   const presence = options.originPresence ?? 'available'
@@ -100,7 +100,7 @@ describe('the mention menu reads the address the reader writes in', () => {
 
   it('keeps a Member the origin address failed on in the online segment, still ahead of a later handle', () => {
     // `aaa` < `zzz`, both outside every roster set, so both land in the same group: the premise the sort depends on.
-    const aaa = row('aaa', 'member:aaa', { originPresence: 'unavailable', originDiagnostic: { class: 'runtime', detail: 'origin-address-failure' }, projection: healthyHere })
+    const aaa = row('aaa', 'member:aaa', { originPresence: 'unavailable', originDiagnostic: { class: 'activation', detail: 'origin-address-failure' }, projection: healthyHere })
     const zzz = row('zzz', 'member:zzz', { projection: healthyHere })
     const groups = buildMentionGroups([aaa, zzz], '', 'project', {}, READING)
     expect(groups).toHaveLength(1)
@@ -118,25 +118,25 @@ describe('the mention menu reads the address the reader writes in', () => {
   })
 
   it('prints the reading address\u2019s own word on the dot, never the origin address\u2019s diagnostic', () => {
-    const aaa = row('aaa', 'member:aaa', { originPresence: 'unavailable', originDiagnostic: { class: 'runtime', detail: 'origin-address-failure' }, projection: healthyHere })
+    const aaa = row('aaa', 'member:aaa', { originPresence: 'unavailable', originDiagnostic: { class: 'activation', detail: 'origin-address-failure' }, projection: healthyHere })
     const ui = render(<TeamComposer workspaceId={READING} members={[aaa]} drafts={new TeamDraftStore()}
       draftKey={'project:project:one' as never} pending={false} placeholder="" pendingFiles={[]} onSubmit={() => {}} t={t} />)
     openMenu(ui, '@')
     const labels = dotLabels(ui).join('\n')
     expect(labels).toContain('可用')
-    expect(labels).not.toContain('origin-address-failure')
+    expect(labels).not.toContain(zh.blockerActivation)
   })
 
   it('prints this address\u2019s own diagnostic when this address reports one', () => {
     const aaa = row('aaa', 'member:aaa', {
-      originDiagnostic: { class: 'runtime', detail: 'origin-address-failure' },
+      originDiagnostic: { class: 'activation', detail: 'origin-address-failure' },
       projection: { workspaceId: READING, started: true, availability: 'active', presence: 'error', diagnostic: { class: 'runtime', detail: 'reading-address-failure' } },
     })
     const ui = render(<TeamComposer workspaceId={READING} members={[aaa]} drafts={new TeamDraftStore()}
       draftKey={'project:project:one' as never} pending={false} placeholder="" pendingFiles={[]} onSubmit={() => {}} t={t} />)
     openMenu(ui, '@')
     const labels = dotLabels(ui).join('\n')
-    expect(labels).toContain('reading-address-failure')
-    expect(labels).not.toContain('origin-address-failure')
+    expect(labels).toContain(zh.blockerRuntime)
+    expect(labels).not.toContain(zh.blockerActivation)
   })
 })

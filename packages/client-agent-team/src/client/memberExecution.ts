@@ -45,7 +45,6 @@ export function memberExecutionView(status: AgentTeamClientMemberStatus, workspa
     // answer, never a licence to speak in the origin aggregate's words.
     return { globalAvailability: status.member.state, availability: 'unavailable', presence: 'unavailable', openable: false }
   }
-  // A Member's blocker list spans its addresses, so this row keeps only the reasons that name this one.
   const mine = status.diagnostics?.filter(blocker => blocker.workspaceId === workspaceId) ?? []
   const diagnostic = mine[0] ?? scoped.diagnostic
   return {

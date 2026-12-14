@@ -21,6 +21,7 @@ import { TeamComposer } from './TeamComposer.tsx'
 import { diagnosticText, TeamPresenceDot } from './TeamPresenceDot.tsx'
 import { memberExecutionView } from './memberExecution.ts'
 import { memberBlockerCopy, memberBlockers } from './member-blocker-text.ts'
+import { BlockerDetail } from './blocker-detail.tsx'
 import { TeamMessage } from './TeamMessage.tsx'
 import { firstSentence, formatAbsoluteTime, formatActivity, formatRiskClass, formatTaskStatus, plainGist, taskStatusDot } from './team-formatters.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
@@ -569,7 +570,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
 
   const currentFactsWithAnchor = mergeFacts(activeProjection === undefined ? [] : [messageFact(activeProjection.anchor, activeProjection.anchorMentions)], currentFacts)
   const unreadBoundary = unreadIndex >= 0 ? unreadIndex : undefined
-  // One row per erroring Member holding a live Claim, its class beside its own phrase.
+  // One row per blocking reason on an erroring Member holding a live Claim: its class beside its own phrase.
   const risks = taskClaims.filter(claim => claim.state === 'active').flatMap(claim => {
     const status = members.find(candidate => candidate.member.memberId === claim.owner)
     if (status === undefined) return []
@@ -577,13 +578,15 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
     // failing in the Workspace it originates in would otherwise be drawn here, and its words borrowed.
     const view = memberExecutionView(status, workspaceId)
     if (view.presence !== 'error') return []
-    // One row per blocking reason: the second is never folded into the first, and no line prints the detail.
+    // Never folded into the first, and no line prints the detail.
     return memberBlockers(view).map(blocker => {
       const copy = memberBlockerCopy(blocker)
+      const { label, sentenceKey } = formatRiskClass({ diagnostic: blocker }, t)
+      const sentence = t(sentenceKey, { member: status.member.handle })
       return {
-        claim, status, view, ...formatRiskClass({ diagnostic: blocker }, t), slot: blocker.class,
-        reason: copy === undefined ? (blocker.detail === '' ? t('statusError') : firstSentence(blocker.detail)) : t(copy.panel),
-        full: copy === undefined ? blocker.detail : t(copy.sentence),
+        claim, status, view, label, sentenceKey, slot: blocker.class, detail: blocker.detail,
+        reason: copy === undefined ? undefined : t(copy.panel),
+        full: copy === undefined ? sentence : t(copy.sentence),
       }
     })
   })
@@ -696,10 +699,13 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
       </p>}
       {risks.length > 0 && <section className={threadCss.riskSection} aria-label={t('runtimeRisk')}>
         <h2>{t('runtimeRisk')}</h2>
-        {risks.map(({ claim, status, view, label, sentenceKey, reason, full, slot }) => <p className={threadCss.riskRow} key={`${claim.claimRef}:${slot}`}>
-          <TeamPresenceDot status={view} t={t} />
-          <span title={full}><strong className={threadCss.riskClass}>{label}</strong> · {t(sentenceKey, { member: status.member.handle })} — {reason}</span>
-        </p>)}
+        {risks.map(({ claim, status, view, label, sentenceKey, reason, full, slot, detail }) => <Fragment key={`${claim.claimRef}:${slot}`}>
+          <p className={threadCss.riskRow}>
+            <TeamPresenceDot status={view} t={t} />
+            <span title={full}><strong className={threadCss.riskClass}>{label}</strong> · {t(sentenceKey, { member: status.member.handle })}{reason === undefined ? '' : ` — ${reason}`}</span>
+          </p>
+          <BlockerDetail detail={detail} t={t} />
+        </Fragment>)}
       </section>}
       {task !== undefined && thread !== undefined && (() => {
         const activeClaims = activeProjection?.claims.filter(claim => claim.taskRef === task.taskRef && claim.state === 'active') ?? []

@@ -1,5 +1,5 @@
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   AgentTeamAddMemberFromProfileRequest,
   AgentTeamAddMemberRequest,
@@ -14,6 +14,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlayOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, Input, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { memberExecutionView, type MemberExecutionView } from './memberExecution.ts'
+import { BlockerDetail } from './blocker-detail.tsx'
 import { TeamMemberIdentity } from './TeamMemberRow.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
 import { moveSidebarItem, useSidebarOrder } from './sidebar-order.ts'
@@ -815,10 +816,10 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
     || view.diagnostic?.class === 'notification-stopped'
     || (view.availability === 'unavailable' && restartOffered(view))
   const recoveryWorkspace = workspaceNameOf?.(String(workspaceId)) ?? t('profileWorkspaceNameUnknown')
-  // One line per blocking reason, in the projection's order: never merged, never dropped.
-  const stoppedAt = memberBlockers(view).map(blocker => {
+  const blockers = memberBlockers(view)
+  const stoppedAt = blockers.map(blocker => {
     const copy = memberBlockerCopy(blocker)
-    const phrase = copy === undefined ? blocker.detail : t(copy.panel)
+    const phrase = copy === undefined ? t(formatRiskClass({ diagnostic: blocker }, t).sentenceKey, { member: status.member.handle }) : t(copy.panel)
     return `${formatRiskClass({ diagnostic: blocker }, t).label} · ${phrase}${blocker.occurredAt === undefined ? '' : ` · ${blocker.occurredAt}`}`
   })
   if (stoppedAt.length === 0) stoppedAt.push(t('executionProgressUnavailable'))
@@ -873,9 +874,12 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, refreshedRoste
         <p className={css.executionRecoveryHeading}>{t('executionRecoveryTitle')}</p>
         <p className={css.executionRecoveryAddress} data-recovery-address>{t('executionAddress', { member: status.member.handle, workspace: recoveryWorkspace })}</p>
         <div className={css.executionRecoveryProgress} data-recovery-progress>
-          {stoppedAt.map((line, index) => <p key={index} data-recovery-blocker={index}>{`${index === 0 ? `${t('executionProgress')}：` : ''}${line}`}</p>)}
+          {blockers.map((blocker, index) => <Fragment key={index}>
+            <p data-recovery-blocker={index}>{`${index === 0 ? `${t('executionProgress')}：` : ''}${stoppedAt[index]}`}</p>
+            <BlockerDetail detail={blocker.detail} t={t} />
+          </Fragment>)}
         </div>
-        <div className={css.executionRecoveryActions}>
+        <div className={css.executionRecoveryActions} data-recovery-actions>
           <Button variant="outline" size="sm" onClick={() => { void recover('restart') }}>{t('executionRetry')}</Button>
           <Button variant="outline" size="sm" onClick={() => { void discard() }}>{t('executionDiscard')}</Button>
         </div>

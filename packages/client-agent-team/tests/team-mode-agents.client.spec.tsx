@@ -19,7 +19,9 @@ const blockOf = (view: { container: HTMLElement }, memberId: string): HTMLElemen
   if (block === undefined) throw new Error(`no recovery block for ${memberId}`)
   return block
 }
-const retryButton = (block: HTMLElement): HTMLElement => block.querySelectorAll('button')[0] as HTMLElement
+// The block also carries each reason's technical-detail disclosure, so the actions are addressed as their own set.
+const actionsOf = (block: HTMLElement): HTMLElement => block.querySelector('[data-recovery-actions]') as HTMLElement
+const retryButton = (block: HTMLElement): HTMLElement => actionsOf(block).querySelectorAll('button')[0] as HTMLElement
 
 usePinnedBrowserLanguages('zh-CN')
 afterEach(cleanup)
@@ -158,7 +160,7 @@ describe('Team agent surfaces', () => {
     expect(await b.view.findByText('builder')).toBeTruthy()
     expect(b.view.getByRole('img', { name: '可用' })).toBeTruthy()
     expect(b.view.getByRole('img', { name: '工作中' })).toBeTruthy()
-    expect(b.view.getByRole('img', { name: '错误: model failed' })).toBeTruthy()
+    expect(b.view.getByRole('img', { name: `错误: ${zh.blockerRuntime}` })).toBeTruthy()
     // The row's phrase is the class's own words, never the Host's mechanism detail.
     expect(b.view.getByRole('img', { name: `不可用: ${zh.blockerPresetTitle}` })).toBeTruthy()
     expect(b.members).toHaveBeenCalledWith({ workspaceId: 'w1' })
@@ -344,7 +346,7 @@ describe('Team agent surfaces', () => {
     // button in each routes through the same Host remote the error rows use.
     for (const handle of ['stopped-flush', 'stopped-read']) {
       const block = blockOf(b.view, `member:${handle}`)
-      expect(within(block).getAllByRole('button')).toHaveLength(2)
+      expect(within(actionsOf(block)).getAllByRole('button')).toHaveLength(2)
       fireEvent.click(retryButton(block))
       await waitFor(() => {
         expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ memberId: `member:${handle}` }))
@@ -384,7 +386,7 @@ describe('Team agent surfaces', () => {
     // gets its own word: never "restart", which claims a previous run that row never had. Both assertions ride one
     // cell, so the entry cannot drift onto a row it does not describe.
     expect(recoveryMembers(b.view)).toContain('member:offline')
-    expect(within(blockOf(b.view, 'member:offline')).getAllByRole('button')).toHaveLength(2)
+    expect(within(actionsOf(blockOf(b.view, 'member:offline'))).getAllByRole('button')).toHaveLength(2)
     fireEvent.click(retryButton(blockOf(b.view, 'member:offline')))
     await waitFor(() => {
       expect(b.recoverMember).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'w1', memberId: 'member:offline' }))
@@ -612,7 +614,7 @@ describe('Team agent surfaces', () => {
     const elsewhere = await runtimeWithTeam({ mode: 'team', workspaceId: 'w2' })
     elsewhere.members.mockImplementation(async () => ({ ok: true, value: [failing(elsewhere)] }))
     expect(await elsewhere.view.findByText('builder')).toBeTruthy()
-    expect(elsewhere.view.queryByRole('img', { name: /model failed/ }), 'B never borrows A\u2019s failure').toBeNull()
+    expect(elsewhere.view.queryByRole('img', { name: `错误: ${zh.blockerRuntime}` }), 'B never borrows A\u2019s failure').toBeNull()
     // Half two's own knife: the same read must carry no diagnostic at all, not merely fail to print one.
     expect(memberExecutionView(failing(elsewhere) as never, 'w2' as never).diagnostic).toBeUndefined()
     expect(elsewhere.view.getByText('尚未在此 Workspace 开始')).toBeTruthy()
@@ -653,7 +655,7 @@ describe('Team agent surfaces', () => {
       }] }))
       expect(await b.view.findByText('builder')).toBeTruthy()
       // The failure itself is still shown; only the location stays unsaid.
-      expect(b.view.getByRole('img', { name: /model failed/ })).toBeTruthy()
+      expect(b.view.getByRole('img', { name: `错误: ${zh.blockerRuntime}` })).toBeTruthy()
       expect(b.view.queryByText('错误在另一个 Workspace 的会话里')).toBeNull()
       await b.runtime.dispose()
     }
@@ -1130,9 +1132,9 @@ describe('Team create dialog route pre-check', () => {
     expect(progress).toContain(zh.riskClassRouteAdmissionPaused)
     // Two named actions and no third; both are real now that 208 built the discard operation, so neither hides
     // behind a "not implemented" line.
-    const discard = within(block).getByRole('button', { name: zh.executionDiscard }) as HTMLButtonElement
+    const discard = within(actionsOf(block)).getByRole('button', { name: zh.executionDiscard }) as HTMLButtonElement
     expect(discard.disabled).toBe(false)
-    const buttons = within(block).getAllByRole('button')
+    const buttons = within(actionsOf(block)).getAllByRole('button')
     expect(buttons).toHaveLength(2)
     expect(buttons.filter(button => !(button as HTMLButtonElement).disabled)).toHaveLength(2)
 

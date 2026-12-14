@@ -45,7 +45,7 @@ describe('a Member row with two blocking reasons', () => {
 
     const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
     expect(block).toBeTruthy()
-    const lines = [...block.querySelectorAll('[data-recovery-progress] p')].map(line => line.textContent ?? '')
+    const lines = [...block.querySelectorAll('[data-recovery-blocker]')].map(line => line.textContent ?? '')
     expect(lines).toHaveLength(2)
     // Each reason keeps its own phrase, in the projection's order: the first reason's phrase never stands in for
     // the second's, and neither line carries the Host's mechanism text.
@@ -55,6 +55,16 @@ describe('a Member row with two blocking reasons', () => {
     const panel = block.textContent ?? ''
     expect(panel).not.toContain('agent-team:')
     expect(panel).not.toContain('attempt:agent-team-1:1:mock/pinned:52')
+    // The Host's own words live behind one disclosure per reason, and the collapsed state holds none of them.
+    const disclosures = [...block.querySelectorAll('[data-blocker-detail]')] as HTMLElement[]
+    expect(disclosures).toHaveLength(2)
+    const firstDetail = disclosures[0]!.querySelector('button')!
+    expect(firstDetail.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(firstDetail)
+    expect(firstDetail.getAttribute('aria-expanded')).toBe('true')
+    expect(disclosures[0]!.textContent).toContain(PRESET_DETAIL)
+    expect(disclosures[1]!.textContent).toContain(zh.technicalDetails)
+    expect(disclosures[1]!.textContent).not.toContain(PAUSED_DETAIL)
     // The dot is one label, so it names the first reason only — a second phrase there would be a row that speaks twice.
     const labels = b.view.getAllByRole('img')
       .map(node => node.getAttribute('aria-label') ?? '')
@@ -62,6 +72,27 @@ describe('a Member row with two blocking reasons', () => {
     expect(labels.length).toBeGreaterThan(0)
     for (const label of labels) expect(label).toContain(zh.blockerPresetTitle)
     for (const label of labels) expect(label).not.toContain(zh.blockerPausedTitle)
+    await b.runtime.dispose()
+  })
+
+  it('states a rolled-over reason in words and says so when there is no detail to open', async () => {
+    const b = await runtimeWithTeam({ initialProjects: true })
+    b.members.mockImplementation(async () => ({ ok: true, value: [
+      b.status('member:rolling', 'w1', 'rolling', 'error', { class: 'rollover', detail: '' }),
+    ] }))
+    b.publishProjectUpdate()
+    fireEvent.click(b.view.getByRole('button', { name: '团队' }))
+    await b.view.findByText('rolling')
+    const block = b.view.container.querySelector('[data-execution-recovery]') as HTMLElement
+    const line = block.querySelector('[data-recovery-blocker]')!.textContent ?? ''
+    // A class with one phrase still reads as words, never as its code and never as a blank line.
+    expect(line).toContain(zh.blockerRollover)
+    expect(line).not.toContain('rollover')
+    const disclosure = block.querySelector('[data-blocker-detail]') as HTMLElement
+    expect(disclosure.textContent).not.toContain(zh.noFurtherDetail)
+    fireEvent.click(disclosure.querySelector('button')!)
+    // Opening an empty detail names the emptiness instead of drawing an empty block.
+    expect(disclosure.textContent).toContain(zh.noFurtherDetail)
     await b.runtime.dispose()
   })
 
@@ -92,8 +123,17 @@ describe('a Member row with two blocking reasons', () => {
     })
     expect(rows[0]).toContain(zh.blockerPreset)
     expect(rows[1]).toContain(zh.blockerPaused)
-    const section = b.view.container.querySelector('section[aria-label="当前运行风险"]')!.textContent ?? ''
-    expect(section).not.toContain('agent-team:')
+    const section = b.view.container.querySelector('section[aria-label="当前运行风险"]')!
+    expect(section.textContent).not.toContain('agent-team:')
+    // Same disclosure rule as the panel: two rows, two closed details, and the raw detail only on request.
+    const disclosures = [...section.querySelectorAll('[data-blocker-detail]')] as HTMLElement[]
+    expect(disclosures).toHaveLength(2)
+    expect(disclosures[1]!.textContent).not.toContain(PAUSED_DETAIL)
+    fireEvent.click(disclosures[1]!.querySelector('button')!)
+    expect(disclosures[1]!.textContent).toContain(PAUSED_DETAIL)
+    // An empty detail says so rather than opening an empty block.
+    fireEvent.click(disclosures[0]!.querySelector('button')!)
+    expect(disclosures[0]!.textContent).toContain(PRESET_DETAIL)
     await b.runtime.dispose()
   })
 })

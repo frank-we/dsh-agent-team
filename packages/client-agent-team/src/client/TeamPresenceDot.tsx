@@ -1,6 +1,7 @@
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AgentTeamClientMemberStatus } from '@contexera/dsh-agent-team/types'
 import { memberBlockerCopy, memberBlockers } from './member-blocker-text.ts'
+import { formatRiskClass } from './team-formatters.ts'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
 import type { TeamStateDotState } from './TeamStateDot.tsx'
@@ -21,7 +22,7 @@ export function diagnosticText(status: Pick<AgentTeamClientMemberStatus, 'diagno
   const first = memberBlockers(status)[0]
   if (first === undefined) return ''
   const copy = memberBlockerCopy(first)
-  const text = copy === undefined ? first.detail : t(copy.title)
+  const text = copy === undefined ? formatRiskClass({ diagnostic: first }, t).label : t(copy.title)
   return first.location === undefined ? text : `${text} (${first.location.path})`
 }
 
