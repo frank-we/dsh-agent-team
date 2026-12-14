@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { en, zh } from '../src/client/locales.ts'
-import { routeStopDefinition } from '../src/client/failed-input.tsx'
+import { ROUTE_STOP_COPY, routeStopDefinition } from '../src/client/failed-input.tsx'
 
 /**
  * One failed turn, one node: the sentence a user can act on comes from the team
@@ -39,6 +39,14 @@ describe('a stopped turn says one sentence, and no token', () => {
     expect(markup).not.toContain(zh.routeFailureRouteAdmission)
   })
 
+  it('renders a named-cause stop as its own sentence, with no token and no action', () => {
+    const markup = renderToStaticMarkup(<RouteStopViewForTest token="MEMBER_RETIRED" dict={zh} />)
+    expect(markup).toContain(zh.routeFailureMemberRetired)
+    expect(markup).toContain('这个成员已经不在岗了')
+    expect(markup).not.toContain('MEMBER_RETIRED')
+    expect(markup).not.toContain(zh.routeFailureUnknown)
+  })
+
   it('offers no next step for a cause we cannot name, and names no action', () => {
     const markup = renderToStaticMarkup(<RouteStopViewForTest token="ROUTE_ADMISSION_PAUSED" dict={zh} />)
     expect(markup).toContain(zh.routeFailureUnknown)
@@ -46,11 +54,9 @@ describe('a stopped turn says one sentence, and no token', () => {
   })
 })
 
-// The node's view is module-local; this shim renders exactly what it returns for a token.
+// The node's view is module-local; this shim renders the production table's own answer for a token.
 function RouteStopViewForTest({ token, dict }: { readonly token: string; readonly dict: Record<string, string> }): React.ReactElement {
-  const copy = token === 'CAPACITY_UNKNOWN'
-    ? { sentence: 'routeFailureRouteAdmission', next: 'routeFailureRouteAdmissionNext' }
-    : { sentence: 'routeFailureUnknown', next: undefined }
+  const copy = ROUTE_STOP_COPY[token] ?? { sentence: 'routeFailureUnknown', next: undefined }
   return <div>
     <div>{translate(dict)(copy.sentence)}</div>
     {copy.next === undefined ? null : <div>{translate(dict)(copy.next)}</div>}
