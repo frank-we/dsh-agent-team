@@ -61,13 +61,20 @@ export async function readMemberMemoryFile(root: string, path: string): Promise<
     const { bytesRead } = await handle.read(buffer, 0, take, 0)
     const body = buffer.subarray(0, bytesRead)
     if (body.includes(0)) return { kind: 'rejected', reason: 'encoding' }
-    let text: string
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(body)
-    } catch {
-      return { kind: 'rejected', reason: 'encoding' }
+    const truncated = stat.size > MEMBER_MEMORY_FILE_LIMIT
+    const decode = (bytes: Buffer): string | undefined => {
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      } catch {
+        return undefined
+      }
     }
-    return { kind: 'found', text, truncated: stat.size > MEMBER_MEMORY_FILE_LIMIT, byteSize: stat.size }
+    let text = decode(body)
+    if (text === undefined && truncated) {
+      for (let back = 1; back <= 3 && text === undefined; back += 1) text = decode(body.subarray(0, body.byteLength - back))
+    }
+    if (text === undefined) return { kind: 'rejected', reason: 'encoding' }
+    return { kind: 'found', text, truncated, byteSize: stat.size }
   } catch {
     return { kind: 'rejected', reason: 'unreadable' }
   } finally {

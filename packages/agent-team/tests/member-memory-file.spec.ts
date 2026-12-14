@@ -4,7 +4,7 @@
  * a missing path — so a future reader can tell "there is nothing there" from "we refused to look".
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -64,6 +64,30 @@ describe('memberMemoryFile Remote: the body or a typed refusal', () => {
 
     await writeFile(join(w.root, 'notes', 'binary.bin'), Buffer.from([0x00, 0xff, 0x10]))
     expect(await read('notes/binary.bin')).toStrictEqual({ kind: 'rejected', reason: 'encoding' })
+  })
+
+  it('truncates on a code-point boundary: a multi-byte body past the limit is not "not text"', async () => {
+    const w = await world()
+    const body = 'a'.repeat(MEMBER_MEMORY_FILE_LIMIT - 1) + '中' + 'x'.repeat(10)
+    await writeFile(join(w.root, 'notes', 'chinese.md'), body)
+    const answer = await w.ctx.agentTeam.memberMemoryFile({ workspaceId: w.workspaceId, memberId: w.memberId, path: 'notes/chinese.md' })
+    expect(answer.kind).toBe('found')
+    if (answer.kind !== 'found') return
+    expect(answer.truncated).toBe(true)
+    expect(answer.byteSize).toBe(Buffer.byteLength(body))
+    // The cut falls inside 中's three bytes; the answer backs off to the last whole code point instead.
+    expect(answer.text.length).toBe(MEMBER_MEMORY_FILE_LIMIT - 1)
+    expect(answer.text.endsWith('a')).toBe(true)
+  })
+
+  // Pending @ar's "path-pinned vs byte-pinned" ruling before this cell can be red or green.
+  it.skip('refuses a hard link that shares bytes with a file outside the root', async () => {
+    const w = await world()
+    const outside = await mkdtemp(join(tmpdir(), 'team-memory-hard-'))
+    await writeFile(join(outside, 'private.md'), 'outside canary\n')
+    await link(join(outside, 'private.md'), join(w.root, 'notes', 'archive.md'))
+    expect(await w.ctx.agentTeam.memberMemoryFile({ workspaceId: w.workspaceId, memberId: w.memberId, path: 'notes/archive.md' }))
+      .toStrictEqual({ kind: 'rejected', reason: 'hard-link' })
   })
 
   it('truncates a long body at the limit and still reports it as a success', async () => {
