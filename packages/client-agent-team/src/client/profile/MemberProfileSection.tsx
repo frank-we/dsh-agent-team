@@ -30,10 +30,11 @@ export interface MemberProfileSectionProps {
   readonly workspaceId: WorkspaceId
   readonly workspaceNameOf?: (workspaceId: string) => string | undefined
   readonly loadModels?: TeamSidebarProps['loadModels']
+  readonly subscribeChanges?: TeamSidebarProps['subscribeChanges']
   readonly t: TeamConversationProps['t']
 }
 
-export function MemberProfileSection({ service, memberId, workspaceId, workspaceNameOf, t, loadModels }: MemberProfileSectionProps) {
+export function MemberProfileSection({ service, memberId, workspaceId, workspaceNameOf, t, loadModels, subscribeChanges }: MemberProfileSectionProps) {
   const snapshot = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
   /** Which profile's revision history is expanded; the rows themselves always come from the Host read. */
   const [openProfileId, setOpenProfileId] = useState<string>()
@@ -47,6 +48,10 @@ export function MemberProfileSection({ service, memberId, workspaceId, workspace
     void service.loadMemberPersonal({ memberId, workspaceId })
     setConflictVersion(undefined)
   }, [service, memberId, workspaceId])
+  useEffect(() => {
+    if (subscribeChanges === undefined) return
+    return subscribeChanges({ kind: 'presence', workspaceId }, () => { void service.loadMember({ memberId, workspaceId }) })
+  }, [service, subscribeChanges, memberId, workspaceId])
 
   const expand = async (profile: AgentTeamAgentProfile): Promise<void> => {
     setOpenProfileId(profile.profileId)

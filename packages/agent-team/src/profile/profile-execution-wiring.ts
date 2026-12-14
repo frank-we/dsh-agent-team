@@ -65,6 +65,7 @@ export function profileCeilingFacts(sources: AgentTeamProfileCeilingSources): Ag
 export interface AgentTeamProfileApplicationPorts {
   readonly applyForTurn: () => Promise<void>
   readonly onFailure?: (error: unknown) => void
+  readonly onFinished?: () => void
 }
 
 export function installProfileApplication(
@@ -78,7 +79,16 @@ export function installProfileApplication(
   const startForTurn = (turn: number): void => {
     if (appliedTurn === turn) return
     appliedTurn = turn
-    inFlight = ports.applyForTurn().then(() => undefined, (error: unknown) => {
+    const finished = (): void => {
+      if (ports.onFinished === undefined) return
+      try {
+        ports.onFinished()
+      } catch {
+        return
+      }
+    }
+    inFlight = ports.applyForTurn().then(() => finished(), (error: unknown) => {
+      finished()
       if (ports.onFailure === undefined) return
       try {
         ports.onFailure(error)
