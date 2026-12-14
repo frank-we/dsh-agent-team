@@ -32,6 +32,9 @@ export type ProfileSurfaceKey =
   | 'profileThisAddress'
   | 'profileOtherAddress'
   | 'profileTargetApplied'
+  | 'profileTargetCompare'
+  | 'profileActualNoRecord'
+  | 'profilePersonaNotApplied'
   | 'profileTargetIncomplete'
   | 'profileIncompleteNeutral'
   | 'profileActualApplied'
@@ -138,6 +141,26 @@ export function applicationSummary(
     return target.source === 'durable' ? 'profileTargetIncomplete' : 'profileIncompleteNeutral'
   }
   return undefined
+}
+
+export function recordNote(application: ProfileApplicationState, reportedFields: number): ProfileSurfaceKey | undefined {
+  return application.kind === 'pending' && reportedFields === 0 ? 'profileActualNoRecord' : undefined
+}
+
+export function targetCompareKey(
+  target: ProfileTargetState,
+  application: ProfileApplicationState,
+  targetVersion: number | undefined,
+  actualVersion: number | undefined,
+): ProfileSurfaceKey | undefined {
+  if (application.kind === 'applied' && application.revisionId === target.revisionId) return undefined
+  return targetVersion === undefined || actualVersion === undefined ? undefined : 'profileTargetCompare'
+}
+
+export function personaNoteKey(axes: readonly ProfileAxis[]): ProfileSurfaceKey | undefined {
+  return axes.some(axis => axis.label === 'profileFieldPersona' && axis.state.kind === 'not-enforced')
+    ? 'profilePersonaNotApplied'
+    : undefined
 }
 
 /**

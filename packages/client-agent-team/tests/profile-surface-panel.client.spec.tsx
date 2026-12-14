@@ -99,6 +99,42 @@ describe('profile surface panel', () => {
     expect(unmapped.container.querySelector('[data-profile-application]')?.textContent).toBe(zh.profileActualApplied)
   })
 
+  it('prints the target and the record side by side when the record is an older version', () => {
+    const versionOf = (revisionId: string) => ({ 'rev-4': 4, 'rev-old': 2 } as Record<string, number>)[revisionId]
+    const view = renderPanel({
+      versionOf,
+      actual: actualOf({ application: { kind: 'applied', revisionId: 'rev-old' as never } }),
+    })
+    expect(view.container.querySelector('[data-profile-compare]')?.textContent)
+      .toBe(zh.profileTargetCompare.replace('{target}', '4').replace('{actual}', '2'))
+    // Positive control: at the target itself the line is gone, so the sentence is not simply always printed.
+    cleanup()
+    const atTarget = renderPanel({ versionOf })
+    expect(atTarget.container.querySelector('[data-profile-compare]')).toBeNull()
+  })
+
+  it('says a pending record with no field is no applied record yet, not a blank', () => {
+    const view = renderPanel({
+      actual: actualOf({ application: { kind: 'pending', revisionId: 'rev-4' as never, reason: 'no-live-execution' }, fields: [] }),
+    })
+    expect(view.container.querySelector('[data-profile-record]')?.textContent).toBe(zh.profileActualNoRecord)
+    // Positive control: a pending record that reported a field is incomplete, and must not borrow this sentence.
+    cleanup()
+    const reported = renderPanel({
+      actual: actualOf({ application: { kind: 'pending', revisionId: 'rev-4' as never, reason: 'awaiting-retry' }, fields: [{ field: 'tools', state: 'pending' }] }),
+    })
+    expect(reported.container.querySelector('[data-profile-record]')).toBeNull()
+  })
+
+  it('states the persona as saved-but-not-switched only when its field is unenforced', () => {
+    const view = renderPanel({ actual: actualOf({ fields: [{ field: 'persona', state: 'not-enforced' }] }) })
+    expect(view.getByText(zh.profilePersonaNotApplied)).toBeTruthy()
+    // Positive control: an enforced persona prints no such sentence.
+    cleanup()
+    const enforced = renderPanel({ actual: actualOf({ fields: [{ field: 'persona', state: 'applied' }] }) })
+    expect(enforced.queryByText(zh.profilePersonaNotApplied)).toBeNull()
+  })
+
   it('never reads a failed or pending record as the target being applied', () => {
     const failed = renderPanel({ actual: actualOf({
       application: { kind: 'failed', revisionId: 'rev-4' as never, code: 'capability-apply-failed', detail: 'tools failed' },
