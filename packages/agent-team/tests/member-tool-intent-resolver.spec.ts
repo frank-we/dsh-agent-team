@@ -196,8 +196,21 @@ describe('Member tool intent resolver', () => {
         { grantRef: ref('tool-grant:adopted'), name: 'lost_tool', declarationDigest: 'a'.repeat(64) }] } }
     const complete = resolve(unified, { intent: { kind: 'restore-baseline-defaults',
       catalogRevision: contract.catalogRevision, baselineTokens: [baselineRow.token] } })
-    expect(complete).toEqual({ kind: 'resolved', grants: [
-      { grantRef: 'tool-grant:baseline-row', name: 'resolver_row_tool', declarationDigest: digestOfFixtureRow,
+    // The baseline ref is declarative: it never enters the durable selection
+    // itself, so a restore mints its own ref instead of re-registering it.
+    if (complete.kind !== 'resolved') throw new Error('restore did not resolve')
+    expect(complete.legacyGrants).toEqual([])
+    expect(complete.grants).toHaveLength(1)
+    const restored = complete.grants[0]!
+    expect(restored.grantRef).not.toBe('tool-grant:baseline-row')
+    expect(restored).toMatchObject({ name: 'resolver_row_tool', declarationDigest: digestOfFixtureRow, sourceIdentity: identity })
+    // A grant this Member already holds is the same grant: its ref survives.
+    const holding: AgentTeamAgentMember = { ...unified,
+      toolSelection: { authority: 'unified', version: version(2), legacyGrants: [],
+        grants: [{ ...restored, grantRef: ref('tool-grant:kept') }] } }
+    expect(resolve(holding, { intent: { kind: 'restore-baseline-defaults',
+      catalogRevision: contract.catalogRevision, baselineTokens: [baselineRow.token] } })).toEqual({ kind: 'resolved',
+      grants: [{ grantRef: 'tool-grant:kept', name: 'resolver_row_tool', declarationDigest: digestOfFixtureRow,
         sourceIdentity: identity }], legacyGrants: [] })
     // Missing, extra, duplicated, stale-revision and unknown tokens all write nothing.
     const reject = (intent: AgentTeamToolSelectionIntent) =>

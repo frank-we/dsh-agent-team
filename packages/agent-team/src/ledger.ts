@@ -2205,12 +2205,10 @@ export class AgentTeamLedger {
         ...(grant.sourceEvidence === undefined ? {} : { sourceEvidence: Object.freeze({ ...grant.sourceEvidence }) }),
       })))
       if (!this.assertUnifiedSelection(grants, legacyGrants, current)) return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
-      if (request.intent.kind === 'replace') {
-        const persistedGrantRefs = this.persistedGrantRefs()
-        const heldGrantRefs = new Set(current.grants.map(grant => grant.grantRef))
-        if (grants.some(grant => !heldGrantRefs.has(grant.grantRef) && persistedGrantRefs.has(grant.grantRef))) {
-          return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
-        }
+      const persistedGrantRefs = this.persistedGrantRefs()
+      const heldGrantRefs = new Set(current.grants.map(grant => grant.grantRef))
+      if (grants.some(grant => !heldGrantRefs.has(grant.grantRef) && persistedGrantRefs.has(grant.grantRef))) {
+        return this.resolved({ kind: 'rejected', reason: 'invalid-request' })
       }
       if (isDeepStrictEqual(current.grants, grants) && isDeepStrictEqual(current.legacyGrants, legacyGrants)) {
         return this.resolved({ kind: 'unchanged', saved: current })
@@ -5767,10 +5765,8 @@ export class AgentTeamLedger {
       }
       const refs = new Set<AgentTeamToolGrantRef>()
       for (const grant of [...selection.grants, ...selection.legacyGrants]) {
-        if (refs.has(grant.grantRef) || selection.grants.some(bindable => bindable.name === grant.name && !refs.has(bindable.grantRef) === false)) {
-          // name uniqueness is enforced inside the loop below
-        }
-        this.addRef(refs, grant.grantRef)
+        if (refs.has(grant.grantRef)) throw new Error('invalid tool adoption fields')
+        refs.add(grant.grantRef)
       }
       const names = new Set([...selection.grants, ...selection.legacyGrants].map(grant => grant.name))
       if (names.size !== selection.grants.length + selection.legacyGrants.length) throw new Error('invalid tool adoption fields')

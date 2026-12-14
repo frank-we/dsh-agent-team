@@ -536,10 +536,15 @@ export class MemberOptionalTools {
             || now.definition !== fact.definition
             || !isDeepStrictEqual(now.sourceIdentity, fact.sourceIdentity)
         })) return rejection('selection-expired')
-      // Restore answers with this read's own accepted facts in token order: the
-      // grantRef survives and the identity is the one the read proved.
-      const grants = snapshot.baseline.map(grant => ({ grantRef: grant.grantRef, name: grant.name,
-        declarationDigest: grant.declarationDigest, sourceIdentity: grant.sourceIdentity }))
+      const held = new Map((prior.toolSelection?.authority === 'unified' ? prior.toolSelection.grants : [])
+        .map(grant => [grant.name, grant]))
+      const grants = snapshot.baseline.map(grant => {
+        const kept = held.get(grant.name)
+        const same = kept !== undefined && kept.declarationDigest === grant.declarationDigest
+          && isDeepStrictEqual(kept.sourceIdentity, grant.sourceIdentity)
+        return { grantRef: (same ? kept.grantRef : `tool-grant:${randomUUID()}`) as AgentTeamToolGrantRef,
+          name: grant.name, declarationDigest: grant.declarationDigest, sourceIdentity: grant.sourceIdentity }
+      })
       const pending: Array<{ grant: AgentTeamToolGrant; proof: SourceProof }> = []
       for (const [index, fact] of snapshot.baseline.entries()) {
         const grant = grants[index]!

@@ -76,7 +76,7 @@ describe('Member tool creation and startup orchestration', () => {
     } finally { await unregister() }
   })
 
-  it('publishes the exact baseline proof for restore-default and applies its original grantRef', async () => {
+  it('publishes the exact baseline proof for restore-default and mints the ref it persists', async () => {
     const harness = await bootMemberHarness()
     harnesses.push(harness)
     const unregister = await customPreset(harness, 'restore-proof-preset')
@@ -100,11 +100,43 @@ describe('Member tool creation and startup orchestration', () => {
       await waitApplied(team, memberId, 3)
       const options = await team.memberToolOptions({ memberId })
       if (options.saved.authority !== 'unified') throw new Error('restore lost unified authority')
-      expect(options.saved.grants.map(grant => grant.grantRef).sort()).toEqual([
-        'tool-grant:baseline-optional_extra', 'tool-grant:baseline-optional_probe',
-      ])
+      // A baseline ref is declarative, never durable: the first time a default
+      // enters the selection it is minted fresh, and only a later restore that
+      // already holds that same grant keeps the ref it has.
+      expect(options.saved.grants.map(grant => grant.name).sort()).toEqual(['optional_extra', 'optional_probe'])
+      expect(options.saved.grants.every(grant => /^tool-grant:[0-9a-f-]{36}$/.test(grant.grantRef))).toBe(true)
+      const minted = options.saved.grants.map(grant => grant.grantRef).sort()
+      const reread = await team.memberToolOptions({ memberId })
+      const again = await team.submitMemberToolSelection({ requestId: requestId('restore-proof-again'), memberId,
+        expectedSelectionVersion: version(3), intent: { kind: 'restore-baseline-defaults',
+          catalogRevision: reread.catalogRevision,
+          baselineTokens: reread.options.flatMap(option => option.kind === 'selectable' && option.baselineDefault ? [option.token] : []) } })
+      // A second restore of grants this Member already holds changes nothing,
+      // so the refs it minted above are the ones that stay.
+      expect(again.kind).toBe('unchanged')
+      const stable = await team.memberToolOptions({ memberId })
+      if (stable.saved.authority !== 'unified') throw new Error('restore lost unified authority')
+      expect(stable.saved.grants.map(grant => grant.grantRef).sort()).toEqual(minted)
       expect((await agent.ctx.tools.execute({ callId: 'restore-proof-call' as never, name: 'optional_probe', arguments: {}, agent,
         signal: new AbortController().signal })).isError).toBe(false)
+      // Dropping the defaults and restoring them again mints once more instead
+      // of re-registering the refs the first restore wrote: the ledger holds
+      // each of them exactly once.
+      const cleared = await team.submitMemberToolSelection({ requestId: requestId('restore-proof-clear-again'), memberId,
+        expectedSelectionVersion: version(3), intent: { kind: 'replace', selected: [] } })
+      expect(cleared.kind).toBe('accepted')
+      await waitApplied(team, memberId, 4)
+      const afterClear = await team.memberToolOptions({ memberId })
+      const rerestored = await team.submitMemberToolSelection({ requestId: requestId('restore-proof-twice'), memberId,
+        expectedSelectionVersion: version(4), intent: { kind: 'restore-baseline-defaults',
+          catalogRevision: afterClear.catalogRevision,
+          baselineTokens: afterClear.options.flatMap(option => option.kind === 'selectable' && option.baselineDefault ? [option.token] : []) } })
+      expect(rerestored.kind).toBe('accepted')
+      await waitApplied(team, memberId, 5)
+      const reregistered = await team.memberToolOptions({ memberId })
+      if (reregistered.saved.authority !== 'unified') throw new Error('restore lost unified authority')
+      expect(reregistered.saved.grants.map(grant => grant.grantRef).sort()).not.toEqual(minted)
+      expect(() => (harness.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger().validate()).not.toThrow()
     } finally { await unregister() }
   })
 
