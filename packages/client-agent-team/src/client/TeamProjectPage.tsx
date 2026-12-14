@@ -16,6 +16,7 @@ import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
 import { TeamCountBadge } from './TeamCountBadge.tsx'
 import { plainGist, taskStatusDot } from './team-formatters.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
+import { BoardCardActions, useBoardCardActions } from './BoardCardActions.tsx'
 import { BoardCardFoot } from './BoardCardFoot.tsx'
 import { hostTaskRefLookup, jumpToTaskThread } from './refs.ts'
 import { hostThreadRefLookup, jumpToThread, resolvedThreadDestination } from './refs.ts'
@@ -263,10 +264,13 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
     : { memberId: humanMemberId, name: humanName, ...(humanAvatarUrl === undefined ? {} : { avatarUrl: humanAvatarUrl }) }
 
   // Every board row comes from the same Host projection the Agent tool reads.
-  const boardColumns = useMemo(() => {
-    const items = [...taskBoard?.open ?? [], ...taskBoard?.finished ?? []]
-    return BOARD_COLUMNS.map(column => ({ ...column, items: items.filter(item => column.match(item.task.status)) }))
-  }, [taskBoard])
+  const boardItems = useMemo(() => [...taskBoard?.open ?? [], ...taskBoard?.finished ?? []], [taskBoard])
+  const boardColumns = useMemo(() => BOARD_COLUMNS.map(column => ({ ...column, items: boardItems.filter(item => column.match(item.task.status)) })), [boardItems])
+  const boardRosters = useMemo(() => new Map([[String(workspaceId), members.map(status => ({ memberId: status.member.memberId, handle: status.member.handle }))]]), [members, workspaceId])
+  const boardNameOf = useCallback((memberId: AgentTeamMemberId): string => memberId === humanMemberId
+    ? humanName
+    : (members.find(status => status.member.memberId === memberId)?.member.handle ?? memberId), [members, humanMemberId, humanName])
+  const boardActions = useBoardCardActions({ items: boardItems, rosters: boardRosters, humanMemberId, nameOf: boardNameOf, loadThreadHistory, reply, t })
 
   // Only the Host knows whether a full page was a cut or the end of the history,
   // so the expand control reads its truncation signal rather than counting rows.
@@ -384,7 +388,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
     </div>
 
     {tab === 'board' && <section ref={boardPanelRef} id={`${tabIdPrefix}-board-panel`} role="tabpanel" aria-labelledby={`${tabIdPrefix}-board`} className={projectCss.board}>
-      {loadError !== undefined && <p className={css.error} role="alert">{loadError}</p>}
+      {(loadError ?? boardActions.error) !== undefined && <p className={css.error} role="alert">{loadError ?? boardActions.error}</p>}
       {loadError === undefined && taskBoard === undefined && <div className={css.emptySurface}><p className={css.loadingState}><span className={css.loadingMark} aria-hidden="true" />{t('boardLoading')}</p></div>}
       {loadError === undefined && taskBoard !== undefined && boardColumns.every(column => column.items.length === 0) && <div className={css.emptySurface}><p className={css.emptyState}>{t('boardEmpty')}</p></div>}
       {boardColumns.some(column => column.items.length > 0) && <div className={projectCss.boardColumns}>
@@ -392,15 +396,17 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
           <div className={projectCss.boardColumnHead}>{t(column.labelKey)}<span className={projectCss.boardColumnCount}>{column.items.length}</span></div>
           {column.labelKey === 'taskStatusDone' && finishedHasMore
             && <div className={projectCss.boardColumnExpand}><Button size="sm" variant="outline" disabled={expandingFinished} onClick={() => { void expandFinished() }}>{t('boardShowAllFinished')}</Button></div>}
-          {column.items.map(item => <ProjectionBoardCard
-            key={item.task.taskRef}
-            item={item}
-            unread={unreadByThread.get(item.threadRef) ?? 0}
-            human={humanIdentity}
-            humanMemberId={humanMemberId}
-            t={t}
-            onOpen={() => { selectThread(item.threadRef, projectRef, item.task.taskRef, item.taskNumber) }}
-          />)}
+          {column.items.map(item => <div key={item.task.taskRef} className={projectCss.boardCardStack}>
+            <ProjectionBoardCard
+              item={item}
+              unread={unreadByThread.get(item.threadRef) ?? 0}
+              human={humanIdentity}
+              humanMemberId={humanMemberId}
+              t={t}
+              onOpen={() => { selectThread(item.threadRef, projectRef, item.task.taskRef, item.taskNumber) }}
+            />
+            <BoardCardActions item={item} actions={boardActions} t={t} />
+          </div>)}
         </div>)}
       </div>}
     </section>}
