@@ -806,7 +806,7 @@
   white-space: nowrap;
 }
 .createdNotice {
-  color: var(--dsh-text-warning, #b45309);
+  color: var(--dsw-alias-state-warn-primary);
   font-size: 11px;
   overflow-wrap: anywhere;
   padding: 2px 8px 6px;

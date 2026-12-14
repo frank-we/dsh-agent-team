@@ -81,7 +81,7 @@
   margin: 0;
   font-size: 13px;
   line-height: 20px;
-  color: var(--dsw-alias-label-error);
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .overview {
@@ -136,7 +136,7 @@
 .overviewFailure {
   font-size: 13px;
   line-height: 20px;
-  color: var(--dsw-alias-label-error);
+  color: var(--dsw-alias-state-error-primary);
 }
 
 @container (max-width: 420px) {
