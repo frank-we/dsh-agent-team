@@ -1616,6 +1616,23 @@ export interface AgentTeamMemberDesiredProfileResult {
   readonly updatedAt?: string
 }
 
+/** Which Profile revision a Member adopts: the name and version a caption may print, and the persona that revision records. */
+export interface AgentTeamMemberAdoptedPersonaRequest {
+  readonly workspaceId: WorkspaceId
+  readonly memberId: AgentTeamMemberId
+}
+
+export type AgentTeamMemberAdoptedPersonaResult =
+  | {
+    readonly kind: 'found'
+    readonly profileId: AgentTeamProfileId
+    readonly profileName: string
+    readonly revisionId: AgentTeamProfileRevisionId
+    readonly version?: number
+    readonly persona: string
+  }
+  | { readonly kind: 'unavailable' }
+
 export type AgentTeamSubmitMemberProfileWireResult =
   | { readonly kind: 'accepted'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision; readonly receipt: AgentTeamOperationReceipt }
   | { readonly kind: 'unchanged'; readonly profile: AgentTeamAgentProfile; readonly revision: AgentTeamProfileRevision }
