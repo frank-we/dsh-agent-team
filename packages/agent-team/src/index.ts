@@ -2493,16 +2493,25 @@ export default class AgentTeam extends TypertRemoteService {
       // A retry after an unresolved address re-enters with the successor already bound: the transition
       // this request committed answers for itself, and only the abandonment is left to land.
       const transitioned = this.requireLedger().operationCommittedBy(requestId) !== undefined
+      // Without a live generation there is no cancel site: the durable record of what this attempt left
+      // pending is the only fact, and transitioning over it could let a successor replay the user's input.
+      if (!transitioned && handle === undefined && attempt.pendingMessageIds.length > 0) return rejected('pending-input-uncanceled')
       let successorSessionId: SessionId
       if (!transitioned) {
         // The old generation's pending user input leaves here, message by message: the default cancel
         // discards the queue with a logged splice per message, and a message this action could not
         // discard stops the whole switch rather than letting the successor inherit abandoned work.
         if (handle !== undefined) {
-          const cleared = await handle.agent.runMaintenance(async () => {
-            handle.agent.cancel({ kind: 'user' })
-            return [...handle.agent.inbox.nextTurn, ...handle.agent.inbox.nextStep].every(message => !this.isOrdinaryInput(message))
-          })
+          let cleared: boolean
+          try {
+            cleared = await handle.agent.runMaintenance(async () => {
+              handle.agent.cancel({ kind: 'user' })
+              return [...handle.agent.inbox.nextTurn, ...handle.agent.inbox.nextStep].every(message => !this.isOrdinaryInput(message))
+            })
+          } catch {
+            // The discard itself failed: the switch does not start, and the pause stays exactly as it was.
+            return rejected('pending-input-uncanceled')
+          }
           if (!cleared) return rejected('pending-input-uncanceled')
         }
         const successor = this.newAddressSessionId()
@@ -2518,13 +2527,21 @@ export default class AgentTeam extends TypertRemoteService {
         }
         if ('refused' in recycled) return rejected('restart-refused')
         this.emitCommitted(recycled.value.receipt)
-        // Retiring the old generation keeps its Session log as the record of what ended; nothing replays from it.
-        if (handle !== undefined) await this.retireMemberGeneration(address, handle, bound.currentSessionId)
-        const enabled = this.requireLedger().getMember(request.memberId)
-        if (enabled === undefined || enabled.state !== 'enabled') throw new Error(`Agent Member '${member.handle}' lost its enabled row before its successor activated`)
-        await this.activateMember(enabled, undefined, undefined, bound.currentSessionId, { deferNotify: true })
-        const live = this.executionHandleFor(address)
-        if (live === undefined) throw new Error(`Agent Member '${member.handle}' failed to activate its next context: ${this.diagnostics.read(address)?.activation ?? 'unknown error'}`)
+        // The successor Binding is committed from here on, so everything that follows belongs to the same
+        // failure window: a refusal would claim the address never moved, which the ledger contradicts.
+        try {
+          // Retiring the old generation keeps its Session log as the record of what ended; nothing replays from it.
+          if (handle !== undefined) await this.retireMemberGeneration(address, handle, bound.currentSessionId)
+          const enabled = this.requireLedger().getMember(request.memberId)
+          if (enabled === undefined || enabled.state !== 'enabled') throw new Error(`Agent Member '${member.handle}' lost its enabled row before its successor activated`)
+          await this.activateMember(enabled, undefined, undefined, bound.currentSessionId, { deferNotify: true })
+          const live = this.executionHandleFor(address)
+          if (live === undefined) throw new Error(`Agent Member '${member.handle}' failed to activate its next context: ${this.diagnostics.read(address)?.activation ?? 'unknown error'}`)
+        } catch {
+          // The successor is bound but not live: the pause this address owes is still owed, and the same
+          // request retries into its resolution rather than leaving an unclassified half-state.
+          return Object.freeze({ kind: 'unresolved' as const, status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
+        }
         successorSessionId = successor
       } else {
         successorSessionId = this.requireLedger().executionBindingOf(request.memberId, request.workspaceId)?.currentSessionId ?? bound.currentSessionId

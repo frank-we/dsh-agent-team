@@ -333,6 +333,45 @@ describe('fresh-session recovery over a paused address', () => {
     expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
   })
 
+  it('reports the address unresolved when the transition fails after its Binding commit, and the same request converges', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-window-c'), workspaceId: boot.workspaceId,
+      handle: 'abandon-window-c', description: 'Post-commit window', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-window-c'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // Fault injection at the post-commit half of the transition: the successor Binding is committed and the
+    // old generation's retire then fails, so the Remote must not claim a clean refusal.
+    const hostAny = boot.ctx.agentTeam as unknown as { retireMemberGeneration: (...args: never[]) => Promise<never> }
+    const original = hostAny.retireMemberGeneration
+    hostAny.retireMemberGeneration = (async () => { throw new Error('injected: the retire after the commit failed') }) as never
+    const first = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-c-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    hostAny.retireMemberGeneration = original
+    expect(first.kind).toBe('unresolved')
+    // The successor Binding is committed, the pause is still owed, and the projection says so.
+    expect(ledger.executionBindingOf(memberId2, boot.workspaceId)?.currentSessionId).not.toBe(binding.currentSessionId)
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('paused')
+    expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application).toMatchObject({ kind: 'paused' })
+    // The same request converges into the resolution.
+    const second = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-c-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(second.kind).toBe('restarted')
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+  })
+
   it('answers a typed refusal for an address with nothing open to abandon', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
