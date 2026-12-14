@@ -2444,17 +2444,17 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   /** The newest attempt this address still holds open — `prepared` or `paused` — as the fold derives it; a known outcome is never named here. */
-  /** The attempt one already-committed request still holds: whichever state its resolution left it in. */
-  private replayAttemptOf(address: WorkspaceExecutionKey): RouteAttemptFoldState | undefined {
-    let held: RouteAttemptFoldState | undefined
+
+
+  /** Every route attempt this address holds, as the ledger's fold derives them. */
+  private routeAttemptsOf(address: WorkspaceExecutionKey): readonly RouteAttemptFoldState[] {
+    const held: RouteAttemptFoldState[] = []
     for (const view of this.requireLedger().routeAttemptStates().values()) {
       if (view.attempt.memberId !== address.memberId || view.workspaceId !== address.workspaceId) continue
-      if (view.status !== 'abandoned' && view.status !== 'paused' && view.status !== 'prepared') continue
-      held = view
+      held.push(view)
     }
     return held
   }
-
 
   private openRouteAttemptOf(address: WorkspaceExecutionKey): RouteAttemptFoldState | undefined {
     let open: RouteAttemptFoldState | undefined
@@ -2507,19 +2507,27 @@ export default class AgentTeam extends TypertRemoteService {
       // this request committed answers for itself, and only the abandonment is left to land.
       const stored = this.requireLedger().operationCommittedBy(requestId)
       const transitioned = stored !== undefined
-      // A replay never re-meets the fresh preconditions: the attempt this request resolved is the one the
-      // address still holds, in whichever state its resolution left it.
-      const attempt = transitioned ? this.replayAttemptOf(address) : this.openRouteAttemptOf(address)
+      // Ownership, not existence: a stored record answers for this request only when it is this address's own
+      // rebind onto the Binding it holds; any other committed operation under this id is a caller violation the ledger answers as a collision.
+      const rebound = stored !== undefined && stored.kind === 'team/member-binding-replaced'
+        && stored.data.binding.memberId === address.memberId && stored.data.binding.workspaceId === address.workspaceId
+        && bound.generation === stored.data.binding.generation && bound.currentSessionId === stored.data.binding.currentSessionId
+        ? stored.data
+        : undefined
+      if (stored !== undefined && rebound === undefined) {
+        throw new Error(`agent-team: request id '${String(requestId)}' was reused with a different operation or payload`)
+      }
+      // A replay resolves the attempt this transition moved out, never the newest the address happens to hold.
+      const attempt = rebound !== undefined
+        ? this.routeAttemptsOf(address).find(view => view.attempt.sessionId === rebound.previousSessionId)
+        : this.openRouteAttemptOf(address)
       if (attempt === undefined) return rejected('no-open-attempt')
-      // Without a live generation there is no cancel site: the durable record of what this attempt left
-      // pending is the only fact, and transitioning over it could let a successor replay the user's input.
+      // Without a live generation there is no cancel site, so the old durable queue would only sit in the
+      // retired Session instead of being discarded message by message: a switch that cannot discard it cleanly is refused.
       if (!transitioned && handle === undefined && attempt.pendingMessageIds.length > 0) return rejected('pending-input-uncanceled')
       // The binding record names the successor, but the Host effects — retiring the old generation and
       // activating the successor — are proven only by the live state, so a retry re-enters here and
       // completes whichever of them is missing before anything claims the address recovered.
-      const rebound = stored !== undefined && stored.kind === 'team/member-binding-replaced'
-        ? stored.data
-        : undefined
       const previousSessionId = rebound?.previousSessionId ?? bound.currentSessionId
       let successorSessionId = rebound?.binding.currentSessionId ?? bound.currentSessionId
       if (rebound !== undefined) {
