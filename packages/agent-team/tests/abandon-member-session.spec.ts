@@ -202,7 +202,7 @@ describe('fresh-session recovery over a paused address', () => {
     expect(projection.application.kind).not.toBe('paused')
   })
 
-  it('discards the old generation\'s real queued input, one canceled splice per message, and the successor carries none of it', async () => {
+  it('discards the old generation\'s real queued input from both queues, one canceled splice each, and the successor carries none of it', async () => {
     const adapter = new ScriptedAdapter()
     const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
     boots.push(boot)
@@ -214,8 +214,9 @@ describe('fresh-session recovery over a paused address', () => {
     const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
     const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, added.status.member))
     if (agent === undefined) throw new Error(JSON.stringify(added.status))
-    // Real ordinary user input, created before the records that name it.
-    const input = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'queued work the user abandoned' }] })
+    // Two real ordinary user messages, one per queue: `followup` takes next-turn, `steer` takes next-step.
+    const turnInput = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'queued turn work the user abandoned' }] })
+    const stepInput = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'queued step work the user abandoned' }] })
     const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
     const attemptId = 'attempt:abandon-queue'
     await ledger.recordRouteAdmissionPrepared({
@@ -224,29 +225,38 @@ describe('fresh-session recovery over a paused address', () => {
         attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
         targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
       },
-      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [input.id],
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [turnInput.id, stepInput.id],
     })
     await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
-    // The paused session cannot start it, so the message stands in the durable queue.
-    agent.followup(input)
+    // The paused session cannot start either, so both stand in their durable queues.
+    agent.followup(turnInput)
+    agent.steer(stepInput)
     await agent.whenIdle()
-    const userQueued = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].filter(message => message.source.kind === 'user')
-    expect(userQueued.map(message => message.id)).toEqual([input.id])
+    const turnQueued = agent.inbox.nextTurn.filter(message => message.source.kind === 'user').map(message => message.id)
+    const stepQueued = agent.inbox.nextStep.filter(message => message.source.kind === 'user').map(message => message.id)
+    expect(turnQueued).toEqual([turnInput.id])
+    expect(stepQueued).toEqual([stepInput.id])
+    // The attempt's own identities are exactly the ones standing: the coverage assertion is a set relation, not a count.
+    const owed = new Set(ledger.routeAttemptStates().get(attemptId)?.pendingMessageIds ?? [])
+    expect([...owed].sort()).toEqual([turnInput.id, stepInput.id].sort())
     const splicesBefore = agent.session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced').length
 
     const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-queue-session'), memberId: memberId2, workspaceId: boot.workspaceId })
     expect(result.kind).toBe('restarted')
-    // Each queued message left with a logged canceled splice: the removal is a record, not a silent drop.
+    // Each queue left with its own logged canceled splice; both messages are named by the queues they stood in.
     const canceled = agent.session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced')
       .slice(splicesBefore)
       .filter(event => event.type === 'agent/inbox/spliced' && event.data.outcome === 'canceled')
-    expect(canceled).toHaveLength(1)
-    const [splice] = canceled
-    expect(splice?.type === 'agent/inbox/spliced' && (splice.data.removedCount ?? 0) >= 1).toBe(true)
-    // The old generation holds no user input any more, and the successor never received it.
+    expect(canceled.map(event => event.type === 'agent/inbox/spliced' ? event.data.target : undefined).sort()).toEqual(['next-step', 'next-turn'])
+    expect(canceled.every(event => event.type === 'agent/inbox/spliced' && (event.data.removedCount ?? 0) >= 1)).toBe(true)
+    // Neither queue holds either message any more, and the successor never received them.
     const after = ledger.executionBindingOf(memberId2, boot.workspaceId)!
     const successor = boot.ctx.agents.get(after.currentSessionId)
-    expect([...(successor?.inbox.nextTurn ?? []), ...(successor?.inbox.nextStep ?? [])].some(message => message.id === input.id)).toBe(false)
+    const successorIds = [...(successor?.inbox.nextTurn ?? []), ...(successor?.inbox.nextStep ?? [])].map(message => message.id)
+    expect(successorIds).not.toContain(turnInput.id)
+    expect(successorIds).not.toContain(stepInput.id)
+    expect(agent.inbox.nextTurn.some(message => message.id === turnInput.id)).toBe(false)
+    expect(agent.inbox.nextStep.some(message => message.id === stepInput.id)).toBe(false)
     expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
   })
 
@@ -311,13 +321,16 @@ describe('fresh-session recovery over a paused address', () => {
     const first = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-b-session'), memberId: memberId2, workspaceId: boot.workspaceId })
     ledgerAny.recordRouteAdmissionAbandoned = original
     expect(first.kind).toBe('unresolved')
-    // The successor is in place and the pause is still owed — the block a reader sees is the honest one.
+    // The successor is in place and the pause is still owed — and the address's own projection says so,
+    // so a reader sees the block rather than a fresh Session that looks ready.
     expect(ledger.executionBindingOf(memberId2, boot.workspaceId)?.currentSessionId).not.toBe(binding.currentSessionId)
     expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('paused')
-    // The same request converges once the write lands again.
+    expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application).toMatchObject({ kind: 'paused' })
+    // The same request converges once the write lands again, and only then does the pause stop reporting.
     const second = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-b-session'), memberId: memberId2, workspaceId: boot.workspaceId })
     expect(second).toMatchObject({ kind: 'restarted' })
     expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+    expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
   })
 
   it('answers a typed refusal for an address with nothing open to abandon', async () => {
