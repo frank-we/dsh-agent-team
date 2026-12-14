@@ -92,6 +92,35 @@ async function boot() {
   return { adapter, harness, team, ledger, invoke, template, add, request }
 }
 
+it('U2a: an explicit concurrency budget on the source revision survives into the Member Desired chain', async () => {
+  // Story 15's budget source is the Member's own Desired -> revision -> effective policy. This cell stops at the
+  // Durable half: it proves the value authored on the shared revision is what the Member's personal revision and
+  // Desired carry, so a later runtime admission reads a real fact rather than a synthesised placeholder.
+  const w = await boot()
+  const budgeted = { ...templateConfig(['team_task'], undefined), concurrency: { maxParallelAttempts: { kind: 'set' as const, value: 1 } } }
+  const authored = await w.template(budgeted as unknown as ReturnType<typeof templateConfig>)
+  expect(authored.kind, 'the shared template was created').toBe('accepted')
+  if (authored.kind !== 'accepted') throw new Error('template was not created')
+  const created = await w.add(w.request('budgeted', authored.revision.revisionId))
+  expect(created.kind, 'the Member was created from that revision').toBe('accepted')
+  if (created.kind !== 'accepted') throw new Error('creation refused')
+  const memberId = created.value.status.member.memberId
+  const desired = w.ledger.desiredProfileOf(memberId)
+  expect(desired, 'the Member carries a Desired').toBeDefined()
+  const revision = w.ledger.profileRevisionOf(desired!.revisionId)
+  expect(revision, 'and the Desired names its personal revision').toBeDefined()
+  // The explicit integer is what the runtime reads; a synthesis placeholder or a dropped field would show here.
+  expect(revision!.config.concurrency.maxParallelAttempts).toStrictEqual({ kind: 'set', value: 1 })
+  // The unset case stays unset — no budget gate is invented from absence.
+  const plain = await w.template(templateConfig(['team_task'], undefined))
+  if (plain.kind !== 'accepted') throw new Error('the second template was not created')
+  const openMember = await w.add(w.request('unbudgeted', plain.revision.revisionId))
+  if (openMember.kind !== 'accepted') throw new Error('the second creation was refused')
+  const openDesired = w.ledger.desiredProfileOf(openMember.value.status.member.memberId)
+  const openRevision = w.ledger.profileRevisionOf(openDesired!.revisionId)
+  expect(openRevision!.config.concurrency.maxParallelAttempts).toStrictEqual({ kind: 'unset' })
+})
+
 it('C1: one shared revision creates two Members that each own a personal copy, origins and Desired', async () => {
   const w = await boot()
   const authored = await w.template(templateConfig(['team_task'], undefined))
