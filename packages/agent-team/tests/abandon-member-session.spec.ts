@@ -14,6 +14,8 @@ import { MemoryMediaPool, MemoryStorageBackend } from './helpers/memory-backend.
 import { AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor } from '../src/ledger.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import { bootMemberHarness, requestId, ScriptedAdapter, textResponse, type MemberBootResult } from './helpers/member-boot.ts'
+import { originSessionFor } from './helpers/member-session.ts'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type {
   AgentTeamMemberId,
   AgentTeamOperation,
@@ -198,6 +200,124 @@ describe('fresh-session recovery over a paused address', () => {
     // The abandoned pause no longer reports: the address reads its successor's own facts, not the retired generation's.
     const projection = boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId })
     expect(projection.application.kind).not.toBe('paused')
+  })
+
+  it('discards the old generation\'s real queued input, one canceled splice per message, and the successor carries none of it', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-queue'), workspaceId: boot.workspaceId,
+      handle: 'abandon-queue', description: 'Queued input', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const agent = boot.ctx.agents.get(originSessionFor(boot.ctx.agentTeam, added.status.member))
+    if (agent === undefined) throw new Error(JSON.stringify(added.status))
+    // Real ordinary user input, created before the records that name it.
+    const input = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'queued work the user abandoned' }] })
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-queue'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [input.id],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // The paused session cannot start it, so the message stands in the durable queue.
+    agent.followup(input)
+    await agent.whenIdle()
+    const userQueued = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].filter(message => message.source.kind === 'user')
+    expect(userQueued.map(message => message.id)).toEqual([input.id])
+    const splicesBefore = agent.session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced').length
+
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-queue-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(result.kind).toBe('restarted')
+    // Each queued message left with a logged canceled splice: the removal is a record, not a silent drop.
+    const canceled = agent.session.snapshotEvents().filter(event => event.type === 'agent/inbox/spliced')
+      .slice(splicesBefore)
+      .filter(event => event.type === 'agent/inbox/spliced' && event.data.outcome === 'canceled')
+    expect(canceled).toHaveLength(1)
+    const [splice] = canceled
+    expect(splice?.type === 'agent/inbox/spliced' && (splice.data.removedCount ?? 0) >= 1).toBe(true)
+    // The old generation holds no user input any more, and the successor never received it.
+    const after = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const successor = boot.ctx.agents.get(after.currentSessionId)
+    expect([...(successor?.inbox.nextTurn ?? []), ...(successor?.inbox.nextStep ?? [])].some(message => message.id === input.id)).toBe(false)
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+  })
+
+  it('keeps the pause and answers a typed refusal when the successor cannot be bound', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-window-a'), workspaceId: boot.workspaceId,
+      handle: 'abandon-window-a', description: 'Window A', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-window-a'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // Fault injection at the transition's own write: the ledger refuses the binding swap.
+    const ledgerAny = ledger as unknown as { replaceExecutionBinding: (...args: never[]) => Promise<never> }
+    const original = ledgerAny.replaceExecutionBinding
+    ledgerAny.replaceExecutionBinding = (async () => { throw new Error('injected: the successor could not be bound') }) as never
+    const result = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-a-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    ledgerAny.replaceExecutionBinding = original
+    expect(result).toEqual({ kind: 'rejected', reason: 'restart-refused' })
+    // The pause stands exactly as it did: no abandonment was written, and the address is still blocked.
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('paused')
+    expect(ledger.executionBindingOf(memberId2, boot.workspaceId)?.currentSessionId).toBe(binding.currentSessionId)
+  })
+
+  it('reports the address unresolved when the abandonment cannot be written, and the same request converges', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-window-b'), workspaceId: boot.workspaceId,
+      handle: 'abandon-window-b', description: 'Window B', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-window-b'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // Fault injection at the abandonment's own write, after the successor is already bound.
+    const ledgerAny = ledger as unknown as { recordRouteAdmissionAbandoned: (...args: never[]) => Promise<never> }
+    const original = ledgerAny.recordRouteAdmissionAbandoned
+    ledgerAny.recordRouteAdmissionAbandoned = (async () => { throw new Error('injected: the abandonment could not be written') }) as never
+    const first = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-b-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    ledgerAny.recordRouteAdmissionAbandoned = original
+    expect(first.kind).toBe('unresolved')
+    // The successor is in place and the pause is still owed — the block a reader sees is the honest one.
+    expect(ledger.executionBindingOf(memberId2, boot.workspaceId)?.currentSessionId).not.toBe(binding.currentSessionId)
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('paused')
+    // The same request converges once the write lands again.
+    const second = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-b-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(second).toMatchObject({ kind: 'restarted' })
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
   })
 
   it('answers a typed refusal for an address with nothing open to abandon', async () => {

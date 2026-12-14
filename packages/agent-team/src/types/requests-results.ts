@@ -552,7 +552,14 @@ export type AgentTeamAbandonMemberSessionRejection =
   | 'restart-refused'
 
 export type AgentTeamAbandonMemberSessionResult =
+  /** The successor is bound and the attempt is abandoned: the address can take work again. */
   | { readonly kind: 'restarted'; readonly receipt: AgentTeamOperationReceipt; readonly status: AgentTeamAgentMemberStatus }
+  /**
+   * The successor is bound but the attempt's abandonment did not land, so the pause this
+   * address owes is still owed: the same request retries and converges, and the block a
+   * reader sees is the honest one.
+   */
+  | { readonly kind: 'unresolved'; readonly status: AgentTeamAgentMemberStatus }
   | { readonly kind: 'rejected'; readonly reason: AgentTeamAbandonMemberSessionRejection }
 
 /** Human intent to remove one Agent Member from one Project. */

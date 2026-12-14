@@ -2478,6 +2478,8 @@ export default class AgentTeam extends TypertRemoteService {
     if (this.executionRunningAt(address)) return rejected('running')
     const open = this.openRouteAttemptOf(address)
     if (open === undefined) return rejected('no-open-attempt')
+    // One request id per attempt for the whole action, so a retry converges: the transition's stored
+    // record answers for itself instead of being re-issued with a payload the address has already moved past.
     const requestId = `agent-team:abandon:${open.attempt.attemptId}` as AgentTeamRequestId
     return this.enqueueLifecycle(request.memberId, async (): Promise<AgentTeamAbandonMemberSessionResult> => {
       const settled = this.requireLedger().getMember(request.memberId)
@@ -2488,42 +2490,60 @@ export default class AgentTeam extends TypertRemoteService {
       if (this.executionRunningAt(address)) return rejected('running')
       const attempt = this.openRouteAttemptOf(address)
       if (attempt === undefined) return rejected('no-open-attempt')
-      // The old generation's pending user input leaves here, message by message: the
-      // default cancel discards the queue with a logged splice for each message, and a
-      // message this action could not discard stops the whole switch rather than
-      // letting the successor inherit work the user abandoned.
-      if (handle !== undefined) {
-        // The default cancel discards queued and steering input with a logged splice per message:
-        // after it, an ordinary message still standing here means the switch must not start.
-        const cleared = await handle.agent.runMaintenance(async () => {
-          handle.agent.cancel({ kind: 'user' })
-          return [...handle.agent.inbox.nextTurn, ...handle.agent.inbox.nextStep].every(message => !this.isOrdinaryInput(message))
-        })
-        if (!cleared) return rejected('pending-input-uncanceled')
+      // A retry after an unresolved address re-enters with the successor already bound: the transition
+      // this request committed answers for itself, and only the abandonment is left to land.
+      const transitioned = this.requireLedger().operationCommittedBy(requestId) !== undefined
+      let successorSessionId: SessionId
+      if (!transitioned) {
+        // The old generation's pending user input leaves here, message by message: the default cancel
+        // discards the queue with a logged splice per message, and a message this action could not
+        // discard stops the whole switch rather than letting the successor inherit abandoned work.
+        if (handle !== undefined) {
+          const cleared = await handle.agent.runMaintenance(async () => {
+            handle.agent.cancel({ kind: 'user' })
+            return [...handle.agent.inbox.nextTurn, ...handle.agent.inbox.nextStep].every(message => !this.isOrdinaryInput(message))
+          })
+          if (!cleared) return rejected('pending-input-uncanceled')
+        }
+        const successor = this.newAddressSessionId()
+        let recycled: Awaited<ReturnType<AgentTeamLedger['replaceExecutionBinding']>>
+        try {
+          recycled = await this.requireLedger().replaceExecutionBinding({
+            requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
+            expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation, sessionId: successor,
+          })
+        } catch {
+          // The successor never came to be: the pause this address owes stands exactly as it did, and nothing was abandoned.
+          return rejected('restart-refused')
+        }
+        if ('refused' in recycled) return rejected('restart-refused')
+        this.emitCommitted(recycled.value.receipt)
+        // Retiring the old generation keeps its Session log as the record of what ended; nothing replays from it.
+        if (handle !== undefined) await this.retireMemberGeneration(address, handle, bound.currentSessionId)
+        const enabled = this.requireLedger().getMember(request.memberId)
+        if (enabled === undefined || enabled.state !== 'enabled') throw new Error(`Agent Member '${member.handle}' lost its enabled row before its successor activated`)
+        await this.activateMember(enabled, undefined, undefined, bound.currentSessionId, { deferNotify: true })
+        const live = this.executionHandleFor(address)
+        if (live === undefined) throw new Error(`Agent Member '${member.handle}' failed to activate its next context: ${this.diagnostics.read(address)?.activation ?? 'unknown error'}`)
+        successorSessionId = successor
+      } else {
+        successorSessionId = this.requireLedger().executionBindingOf(request.memberId, request.workspaceId)?.currentSessionId ?? bound.currentSessionId
       }
-      const successor = this.newAddressSessionId()
-      const recycled = await this.requireLedger().replaceExecutionBinding({
-        requestId, actor: agentTeamHostActor(), memberId: request.memberId, workspaceId: request.workspaceId,
-        expectedSessionId: bound.currentSessionId, expectedGeneration: bound.generation, sessionId: successor,
-      })
-      if ('refused' in recycled) return rejected('restart-refused')
-      this.emitCommitted(recycled.value.receipt)
-      // Retiring the old generation keeps its Session log as the record of what ended; nothing replays from it.
-      if (handle !== undefined) await this.retireMemberGeneration(address, handle, bound.currentSessionId)
-      const enabled = this.requireLedger().getMember(request.memberId)
-      if (enabled === undefined || enabled.state !== 'enabled') throw new Error(`Agent Member '${member.handle}' lost its enabled row before its successor activated`)
-      await this.activateMember(enabled, undefined, undefined, bound.currentSessionId, { deferNotify: true })
-      const live = this.executionHandleFor(address)
-      if (live === undefined) throw new Error(`Agent Member '${member.handle}' failed to activate its next context: ${this.diagnostics.read(address)?.activation ?? 'unknown error'}`)
-      // Only now, with the successor alive and still reading the pause, does the attempt's
-      // abandonment land: the block the successor saw was the honest one.
-      await this.routeAttemptRecords(request.memberId, request.workspaceId).abandoned(attempt.attempt, AgentTeam.ABANDON_DETAIL)
+      // Only now, with the successor alive and still reading the pause, does the attempt's abandonment
+      // land: the block the successor saw was the honest one.
+      let receipt: AgentTeamOperationReceipt
+      try {
+        receipt = await this.routeAttemptRecords(request.memberId, request.workspaceId).abandoned(attempt.attempt, AgentTeam.ABANDON_DETAIL)
+      } catch {
+        // The successor is bound but the pause is still owed: the address reports unresolved, and the same request retries into a resolution.
+        return Object.freeze({ kind: 'unresolved' as const, status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
+      }
       // The fold holds no paused attempt any more, so the pause diagnostic this address reported is resolved; any other diagnostic stays.
       this.diagnostics.clear(address, 'routePause')
       return Object.freeze({
         kind: 'restarted' as const,
-        receipt: recycled.value.receipt,
-        status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? enabled),
+        receipt,
+        status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member),
       })
     })
   }
@@ -5971,7 +5991,8 @@ export default class AgentTeam extends TypertRemoteService {
         await this.requireLedger().recordRouteAdmissionCancelled({ actor, attemptId: attempt.attemptId, detail })
       },
       abandoned: async (attempt, detail) => {
-        await this.requireLedger().recordRouteAdmissionAbandoned({ actor, attemptId: attempt.attemptId, detail })
+        const written = await this.requireLedger().recordRouteAdmissionAbandoned({ actor, attemptId: attempt.attemptId, detail })
+        return written.value
       },
     }
   }
