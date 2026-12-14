@@ -11,7 +11,7 @@
 //
 // A resolved directory that does not exist fails fast, listing the sibling checkouts that ARE present,
 // instead of surfacing later as a misleading runtime error (a stale cordis bundle, "Cannot find module 'zod'").
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -48,5 +48,11 @@ if (!existsSync(harnessRoot) || !statSync(harnessRoot).isDirectory()) {
   )
 }
 
-/** Absolute path of the harness checkout every consumer must resolve against. */
-export const harnessDir = harnessRoot
+/**
+ * Absolute path of the harness checkout every consumer must resolve against,
+ * canonicalized so one checkout never holds two path identities in one
+ * toolchain: a symlinked sibling name would hand TypeScript a rootDir under
+ * the real path while typert copied sources under the symlink path, and every
+ * file would then report TS6059.
+ */
+export const harnessDir = realpathSync(harnessRoot)

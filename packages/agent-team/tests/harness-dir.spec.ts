@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -101,6 +102,51 @@ describe('harness checkout pointer', () => {
     it('fails fast when the marker names a checkout that no longer exists', async () => {
       const result = await runIsolated({ marker: 'checkout-from-marker-missing' })
       expect(result.stderr).toContain("The tsconfig facades were generated against 'checkout-from-marker-missing'")
+    })
+  })
+
+  // One checkout reached through a symlinked sibling name must resolve to the
+  // same canonical directory as its real path: two identities for one checkout
+  // split the toolchain apart (typert copy vs TypeScript rootDir), which used
+  // to surface as TS6059 on every file and as a duplicate-React crash.
+  describe('canonicalized harness directory', () => {
+    const roots: string[] = []
+    afterEach(async () => {
+      await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
+    })
+
+    const runIsolatedDir = async (options: { marker: string; realName: string; linkName: string }) => {
+      const root = await mkdtemp(join(tmpdir(), 'harness-dir-identity-'))
+      roots.push(root)
+      // The temp root itself can be reached through a symlinked path (macOS
+      // maps /var to /private/var), so the expectation is built from its
+      // canonical path rather than the raw mkdtemp result.
+      const canonicalRoot = realpathSync(root) as string | undefined
+      const projectRoot = join(root, 'repo')
+      await mkdir(join(projectRoot, 'scripts'), { recursive: true })
+      await copyFile(join(process.cwd(), 'scripts', 'harness-dir.mjs'), join(projectRoot, 'scripts', 'harness-dir.mjs'))
+      const realCheckout = join(root, options.realName)
+      await mkdir(realCheckout, { recursive: true })
+      await writeFile(join(realCheckout, 'tsconfig.base.json'), '{}\n')
+      await symlink(options.realName, join(root, options.linkName), 'dir')
+      await writeFile(join(projectRoot, '.generated-harness'), options.marker)
+      const scriptUrl = pathToFileURL(join(projectRoot, 'scripts', 'harness-dir.mjs')).href
+      const stdout = execFileSync(process.execPath, ['-e', `import(${JSON.stringify(scriptUrl)}).then(m => console.log(m.harnessName + ' ' + m.harnessDir))`], {
+        cwd: projectRoot,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      const [name, dir] = stdout.trimEnd().split(' ')
+      return { name, dir, realCheckout: join(canonicalRoot ?? root, options.realName), symlinkPath: join(canonicalRoot ?? root, options.linkName) }
+    }
+
+    it.runIf(process.platform !== 'win32')('reports the real checkout path when the marker names a symlink to it', async () => {
+      const result = await runIsolatedDir({ marker: 'harness-through-symlink', realName: 'real-harness', linkName: 'harness-through-symlink' })
+      expect(result.dir).toBe(result.realCheckout)
+      expect(result.dir).not.toBe(result.symlinkPath)
+      // The name stays the marker's name: it is the facade-generation
+      // contract, and canonicalizing the directory must not rewrite it.
+      expect(result.name).toBe('harness-through-symlink')
     })
   })
 })
