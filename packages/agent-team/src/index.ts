@@ -2492,11 +2492,36 @@ export default class AgentTeam extends TypertRemoteService {
       if (attempt === undefined) return rejected('no-open-attempt')
       // A retry after an unresolved address re-enters with the successor already bound: the transition
       // this request committed answers for itself, and only the abandonment is left to land.
-      const transitioned = this.requireLedger().operationCommittedBy(requestId) !== undefined
+      const stored = this.requireLedger().operationCommittedBy(requestId)
+      const transitioned = stored !== undefined
       // Without a live generation there is no cancel site: the durable record of what this attempt left
       // pending is the only fact, and transitioning over it could let a successor replay the user's input.
       if (!transitioned && handle === undefined && attempt.pendingMessageIds.length > 0) return rejected('pending-input-uncanceled')
-      let successorSessionId: SessionId
+      // The binding record names the successor, but the Host effects — retiring the old generation and
+      // activating the successor — are proven only by the live state, so a retry re-enters here and
+      // completes whichever of them is missing before anything claims the address recovered.
+      const rebound = stored !== undefined && stored.kind === 'team/member-binding-replaced'
+        ? stored.data
+        : undefined
+      const previousSessionId = rebound?.previousSessionId ?? bound.currentSessionId
+      let successorSessionId = rebound?.binding.currentSessionId ?? bound.currentSessionId
+      if (rebound !== undefined) {
+        const liveNow = this.executionHandleFor(address)
+        if (liveNow === undefined || liveNow.agent.id !== successorSessionId) {
+          // The old generation still holds the address: retire it before the successor can take over.
+          try {
+            const oldHandle = this.executionHandleAt(address)
+            if (oldHandle !== undefined && oldHandle.agent.id !== successorSessionId) await this.retireMemberGeneration(address, oldHandle, previousSessionId)
+            const enabled = this.requireLedger().getMember(request.memberId)
+            if (enabled === undefined || enabled.state !== 'enabled') throw new Error(`Agent Member '${member.handle}' lost its enabled row before its successor activated`)
+            await this.activateMember(enabled, undefined, undefined, previousSessionId, { deferNotify: true })
+            const live = this.executionHandleFor(address)
+            if (live === undefined || live.agent.id !== successorSessionId) throw new Error(`Agent Member '${member.handle}' has no live successor on its rebound Session`)
+          } catch {
+            return Object.freeze({ kind: 'unresolved' as const, status: this.memberStatus(this.requireLedger().getMember(request.memberId) ?? member) })
+          }
+        }
+      }
       if (!transitioned) {
         // The old generation's pending user input leaves here, message by message: the default cancel
         // discards the queue with a logged splice per message, and a message this action could not

@@ -366,10 +366,62 @@ describe('fresh-session recovery over a paused address', () => {
     expect(ledger.executionBindingOf(memberId2, boot.workspaceId)?.currentSessionId).not.toBe(binding.currentSessionId)
     expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('paused')
     expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application).toMatchObject({ kind: 'paused' })
-    // The same request converges into the resolution.
+    // The same request converges into the resolution, and the convergence finishes the effects the
+    // first attempt left half-done: the old generation is retired and the successor is live on its Binding.
     const second = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-c-session'), memberId: memberId2, workspaceId: boot.workspaceId })
     expect(second.kind).toBe('restarted')
     expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+    const successorSession = ledger.executionBindingOf(memberId2, boot.workspaceId)!.currentSessionId
+    expect(successorSession).not.toBe(binding.currentSessionId)
+    expect(boot.ctx.agents.get(binding.currentSessionId)).toBeUndefined()
+    const liveAfterRetire = (boot.ctx.agentTeam as unknown as { executionHandleFor: (key: unknown) => { agent: { id: string } } | undefined })
+      .executionHandleFor({ memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(liveAfterRetire?.agent.id).toBe(successorSession)
+    expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
+  })
+
+  it('completes the successor activation on the retry when the activation itself failed', async () => {
+    const adapter = new ScriptedAdapter()
+    const boot = await bootMemberHarness(adapter, 'jsonl', undefined, false, 'sqlite')
+    boots.push(boot)
+    const added = await boot.ctx.agentTeam.addMember({
+      requestId: requestId('abandon-window-d'), workspaceId: boot.workspaceId,
+      handle: 'abandon-window-d', description: 'Activation window', presetId: 'team-member', projectRefs: [],
+    })
+    const memberId2 = added.status.member.memberId
+    const ledger = (boot.ctx.agentTeam as unknown as { requireLedger(): AgentTeamLedger }).requireLedger()
+    const binding = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    const attemptId = 'attempt:abandon-window-d'
+    await ledger.recordRouteAdmissionPrepared({
+      actor: agentTeamHostActor(),
+      attempt: {
+        attemptId, memberId: memberId2, sessionId: binding.currentSessionId,
+        targetVersion: 0, intent: { provider: 'mock', model: 'pinned' }, route: { provider: 'mock', model: 'pinned' },
+      },
+      workspaceId: boot.workspaceId, phase: 'first', sessionCutoffSeq: 1, turn: 1, step: 1, pendingMessageIds: [],
+    })
+    await ledger.recordRouteAdmissionPaused({ actor: agentTeamHostActor(), attemptId, stage: 'commit-unknown', detail: 'prepared and never closed' })
+    // Fault injection at the activation itself, after the successor Binding is committed.
+    const hostD = boot.ctx.agentTeam as unknown as { activateMember: (...args: never[]) => Promise<never> }
+    const originalActivate = hostD.activateMember
+    hostD.activateMember = (async () => { throw new Error('injected: the successor could not be activated') }) as never
+    const first = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-d-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    hostD.activateMember = originalActivate
+    expect(first.kind).toBe('unresolved')
+    // The address has a successor Binding and no live Session on it: the pause still reports, so nothing claims a recovery.
+    const moved = ledger.executionBindingOf(memberId2, boot.workspaceId)!
+    expect(moved.currentSessionId).not.toBe(binding.currentSessionId)
+    expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application).toMatchObject({ kind: 'paused' })
+    const liveBefore = (boot.ctx.agentTeam as unknown as { executionHandleFor: (key: unknown) => unknown }).executionHandleFor({ memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(liveBefore).toBeUndefined()
+    // The same request completes the activation, and only then resolves the attempt.
+    const second = await boot.ctx.agentTeam.abandonMemberSession({ requestId: requestId('abandon-window-d-session'), memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(second.kind).toBe('restarted')
+    const liveAfter = (boot.ctx.agentTeam as unknown as { executionHandleFor: (key: unknown) => { agent: { id: string } } | undefined })
+      .executionHandleFor({ memberId: memberId2, workspaceId: boot.workspaceId })
+    expect(liveAfter?.agent.id).toBe(moved.currentSessionId)
+    expect(ledger.routeAttemptStates().get(attemptId)?.status).toBe('abandoned')
+    expect(boot.ctx.agentTeam.memberModelTarget({ memberId: memberId2, workspaceId: boot.workspaceId }).application.kind).not.toBe('paused')
   })
 
   it('answers a typed refusal for an address with nothing open to abandon', async () => {
